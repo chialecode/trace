@@ -1,7 +1,10 @@
 package x
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"net/http"
 	"strings"
@@ -852,3 +855,306 @@ type stringReadCloser struct{ *strings.Reader }
 func (stringReadCloser) Close() error { return nil }
 
 func ioNopCloserString(s string) stringReadCloser { return stringReadCloser{strings.NewReader(s)} }
+
+func buildSynthXThriftCursor(sortIndex uint64, anchorID string, direction int32, extraField4 string, urlSafe, padded bool) string {
+	var buf bytes.Buffer
+	// Outer struct: field 7 (T_STRUCT)
+	buf.Write([]byte{thriftTypeStruct, 0x00, 0x07})
+	// Inner field 1: i64 ephemeral sort index / timestamp
+	buf.Write([]byte{thriftTypeI64, 0x00, 0x01})
+	var b8 [8]byte
+	binary.BigEndian.PutUint64(b8[:], sortIndex)
+	buf.Write(b8[:])
+	// Inner field 2: string anchor ID
+	buf.Write([]byte{thriftTypeString, 0x00, 0x02})
+	var b4 [4]byte
+	binary.BigEndian.PutUint32(b4[:], uint32(len(anchorID)))
+	buf.Write(b4[:])
+	buf.WriteString(anchorID)
+	// Inner field 3: i32 direction (1=Top, 2=Bottom)
+	buf.Write([]byte{thriftTypeI32, 0x00, 0x03})
+	binary.BigEndian.PutUint32(b4[:], uint32(direction))
+	buf.Write(b4[:])
+	// Optional inner field 4: string extra discriminator
+	if extraField4 != "" {
+		buf.Write([]byte{thriftTypeString, 0x00, 0x04})
+		binary.BigEndian.PutUint32(b4[:], uint32(len(extraField4)))
+		buf.Write(b4[:])
+		buf.WriteString(extraField4)
+	}
+	// Inner STOP + Outer STOP
+	buf.Write([]byte{thriftTypeStop, thriftTypeStop})
+
+	switch {
+	case urlSafe && padded:
+		return base64.URLEncoding.EncodeToString(buf.Bytes())
+	case urlSafe && !padded:
+		return base64.RawURLEncoding.EncodeToString(buf.Bytes())
+	case !urlSafe && padded:
+		return base64.StdEncoding.EncodeToString(buf.Bytes())
+	default:
+		return base64.RawStdEncoding.EncodeToString(buf.Bytes())
+	}
+}
+
+func TestSamePaginationCursorThriftAndMalformed(t *testing.T) {
+	t.Parallel()
+
+	anchorA := "1791257321273790001"
+	anchorB := "1791257321273790002"
+
+	curA1 := buildSynthXThriftCursor(0x1D99AE547D7FF84C, anchorA, 2, "", true, false)
+	curA2 := buildSynthXThriftCursor(0x1D99AE547D7FF849, anchorA, 2, "", true, false)
+	curAStdPad := buildSynthXThriftCursor(0x1D99AE547D7FF801, anchorA, 2, "", false, true)
+	curATop := buildSynthXThriftCursor(0x1D99AE547D7FF84C, anchorA, 1, "", true, false)
+	curB := buildSynthXThriftCursor(0x1D99AE547D7FF84C, anchorB, 2, "", true, false)
+	curAExtra1 := buildSynthXThriftCursor(0x1D99AE547D7FF84C, anchorA, 2, "seg1", true, false)
+	curAExtra2 := buildSynthXThriftCursor(0x1D99AE547D7FF849, anchorA, 2, "seg2", true, false)
+
+	if curA1 == curA2 {
+		t.Fatalf("expected distinct raw cursors when field 1 mutates, got identical %q", curA1)
+	}
+	if !SamePaginationCursor(curA1, curA2) {
+		t.Fatalf("mutated Thrift cursor with identical anchor+direction must match: a=%q b=%q", curA1, curA2)
+	}
+	if !SamePaginationCursor(curA1, curAStdPad) {
+		t.Fatalf("standard padded vs URL-safe unpadded Thrift cursor with identical anchor must match")
+	}
+	if SamePaginationCursor(curA1, curB) {
+		t.Fatalf("Thrift cursors with different anchor IDs must not match")
+	}
+	if SamePaginationCursor(curA1, curATop) {
+		t.Fatalf("Thrift cursors with different directions (Top vs Bottom) must not match")
+	}
+	if SamePaginationCursor(curAExtra1, curAExtra2) {
+		t.Fatalf("Thrift cursors with different extra field 4 must not match")
+	}
+	if SamePaginationCursor("", "") || SamePaginationCursor(curA1, "") || SamePaginationCursor("", curA1) {
+		t.Fatalf("empty cursors must never match")
+	}
+
+	// Non-Thrift opaque cursors fall back to exact string equality.
+	if !SamePaginationCursor("OPAQUE_CUR_1", "OPAQUE_CUR_1") {
+		t.Fatal("identical opaque cursors must match")
+	}
+	if SamePaginationCursor("OPAQUE_CUR_1", "OPAQUE_CUR_2") || SamePaginationCursor("0|100", "0|101") || SamePaginationCursor("DAAHCgAB/sub==", "DAAHCgAB+ct0=") {
+		t.Fatal("distinct opaque cursors must not match")
+	}
+
+	// Malformed & adversarial inputs must never panic and must fall back cleanly to exact equality.
+	rawValid, ok := decodeXCursorBase64(curA1)
+	if !ok {
+		t.Fatalf("expected valid cursor base64 decode")
+	}
+	malformedPayloads := [][]byte{
+		// Negative string length (-1 / MinInt32)
+		{thriftTypeStruct, 0x00, 0x07, thriftTypeString, 0x00, 0x02, 0xFF, 0xFF, 0xFF, 0xFF, thriftTypeStop, thriftTypeStop},
+		{thriftTypeStruct, 0x00, 0x07, thriftTypeString, 0x00, 0x02, 0x80, 0x00, 0x00, 0x00, thriftTypeStop, thriftTypeStop},
+		// Huge string length (MaxInt32)
+		{thriftTypeStruct, 0x00, 0x07, thriftTypeString, 0x00, 0x02, 0x7F, 0xFF, 0xFF, 0xFF, thriftTypeStop, thriftTypeStop},
+		// Deeply nested structs (> maxXThriftDepth)
+		bytes.Repeat([]byte{thriftTypeStruct, 0x00, 0x01}, 12),
+		// Huge list count
+		{thriftTypeStruct, 0x00, 0x07, thriftTypeList, 0x00, 0x04, thriftTypeByte, 0x7F, 0xFF, 0xFF, 0xFF, thriftTypeStop, thriftTypeStop},
+		// Huge map count
+		{thriftTypeStruct, 0x00, 0x07, thriftTypeMap, 0x00, 0x04, thriftTypeByte, thriftTypeByte, 0x7F, 0xFF, 0xFF, 0xFF, thriftTypeStop, thriftTypeStop},
+		// Trailing garbage bytes after outer STOP
+		append(append([]byte(nil), rawValid...), 0x42, 0x43),
+		// Missing field 2 (empty anchor)
+		{thriftTypeStruct, 0x00, 0x07, thriftTypeI64, 0x00, 0x01, 1, 2, 3, 4, 5, 6, 7, 8, thriftTypeString, 0x00, 0x02, 0, 0, 0, 0, thriftTypeI32, 0x00, 0x03, 0, 0, 0, 2, thriftTypeStop, thriftTypeStop},
+		// Non-printable byte in field 2 anchor
+		{thriftTypeStruct, 0x00, 0x07, thriftTypeString, 0x00, 0x02, 0, 0, 0, 3, '1', 0x00, '2', thriftTypeI32, 0x00, 0x03, 0, 0, 0, 2, thriftTypeStop, thriftTypeStop},
+		// Missing field 3 (direction)
+		{thriftTypeStruct, 0x00, 0x07, thriftTypeI64, 0x00, 0x01, 1, 2, 3, 4, 5, 6, 7, 8, thriftTypeString, 0x00, 0x02, 0, 0, 0, 3, '1', '2', '3', thriftTypeStop, thriftTypeStop},
+		// Duplicate inner field ID
+		{thriftTypeStruct, 0x00, 0x07, thriftTypeI32, 0x00, 0x03, 0, 0, 0, 2, thriftTypeI32, 0x00, 0x03, 0, 0, 0, 2, thriftTypeString, 0x00, 0x02, 0, 0, 0, 3, '1', '2', '3', thriftTypeStop, thriftTypeStop},
+	}
+	// Every truncated prefix of a valid Thrift cursor must fail cleanly without panicking.
+	for cut := 0; cut < len(rawValid); cut++ {
+		malformedPayloads = append(malformedPayloads, rawValid[:cut])
+	}
+	for i, raw := range malformedPayloads {
+		enc := base64.RawURLEncoding.EncodeToString(raw)
+		if _, ok := xThriftCursorCanonicalKey(enc); ok {
+			t.Fatalf("malformed payload #%d unexpectedly decoded as valid Thrift cursor (%x)", i, raw)
+		}
+		if SamePaginationCursor(enc, curA1) {
+			t.Fatalf("malformed payload #%d must not match valid cursor", i)
+		}
+	}
+	for _, badStr := range []string{"!!!not-base64!!!", "AAAA===", "short", strings.Repeat("A", 600), curA1 + "|tail"} {
+		if _, ok := xThriftCursorCanonicalKey(badStr); ok {
+			t.Fatalf("invalid base64/pipe cursor %q unexpectedly decoded", badStr)
+		}
+		if SamePaginationCursor(badStr, curA1) {
+			t.Fatalf("invalid cursor %q must not match valid cursor", badStr)
+		}
+	}
+}
+
+func TestUserTweetsMutatedThriftCursorAndAllSeenSubsequentPage(t *testing.T) {
+	t.Parallel()
+	store := newTestXStore(t, "auth_token=SYNTH_THRIFT_01; ct0=SynthCT0Thrift01")
+	uid := "1000000000000000088"
+	pinID := "1791257321273795001"
+	p1ID := "1791257321273795002"
+	reply1ID := "1791257321273795003"
+	reply2ID := "1791257321273795004"
+
+	t.Run("mutated Thrift cursor with repeated pinned and boundary tweet stops immediately", func(t *testing.T) {
+		cur1 := buildSynthXThriftCursor(0x1D99AE547D7FF84C, p1ID, 2, "", true, false)
+		cur2Mutated := buildSynthXThriftCursor(0x1D99AE547D7FF849, p1ID, 2, "", true, false)
+
+		page1JSON := `{"data":{"user":{"result":{"__typename":"User","rest_id":"` + uid + `","timeline_v2":{"timeline":{"instructions":[` +
+			`{"type":"TimelinePinEntry","entry":` + makeTweetEntry("tweet-"+pinID, makeTimelineTweet(pinID, uid, "example_user", "", "Pinned post")) + `},` +
+			`{"type":"TimelineAddEntries","entries":[` +
+			makeTweetEntry("tweet-"+p1ID, makeTimelineTweet(p1ID, uid, "example_user", "", "Bottom boundary post")) + `,` +
+			`{"entryId":"cursor-bottom-1","content":{"entryType":"TimelineTimelineCursor","cursorType":"Bottom","value":"` + cur1 + `"}}` +
+			`]}]}}}}}}`
+
+		// Page 2 returns repeated TimelinePinEntry + repeated p1ID + mutated Thrift cursor encoding the same anchor p1ID.
+		page2JSON := `{"data":{"user":{"result":{"__typename":"User","rest_id":"` + uid + `","timeline_v2":{"timeline":{"instructions":[` +
+			`{"type":"TimelinePinEntry","entry":` + makeTweetEntry("tweet-"+pinID, makeTimelineTweet(pinID, uid, "example_user", "", "Pinned post")) + `},` +
+			`{"type":"TimelineAddEntries","entries":[` +
+			makeTweetEntry("tweet-"+p1ID, makeTimelineTweet(p1ID, uid, "example_user", "", "Bottom boundary post")) + `,` +
+			`{"entryId":"cursor-bottom-2","content":{"entryType":"TimelineTimelineCursor","cursorType":"Bottom","value":"` + cur2Mutated + `"}}` +
+			`]}]}}}}}}`
+
+		_, client := newSynthFrontendHarnessWithOpts(t, func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			if strings.Contains(r.URL.RawQuery, cur1) {
+				_, _ = w.Write([]byte(page2JSON))
+				return
+			}
+			_, _ = w.Write([]byte(page1JSON))
+		}, store, nil)
+
+		seen := make(map[string]bool)
+		knownProf := &UserProfile{RestID: uid, StatusesCount: 2500}
+		p1, err := client.GetUserTweets(context.Background(), UserTweetsRequest{
+			RestID: uid, SeenIDs: seen, KnownProfile: knownProf,
+		})
+		if err != nil || len(p1.Posts) != 2 || !p1.HasMore || p1.NextCursor != cur1 {
+			t.Fatalf("p1 = (%+v, %v)", p1, err)
+		}
+
+		// With SeenIDs populated:
+		p2, err := client.GetUserTweets(context.Background(), UserTweetsRequest{
+			RestID: uid, Cursor: p1.NextCursor, SeenIDs: seen, KnownProfile: knownProf, TotalFetched: len(p1.Posts),
+		})
+		if err != nil {
+			t.Fatalf("p2 with SeenIDs failed: %v", err)
+		}
+		if p2.HasMore || !p2.CursorStagnated || p2.NextCursor != "" || !p2.ReachedVisibleLimit || !p2.BottomTipsVisible || p2.BottomTipsText != VisibleTimelineLimitText || p2.UncertainEmpty {
+			t.Fatalf("p2 with SeenIDs = %+v, want stopped CursorStagnated=true ReachedVisibleLimit=true UncertainEmpty=false", p2)
+		}
+
+		// Even with SeenIDs == nil (e.g. after app restart resuming from saved cursor):
+		p2Restart, err := client.GetUserTweets(context.Background(), UserTweetsRequest{
+			RestID: uid, Cursor: p1.NextCursor, KnownProfile: knownProf, TotalFetched: 800,
+		})
+		if err != nil {
+			t.Fatalf("p2 without SeenIDs failed: %v", err)
+		}
+		if p2Restart.HasMore || !p2Restart.CursorStagnated || p2Restart.NextCursor != "" || !p2Restart.ReachedVisibleLimit {
+			t.Fatalf("p2 without SeenIDs = %+v, want stopped CursorStagnated=true ReachedVisibleLimit=true", p2Restart)
+		}
+	})
+
+	t.Run("all-seen subsequent page and pin-only subsequent page stop even with advancing opaque cursor", func(t *testing.T) {
+		allSeenPageJSON := `{"data":{"user":{"result":{"__typename":"User","rest_id":"` + uid + `","timeline_v2":{"timeline":{"instructions":[` +
+			`{"type":"TimelineAddEntries","entries":[` +
+			makeTweetEntry("tweet-"+p1ID, makeTimelineTweet(p1ID, uid, "example_user", "", "Already seen post")) + `,` +
+			`{"entryId":"cursor-bottom-2","content":{"entryType":"TimelineTimelineCursor","cursorType":"Bottom","value":"OPAQUE_NEXT_3"}}` +
+			`]}]}}}}}}`
+
+		pinOnlyPageJSON := `{"data":{"user":{"result":{"__typename":"User","rest_id":"` + uid + `","timeline_v2":{"timeline":{"instructions":[` +
+			`{"type":"TimelinePinEntry","entry":` + makeTweetEntry("tweet-"+pinID, makeTimelineTweet(pinID, uid, "example_user", "", "Pinned post")) + `},` +
+			`{"type":"TimelineAddEntries","entries":[` +
+			`{"entryId":"cursor-bottom-2","content":{"entryType":"TimelineTimelineCursor","cursorType":"Bottom","value":"OPAQUE_NEXT_4"}}` +
+			`]}]}}}}}}`
+
+		_, client := newSynthFrontendHarnessWithOpts(t, func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			if strings.Contains(r.URL.RawQuery, "PIN_ONLY_CUR") {
+				_, _ = w.Write([]byte(pinOnlyPageJSON))
+				return
+			}
+			_, _ = w.Write([]byte(allSeenPageJSON))
+		}, store, nil)
+
+		seen := map[string]bool{p1ID: true}
+		pgAllSeen, err := client.GetUserTweets(context.Background(), UserTweetsRequest{
+			RestID: uid, Cursor: "OPAQUE_CUR_2", SeenIDs: seen, TotalFetched: 20,
+		})
+		if err != nil {
+			t.Fatalf("all-seen page failed: %v", err)
+		}
+		if len(pgAllSeen.Posts) != 0 || pgAllSeen.HasMore || pgAllSeen.NextCursor != "" || pgAllSeen.UncertainEmpty {
+			t.Fatalf("all-seen subsequent page = %+v, want HasMore=false NextCursor=\"\" UncertainEmpty=false", pgAllSeen)
+		}
+
+		pgPinOnly, err := client.GetUserTweets(context.Background(), UserTweetsRequest{
+			RestID: uid, Cursor: "PIN_ONLY_CUR", TotalFetched: 20,
+		})
+		if err != nil {
+			t.Fatalf("pin-only page failed: %v", err)
+		}
+		if pgPinOnly.HasMore || pgPinOnly.NextCursor != "" || pgPinOnly.UncertainEmpty {
+			t.Fatalf("pin-only subsequent page = %+v, want HasMore=false NextCursor=\"\" UncertainEmpty=false", pgPinOnly)
+		}
+		if len(pgPinOnly.Posts) != 1 || pgPinOnly.Posts[0].ID != pinID {
+			t.Fatalf("pin-only subsequent page should preserve parsed pin post, got %+v", pgPinOnly.Posts)
+		}
+	})
+
+	t.Run("filtered-empty unseen replies with advancing Thrift cursor still advance", func(t *testing.T) {
+		cur1 := buildSynthXThriftCursor(0x1D99AE547D7FF84C, p1ID, 2, "", true, false)
+		cur2Advancing := buildSynthXThriftCursor(0x1D99AE547D7FF830, reply2ID, 2, "", true, false)
+
+		repliesPageJSON := `{"data":{"user":{"result":{"__typename":"User","rest_id":"` + uid + `","timeline_v2":{"timeline":{"instructions":[{"type":"TimelineAddEntries","entries":[` +
+			makeTweetEntry("tweet-"+reply1ID, makeTimelineTweet(reply1ID, uid, "example_user", "1791257321273700001", "Unseen reply 1")) + `,` +
+			makeTweetEntry("tweet-"+reply2ID, makeTimelineTweet(reply2ID, uid, "example_user", "1791257321273700002", "Unseen reply 2")) + `,` +
+			`{"entryId":"cursor-bottom-2","content":{"entryType":"TimelineTimelineCursor","cursorType":"Bottom","value":"` + cur2Advancing + `"}}` +
+			`]}]}}}}}}`
+
+		_, client := newSynthFrontendHarnessWithOpts(t, func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(repliesPageJSON))
+		}, store, nil)
+
+		seen := map[string]bool{p1ID: true}
+		p2, err := client.GetUserTweets(context.Background(), UserTweetsRequest{
+			RestID: uid, Cursor: cur1, SeenIDs: seen, TotalFetched: 1,
+		})
+		if err != nil {
+			t.Fatalf("filtered-empty Thrift page failed: %v", err)
+		}
+		if len(p2.Posts) != 0 || !p2.HasMore || p2.CursorStagnated || p2.ReachedVisibleLimit || p2.NextCursor != cur2Advancing {
+			t.Fatalf("filtered-empty unseen replies with advancing Thrift cursor must keep HasMore=true, got %+v", p2)
+		}
+	})
+
+	t.Run("bookmarks detects mutated Thrift cursor stagnation", func(t *testing.T) {
+		cur1 := buildSynthXThriftCursor(0x1D99AE547D7FF84C, p1ID, 2, "", true, false)
+		cur2Mutated := buildSynthXThriftCursor(0x1D99AE547D7FF849, p1ID, 2, "", true, false)
+
+		bmJSON := `{"data":{"bookmark_timeline_v2":{"timeline":{"instructions":[{"type":"TimelineAddEntries","entries":[` +
+			makeTweetEntry("tweet-"+p1ID, makeTimelineTweet(p1ID, uid, "example_user", "", "Bookmarked post")) + `,` +
+			`{"entryId":"cursor-bottom-1","content":{"entryType":"TimelineTimelineCursor","cursorType":"Bottom","value":"` + cur2Mutated + `"}}` +
+			`]}]}}}}`
+
+		_, client := newSynthFrontendHarnessWithOpts(t, func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(bmJSON))
+		}, store, nil)
+
+		pg, err := client.ListBookmarks(context.Background(), cur1, nil)
+		if err != nil {
+			t.Fatalf("ListBookmarks failed: %v", err)
+		}
+		if pg.HasMore || !pg.CursorStagnated || pg.NextCursor != "" {
+			t.Fatalf("ListBookmarks mutated Thrift cursor = %+v, want HasMore=false CursorStagnated=true", pg)
+		}
+	})
+}

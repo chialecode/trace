@@ -12,6 +12,7 @@ import (
 
 	"trace.invalid/trace/internal/library"
 	"trace.invalid/trace/internal/site"
+	"trace.invalid/trace/internal/site/x"
 	"trace.invalid/trace/internal/subscription"
 )
 
@@ -1581,6 +1582,19 @@ func (m *cacheQueueManager) flushStepSideEffects(postActions []func(), conflicts
 	m.b.events.PublishSite(EventCacheConflictsChanged, batchSite, fmt.Sprintf("batch:%d", len(conflicts)))
 }
 
+func queueCursorsEqual(siteID site.ID, prevCursor, cleanNext string) bool {
+	if prevCursor == "" || cleanNext == "" {
+		return false
+	}
+	if cleanNext == prevCursor {
+		return true
+	}
+	if siteID == site.X {
+		return x.SamePaginationCursor(prevCursor, cleanNext)
+	}
+	return false
+}
+
 func canAdvanceQueuePageCursor(siteID site.ID, list, prevCursor, nextCursor string, nextHasMore, pageFetchedFromAPI bool) (cleanNext string, canAdvance bool) {
 	cleanNext = sanitizeQueueCursorForSite(siteID, nextCursor)
 	if !nextHasMore {
@@ -1592,20 +1606,20 @@ func canAdvanceQueuePageCursor(siteID site.ID, list, prevCursor, nextCursor stri
 		}
 		return "", false
 	}
-	if prevCursor != "" && cleanNext == prevCursor {
+	if queueCursorsEqual(siteID, prevCursor, cleanNext) {
 		return cleanNext, false
 	}
 	return cleanNext, true
 }
 
-func queueCursorGuardReason(prevCursor, rawNext, cleanNext string) string {
+func queueCursorGuardReason(siteID site.ID, prevCursor, rawNext, cleanNext string) string {
 	if cleanNext == "" {
 		if strings.TrimSpace(rawNext) != "" {
 			return "cursor_sanitized_empty"
 		}
 		return "cursor_empty"
 	}
-	if prevCursor != "" && cleanNext == prevCursor {
+	if queueCursorsEqual(siteID, prevCursor, cleanNext) {
 		return "cursor_stalled"
 	}
 	return "no_more"

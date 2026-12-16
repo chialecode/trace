@@ -372,6 +372,7 @@ type creatorListState struct {
 	pageLoaded            bool
 	pageFetchedFromAPI    bool
 	pageHadEnqueued       bool
+	pageHadNewKey         bool
 	pagerNetworkRetries   int
 	consecutiveEmptyPages int
 }
@@ -404,6 +405,7 @@ func (j *creatorListJob) clearPageState() {
 	j.state.pageCompletionNote = ""
 	j.state.pageFetchedFromAPI = false
 	j.state.pageHadEnqueued = false
+	j.state.pageHadNewKey = false
 }
 
 func (j *creatorListJob) Kind() queueJobKind                         { return queueJobKindCreatorList }
@@ -482,7 +484,7 @@ func (j *creatorListJob) OnItemFinishedLocked(m *cacheQueueManager, entry *cache
 		if !canAdvance {
 			if j.state.pageNextHasMore && m.b != nil {
 				m.b.logInfo(fmt.Sprintf("cache_queue.cursor_guard_stop site=%s id=%s reason=%s",
-					entry.rec.Site, entry.rec.ID, queueCursorGuardReason(prevCursor, j.state.pageNextCursor, cleanNext)))
+					entry.rec.Site, entry.rec.ID, queueCursorGuardReason(site.ID(entry.rec.Site), prevCursor, j.state.pageNextCursor, cleanNext)))
 			}
 			entry.rec.Cursor = cleanNext
 			entry.rec.HasMore = false
@@ -540,7 +542,7 @@ func (j *creatorListJob) Step(ctx context.Context, env *queueStepEnv) stepOutcom
 		)
 		if j.state.pageNextHasMore && !canAdvance && m.b != nil {
 			m.b.logInfo(fmt.Sprintf("cache_queue.cursor_guard_stop site=%s id=%s reason=%s",
-				siteID, entry.rec.ID, queueCursorGuardReason(prevCursor, j.state.pageNextCursor, cleanNext)))
+				siteID, entry.rec.ID, queueCursorGuardReason(siteID, prevCursor, j.state.pageNextCursor, cleanNext)))
 		}
 		entry.rec.Cursor = cleanNext
 		entry.rec.HasMore = canAdvance
@@ -651,8 +653,7 @@ func (j *creatorListJob) fetchNextPageLocked(ctx context.Context, env *queueStep
 	j.state.pagerNetworkRetries = 0
 	if len(items) == 0 {
 		j.state.consecutiveEmptyPages++
-		cleanNext := sanitizeQueueCursorForSite(siteID, nextCursor)
-		canAdvanceEmpty := nextMore && cleanNext != "" && cleanNext != entry.rec.Cursor
+		cleanNext, canAdvanceEmpty := canAdvanceQueuePageCursor(siteID, entry.rec.List, entry.rec.Cursor, nextCursor, nextMore, true)
 		if canAdvanceEmpty && j.state.consecutiveEmptyPages <= maxConsecutiveEmptyQueuePages {
 			entry.rec.Cursor = cleanNext
 			entry.rec.HasMore = true
@@ -666,6 +667,10 @@ func (j *creatorListJob) fetchNextPageLocked(ctx context.Context, env *queueStep
 		note := ""
 		if stepMeta != nil {
 			note = stepMeta.completionNote
+		}
+		if nextMore && !canAdvanceEmpty && m.b != nil {
+			m.b.logInfo(fmt.Sprintf("cache_queue.cursor_guard_stop site=%s id=%s reason=%s",
+				siteID, entry.rec.ID, queueCursorGuardReason(siteID, entry.rec.Cursor, nextCursor, cleanNext)))
 		}
 		if canAdvanceEmpty && j.state.consecutiveEmptyPages > maxConsecutiveEmptyQueuePages {
 			if m.b != nil {
@@ -685,7 +690,6 @@ func (j *creatorListJob) fetchNextPageLocked(ctx context.Context, env *queueStep
 		}, true
 	}
 
-	j.state.consecutiveEmptyPages = 0
 	j.state.pageItems = items
 	j.state.pageIdx = 0
 	j.state.pageNextCursor = nextCursor
@@ -698,6 +702,7 @@ func (j *creatorListJob) fetchNextPageLocked(ctx context.Context, env *queueStep
 	j.state.pageLoaded = true
 	j.state.pageFetchedFromAPI = true
 	j.state.pageHadEnqueued = false
+	j.state.pageHadNewKey = false
 	return stepOutcome{}, false
 }
 
@@ -748,6 +753,8 @@ func (j *creatorListJob) scanAndEnqueuePageLocked(ctx context.Context, env *queu
 			j.state.pageIdx++
 			continue
 		}
+		j.state.pageHadNewKey = true
+		j.state.consecutiveEmptyPages = 0
 
 		st := states[cand.key]
 		if st.Dot == "ring" || (st.Dot == "yellow" && strings.HasPrefix(st.Label, "已暂停")) {
@@ -894,14 +901,16 @@ func (j *creatorListJob) scanAndEnqueuePageLocked(ctx context.Context, env *queu
 			rawNext, j.state.pageNextHasMore, j.state.pageFetchedFromAPI,
 		)
 		completionNote := j.state.pageCompletionNote
+		pageHadNewKey := j.state.pageHadNewKey
 		entry.rec.Cursor = cleanNext
 		entry.rec.HasMore = canAdvance
 		entry.rec.ProcessedKeys = nil
 		j.clearPageState()
 		if !canAdvance {
+			j.state.consecutiveEmptyPages = 0
 			if m.b != nil {
 				m.b.logInfo(fmt.Sprintf("cache_queue.cursor_guard_stop site=%s id=%s reason=%s",
-					siteID, entry.rec.ID, queueCursorGuardReason(prevCursor, rawNext, cleanNext)))
+					siteID, entry.rec.ID, queueCursorGuardReason(siteID, prevCursor, rawNext, cleanNext)))
 			}
 			return stepOutcome{
 				kind:        stepComplete,
@@ -909,6 +918,27 @@ func (j *creatorListJob) scanAndEnqueuePageLocked(ctx context.Context, env *queu
 				saveOp:      "complete_skipped_page_guard",
 				postActions: postInspectActions,
 				conflicts:   conflictNotifications,
+			}
+		}
+		if !pageHadNewKey {
+			j.state.consecutiveEmptyPages++
+			if j.state.consecutiveEmptyPages > maxConsecutiveEmptyQueuePages {
+				if m.b != nil {
+					m.b.logInfo(fmt.Sprintf("cache_queue.empty_page_cap site=%s id=%s pages=%d",
+						siteID, entry.rec.ID, j.state.consecutiveEmptyPages))
+				}
+				j.state.consecutiveEmptyPages = 0
+				entry.rec.HasMore = false
+				if completionNote == "" {
+					completionNote = "连续多页无可缓存条目，已自动停止翻页"
+				}
+				return stepOutcome{
+					kind:        stepComplete,
+					note:        completionNote,
+					saveOp:      "complete_all_seen_page_cap",
+					postActions: postInspectActions,
+					conflicts:   conflictNotifications,
+				}
 			}
 		}
 		return stepOutcome{

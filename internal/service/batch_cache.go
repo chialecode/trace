@@ -415,11 +415,13 @@ func (b *Backend) buildQueuePager(siteID site.ID, list, normUser, userName strin
 			return nil, &site.Error{Site: siteID, Kind: site.ErrKindBadRequest, Message: "X 用户 rest_id 无效"}
 		}
 		totalFetched := 0
+		seenIDs := make(map[string]bool)
 		return func(ctx context.Context, cursor string) ([]queueCandidate, string, bool, error) {
 			cleanCursor := strings.TrimSpace(cursor)
 			page, err := b.x.GetUserTweets(ctx, x.UserTweetsRequest{
 				RestID:            uid,
 				Cursor:            cleanCursor,
+				SeenIDs:           seenIDs,
 				CrossCheckProfile: cleanCursor == "",
 				TotalFetched:      totalFetched,
 			})

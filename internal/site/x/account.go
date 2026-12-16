@@ -148,7 +148,7 @@ func (c *Client) ListFollowing(ctx context.Context, selfRestID string, cursor st
 	if isZeroXCursor(nextCursor) {
 		nextCursor = ""
 	}
-	cursorStagnated := reqCursor != "" && nextCursor != "" && nextCursor == reqCursor
+	cursorStagnated := xCursorStagnated(reqCursor, nextCursor)
 	hasMore := rawCount > 0 && nextCursor != "" && !cursorStagnated
 	if !hasMore {
 		nextCursor = ""
@@ -537,7 +537,7 @@ func (c *Client) parseAccountTimelinePosts(instructions []rawTimelineInstruction
 	if isZeroXCursor(nextCursor) {
 		nextCursor = ""
 	}
-	cursorStagnated := reqCursor != "" && nextCursor != "" && nextCursor == reqCursor
+	cursorStagnated := xCursorStagnated(reqCursor, nextCursor)
 	hasMore := rawCount > 0 && nextCursor != "" && !cursorStagnated
 	if !hasMore {
 		nextCursor = ""

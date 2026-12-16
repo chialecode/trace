@@ -3,6 +3,8 @@ package service
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -16,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"trace.invalid/trace/internal/credential"
 	"trace.invalid/trace/internal/library"
 	"trace.invalid/trace/internal/site"
 	"trace.invalid/trace/internal/site/bilibili"
@@ -1026,4 +1029,351 @@ func TestBilibiliDynamicsRepeatedOffsetTerminatesCleanly(t *testing.T) {
 	if done.CachedCount != 2 {
 		t.Fatalf("CachedCount = %d, want 2", done.CachedCount)
 	}
+}
+
+func makeSynthXThriftBottomCursor(sortIndex uint64, anchorID string) string {
+	var buf bytes.Buffer
+	buf.Write([]byte{0x0c, 0x00, 0x07}) // field 7: struct
+	buf.Write([]byte{0x0a, 0x00, 0x01}) // field 1: i64 ephemeral sort index
+	var b8 [8]byte
+	binary.BigEndian.PutUint64(b8[:], sortIndex)
+	buf.Write(b8[:])
+	buf.Write([]byte{0x0b, 0x00, 0x02}) // field 2: string anchor tweet ID
+	var b4 [4]byte
+	binary.BigEndian.PutUint32(b4[:], uint32(len(anchorID)))
+	buf.Write(b4[:])
+	buf.WriteString(anchorID)
+	buf.Write([]byte{0x08, 0x00, 0x03, 0x00, 0x00, 0x00, 0x02}) // field 3: i32 direction=2 (Bottom)
+	buf.Write([]byte{0x00, 0x00})                               // inner STOP + outer STOP
+	return base64.RawURLEncoding.EncodeToString(buf.Bytes())
+}
+
+// TestXFullCacheStopsOnMutatedThriftCursorLoop verifies end-to-end that when X
+// UserTweets hits the timeline end and mutates 1 byte of the Thrift i64 field
+// while keeping the same anchor tweet ID (even if returning repeated pinned or
+// boundary posts), full_cache terminates immediately on the stagnant page
+// instead of looping forever.
+func TestXFullCacheStopsOnMutatedThriftCursorLoop(t *testing.T) {
+	t.Parallel()
+	const (
+		pinID   = "1791257321273792001"
+		orig1ID = "1791257321273792002"
+	)
+	curBottom1 := makeSynthXThriftBottomCursor(0x1D99AE547D7FF84C, orig1ID)
+	curBottom2 := makeSynthXThriftBottomCursor(0x1D99AE547D7FF849, orig1ID)
+	if curBottom1 == curBottom2 {
+		t.Fatalf("expected mutated raw cursors to differ")
+	}
+
+	h := newXServiceTestHarness(t, func(opts *Options) {
+		opts.DisableBgWorkers = false
+		opts.CacheQueuePacing = fastTestQueuePacing()
+	})
+	h.loginX(t)
+	ctx := context.Background()
+
+	makeTweet := func(id, text string) string {
+		return fmt.Sprintf(`{"__typename":"Tweet","rest_id":%q,"core":{"user_results":{"result":%s}},"legacy":{"id_str":%q,"user_id_str":%q,"created_at":"Fri May 17 00:10:00 +0000 2024","full_text":%q}}`,
+			id,
+			synthXUserCoreJSON(synthXCreatorRestID, synthXCreatorHandle, synthXCreatorName, h.xSrv.URL+"/xcdn/creator_avatar.png", "Bio", 1200),
+			id, synthXCreatorRestID, text,
+		)
+	}
+
+	var pagesHit atomic.Int32
+	h.mu.Lock()
+	h.xHandler = func(w http.ResponseWriter, r *http.Request) bool {
+		if !strings.HasSuffix(r.URL.Path, "/"+x.OpUserTweets) {
+			return false
+		}
+		n := pagesHit.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		if n == 1 {
+			pinInstr := `{"type":"TimelinePinEntry","entry":` + synthXTweetEntry("tweet-"+pinID, makeTweet(pinID, "Pinned original post")) + `}`
+			addInstr := `{"type":"TimelineAddEntries","entries":[` +
+				synthXTweetEntry("tweet-"+orig1ID, makeTweet(orig1ID, "Boundary original post")) + `,` +
+				synthXCursorEntry("cursor-bottom-1", "Bottom", curBottom1) +
+				`]}`
+			_, _ = w.Write([]byte(`{"data":{"user":{"result":{"__typename":"User","rest_id":"` + synthXCreatorRestID + `","timeline_v2":{"timeline":{"instructions":[` + pinInstr + `,` + addInstr + `]}}}}}}`))
+			return true
+		}
+		// Page 2+: X keeps returning repeated pinned/boundary tweet + mutated Thrift cursor encoding the same anchor ID!
+		mutCur := makeSynthXThriftBottomCursor(0x1D99AE547D7FF849-uint64(n), orig1ID)
+		if n == 2 {
+			mutCur = curBottom2
+		}
+		pinInstr := `{"type":"TimelinePinEntry","entry":` + synthXTweetEntry("tweet-"+pinID, makeTweet(pinID, "Pinned original post")) + `}`
+		addInstr := `{"type":"TimelineAddEntries","entries":[` +
+			synthXTweetEntry("tweet-"+orig1ID, makeTweet(orig1ID, "Boundary original post")) + `,` +
+			synthXCursorEntry("cursor-bottom-2", "Bottom", mutCur) +
+			`]}`
+		_, _ = w.Write([]byte(`{"data":{"user":{"result":{"__typename":"User","rest_id":"` + synthXCreatorRestID + `","timeline_v2":{"timeline":{"instructions":[` + pinInstr + `,` + addInstr + `]}}}}}}`))
+		return true
+	}
+	h.mu.Unlock()
+
+	task, err := h.backend.EnqueueCacheQueue(ctx, CacheQueueRequest{
+		Site:     "x",
+		List:     "posts",
+		User:     synthXCreatorRestID,
+		UserName: synthXCreatorName,
+		Origin:   QueueOriginFullCache,
+	})
+	if err != nil {
+		t.Fatalf("EnqueueCacheQueue(x): %v", err)
+	}
+	done := waitQueueTerminal(t, h.backend, task.ID)
+	if done.Status != CacheQueueCompleted {
+		t.Fatalf("X queue ended with status=%s stop=%s note=%s", done.Status, done.StopReason, done.Note)
+	}
+	if got := pagesHit.Load(); got != 2 {
+		t.Fatalf("UserTweets pages fetched = %d, want 2 (mutated Thrift cursor must stop immediately on page 2)", got)
+	}
+	if !strings.Contains(done.Note, x.VisibleTimelineLimitText) {
+		t.Fatalf("expected visible-limit completion note %q, got %q", x.VisibleTimelineLimitText, done.Note)
+	}
+	for _, id := range []string{pinID, orig1ID} {
+		it, ok, err := h.backend.LibraryStore().GetItem("x:dynamic:" + id)
+		if err != nil || !ok || it.Status != "complete" {
+			t.Fatalf("expected X post %s cached complete, got ok=%v status=%q err=%v", id, ok, it.Status, err)
+		}
+	}
+}
+
+// TestCacheQueueCanAdvanceCursorDetectsMutatedXThriftCursor verifies that the
+// service-layer cursor guard itself stops mutated X Thrift cursors on both
+// non-empty and empty pages.
+func TestCacheQueueCanAdvanceCursorDetectsMutatedXThriftCursor(t *testing.T) {
+	t.Parallel()
+	cur1 := makeSynthXThriftBottomCursor(0x1D99AE547D7FF84C, "1791257321273793001")
+	cur2SameAnchor := makeSynthXThriftBottomCursor(0x1D99AE547D7FF849, "1791257321273793001")
+	cur3NextAnchor := makeSynthXThriftBottomCursor(0x1D99AE547D7FF840, "1791257321273793000")
+
+	if _, canAdv := canAdvanceQueuePageCursor(site.X, "posts", cur1, cur2SameAnchor, true, true); canAdv {
+		t.Fatalf("canAdvanceQueuePageCursor(site.X) must reject mutated Thrift cursor with identical anchor")
+	}
+	if reason := queueCursorGuardReason(site.X, cur1, cur2SameAnchor, cur2SameAnchor); reason != "cursor_stalled" {
+		t.Fatalf("queueCursorGuardReason(site.X) = %q, want cursor_stalled", reason)
+	}
+	if clean, canAdv := canAdvanceQueuePageCursor(site.X, "posts", cur1, cur3NextAnchor, true, true); !canAdv || clean != cur3NextAnchor {
+		t.Fatalf("canAdvanceQueuePageCursor(site.X) with advancing anchor = (%q, %v), want (%q, true)", clean, canAdv, cur3NextAnchor)
+	}
+
+	b, err := NewBackend(Options{
+		Locations:        testLocations(t),
+		Desktop:          NewMockDesktop(),
+		DisableBgWorkers: true,
+		CacheQueuePacing: fastTestQueuePacing(),
+	})
+	if err != nil {
+		t.Fatalf("NewBackend: %v", err)
+	}
+	defer b.Close()
+	seedBiliLogin(t, b)
+	// Seed minimal X login record so queue worker runs site.X jobs.
+	if _, err := b.xCred.SaveVerifiedXManual(
+		map[string]string{"auth_token": "SYNTH_QUEUE_X", "ct0": "SynthQueueCT0"},
+		credential.XProfile{RestID: "1000000000000000090", ScreenName: "synth_x_self", Name: "SynthXSelf"},
+	); err != nil {
+		t.Fatalf("save X cred: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	b.queue.Start(ctx)
+
+	var calls atomic.Int32
+	task, err := b.enqueueCacheQueueWithPager(site.X, "posts", "1000000000000000099", CacheQueueRequest{
+		Site: "x", List: "posts", User: "1000000000000000099", UserName: "XCursorGuard",
+	}, nil, func(_ context.Context, cursor string) ([]queueCandidate, string, bool, error) {
+		n := calls.Add(1)
+		if n == 1 {
+			return nil, cur1, true, nil
+		}
+		return nil, cur2SameAnchor, true, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := waitQueueTerminal(t, b, task.ID)
+	if done.Status != CacheQueueCompleted || calls.Load() != 2 {
+		t.Fatalf("empty page with mutated X Thrift cursor: status=%s calls=%d, want completed/2", done.Status, calls.Load())
+	}
+}
+
+// TestCacheQueueAllSeenPagesCappedWhileAlreadyCachedHistoryContinues verifies:
+//   - Consecutive API pages whose items are all already in entry.rt.seenKeys (zero new keys)
+//     are bounded by maxConsecutiveEmptyQueuePages even with distinct opaque cursors.
+//   - Interleaving empty pages and all-seen pages does not reset consecutiveEmptyPages.
+//   - Contrast: scanning 25 pages (> maxConsecutiveEmptyQueuePages) of distinct items already
+//     cached in the local library (markSkipped) MUST NOT trip the cap and MUST reach page 26.
+func TestCacheQueueAllSeenPagesCappedWhileAlreadyCachedHistoryContinues(t *testing.T) {
+	t.Parallel()
+
+	newQueueBackend := func(t *testing.T) *Backend {
+		t.Helper()
+		b, err := NewBackend(Options{
+			Locations:        testLocations(t),
+			Desktop:          NewMockDesktop(),
+			DisableBgWorkers: true,
+			CacheQueuePacing: fastTestQueuePacing(),
+		})
+		if err != nil {
+			t.Fatalf("NewBackend: %v", err)
+		}
+		t.Cleanup(func() { _ = b.Close() })
+		seedBiliLogin(t, b)
+		ctx, cancel := context.WithCancel(context.Background())
+		t.Cleanup(cancel)
+		b.queue.Start(ctx)
+		return b
+	}
+
+	t.Run("consecutive_all_seen_pages_bounded_by_cap", func(t *testing.T) {
+		b := newQueueBackend(t)
+		const dupKey = "bilibili:dynamic:541001"
+		var calls atomic.Int32
+		task, err := b.enqueueCacheQueueWithPager(site.Bilibili, "dynamics", "54100", CacheQueueRequest{
+			Site: "bilibili", List: "dynamics", User: "54100", UserName: "AllSeenUP",
+		}, nil, func(_ context.Context, cursor string) ([]queueCandidate, string, bool, error) {
+			n := calls.Add(1)
+			if n > int32(maxConsecutiveEmptyQueuePages+15) {
+				return nil, "", false, nil
+			}
+			return []queueCandidate{{
+				key:   dupKey,
+				title: "repeated-pin",
+				enqueue: func(context.Context) (queueEnqueued, error) {
+					return queueEnqueued{itemKey: dupKey, title: "repeated-pin"}, nil
+				},
+			}}, fmt.Sprintf("seen_cur_%d", n), true, nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		done := waitQueueTerminal(t, b, task.ID)
+		if done.Status != CacheQueueCompleted {
+			t.Fatalf("all-seen cap status=%s stop=%s", done.Status, done.StopReason)
+		}
+		// Page 1 introduces dupKey; next (maxConsecutiveEmptyQueuePages + 1) pages are all-seen -> cap stops.
+		wantCalls := int32(1 + maxConsecutiveEmptyQueuePages + 1)
+		if got := calls.Load(); got != wantCalls {
+			t.Fatalf("all-seen page calls = %d, want %d (1 + cap=%d + 1)", got, wantCalls, maxConsecutiveEmptyQueuePages)
+		}
+		if done.CachedCount != 1 || done.SkippedCount != 0 {
+			t.Fatalf("counts = (cached=%d skipped=%d), want (1, 0)", done.CachedCount, done.SkippedCount)
+		}
+		if done.Note == "" {
+			t.Fatal("expected completion Note when stopping at consecutive all-seen page cap")
+		}
+	})
+
+	t.Run("interleaved_empty_and_all_seen_pages_do_not_reset_cap", func(t *testing.T) {
+		b := newQueueBackend(t)
+		const dupKey = "bilibili:dynamic:542001"
+		var calls atomic.Int32
+		task, err := b.enqueueCacheQueueWithPager(site.Bilibili, "dynamics", "54200", CacheQueueRequest{
+			Site: "bilibili", List: "dynamics", User: "54200", UserName: "InterleaveUP",
+		}, nil, func(_ context.Context, cursor string) ([]queueCandidate, string, bool, error) {
+			n := calls.Add(1)
+			if n > int32(maxConsecutiveEmptyQueuePages+15) {
+				return nil, "", false, nil
+			}
+			if n == 1 || n%2 == 1 {
+				return []queueCandidate{{
+					key:   dupKey,
+					title: "repeated-pin",
+					enqueue: func(context.Context) (queueEnqueued, error) {
+						return queueEnqueued{itemKey: dupKey, title: "repeated-pin"}, nil
+					},
+				}}, fmt.Sprintf("mix_cur_%d", n), true, nil
+			}
+			return nil, fmt.Sprintf("mix_cur_%d", n), true, nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		done := waitQueueTerminal(t, b, task.ID)
+		if done.Status != CacheQueueCompleted {
+			t.Fatalf("interleaved cap status=%s stop=%s", done.Status, done.StopReason)
+		}
+		wantCalls := int32(1 + maxConsecutiveEmptyQueuePages + 1)
+		if got := calls.Load(); got != wantCalls {
+			t.Fatalf("interleaved page calls = %d, want %d", got, wantCalls)
+		}
+		if done.Note == "" {
+			t.Fatal("expected completion Note on interleaved empty/all-seen cap")
+		}
+	})
+
+	t.Run("25_pages_of_already_cached_library_items_not_falsely_stopped", func(t *testing.T) {
+		b := newQueueBackend(t)
+		const cachedPages = 25
+		if cachedPages <= maxConsecutiveEmptyQueuePages {
+			t.Fatalf("test invariant: cachedPages (%d) must exceed maxConsecutiveEmptyQueuePages (%d)", cachedPages, maxConsecutiveEmptyQueuePages)
+		}
+		for i := 1; i <= cachedPages; i++ {
+			rawID := fmt.Sprintf("543%03d", i)
+			dir := filepath.Join(b.loc.DefaultCacheDir, "bilibili", "54300_CachedUP", "dynamics", rawID)
+			if err := os.MkdirAll(dir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := b.LibraryStore().SaveItem(dir, library.ItemMetadata{
+				ID:                   "dynamic:" + rawID,
+				Site:                 "bilibili",
+				Kind:                 "dynamic",
+				DynamicType:          "DYNAMIC_TYPE_WORD",
+				Title:                fmt.Sprintf("已缓存历史动态 #%d", i),
+				Text:                 fmt.Sprintf("已缓存历史动态 #%d", i),
+				Author:               library.ItemAuthor{Mid: 54300, Name: "CachedUP"},
+				Status:               "complete",
+				CacheStandardVersion: library.SiteCacheStandardVersion("bilibili", "dynamic"),
+			}); err != nil {
+				t.Fatalf("SaveItem %d: %v", i, err)
+			}
+		}
+
+		var calls atomic.Int32
+		const finalNewKey = "bilibili:dynamic:543999"
+		task, err := b.enqueueCacheQueueWithPager(site.Bilibili, "dynamics", "54300", CacheQueueRequest{
+			Site: "bilibili", List: "dynamics", User: "54300", UserName: "CachedUP",
+		}, nil, func(_ context.Context, cursor string) ([]queueCandidate, string, bool, error) {
+			n := int(calls.Add(1))
+			if n <= cachedPages {
+				key := fmt.Sprintf("bilibili:dynamic:543%03d", n)
+				return []queueCandidate{{
+					key:   key,
+					title: fmt.Sprintf("已缓存历史动态 #%d", n),
+					inspectCached: func(library.ItemMetadata, string) cachedInspectDecision {
+						return cachedInspectDecision{action: inspectSkipNoOp}
+					},
+					enqueue: func(context.Context) (queueEnqueued, error) {
+						return queueEnqueued{itemKey: key, title: "should-not-enqueue"}, nil
+					},
+				}}, fmt.Sprintf("hist_cur_%d", n), true, nil
+			}
+			return []queueCandidate{{
+				key:   finalNewKey,
+				title: "第26页未缓存旧动态",
+				enqueue: func(context.Context) (queueEnqueued, error) {
+					return queueEnqueued{itemKey: finalNewKey, title: "第26页未缓存旧动态"}, nil
+				},
+			}}, "", false, nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		done := waitQueueTerminal(t, b, task.ID)
+		if done.Status != CacheQueueCompleted {
+			t.Fatalf("already-cached scan status=%s stop=%s note=%s", done.Status, done.StopReason, done.Note)
+		}
+		if got := calls.Load(); got != cachedPages+1 {
+			t.Fatalf("already-cached scan calls = %d, want %d (must not stop at cap=%d)", got, cachedPages+1, maxConsecutiveEmptyQueuePages)
+		}
+		if done.SkippedCount != cachedPages || done.CachedCount != 1 {
+			t.Fatalf("already-cached scan counts = (skipped=%d cached=%d), want (%d, 1)", done.SkippedCount, done.CachedCount, cachedPages)
+		}
+		if done.Note != "" {
+			t.Fatalf("already-cached scan must not set cap Note, got %q", done.Note)
+		}
+	})
 }

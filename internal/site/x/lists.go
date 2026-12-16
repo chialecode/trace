@@ -263,7 +263,7 @@ func (c *Client) GetListTweets(ctx context.Context, listID, cursor string, seen 
 		}
 	}
 
-	cursorStagnated := reqCursor != "" && nextCursor != "" && nextCursor == reqCursor
+	cursorStagnated := xCursorStagnated(reqCursor, nextCursor)
 	hasMore := nextCursor != "" && !cursorStagnated && len(posts) > 0 && !isZeroXCursor(nextCursor)
 	if !hasMore {
 		nextCursor = ""
@@ -410,7 +410,7 @@ func (c *Client) GetListMembers(ctx context.Context, listID, cursor string, seen
 		}
 	}
 
-	cursorStagnated := reqCursor != "" && nextCursor != "" && nextCursor == reqCursor
+	cursorStagnated := xCursorStagnated(reqCursor, nextCursor)
 	hasMore := nextCursor != "" && !cursorStagnated && len(members) > 0 && !isZeroXCursor(nextCursor)
 	if !hasMore {
 		nextCursor = ""
@@ -589,7 +589,7 @@ func (c *Client) parseUserListsData(rawData json.RawMessage, reqCursor string, s
 		}
 	}
 
-	cursorStagnated := reqCursor != "" && nextCursor != "" && nextCursor == reqCursor
+	cursorStagnated := xCursorStagnated(reqCursor, nextCursor)
 	hasMore := nextCursor != "" && !cursorStagnated && len(lists) > 0 && !isZeroXCursor(nextCursor)
 	if !hasMore {
 		nextCursor = ""

@@ -3,8 +3,11 @@ package x
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
+	"sort"
 	"strings"
 
 	"trace.invalid/trace/internal/site"
@@ -583,11 +586,13 @@ func (c *Client) parseUserTimelineData(ctx context.Context, rawData json.RawMess
 	if seen == nil {
 		seen = make(map[string]bool)
 	}
+	reqCursor := strings.TrimSpace(req.Cursor)
 
 	var (
 		pinnedPosts           []Post
 		regularPosts          []Post
 		rawTweetCount         int
+		unseenRawTweetCount   int
 		hasAddEntriesOrModule bool
 		hasCursorEntry        bool
 		hasTimelineEntry      bool
@@ -601,6 +606,15 @@ func (c *Client) parseUserTimelineData(ctx context.Context, rawData json.RawMess
 			return
 		}
 		rawTweetCount++
+		if seen[p.ID] {
+			return
+		}
+		// On subsequent pages (reqCursor != ""), a repeated TimelinePinEntry does
+		// not represent forward timeline progress even when SeenIDs is empty across
+		// restarts; only unseen non-pinned entries advance pagination.
+		if !(pinned && reqCursor != "") {
+			unseenRawTweetCount++
+		}
 		// Must belong to target creator (outer retweet has target creator as Author.RestID).
 		// On UserTweetsAndReplies, profile-conversation-* VerticalConversation modules contain
 		// context parent tweets from other users; strictly require legacy.user_id_str/Author.RestID == normID.
@@ -616,9 +630,6 @@ func (c *Client) parseUserTimelineData(ctx context.Context, rawData json.RawMess
 			if p.Author.RestID != normID {
 				return
 			}
-		}
-		if seen[p.ID] {
-			return
 		}
 		seen[p.ID] = true
 		if pinned {
@@ -721,8 +732,7 @@ func (c *Client) parseUserTimelineData(ctx context.Context, rawData json.RawMess
 	posts = append(posts, pinnedPosts...)
 	posts = append(posts, regularPosts...)
 
-	reqCursor := strings.TrimSpace(req.Cursor)
-	cursorStagnated := reqCursor != "" && nextCursor != "" && nextCursor == reqCursor
+	cursorStagnated := xCursorStagnated(reqCursor, nextCursor)
 	knownProtected := isProtected || (req.KnownProfile != nil && req.KnownProfile.Protected)
 
 	// Protected account with 0 accessible posts on page 1 -> Truth table row 5 (forbidden).
@@ -918,10 +928,10 @@ func (c *Client) parseUserTimelineData(ctx context.Context, rawData json.RawMess
 		}
 	}()
 
-	// Subsequent page with 0 raw tweet entries, or 0 visible posts with no advancing cursor -> end of visible timeline!
-	// When rawTweetCount > 0 && len(posts) == 0 && nextCursor != "" && !cursorStagnated, all tweets on the page
+	// Subsequent page with 0 unseen non-pinned raw tweet entries, or 0 visible posts with no advancing cursor -> end of visible timeline!
+	// When unseenRawTweetCount > 0 && len(posts) == 0 && nextCursor != "" && !cursorStagnated, all unseen tweets on the page
 	// were filtered out locally (e.g. replies/foreign conversation tweets), so keep HasMore=true to advance.
-	if reqCursor != "" && (rawTweetCount == 0 || (len(posts) == 0 && (nextCursor == "" || cursorStagnated))) {
+	if reqCursor != "" && (unseenRawTweetCount == 0 || (len(posts) == 0 && (nextCursor == "" || cursorStagnated))) {
 		hasMore = false
 		nextCursor = ""
 		totalSeen := req.TotalFetched + len(posts)
@@ -1389,6 +1399,332 @@ func extractCursorsFromEntry(entry *rawTimelineEntry, topCursor, bottomCursor *s
 		}
 	}
 	return true
+}
+
+const (
+	thriftTypeStop   byte = 0
+	thriftTypeBool   byte = 2
+	thriftTypeByte   byte = 3
+	thriftTypeDouble byte = 4
+	thriftTypeI16    byte = 6
+	thriftTypeI32    byte = 8
+	thriftTypeI64    byte = 10
+	thriftTypeString byte = 11
+	thriftTypeStruct byte = 12
+	thriftTypeMap    byte = 13
+	thriftTypeSet    byte = 14
+	thriftTypeList   byte = 15
+
+	maxXCursorDecodeBytes = 512
+	maxXThriftDepth       = 4
+	maxXThriftElements    = 64
+)
+
+// SamePaginationCursor reports whether two non-empty X pagination cursors refer
+// to the same logical pagination position, either by exact string equality or by
+// matching decoded Thrift binary cursor anchor/direction (ignoring the ephemeral
+// i64 field 1 that X mutates on repeated bottom-of-timeline responses).
+// Non-Thrift or malformed cursors safely fall back to exact string equality.
+func SamePaginationCursor(a, b string) bool {
+	a = strings.TrimSpace(a)
+	b = strings.TrimSpace(b)
+	if a == "" || b == "" {
+		return false
+	}
+	if a == b {
+		return true
+	}
+	ka, okA := xThriftCursorCanonicalKey(a)
+	if !okA {
+		return false
+	}
+	kb, okB := xThriftCursorCanonicalKey(b)
+	if !okB {
+		return false
+	}
+	return ka == kb
+}
+
+func xCursorStagnated(reqCursor, nextCursor string) bool {
+	return SamePaginationCursor(reqCursor, nextCursor)
+}
+
+func decodeXCursorBase64(cursor string) ([]byte, bool) {
+	c := strings.TrimSpace(cursor)
+	if len(c) < 8 || len(c) > maxXCursorDecodeBytes || strings.ContainsRune(c, '|') {
+		return nil, false
+	}
+	eqCount := 0
+	for len(c) > 0 && c[len(c)-1] == '=' {
+		c = c[:len(c)-1]
+		eqCount++
+		if eqCount > 2 {
+			return nil, false
+		}
+	}
+	if len(c) < 8 || len(c)%4 == 1 {
+		return nil, false
+	}
+	norm := strings.NewReplacer("-", "+", "_", "/").Replace(c)
+	raw, err := base64.RawStdEncoding.DecodeString(norm)
+	if err != nil || len(raw) < 6 || len(raw) > maxXCursorDecodeBytes {
+		return nil, false
+	}
+	return raw, true
+}
+
+type xThriftCanonicalField struct {
+	fid   uint16
+	ftype byte
+	val   []byte
+}
+
+func writeCanonicalThriftFields(buf *bytes.Buffer, fields []xThriftCanonicalField) {
+	sort.Slice(fields, func(i, j int) bool {
+		if fields[i].fid != fields[j].fid {
+			return fields[i].fid < fields[j].fid
+		}
+		return fields[i].ftype < fields[j].ftype
+	})
+	var hdr [7]byte
+	for _, f := range fields {
+		hdr[0] = f.ftype
+		binary.BigEndian.PutUint16(hdr[1:3], f.fid)
+		binary.BigEndian.PutUint32(hdr[3:7], uint32(len(f.val)))
+		buf.Write(hdr[:])
+		buf.Write(f.val)
+	}
+}
+
+func isPrintableNonSpaceASCII(b []byte) bool {
+	if len(b) == 0 {
+		return false
+	}
+	for _, ch := range b {
+		if ch < 0x21 || ch > 0x7e {
+			return false
+		}
+	}
+	return true
+}
+
+func xThriftCursorCanonicalKey(cursor string) (string, bool) {
+	raw, ok := decodeXCursorBase64(cursor)
+	if !ok {
+		return "", false
+	}
+	pos := 0
+	var outerFields []xThriftCanonicalField
+	matchedCursorStructs := 0
+	for {
+		if pos >= len(raw) {
+			return "", false
+		}
+		ftype := raw[pos]
+		pos++
+		if ftype == thriftTypeStop {
+			break
+		}
+		if len(raw)-pos < 2 {
+			return "", false
+		}
+		fid := binary.BigEndian.Uint16(raw[pos : pos+2])
+		pos += 2
+		if ftype == thriftTypeStruct {
+			valStart := pos
+			innerKey, nextPos, hasAnchor, hasDir, innerOK := parseXThriftCursorInnerStruct(raw, pos)
+			if !innerOK {
+				return "", false
+			}
+			if hasAnchor && hasDir {
+				matchedCursorStructs++
+				outerFields = append(outerFields, xThriftCanonicalField{
+					fid:   fid,
+					ftype: ftype,
+					val:   innerKey,
+				})
+			} else {
+				outerFields = append(outerFields, xThriftCanonicalField{
+					fid:   fid,
+					ftype: ftype,
+					val:   raw[valStart:nextPos],
+				})
+			}
+			pos = nextPos
+			continue
+		}
+		valStart := pos
+		nextPos, skipOK := skipXThriftValue(raw, pos, ftype, 1)
+		if !skipOK {
+			return "", false
+		}
+		outerFields = append(outerFields, xThriftCanonicalField{
+			fid:   fid,
+			ftype: ftype,
+			val:   raw[valStart:nextPos],
+		})
+		pos = nextPos
+	}
+	if pos != len(raw) || matchedCursorStructs != 1 {
+		return "", false
+	}
+	var out bytes.Buffer
+	writeCanonicalThriftFields(&out, outerFields)
+	return out.String(), true
+}
+
+func parseXThriftCursorInnerStruct(raw []byte, pos int) ([]byte, int, bool, bool, bool) {
+	var fields []xThriftCanonicalField
+	var hasAnchor, hasDir bool
+	seenFID := make(map[uint16]bool, 4)
+	for {
+		if pos >= len(raw) {
+			return nil, 0, false, false, false
+		}
+		ftype := raw[pos]
+		pos++
+		if ftype == thriftTypeStop {
+			break
+		}
+		if len(raw)-pos < 2 {
+			return nil, 0, false, false, false
+		}
+		fid := binary.BigEndian.Uint16(raw[pos : pos+2])
+		pos += 2
+		if seenFID[fid] {
+			return nil, 0, false, false, false
+		}
+		seenFID[fid] = true
+		valStart := pos
+		nextPos, ok := skipXThriftValue(raw, pos, ftype, 1)
+		if !ok {
+			return nil, 0, false, false, false
+		}
+		// Inner field 1 (i64) is X's ephemeral sort-index/timestamp nonce that can
+		// mutate by 1+ bytes while the pagination anchor (field 2) and direction
+		// (field 3) remain unchanged at the end of a timeline.
+		if fid == 1 && ftype == thriftTypeI64 {
+			pos = nextPos
+			continue
+		}
+		if fid == 2 && ftype == thriftTypeString {
+			if nextPos-valStart > 4 && isPrintableNonSpaceASCII(raw[valStart+4:nextPos]) {
+				hasAnchor = true
+			}
+		}
+		if fid == 3 && ftype == thriftTypeI32 {
+			hasDir = true
+		}
+		fields = append(fields, xThriftCanonicalField{
+			fid:   fid,
+			ftype: ftype,
+			val:   raw[valStart:nextPos],
+		})
+		pos = nextPos
+	}
+	var out bytes.Buffer
+	writeCanonicalThriftFields(&out, fields)
+	return out.Bytes(), pos, hasAnchor, hasDir, true
+}
+
+func skipXThriftValue(raw []byte, pos int, ftype byte, depth int) (int, bool) {
+	if depth > maxXThriftDepth || pos < 0 || pos > len(raw) {
+		return 0, false
+	}
+	switch ftype {
+	case thriftTypeBool, thriftTypeByte:
+		if len(raw)-pos < 1 {
+			return 0, false
+		}
+		return pos + 1, true
+	case thriftTypeI16:
+		if len(raw)-pos < 2 {
+			return 0, false
+		}
+		return pos + 2, true
+	case thriftTypeI32:
+		if len(raw)-pos < 4 {
+			return 0, false
+		}
+		return pos + 4, true
+	case thriftTypeDouble, thriftTypeI64:
+		if len(raw)-pos < 8 {
+			return 0, false
+		}
+		return pos + 8, true
+	case thriftTypeString:
+		if len(raw)-pos < 4 {
+			return 0, false
+		}
+		n := int32(binary.BigEndian.Uint32(raw[pos : pos+4]))
+		pos += 4
+		if n < 0 || int64(n) > int64(len(raw)-pos) {
+			return 0, false
+		}
+		return pos + int(n), true
+	case thriftTypeStruct:
+		for {
+			if pos >= len(raw) {
+				return 0, false
+			}
+			t := raw[pos]
+			pos++
+			if t == thriftTypeStop {
+				return pos, true
+			}
+			if len(raw)-pos < 2 {
+				return 0, false
+			}
+			pos += 2
+			nextPos, ok := skipXThriftValue(raw, pos, t, depth+1)
+			if !ok {
+				return 0, false
+			}
+			pos = nextPos
+		}
+	case thriftTypeList, thriftTypeSet:
+		if len(raw)-pos < 5 {
+			return 0, false
+		}
+		elemType := raw[pos]
+		count := int32(binary.BigEndian.Uint32(raw[pos+1 : pos+5]))
+		pos += 5
+		if count < 0 || count > maxXThriftElements {
+			return 0, false
+		}
+		for i := int32(0); i < count; i++ {
+			nextPos, ok := skipXThriftValue(raw, pos, elemType, depth+1)
+			if !ok {
+				return 0, false
+			}
+			pos = nextPos
+		}
+		return pos, true
+	case thriftTypeMap:
+		if len(raw)-pos < 6 {
+			return 0, false
+		}
+		keyType := raw[pos]
+		valType := raw[pos+1]
+		count := int32(binary.BigEndian.Uint32(raw[pos+2 : pos+6]))
+		pos += 6
+		if count < 0 || count > maxXThriftElements {
+			return 0, false
+		}
+		for i := int32(0); i < count; i++ {
+			nextPos, ok := skipXThriftValue(raw, pos, keyType, depth+1)
+			if !ok {
+				return 0, false
+			}
+			pos, ok = skipXThriftValue(raw, nextPos, valType, depth+1)
+			if !ok {
+				return 0, false
+			}
+		}
+		return pos, true
+	default:
+		return 0, false
+	}
 }
 
 func isRecommendationModule(entryID, displayType string) bool {
