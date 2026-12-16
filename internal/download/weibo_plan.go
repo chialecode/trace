@@ -1962,7 +1962,7 @@ func (m *Manager) cacheWeiboStillImageOpts(
 
 	spec := m.transportRangeSpec(transport, role, false)
 	tried := make(map[string]bool)
-	var fallbackURLPool []string
+	fallbackURLPool := appendWeiboFallbackCandidates(nil, urls)
 	sawPlaceholder := false
 	var lastErr error
 	var blockedErr error
@@ -1973,7 +1973,6 @@ func (m *Manager) cacheWeiboStillImageOpts(
 			if cand == "" {
 				continue
 			}
-			fallbackURLPool = append(fallbackURLPool, cand)
 			if !allowAlreadyTriedExact && tried[cand] {
 				continue
 			}
@@ -2046,6 +2045,7 @@ func (m *Manager) cacheWeiboStillImageOpts(
 				return nil, rErr
 			}
 		} else if len(freshURLs) > 0 {
+			fallbackURLPool = appendWeiboFallbackCandidates(fallbackURLPool, freshURLs)
 			// Try any exact refreshed URLs first, then newly derived fallbacks not yet attempted.
 			n, sha, ext, usedURL, ok, fatalErr = tryCandidates(freshURLs, true)
 			if fatalErr != nil {
@@ -2065,14 +2065,12 @@ func (m *Manager) cacheWeiboStillImageOpts(
 			}
 		}
 	}
-	if !ok && site.ShouldAttemptImageCDNFallback(lastErr, sawPlaceholder) {
-		if len(fallbackURLPool) == 0 {
-			fallbackURLPool = initialCands
-		}
-		if fbN, fbSHA, fbExt, fbOK := m.tryPublicImageCDNFallbackToFile(ctx, siteID, fallbackURLPool, width, height, isGIFSlot, tempFull, transport.AllowLocalhost, transport.UserAgent); fbOK {
+	if !ok && role != "edit_image" && site.ShouldAttemptImageCDNFallback(lastErr, sawPlaceholder) {
+		fallbackCands := preparePublicImageCDNFallbackCandidates(fallbackURLPool, transport.AllowLocalhost)
+		if fbN, fbSHA, fbExt, fbOK := m.tryPublicImageCDNFallbackToFile(ctx, siteID, fallbackCands, width, height, isGIFSlot, tempFull, transport.AllowLocalhost, transport.UserAgent); fbOK {
 			n, sha, ext, ok = fbN, fbSHA, fbExt, true
-			if len(fallbackURLPool) > 0 {
-				usedURL = fallbackURLPool[0]
+			if len(fallbackCands) > 0 {
+				usedURL = fallbackCands[0]
 			}
 		}
 	}
@@ -2146,6 +2144,47 @@ func (m *Manager) cacheWeiboStillImageOpts(
 		Height: height,
 		GIF:    isGIFSlot || strings.EqualFold(ext, ".gif"),
 	}, nil
+}
+
+// appendWeiboFallbackCandidates collects canonical origin URLs (and at most
+// same-host /large/ tier upgrades for non-/large/ unsigned Weibo photo CDN URLs)
+// without expanding mirror hosts (wx/ww/ws/wt[1-4].sinaimg.cn), so public CDN
+// fallback queries each distinct image path once instead of multiplying by 4 mirrors.
+func appendWeiboFallbackCandidates(dst []string, urls []string) []string {
+	knownTiers := []string{"/oslarge/", "/large/", "/mw2000/", "/orj1080/", "/orj960/", "/bmiddle/", "/mw690/", "/mw1024/", "/orj360/", "/orj480/"}
+	for _, raw := range urls {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed != "" {
+			dst = append(dst, trimmed)
+		}
+	}
+	for _, raw := range urls {
+		u, err := url.Parse(strings.TrimSpace(raw))
+		if err != nil || !strings.EqualFold(u.Scheme, "https") || u.Host == "" {
+			continue
+		}
+		if strings.TrimSpace(u.RawQuery) != "" || u.ForceQuery || hasWeiboSignedQueryMarker(raw) {
+			continue
+		}
+		host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
+		if !isRewritableWeiboSinaimgPhotoHost(host) {
+			continue
+		}
+		if port := u.Port(); port != "" && port != "443" {
+			continue
+		}
+		for _, tier := range knownTiers {
+			if strings.HasPrefix(u.Path, tier) {
+				if tier != "/large/" {
+					cp := *u
+					cp.Path = "/large/" + strings.TrimPrefix(u.Path, tier)
+					dst = append(dst, cp.String())
+				}
+				break
+			}
+		}
+	}
+	return dst
 }
 
 // expandWeiboImageCandidates preserves the caller's ordered URLs first and appends
@@ -2848,12 +2887,63 @@ func (m *Manager) materializeWeiboEditHistory(
 	}
 
 	// Map already-cached current post images by pic_id so historical revisions
-	// referencing the same photo reuse the existing local file with zero extra traffic.
+	// referencing the same photo reuse the existing local file with zero extra traffic,
+	// and seed failed pic_ids / canonical URLs from failed main-post image slots so
+	// editHistory never retries already-failed images across revisions.
 	currentByPicID := make(map[string]string, len(currentNotePages))
 	for _, np := range currentNotePages {
 		pid := library.SanitizeMediaToken(np.MediaID)
 		if pid != "" && strings.TrimSpace(np.Image) != "" {
 			currentByPicID[pid] = np.Image
+		}
+	}
+
+	succeededByURL := make(map[string]bool)
+	for _, pp := range plan.Pages {
+		pid := library.SanitizeMediaToken(pp.MediaID)
+		if pid != "" && currentByPicID[pid] != "" {
+			for _, u := range pp.ImageURLs {
+				if k := weiboCanonicalImageDedupKey(u); k != "" {
+					succeededByURL[k] = true
+				}
+			}
+		}
+	}
+
+	failedByPicID := make(map[string]bool)
+	failedByURL := make(map[string]bool)
+	for i, np := range currentNotePages {
+		if strings.TrimSpace(np.Image) != "" {
+			continue
+		}
+		switch strings.ToLower(strings.TrimSpace(np.Kind)) {
+		case "image", "motion", "live_photo", "gif":
+		default:
+			continue
+		}
+		pid := library.SanitizeMediaToken(np.MediaID)
+		if pid != "" {
+			if _, ok := currentByPicID[pid]; ok {
+				continue
+			}
+			failedByPicID[pid] = true
+			for _, pp := range plan.Pages {
+				if library.SanitizeMediaToken(pp.MediaID) == pid {
+					for _, u := range pp.ImageURLs {
+						if k := weiboCanonicalImageDedupKey(u); k != "" && !succeededByURL[k] {
+							failedByURL[k] = true
+						}
+					}
+				}
+			}
+			continue
+		}
+		if pp, ok := findPlannedPage(plan.Pages, np.Index, i); ok && library.SanitizeMediaToken(pp.MediaID) == "" {
+			for _, u := range pp.ImageURLs {
+				if k := weiboCanonicalImageDedupKey(u); k != "" && !succeededByURL[k] {
+					failedByURL[k] = true
+				}
+			}
 		}
 	}
 
@@ -2930,14 +3020,39 @@ func (m *Manager) materializeWeiboEditHistory(
 			}
 
 			if savedMedia == nil && len(img.ImageURLs) > 0 {
+				if cleanPicID != "" && failedByPicID[cleanPicID] {
+					continue
+				}
+				attemptURLs := make([]string, 0, len(img.ImageURLs))
+				for _, rawU := range img.ImageURLs {
+					u := strings.TrimSpace(rawU)
+					if u == "" {
+						continue
+					}
+					if k := weiboCanonicalImageDedupKey(u); k != "" && failedByURL[k] {
+						continue
+					}
+					attemptURLs = append(attemptURLs, u)
+				}
+				if len(attemptURLs) == 0 {
+					continue
+				}
 				isGIF := strings.EqualFold(strings.TrimSpace(img.Kind), "gif")
-				dlMedia, dlErr := m.cacheWeiboStillImageOpts(ctx, workTask, workDir, previous, inPlaceExists, "edit_image", relStem, img.ImageURLs, img.Width, img.Height, isGIF, plan.Transport, nil)
+				dlMedia, dlErr := m.cacheWeiboStillImageOpts(ctx, workTask, workDir, previous, inPlaceExists, "edit_image", relStem, attemptURLs, img.Width, img.Height, isGIF, plan.Transport, nil)
 				if dlErr != nil {
 					if ctx.Err() != nil {
 						return nil, ctx.Err()
 					}
 					if isStorageError(dlErr) {
 						return nil, dlErr
+					}
+					if cleanPicID != "" {
+						failedByPicID[cleanPicID] = true
+					}
+					for _, u := range attemptURLs {
+						if k := weiboCanonicalImageDedupKey(u); k != "" {
+							failedByURL[k] = true
+						}
 					}
 					// Gracefully skip expired/unavailable/rate-limited historical images
 					// without degrading the main post to partial.

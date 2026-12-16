@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -611,5 +612,233 @@ func TestValidCachedImagesNeverOverwrittenByExpiredOrDeletedReCache(t *testing.T
 	stillUserBytes, err := os.ReadFile(filepath.Join(foreignDir, "01.jpg"))
 	if err != nil || !bytes.Equal(stillUserBytes, userBytes) {
 		t.Fatalf("unowned foreign file was modified: err=%v", err)
+	}
+}
+
+func TestWeiboExpiredImageFallbackDeduplicatesMirrorsCapsCandidatesAndLogsCooldownSafely(t *testing.T) {
+	t.Parallel()
+	placeholderGIF := syntheticWeiboPlaceholderGIF480x360(t)
+
+	// Unit check of preparePublicImageCDNFallbackCandidates:
+	// skips ineligible signed URLs, collapses wx/ww/ws/wt[1-4].sinaimg.cn mirrors
+	// sharing the same path, and caps distinct eligible candidates to 2.
+	prepared := preparePublicImageCDNFallbackCandidates([]string{
+		"https://wx1.sinaimg.cn/large/001SynthSigned.jpg?ssig=secret&Expires=1763700000",
+		"https://wx1.sinaimg.cn/oslarge/001SynthCap.jpg",
+		"https://wx2.sinaimg.cn/oslarge/001SynthCap.jpg",
+		"https://ww3.sinaimg.cn/oslarge/001SynthCap.jpg",
+		"https://wx1.sinaimg.cn/large/001SynthCap.jpg",
+		"https://ws4.sinaimg.cn/large/001SynthCap.jpg",
+		"https://wt1.sinaimg.cn/large/001SynthCap.jpg",
+		"https://wx1.sinaimg.cn/mw2000/001SynthCap.jpg",
+	}, false)
+	if len(prepared) != 2 ||
+		prepared[0] != "https://wx1.sinaimg.cn/oslarge/001SynthCap.jpg" ||
+		prepared[1] != "https://wx1.sinaimg.cn/large/001SynthCap.jpg" {
+		t.Fatalf("preparePublicImageCDNFallbackCandidates = %v, want 2 deduplicated canonical URLs (oslarge + large)", prepared)
+	}
+
+	var (
+		mu              sync.Mutex
+		directHosts     []string
+		waybackOrigins  []string
+		wsrvOrigins     []string
+		loggedWarnLines []string
+	)
+
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		host := strings.ToLower(r.Host)
+		if host == "" {
+			host = strings.ToLower(r.URL.Host)
+		}
+		switch host {
+		case "wayback.fallback-cdn.example":
+			mu.Lock()
+			waybackOrigins = append(waybackOrigins, strings.TrimPrefix(r.URL.Path, "/web/0id_/"))
+			mu.Unlock()
+			w.WriteHeader(http.StatusNotFound)
+			return
+		case "wsrv.fallback-cdn.example":
+			mu.Lock()
+			wsrvOrigins = append(wsrvOrigins, r.URL.Query().Get("url"))
+			mu.Unlock()
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		if strings.HasSuffix(host, ".sinaimg.cn") {
+			mu.Lock()
+			directHosts = append(directHosts, host+r.URL.Path)
+			mu.Unlock()
+			w.Header().Set("Content-Type", "image/gif")
+			w.Header().Set("Content-Length", strconv.Itoa(len(placeholderGIF)))
+			_, _ = w.Write(placeholderGIF)
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	})
+
+	mgr, _, _, _, _ := setupDouyinDownloadTestEnv(t, http.NotFoundHandler(), 2)
+	mgr.SetLogFunc(func(level, msg string) {
+		if level == "WARN" {
+			mu.Lock()
+			loggedWarnLines = append(loggedWarnLines, msg)
+			mu.Unlock()
+		}
+	})
+	mgr.SetMediaTransportWrap(func(_ http.RoundTripper) http.RoundTripper {
+		return roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, req)
+			resp := rec.Result()
+			resp.Request = req
+			return resp, nil
+		})
+	})
+	mgr.SetImageCDNFallbackProviders([]site.PublicImageCDNProvider{
+		{
+			Name:           "wayback-test",
+			AllowedDomains: []string{"fallback-cdn.example"},
+			MaxRedirects:   1,
+			BuildURL: func(_ *url.URL, clean string) (string, bool) {
+				return "https://wayback.fallback-cdn.example/web/0id_/" + clean, true
+			},
+		},
+		{
+			Name:           "wsrv-test",
+			AllowedDomains: []string{"fallback-cdn.example"},
+			MaxRedirects:   1,
+			BuildURL: func(_ *url.URL, clean string) (string, bool) {
+				return "https://wsrv.fallback-cdn.example/wsrv?url=" + url.QueryEscape(clean), true
+			},
+		},
+	})
+
+	wbPlanner := newFakeWeiboSitePlanner()
+	mgr.RegisterSitePlanner(wbPlanner)
+
+	// Subcase 1: single expired /large/ image expands wx1..wx4 on direct origin
+	// and refreshes to wx2, but public CDN fallback queries canonical wx1 ONCE per provider.
+	const midDedup = "5000000000007301"
+	wbPlanner.setPlan(midDedup, func(call int) (site.DownloadPlan, error) {
+		imgURL := "https://wx1.sinaimg.cn/large/001SynthMirrorDedup.jpg"
+		if call > 1 {
+			imgURL = "https://wx2.sinaimg.cn/large/001SynthMirrorDedup.jpg"
+		}
+		return site.DownloadPlan{
+			Site:       site.Weibo,
+			ItemKey:    "weibo:dynamic:" + midDedup,
+			TargetID:   midDedup,
+			Kind:       "image_note",
+			AuthorUID:  "1000000001",
+			AuthorName: "合成博主",
+			Title:      "失效微博图回退镜像去重",
+			PubTs:      1763920100,
+			Images: []site.MediaImageAsset{
+				{Index: 1, MediaRole: "image", Width: 1080, Height: 1440, ImageURLs: []string{imgURL}},
+			},
+			Media: site.WeiboMediaTransport("TRACE-Test-UA", false),
+		}, nil
+	})
+	tDedup, err := mgr.EnqueueWeiboWork(context.Background(), WeiboWorkEnqueueRequest{TargetID: midDedup})
+	if err != nil {
+		t.Fatalf("EnqueueWeiboWork(dedup): %v", err)
+	}
+	doneDedup := waitForTaskTerminal(t, mgr, tDedup.TaskID, 10*time.Second)
+	if doneDedup.Status != "partial" {
+		t.Fatalf("dedup task status=%s err=%s, want partial", doneDedup.Status, doneDedup.ErrorMessage)
+	}
+
+	mu.Lock()
+	gotDirect := append([]string(nil), directHosts...)
+	gotWB := append([]string(nil), waybackOrigins...)
+	gotWsrv := append([]string(nil), wsrvOrigins...)
+	directHosts = nil
+	waybackOrigins = nil
+	wsrvOrigins = nil
+	mu.Unlock()
+
+	if len(gotDirect) < 4 {
+		t.Fatalf("expected direct origin tries to still probe wx1..wx4 mirrors, got %v", gotDirect)
+	}
+	if len(gotWB) != 1 || gotWB[0] != "https://wx1.sinaimg.cn/large/001SynthMirrorDedup.jpg" {
+		t.Fatalf("wayback fallback received %v, want single canonical wx1 URL (no wx2..wx4 duplicates)", gotWB)
+	}
+	if len(gotWsrv) != 1 || gotWsrv[0] != "https://wx1.sinaimg.cn/large/001SynthMirrorDedup.jpg" {
+		t.Fatalf("wsrv fallback received %v, want single canonical wx1 URL (no wx2..wx4 duplicates)", gotWsrv)
+	}
+
+	// Subcase 2: 3 distinct paths + mirror hosts in plan -> fallback capped to at most 2 distinct URLs.
+	const midCap = "5000000000007302"
+	wbPlanner.setPlan(midCap, func(_ int) (site.DownloadPlan, error) {
+		return site.DownloadPlan{
+			Site:       site.Weibo,
+			ItemKey:    "weibo:dynamic:" + midCap,
+			TargetID:   midCap,
+			Kind:       "image_note",
+			AuthorUID:  "1000000001",
+			AuthorName: "合成博主",
+			Title:      "失效微博图回退候选上限为2",
+			PubTs:      1763920200,
+			Images: []site.MediaImageAsset{
+				{
+					Index:     1,
+					MediaRole: "image",
+					Width:     1080,
+					Height:    1440,
+					ImageURLs: []string{
+						"https://wx1.sinaimg.cn/oslarge/001SynthCap3.jpg",
+						"https://wx2.sinaimg.cn/oslarge/001SynthCap3.jpg",
+						"https://wx1.sinaimg.cn/large/001SynthCap3.jpg",
+						"https://wx3.sinaimg.cn/large/001SynthCap3.jpg",
+						"https://wx1.sinaimg.cn/mw2000/001SynthCap3.jpg",
+					},
+				},
+			},
+			Media: site.WeiboMediaTransport("TRACE-Test-UA", false),
+		}, nil
+	})
+	tCap, err := mgr.EnqueueWeiboWork(context.Background(), WeiboWorkEnqueueRequest{TargetID: midCap})
+	if err != nil {
+		t.Fatalf("EnqueueWeiboWork(cap): %v", err)
+	}
+	doneCap := waitForTaskTerminal(t, mgr, tCap.TaskID, 10*time.Second)
+	if doneCap.Status != "partial" {
+		t.Fatalf("cap task status=%s err=%s, want partial", doneCap.Status, doneCap.ErrorMessage)
+	}
+
+	mu.Lock()
+	gotCapWB := append([]string(nil), waybackOrigins...)
+	gotCapWsrv := append([]string(nil), wsrvOrigins...)
+	mu.Unlock()
+
+	if len(gotCapWB) != 2 || len(gotCapWsrv) != 2 {
+		t.Fatalf("expected fallback capped at 2 distinct URLs per provider, got wayback=%v wsrv=%v", gotCapWB, gotCapWsrv)
+	}
+	if gotCapWB[0] != "https://wx1.sinaimg.cn/oslarge/001SynthCap3.jpg" || gotCapWB[1] != "https://wx1.sinaimg.cn/large/001SynthCap3.jpg" {
+		t.Fatalf("unexpected wayback cap URLs: %v", gotCapWB)
+	}
+
+	// Subcase 3: OnProviderCooldown callback logs a single sanitized WARN line with provider name only.
+	fbCfg := mgr.imageCDNFallbackConfig(site.Weibo, true, "TRACE-Test-UA")
+	if fbCfg.OnProviderCooldown == nil {
+		t.Fatal("expected imageCDNFallbackConfig to wire OnProviderCooldown")
+	}
+	fbCfg.OnProviderCooldown("wayback", 10*time.Minute)
+	mu.Lock()
+	warns := append([]string(nil), loggedWarnLines...)
+	mu.Unlock()
+	if len(warns) != 1 {
+		t.Fatalf("expected 1 WARN log from OnProviderCooldown, got %v", warns)
+	}
+	if !strings.Contains(warns[0], "image cdn fallback cooldown:") ||
+		!strings.Contains(warns[0], "site=weibo") ||
+		!strings.Contains(warns[0], "provider=wayback") ||
+		!strings.Contains(warns[0], "cooldown=10m0s") {
+		t.Fatalf("unexpected cooldown WARN log format: %q", warns[0])
+	}
+	for _, forbidden := range []string{"http://", "https://", "?", "ssig", "token"} {
+		if strings.Contains(strings.ToLower(warns[0]), forbidden) {
+			t.Fatalf("cooldown WARN log leaked forbidden substring %q: %q", forbidden, warns[0])
+		}
 	}
 }

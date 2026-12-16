@@ -9,10 +9,12 @@ import (
 	_ "image/jpeg"
 	_ "image/png"
 	"io"
+	"net/url"
 	"os"
 	"path"
 	"path/filepath"
 	"strings"
+	"time"
 
 	_ "golang.org/x/image/webp"
 
@@ -33,18 +35,101 @@ func (m *Manager) SetImageCDNFallbackProviders(providers []site.PublicImageCDNPr
 	m.mu.Unlock()
 }
 
+const (
+	maxPublicImageCDNFallbackURLs        = 2
+	defaultPublicImageCDNFallbackTimeout = 12 * time.Second
+)
+
 func (m *Manager) imageCDNFallbackConfig(siteID site.ID, allowLocalhost bool, userAgent string) site.PublicImageCDNFallbackConfig {
 	m.mu.Lock()
 	providers := append([]site.PublicImageCDNProvider(nil), m.cdnFallbackProviders...)
 	wrap := m.mediaWrap
 	m.mu.Unlock()
+	safeSite := strings.TrimSpace(string(siteID))
+	if safeSite == "" {
+		safeSite = "unknown"
+	}
 	return site.PublicImageCDNFallbackConfig{
 		Site:           siteID,
 		Providers:      providers,
 		AllowLocalhost: allowLocalhost,
 		WrapTransport:  wrap,
 		UserAgent:      userAgent,
+		OnProviderCooldown: func(provider string, cooldown time.Duration) {
+			safeProv := sanitizeFallbackProviderLogName(provider)
+			if safeProv == "" {
+				return
+			}
+			m.logf("WARN", "image cdn fallback cooldown: site=%s provider=%s cooldown=%s", safeSite, safeProv, cooldown.Round(time.Second))
+		},
 	}
+}
+
+func sanitizeFallbackProviderLogName(provider string) string {
+	trimmed := strings.TrimSpace(provider)
+	if trimmed == "" {
+		return ""
+	}
+	var b strings.Builder
+	b.Grow(len(trimmed))
+	for i := 0; i < len(trimmed); i++ {
+		c := trimmed[i]
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' {
+			b.WriteByte(c)
+		}
+	}
+	return b.String()
+}
+
+func weiboCanonicalImageDedupKey(rawURL string) string {
+	trimmed := strings.TrimSpace(rawURL)
+	if trimmed == "" {
+		return ""
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil || u.Host == "" {
+		return trimmed
+	}
+	return publicImageCDNFallbackDedupKey(u, trimmed)
+}
+
+func publicImageCDNFallbackDedupKey(parsed *url.URL, cleanOrigin string) string {
+	if parsed != nil && parsed.RawQuery == "" && (parsed.Port() == "" || parsed.Port() == "443") {
+		host := strings.ToLower(strings.TrimSuffix(parsed.Hostname(), "."))
+		if isRewritableWeiboSinaimgPhotoHost(host) {
+			scheme := strings.ToLower(strings.TrimSpace(parsed.Scheme))
+			if scheme == "" {
+				scheme = "https"
+			}
+			return scheme + "://w*.sinaimg.cn" + parsed.EscapedPath()
+		}
+	}
+	return cleanOrigin
+}
+
+func preparePublicImageCDNFallbackCandidates(candidateURLs []string, allowLocalhost bool) []string {
+	out := make([]string, 0, maxPublicImageCDNFallbackURLs)
+	seen := make(map[string]bool, len(candidateURLs))
+	for _, raw := range candidateURLs {
+		u := strings.TrimSpace(raw)
+		if u == "" {
+			continue
+		}
+		cleanOrigin, parsed, eligible := site.IsEligibleForPublicImageCDNFallback(u, allowLocalhost)
+		if !eligible {
+			continue
+		}
+		key := publicImageCDNFallbackDedupKey(parsed, cleanOrigin)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		out = append(out, cleanOrigin)
+		if len(out) >= maxPublicImageCDNFallbackURLs {
+			break
+		}
+	}
+	return out
 }
 
 func trimKnownImageExt(rel string) string {
@@ -628,18 +713,27 @@ func (m *Manager) tryPublicImageCDNFallbackToFile(
 	if ctx.Err() != nil || len(candidateURLs) == 0 {
 		return 0, "", "", false
 	}
+	fallbackCands := preparePublicImageCDNFallbackCandidates(candidateURLs, allowLocalhost)
+	if len(fallbackCands) == 0 {
+		return 0, "", "", false
+	}
 	cfg := m.imageCDNFallbackConfig(siteID, allowLocalhost, userAgent)
-	seen := make(map[string]bool, len(candidateURLs))
-	for _, raw := range candidateURLs {
-		u := strings.TrimSpace(raw)
-		if u == "" || seen[u] {
-			continue
-		}
-		seen[u] = true
+	totalBudget := cfg.TotalTimeout
+	if totalBudget <= 0 {
+		totalBudget = defaultPublicImageCDNFallbackTimeout
+	}
+	deadline := time.Now().Add(totalBudget)
+	for _, u := range fallbackCands {
 		if ctx.Err() != nil {
 			return 0, "", "", false
 		}
-		data, _, _, fetched := site.FetchPublicImageCDNFallback(ctx, cfg, u, MaxImageFileBytes, width, height, isGIFSlot)
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			return 0, "", "", false
+		}
+		callCfg := cfg
+		callCfg.TotalTimeout = remaining
+		data, _, _, fetched := site.FetchPublicImageCDNFallback(ctx, callCfg, u, MaxImageFileBytes, width, height, isGIFSlot)
 		if !fetched || len(data) == 0 {
 			continue
 		}

@@ -12,6 +12,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -3056,5 +3057,238 @@ func TestWeiboLegacySinaBlogCardCoverDownloadsUnrewrittenAndReportsRealSchemaCha
 	}
 	if !sawOKReq || !sawBrokenReq {
 		t.Fatalf("expected unrewritten requests for both ok (%v) and broken (%v) s6 covers, got %v", sawOKReq, sawBrokenReq, seenReqs)
+	}
+}
+
+func TestWeiboEditHistoryDeduplicatesFailedMainAndRevisionImagesAndSkipsCDNFallback(t *testing.T) {
+	t.Parallel()
+	validJPG := buildSynthJPEG(t, 48, 36)
+	placeholderGIF := syntheticWeiboPlaceholderGIF480x360(t)
+
+	var (
+		mu             sync.Mutex
+		directHits     = make(map[string]int)
+		fallbackHitsBy = make(map[string]int)
+	)
+	recordDirect := func(key string) {
+		mu.Lock()
+		directHits[key]++
+		mu.Unlock()
+	}
+	recordFallback := func(key string) {
+		mu.Lock()
+		fallbackHitsBy[key]++
+		mu.Unlock()
+	}
+
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		host := strings.ToLower(r.Host)
+		if host == "" {
+			host = strings.ToLower(r.URL.Host)
+		}
+		if strings.HasSuffix(host, ".fallback-cdn.example") {
+			rawOrigin := strings.TrimPrefix(r.URL.Path, "/web/0id_/")
+			if q := r.URL.Query().Get("url"); q != "" {
+				rawOrigin = q
+			}
+			recordFallback(rawOrigin)
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		switch r.URL.Path {
+		case "/large/picMainOk.jpg":
+			recordDirect("picMainOk")
+			w.Header().Set("Content-Type", "image/jpeg")
+			w.Header().Set("Content-Length", strconv.Itoa(len(validJPG)))
+			_, _ = w.Write(validJPG)
+		case "/large/picMainDead.jpg":
+			recordDirect("picMainDead")
+			w.Header().Set("Content-Type", "image/gif")
+			w.Header().Set("Content-Length", strconv.Itoa(len(placeholderGIF)))
+			_, _ = w.Write(placeholderGIF)
+		case "/large/picLiveDead.jpg":
+			recordDirect("picLiveDead")
+			w.WriteHeader(http.StatusNotFound)
+		case "/large/picHistDead.jpg":
+			recordDirect("picHistDead")
+			w.Header().Set("Content-Type", "image/gif")
+			w.Header().Set("Content-Length", strconv.Itoa(len(placeholderGIF)))
+			_, _ = w.Write(placeholderGIF)
+		case "/large/picHistNoID.jpg":
+			recordDirect("picHistNoID")
+			w.WriteHeader(http.StatusNotFound)
+		case "/large/picHistOk.jpg":
+			recordDirect("picHistOk")
+			w.Header().Set("Content-Type", "image/jpeg")
+			w.Header().Set("Content-Length", strconv.Itoa(len(validJPG)))
+			_, _ = w.Write(validJPG)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+
+	mgr, libStore, _, _, _ := setupDouyinDownloadTestEnv(t, http.NotFoundHandler(), 2)
+	mgr.SetMediaTransportWrap(func(_ http.RoundTripper) http.RoundTripper {
+		return roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, req)
+			resp := rec.Result()
+			resp.Request = req
+			return resp, nil
+		})
+	})
+	mgr.SetImageCDNFallbackProviders([]site.PublicImageCDNProvider{
+		{
+			Name:           "wayback-test",
+			AllowedDomains: []string{"fallback-cdn.example"},
+			MaxRedirects:   1,
+			BuildURL: func(_ *url.URL, clean string) (string, bool) {
+				return "https://wayback.fallback-cdn.example/web/0id_/" + clean, true
+			},
+		},
+	})
+
+	const mid = "5000000000000599"
+	plan := WorkDownloadPlan{
+		Site:         site.Weibo,
+		ItemKey:      "weibo:dynamic:" + mid,
+		TargetID:     mid,
+		Kind:         "dynamic",
+		CanonicalURL: "https://weibo.com/1000000001/O00000599",
+		AuthorUID:    "1000000001",
+		AuthorName:   "合成博主",
+		Title:        "编辑历史去重失败图且跳过第三方回退",
+		Desc:         "编辑历史去重失败图且跳过第三方回退",
+		PubTs:        1765100599,
+		EditCount:    2,
+		Pages: []PlannedNotePage{
+			{Index: 1, Kind: "image", MediaID: "picMainOk", Width: 48, Height: 36, ImageURLs: []string{"https://wx1.sinaimg.cn/large/picMainOk.jpg"}},
+			{Index: 2, Kind: "image", MediaID: "picMainDead", Width: 1080, Height: 1440, ImageURLs: []string{"https://wx1.sinaimg.cn/large/picMainDead.jpg"}},
+			{Index: 3, Kind: "live_photo", MediaID: "picLiveDead", Width: 1080, Height: 1440, ImageURLs: []string{"https://wx1.sinaimg.cn/large/picLiveDead.jpg"}},
+		},
+		EditHistory: []PlannedEditRevision{
+			{
+				Version: 3,
+				EditTs:  1765100599,
+				Text:    "当前版本 v3",
+				Images: []PlannedEditImage{
+					{PicID: "picMainOk", Kind: "image", Width: 48, Height: 36, ImageURLs: []string{"https://wx1.sinaimg.cn/large/picMainOk.jpg"}},
+					// Already failed in main post -> MUST make 0 requests in v3!
+					{PicID: "picMainDead", Kind: "image", Width: 1080, Height: 1440, ImageURLs: []string{"https://wx1.sinaimg.cn/large/picMainDead.jpg"}},
+					{PicID: "picLiveDead", Kind: "image", Width: 1080, Height: 1440, ImageURLs: []string{"https://wx1.sinaimg.cn/large/picLiveDead.jpg"}},
+				},
+			},
+			{
+				Version: 2,
+				EditTs:  1765100300,
+				Text:    "历史版本 v2",
+				Images: []PlannedEditImage{
+					// Already failed in main post -> 0 requests in v2!
+					{PicID: "picMainDead", Kind: "image", Width: 1080, Height: 1440, ImageURLs: []string{"https://wx2.sinaimg.cn/large/picMainDead.jpg"}},
+					// Unique deleted historical image -> attempted ONCE on origin in v2, 0 CDN fallback hits!
+					{PicID: "picHistDead", Kind: "image", Width: 1080, Height: 1440, ImageURLs: []string{"https://wx1.sinaimg.cn/large/picHistDead.jpg"}},
+					// Failed historical image with empty PicID -> attempted ONCE in v2, 0 CDN fallback hits!
+					{PicID: "", Kind: "image", Width: 1080, Height: 1440, ImageURLs: []string{"https://wx1.sinaimg.cn/large/picHistNoID.jpg"}},
+					// Valid historical image -> downloaded once and reused in v1!
+					{PicID: "picHistOk", Kind: "image", Width: 48, Height: 36, ImageURLs: []string{"https://wx1.sinaimg.cn/large/picHistOk.jpg"}},
+				},
+			},
+			{
+				Version: 1,
+				EditTs:  1765100000,
+				Text:    "初始版本 v1",
+				Images: []PlannedEditImage{
+					// Already failed in main post -> 0 requests in v1!
+					{PicID: "picMainDead", Kind: "image", Width: 1080, Height: 1440, ImageURLs: []string{"https://wx3.sinaimg.cn/large/picMainDead.jpg"}},
+					// Already failed in v2 -> 0 duplicate requests in v1!
+					{PicID: "picHistDead", Kind: "image", Width: 1080, Height: 1440, ImageURLs: []string{"https://wx2.sinaimg.cn/large/picHistDead.jpg"}},
+					// Same canonical path as failed v2 empty-PicID image on different mirror host -> 0 duplicate requests in v1!
+					{PicID: "", Kind: "image", Width: 1080, Height: 1440, ImageURLs: []string{"https://wx3.sinaimg.cn/large/picHistNoID.jpg"}},
+					// Already downloaded in v2 -> reused with 0 duplicate requests!
+					{PicID: "picHistOk", Kind: "image", Width: 48, Height: 36, ImageURLs: []string{"https://wx1.sinaimg.cn/large/picHistOk.jpg"}},
+				},
+			},
+		},
+		Transport: site.WeiboMediaTransport("TRACE-Test-UA", false),
+	}
+
+	tk, err := mgr.EnqueueWeiboWork(context.Background(), WeiboWorkEnqueueRequest{
+		TargetID: mid,
+		Plan:     &plan,
+	})
+	if err != nil {
+		t.Fatalf("EnqueueWeiboWork: %v", err)
+	}
+	done := waitForTaskTerminal(t, mgr, tk.TaskID, 10*time.Second)
+	if done.Status != "partial" {
+		t.Fatalf("status = %q (%q), want partial", done.Status, done.ErrorMessage)
+	}
+
+	mu.Lock()
+	gotDirect := make(map[string]int, len(directHits))
+	for k, v := range directHits {
+		gotDirect[k] = v
+	}
+	gotFB := make(map[string]int, len(fallbackHitsBy))
+	for k, v := range fallbackHitsBy {
+		gotFB[k] = v
+	}
+	mu.Unlock()
+
+	// Main post valid image & historical valid image downloaded exactly once each.
+	if gotDirect["picMainOk"] != 1 {
+		t.Fatalf("picMainOk direct hits = %d, want 1", gotDirect["picMainOk"])
+	}
+	if gotDirect["picHistOk"] != 1 {
+		t.Fatalf("picHistOk direct hits = %d, want 1", gotDirect["picHistOk"])
+	}
+	// Main post failed images tried ONLY during main post (4 direct mirror hosts wx1..wx4),
+	// NEVER retried across v3/v2/v1 in materializeWeiboEditHistory!
+	if gotDirect["picMainDead"] != 4 {
+		t.Fatalf("picMainDead direct hits = %d, want 4 (main post wx1..wx4 only, 0 editHistory retries)", gotDirect["picMainDead"])
+	}
+	if gotDirect["picLiveDead"] != 4 {
+		t.Fatalf("picLiveDead direct hits = %d, want 4 (main post wx1..wx4 only, 0 editHistory retries)", gotDirect["picLiveDead"])
+	}
+	// Historical failed images tried ONCE on direct origin in v2 (4 mirrors wx1..wx4), NEVER retried in v1!
+	if gotDirect["picHistDead"] != 4 {
+		t.Fatalf("picHistDead direct hits = %d, want 4 (v2 once only, 0 v1 retries)", gotDirect["picHistDead"])
+	}
+	if gotDirect["picHistNoID"] != 4 {
+		t.Fatalf("picHistNoID direct hits = %d, want 4 (v2 once only, 0 v1 mirror retries)", gotDirect["picHistNoID"])
+	}
+
+	// Main post failed images get exactly 1 canonical CDN fallback query each (no wx2..wx4 multiplication).
+	if gotFB["https://wx1.sinaimg.cn/large/picMainDead.jpg"] != 1 {
+		t.Fatalf("picMainDead fallback hits = %d (all=%v), want 1", gotFB["https://wx1.sinaimg.cn/large/picMainDead.jpg"], gotFB)
+	}
+	if gotFB["https://wx1.sinaimg.cn/large/picLiveDead.jpg"] != 1 {
+		t.Fatalf("picLiveDead fallback hits = %d (all=%v), want 1", gotFB["https://wx1.sinaimg.cn/large/picLiveDead.jpg"], gotFB)
+	}
+	// Best-effort edit_image slots MUST make 0 third-party public CDN fallback requests!
+	for originURL, cnt := range gotFB {
+		if strings.Contains(originURL, "picHistDead") || strings.Contains(originURL, "picHistNoID") {
+			t.Fatalf("best-effort edit_image unexpectedly triggered public CDN fallback (%s -> %d hits)", originURL, cnt)
+		}
+	}
+	if len(gotFB) != 2 {
+		t.Fatalf("unexpected fallback origin set: %v, want only picMainDead and picLiveDead", gotFB)
+	}
+
+	meta, ok, err := libStore.GetItem("weibo:dynamic:" + mid)
+	if err != nil || !ok {
+		t.Fatalf("GetItem: ok=%v err=%v", ok, err)
+	}
+	if meta.Status != "partial" || len(meta.EditHistory) != 3 {
+		t.Fatalf("unexpected meta: status=%q editHistory=%+v", meta.Status, meta.EditHistory)
+	}
+	if len(meta.EditHistory[0].MediaPaths) != 1 || meta.EditHistory[0].MediaPaths[0] != "images/01.jpg" {
+		t.Fatalf("v3 MediaPaths = %+v, want [images/01.jpg]", meta.EditHistory[0].MediaPaths)
+	}
+	if len(meta.EditHistory[1].MediaPaths) != 1 || meta.EditHistory[1].MediaPaths[0] != "images/edit_v02_04.jpg" {
+		t.Fatalf("v2 MediaPaths = %+v, want [images/edit_v02_04.jpg]", meta.EditHistory[1].MediaPaths)
+	}
+	if len(meta.EditHistory[2].MediaPaths) != 1 || meta.EditHistory[2].MediaPaths[0] != "images/edit_v02_04.jpg" {
+		t.Fatalf("v1 MediaPaths = %+v, want reused [images/edit_v02_04.jpg]", meta.EditHistory[2].MediaPaths)
 	}
 }

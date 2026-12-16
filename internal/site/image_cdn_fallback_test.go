@@ -13,8 +13,10 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func buildSyntheticGrayPlaceholderGIF480x360(t *testing.T, frames int) []byte {
@@ -534,5 +536,414 @@ func TestFetchPublicImageCDNFallbackSkipsPhotonForGIFSlots(t *testing.T) {
 	}
 	if photonHits.Load() != 0 || wsrvHits.Load() != 2 {
 		t.Fatalf("case 2 hits: photon=%d wsrv=%d, want 0 and 2", photonHits.Load(), wsrvHits.Load())
+	}
+}
+
+func TestFetchPublicImageCDNFallbackPerProviderTimeoutMovesToNextProvider(t *testing.T) {
+	t.Parallel()
+	genuinePNG := buildSyntheticColorPNG(t, 64, 64)
+	var slowHits, fastHits atomic.Int32
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/slow":
+			slowHits.Add(1)
+			select {
+			case <-r.Context().Done():
+			case <-time.After(3 * time.Second):
+			}
+		case "/fast":
+			fastHits.Add(1)
+			w.Header().Set("Content-Type", "image/png")
+			_, _ = w.Write(genuinePNG)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	providers := []PublicImageCDNProvider{
+		{
+			Name:           "slow-prov",
+			AllowedDomains: []string{"127.0.0.1"},
+			MaxRedirects:   1,
+			BuildURL:       func(_ *url.URL, _ string) (string, bool) { return srv.URL + "/slow", true },
+		},
+		{
+			Name:           "fast-prov",
+			AllowedDomains: []string{"127.0.0.1"},
+			MaxRedirects:   1,
+			BuildURL:       func(_ *url.URL, _ string) (string, bool) { return srv.URL + "/fast", true },
+		},
+	}
+
+	start := time.Now()
+	got, ct, prov, ok := FetchPublicImageCDNFallback(
+		context.Background(),
+		PublicImageCDNFallbackConfig{
+			Providers:       providers,
+			AllowLocalhost:  true,
+			ProviderTimeout: 80 * time.Millisecond,
+			TotalTimeout:    2 * time.Second,
+		},
+		"https://wx1.sinaimg.cn/large/001SynthSlowTimeout.png",
+		DefaultMaxImageBytes, 64, 64, false,
+	)
+	elapsed := time.Since(start)
+	if !ok || prov != "fast-prov" || ct != "image/png" || !bytes.Equal(got, genuinePNG) {
+		t.Fatalf("got (ok=%v prov=%q ct=%q len=%d), want fast-prov image/png", ok, prov, ct, len(got))
+	}
+	if slowHits.Load() != 1 || fastHits.Load() != 1 {
+		t.Fatalf("hits slow=%d fast=%d, want 1 and 1", slowHits.Load(), fastHits.Load())
+	}
+	if elapsed > 1500*time.Millisecond {
+		t.Fatalf("per-provider timeout took %s, expected fast failover well under 1.5s", elapsed)
+	}
+}
+
+func TestFetchPublicImageCDNFallbackTotalBudgetStopsRemainingProviders(t *testing.T) {
+	t.Parallel()
+	var p1Hits, p2Hits, p3Hits atomic.Int32
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/p1":
+			p1Hits.Add(1)
+			select {
+			case <-r.Context().Done():
+			case <-time.After(3 * time.Second):
+			}
+		case "/p2":
+			p2Hits.Add(1)
+			select {
+			case <-r.Context().Done():
+			case <-time.After(3 * time.Second):
+			}
+		case "/p3":
+			p3Hits.Add(1)
+			w.WriteHeader(http.StatusNotFound)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	providers := []PublicImageCDNProvider{
+		{
+			Name:           "slow-1",
+			AllowedDomains: []string{"127.0.0.1"},
+			MaxRedirects:   1,
+			BuildURL:       func(_ *url.URL, _ string) (string, bool) { return srv.URL + "/p1", true },
+		},
+		{
+			Name:           "slow-2",
+			AllowedDomains: []string{"127.0.0.1"},
+			MaxRedirects:   1,
+			BuildURL:       func(_ *url.URL, _ string) (string, bool) { return srv.URL + "/p2", true },
+		},
+		{
+			Name:           "never-reached",
+			AllowedDomains: []string{"127.0.0.1"},
+			MaxRedirects:   1,
+			BuildURL:       func(_ *url.URL, _ string) (string, bool) { return srv.URL + "/p3", true },
+		},
+	}
+
+	start := time.Now()
+	_, _, _, ok := FetchPublicImageCDNFallback(
+		context.Background(),
+		PublicImageCDNFallbackConfig{
+			Providers:       providers,
+			AllowLocalhost:  true,
+			ProviderTimeout: 80 * time.Millisecond,
+			TotalTimeout:    150 * time.Millisecond,
+		},
+		"https://wx1.sinaimg.cn/large/001SynthTotalBudget.png",
+		DefaultMaxImageBytes, 64, 64, false,
+	)
+	elapsed := time.Since(start)
+	if ok {
+		t.Fatal("expected fallback to fail once total budget expired")
+	}
+	if p1Hits.Load() != 1 || p3Hits.Load() != 0 {
+		t.Fatalf("hits p1=%d p2=%d p3=%d, want p1=1 and p3=0", p1Hits.Load(), p2Hits.Load(), p3Hits.Load())
+	}
+	if elapsed > 1500*time.Millisecond {
+		t.Fatalf("total budget took %s, expected bounded exit", elapsed)
+	}
+}
+
+func TestFetchPublicImageCDNFallbackProviderCooldownLifecycle(t *testing.T) {
+	genuinePNG := buildSyntheticColorPNG(t, 48, 48)
+	var (
+		flakyHits    atomic.Int32
+		flakyHang    atomic.Bool
+		backupHits   atomic.Int32
+		backupServe  atomic.Bool
+		resetHits    atomic.Int32
+		resetHang    atomic.Bool
+		clockMu      sync.Mutex
+		fakeNow      = time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
+		cooldownMu   sync.Mutex
+		cooldownLogs []string
+	)
+	flakyHang.Store(true)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/flaky":
+			flakyHits.Add(1)
+			if flakyHang.Load() {
+				select {
+				case <-r.Context().Done():
+				case <-time.After(3 * time.Second):
+				}
+				return
+			}
+			w.Header().Set("Content-Type", "image/png")
+			_, _ = w.Write(genuinePNG)
+		case "/backup":
+			backupHits.Add(1)
+			if backupServe.Load() {
+				w.Header().Set("Content-Type", "image/png")
+				_, _ = w.Write(genuinePNG)
+				return
+			}
+			w.WriteHeader(http.StatusNotFound)
+		case "/reset":
+			resetHits.Add(1)
+			if resetHang.Load() {
+				select {
+				case <-r.Context().Done():
+				case <-time.After(3 * time.Second):
+				}
+				return
+			}
+			w.WriteHeader(http.StatusNotFound)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	nowFn := func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return fakeNow
+	}
+	advance := func(d time.Duration) {
+		clockMu.Lock()
+		fakeNow = fakeNow.Add(d)
+		clockMu.Unlock()
+	}
+
+	tracker := newFallbackProviderCooldown(2, 10*time.Minute, nowFn)
+	providers := []PublicImageCDNProvider{
+		{
+			Name:           "flaky-prov",
+			AllowedDomains: []string{"127.0.0.1"},
+			MaxRedirects:   1,
+			BuildURL:       func(_ *url.URL, _ string) (string, bool) { return srv.URL + "/flaky", true },
+		},
+		{
+			Name:           "backup-prov",
+			AllowedDomains: []string{"127.0.0.1"},
+			MaxRedirects:   1,
+			BuildURL:       func(_ *url.URL, _ string) (string, bool) { return srv.URL + "/backup", true },
+		},
+	}
+
+	cfg := PublicImageCDNFallbackConfig{
+		Providers:       providers,
+		AllowLocalhost:  true,
+		ProviderTimeout: 60 * time.Millisecond,
+		TotalTimeout:    2 * time.Second,
+		cooldown:        tracker,
+		OnProviderCooldown: func(provider string, cooldown time.Duration) {
+			cooldownMu.Lock()
+			cooldownLogs = append(cooldownLogs, provider+":"+cooldown.String())
+			cooldownMu.Unlock()
+		},
+	}
+
+	// Failure #1: flaky-prov times out once -> below threshold, no cooldown yet.
+	if _, _, _, ok := FetchPublicImageCDNFallback(context.Background(), cfg, "https://wx1.sinaimg.cn/large/001SynthCD1.png", DefaultMaxImageBytes, 48, 48, false); ok {
+		t.Fatal("call 1 unexpectedly succeeded")
+	}
+	if flakyHits.Load() != 1 || backupHits.Load() != 1 {
+		t.Fatalf("after call 1: flaky=%d backup=%d, want 1 and 1", flakyHits.Load(), backupHits.Load())
+	}
+	cooldownMu.Lock()
+	if len(cooldownLogs) != 0 {
+		t.Fatalf("unexpected early cooldown after 1 failure: %v", cooldownLogs)
+	}
+	cooldownMu.Unlock()
+
+	// Failure #2: flaky-prov times out a second consecutive time -> enters 10m cooldown and fires callback once.
+	if _, _, _, ok := FetchPublicImageCDNFallback(context.Background(), cfg, "https://wx1.sinaimg.cn/large/001SynthCD2.png", DefaultMaxImageBytes, 48, 48, false); ok {
+		t.Fatal("call 2 unexpectedly succeeded")
+	}
+	if flakyHits.Load() != 2 || backupHits.Load() != 2 {
+		t.Fatalf("after call 2: flaky=%d backup=%d, want 2 and 2", flakyHits.Load(), backupHits.Load())
+	}
+	cooldownMu.Lock()
+	if len(cooldownLogs) != 1 || cooldownLogs[0] != "flaky-prov:10m0s" {
+		t.Fatalf("cooldown callback logs = %v, want [flaky-prov:10m0s]", cooldownLogs)
+	}
+	cooldownMu.Unlock()
+
+	// Call #3 during cooldown: flaky-prov is skipped with 0 requests; backup-prov recovers immediately.
+	backupServe.Store(true)
+	got, ct, prov, ok := FetchPublicImageCDNFallback(context.Background(), cfg, "https://wx1.sinaimg.cn/large/001SynthCD3.png", DefaultMaxImageBytes, 48, 48, false)
+	if !ok || prov != "backup-prov" || ct != "image/png" || !bytes.Equal(got, genuinePNG) {
+		t.Fatalf("call 3 got (ok=%v prov=%q ct=%q), want backup-prov image/png", ok, prov, ct)
+	}
+	if flakyHits.Load() != 2 || backupHits.Load() != 3 {
+		t.Fatalf("during cooldown: flaky=%d backup=%d, want 2 (skipped!) and 3", flakyHits.Load(), backupHits.Load())
+	}
+
+	// Non-timeout HTTP 404 resets consecutive failure streak (timeout -> 404 -> timeout must NOT trigger cooldown).
+	resetCfg := PublicImageCDNFallbackConfig{
+		Providers: []PublicImageCDNProvider{{
+			Name:           "reset-prov",
+			AllowedDomains: []string{"127.0.0.1"},
+			MaxRedirects:   1,
+			BuildURL:       func(_ *url.URL, _ string) (string, bool) { return srv.URL + "/reset", true },
+		}},
+		AllowLocalhost:  true,
+		ProviderTimeout: 60 * time.Millisecond,
+		TotalTimeout:    2 * time.Second,
+		cooldown:        tracker,
+		OnProviderCooldown: func(provider string, cooldown time.Duration) {
+			cooldownMu.Lock()
+			cooldownLogs = append(cooldownLogs, provider+":"+cooldown.String())
+			cooldownMu.Unlock()
+		},
+	}
+	resetHang.Store(true)
+	_, _, _, _ = FetchPublicImageCDNFallback(context.Background(), resetCfg, "https://wx1.sinaimg.cn/large/001SynthReset1.png", DefaultMaxImageBytes, 48, 48, false)
+	resetHang.Store(false) // Fast 404 resets failure streak!
+	_, _, _, _ = FetchPublicImageCDNFallback(context.Background(), resetCfg, "https://wx1.sinaimg.cn/large/001SynthReset2.png", DefaultMaxImageBytes, 48, 48, false)
+	resetHang.Store(true)
+	_, _, _, _ = FetchPublicImageCDNFallback(context.Background(), resetCfg, "https://wx1.sinaimg.cn/large/001SynthReset3.png", DefaultMaxImageBytes, 48, 48, false)
+	if tracker.inCooldown("reset-prov") {
+		t.Fatal("reset-prov entered cooldown despite intervening non-timeout 404 response")
+	}
+	if resetHits.Load() != 3 {
+		t.Fatalf("resetHits = %d, want 3", resetHits.Load())
+	}
+
+	// Caller cancellation must NOT increment provider failure streak or trigger cooldown.
+	cancelCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, _, _, _ = FetchPublicImageCDNFallback(cancelCtx, resetCfg, "https://wx1.sinaimg.cn/large/001SynthCancel.png", DefaultMaxImageBytes, 48, 48, false)
+	if tracker.inCooldown("reset-prov") {
+		t.Fatal("caller context cancellation must not trigger provider cooldown")
+	}
+
+	// Advance clock past cooldown expiry -> flaky-prov is probed again and recovers cleanly.
+	advance(11 * time.Minute)
+	flakyHang.Store(false)
+	backupServe.Store(false)
+	got, ct, prov, ok = FetchPublicImageCDNFallback(context.Background(), cfg, "https://wx1.sinaimg.cn/large/001SynthCD4.png", DefaultMaxImageBytes, 48, 48, false)
+	if !ok || prov != "flaky-prov" || ct != "image/png" || !bytes.Equal(got, genuinePNG) {
+		t.Fatalf("post-cooldown call got (ok=%v prov=%q ct=%q), want flaky-prov image/png", ok, prov, ct)
+	}
+	if flakyHits.Load() != 3 {
+		t.Fatalf("post-cooldown flakyHits = %d, want 3", flakyHits.Load())
+	}
+
+	// Proxy setting change (proxyGen bump) immediately clears an active cooldown.
+	flakyHang.Store(true)
+	_, _, _, _ = FetchPublicImageCDNFallback(context.Background(), cfg, "https://wx1.sinaimg.cn/large/001SynthPG1.png", DefaultMaxImageBytes, 48, 48, false)
+	_, _, _, _ = FetchPublicImageCDNFallback(context.Background(), cfg, "https://wx1.sinaimg.cn/large/001SynthPG2.png", DefaultMaxImageBytes, 48, 48, false)
+	if !tracker.inCooldown("flaky-prov") {
+		t.Fatal("expected flaky-prov back in cooldown after 2 fresh timeouts")
+	}
+	proxyGen.Add(1)
+	if tracker.inCooldown("flaky-prov") {
+		t.Fatal("expected proxyGen bump to clear provider cooldown immediately")
+	}
+
+	// Default behavior in unit test mode (AllowLocalhost: true, cfg.cooldown == nil):
+	// process-level cooldown is disabled so custom loopback tests stay deterministic.
+	var localHits atomic.Int32
+	localSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		localHits.Add(1)
+		select {
+		case <-r.Context().Done():
+		case <-time.After(3 * time.Second):
+		}
+	}))
+	defer localSrv.Close()
+	localCfg := PublicImageCDNFallbackConfig{
+		Providers: []PublicImageCDNProvider{{
+			Name:           "wayback",
+			AllowedDomains: []string{"127.0.0.1"},
+			MaxRedirects:   1,
+			BuildURL:       func(_ *url.URL, _ string) (string, bool) { return localSrv.URL + "/hang", true },
+		}},
+		AllowLocalhost:  true,
+		ProviderTimeout: 40 * time.Millisecond,
+		TotalTimeout:    500 * time.Millisecond,
+	}
+	for i := 0; i < 3; i++ {
+		_, _, _, _ = FetchPublicImageCDNFallback(context.Background(), localCfg, "https://wx1.sinaimg.cn/large/001SynthLocalNoCD.png", DefaultMaxImageBytes, 48, 48, false)
+	}
+	if localHits.Load() != 3 {
+		t.Fatalf("AllowLocalhost custom-provider mode should disable process cooldown, got %d hits, want 3", localHits.Load())
+	}
+	if defaultFallbackCooldown.inCooldown("wayback") {
+		t.Fatal("AllowLocalhost test polluted process-level defaultFallbackCooldown")
+	}
+
+	// Body-read stall after 200 OK headers must also time out within ProviderTimeout and count toward cooldown.
+	var bodyStallHits atomic.Int32
+	stallSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		bodyStallHits.Add(1)
+		w.Header().Set("Content-Type", "image/png")
+		w.WriteHeader(http.StatusOK)
+		if fl, ok := w.(http.Flusher); ok {
+			fl.Flush()
+		}
+		select {
+		case <-r.Context().Done():
+		case <-time.After(3 * time.Second):
+		}
+	}))
+	defer stallSrv.Close()
+
+	bodyTracker := newFallbackProviderCooldown(2, 10*time.Minute, nowFn)
+	var bodyCooldownCount atomic.Int32
+	bodyCfg := PublicImageCDNFallbackConfig{
+		Providers: []PublicImageCDNProvider{{
+			Name:           "body-stall-prov",
+			AllowedDomains: []string{"127.0.0.1"},
+			MaxRedirects:   1,
+			BuildURL:       func(_ *url.URL, _ string) (string, bool) { return stallSrv.URL + "/stall", true },
+		}},
+		AllowLocalhost:  true,
+		ProviderTimeout: 60 * time.Millisecond,
+		TotalTimeout:    2 * time.Second,
+		cooldown:        bodyTracker,
+		OnProviderCooldown: func(provider string, cooldown time.Duration) {
+			if provider == "body-stall-prov" && cooldown == 10*time.Minute {
+				bodyCooldownCount.Add(1)
+			}
+		},
+	}
+	for i := 0; i < 3; i++ {
+		_, _, _, _ = FetchPublicImageCDNFallback(context.Background(), bodyCfg, "https://wx1.sinaimg.cn/large/001SynthBodyStall.png", DefaultMaxImageBytes, 48, 48, false)
+	}
+	if bodyStallHits.Load() != 2 || bodyCooldownCount.Load() != 1 || !bodyTracker.inCooldown("body-stall-prov") {
+		t.Fatalf("body-stall cooldown state: hits=%d callbacks=%d inCooldown=%v, want 2, 1, true",
+			bodyStallHits.Load(), bodyCooldownCount.Load(), bodyTracker.inCooldown("body-stall-prov"))
+	}
+
+	// Shared pooled transport is reused across calls when proxyGen is unchanged.
+	tr1 := getSharedFallbackTransport()
+	tr2 := getSharedFallbackTransport()
+	if tr1 == nil || tr1 != tr2 {
+		t.Fatalf("expected getSharedFallbackTransport to reuse pooled *http.Transport instance (tr1=%p tr2=%p)", tr1, tr2)
 	}
 }

@@ -10,14 +10,185 @@ import (
 	"net/url"
 	"path"
 	"strings"
+	"sync"
 	"time"
 )
 
 const (
-	defaultFallbackHeaderTimeout = 15 * time.Second
-	defaultFallbackIdleTimeout   = 20 * time.Second
-	photonMaxImageBytes          = 50 * 1024 * 1024
+	defaultFallbackProviderTimeout   = 6 * time.Second
+	defaultFallbackTotalTimeout      = 12 * time.Second
+	defaultFallbackHeaderTimeout     = 6 * time.Second
+	defaultFallbackIdleTimeout       = 6 * time.Second
+	defaultFallbackDialTimeout       = 5 * time.Second
+	defaultFallbackTLSTimeout        = 5 * time.Second
+	defaultFallbackCooldownThreshold = 2
+	defaultFallbackCooldownDuration  = 10 * time.Minute
+	fallbackDrainNonOKLimitBytes     = 8 * 1024
+	photonMaxImageBytes              = 50 * 1024 * 1024
 )
+
+var (
+	errFallbackRedirectLimit   = errors.New("fallback redirect limit exceeded")
+	errFallbackRedirectBlocked = errors.New("fallback redirect host blocked")
+
+	sharedFallbackTransportMu       sync.Mutex
+	sharedFallbackTransport         *http.Transport
+	sharedFallbackTransportProxyGen uint64
+
+	defaultFallbackCooldown = newFallbackProviderCooldown(defaultFallbackCooldownThreshold, defaultFallbackCooldownDuration, nil)
+)
+
+type fallbackProviderCooldownEntry struct {
+	consecutiveFailures int
+	cooldownUntil       time.Time
+}
+
+type fallbackProviderCooldown struct {
+	mu        sync.Mutex
+	proxyGen  uint64
+	threshold int
+	duration  time.Duration
+	nowFunc   func() time.Time
+	entries   map[string]*fallbackProviderCooldownEntry
+}
+
+func newFallbackProviderCooldown(threshold int, duration time.Duration, nowFunc func() time.Time) *fallbackProviderCooldown {
+	if threshold <= 0 {
+		threshold = defaultFallbackCooldownThreshold
+	}
+	if duration <= 0 {
+		duration = defaultFallbackCooldownDuration
+	}
+	if nowFunc == nil {
+		nowFunc = time.Now
+	}
+	return &fallbackProviderCooldown{
+		proxyGen:  proxyGen.Load(),
+		threshold: threshold,
+		duration:  duration,
+		nowFunc:   nowFunc,
+		entries:   make(map[string]*fallbackProviderCooldownEntry),
+	}
+}
+
+func normalizeFallbackProviderKey(provider string) string {
+	return strings.ToLower(strings.TrimSpace(provider))
+}
+
+func (c *fallbackProviderCooldown) syncProxyGenLocked() {
+	curGen := proxyGen.Load()
+	if c.proxyGen != curGen {
+		clear(c.entries)
+		c.proxyGen = curGen
+	}
+}
+
+func (c *fallbackProviderCooldown) inCooldown(provider string) bool {
+	if c == nil {
+		return false
+	}
+	key := normalizeFallbackProviderKey(provider)
+	if key == "" {
+		return false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.syncProxyGenLocked()
+	e, ok := c.entries[key]
+	if !ok || e.cooldownUntil.IsZero() {
+		return false
+	}
+	if c.nowFunc().Before(e.cooldownUntil) {
+		return true
+	}
+	e.cooldownUntil = time.Time{}
+	e.consecutiveFailures = 0
+	return false
+}
+
+func (c *fallbackProviderCooldown) recordFailure(provider string) (bool, time.Duration) {
+	if c == nil {
+		return false, 0
+	}
+	key := normalizeFallbackProviderKey(provider)
+	if key == "" {
+		return false, 0
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.syncProxyGenLocked()
+	now := c.nowFunc()
+	e, ok := c.entries[key]
+	if !ok {
+		e = &fallbackProviderCooldownEntry{}
+		c.entries[key] = e
+	}
+	if !e.cooldownUntil.IsZero() && now.Before(e.cooldownUntil) {
+		return false, 0
+	}
+	if !e.cooldownUntil.IsZero() {
+		e.cooldownUntil = time.Time{}
+		e.consecutiveFailures = 0
+	}
+	e.consecutiveFailures++
+	if e.consecutiveFailures >= c.threshold {
+		e.cooldownUntil = now.Add(c.duration)
+		return true, c.duration
+	}
+	return false, 0
+}
+
+func (c *fallbackProviderCooldown) recordSuccess(provider string) {
+	if c == nil {
+		return
+	}
+	key := normalizeFallbackProviderKey(provider)
+	if key == "" {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.syncProxyGenLocked()
+	delete(c.entries, key)
+}
+
+func getSharedFallbackTransport() *http.Transport {
+	curGen := proxyGen.Load()
+	sharedFallbackTransportMu.Lock()
+	defer sharedFallbackTransportMu.Unlock()
+	if sharedFallbackTransport != nil {
+		if sharedFallbackTransportProxyGen != curGen {
+			sharedFallbackTransport.CloseIdleConnections()
+			sharedFallbackTransportProxyGen = curGen
+		}
+		return sharedFallbackTransport
+	}
+	dialer := &net.Dialer{
+		Timeout:   defaultFallbackDialTimeout,
+		KeepAlive: 30 * time.Second,
+	}
+	guard := NewGuardedMediaDialer(Weibo, false, dialer, "已拦截公共图片缓存指向内网或回环地址")
+	sharedFallbackTransport = &http.Transport{
+		Proxy:                 guard.Proxy,
+		DialContext:           guard.DialContext,
+		MaxIdleConns:          8,
+		MaxIdleConnsPerHost:   2,
+		IdleConnTimeout:       30 * time.Second,
+		TLSHandshakeTimeout:   defaultFallbackTLSTimeout,
+		ExpectContinueTimeout: 1 * time.Second,
+		ResponseHeaderTimeout: defaultFallbackHeaderTimeout,
+	}
+	sharedFallbackTransportProxyGen = curGen
+	return sharedFallbackTransport
+}
+
+func isFallbackTimeoutErr(err, attemptErr error) bool {
+	if errors.Is(attemptErr, context.DeadlineExceeded) || errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	var netErr net.Error
+	return errors.As(err, &netErr) && netErr.Timeout()
+}
 
 // PublicImageCDNProvider describes one public image cache or web archive provider
 // consulted only after direct origin image fetching fails with 403/404/410 or
@@ -33,13 +204,17 @@ type PublicImageCDNProvider struct {
 // In unit tests (AllowLocalhost == true), zero external requests are ever attempted
 // unless Providers is explicitly populated with local 127.0.0.1 httptest endpoints.
 type PublicImageCDNFallbackConfig struct {
-	Site            ID
-	Providers       []PublicImageCDNProvider
-	AllowLocalhost  bool
-	WrapTransport   func(http.RoundTripper) http.RoundTripper
-	HeaderTimeout   time.Duration
-	IdleReadTimeout time.Duration
-	UserAgent       string
+	Site               ID
+	Providers          []PublicImageCDNProvider
+	AllowLocalhost     bool
+	WrapTransport      func(http.RoundTripper) http.RoundTripper
+	HeaderTimeout      time.Duration
+	IdleReadTimeout    time.Duration
+	ProviderTimeout    time.Duration
+	TotalTimeout       time.Duration
+	UserAgent          string
+	OnProviderCooldown func(provider string, cooldown time.Duration)
+	cooldown           *fallbackProviderCooldown
 }
 
 // DefaultPublicImageCDNProviders returns the ordered lossless-first public CDN
@@ -422,53 +597,90 @@ func FetchPublicImageCDNFallback(
 		maxBytes = DefaultMaxImageBytes
 	}
 
+	providerTimeout := cfg.ProviderTimeout
+	if providerTimeout <= 0 {
+		providerTimeout = defaultFallbackProviderTimeout
+	}
+	totalTimeout := cfg.TotalTimeout
+	if totalTimeout <= 0 {
+		totalTimeout = defaultFallbackTotalTimeout
+		if providerTimeout > totalTimeout {
+			totalTimeout = providerTimeout
+		}
+	}
 	headerTimeout := cfg.HeaderTimeout
 	if headerTimeout <= 0 {
 		headerTimeout = defaultFallbackHeaderTimeout
+		if providerTimeout < headerTimeout {
+			headerTimeout = providerTimeout
+		}
 	}
 	idleTimeout := cfg.IdleReadTimeout
 	if idleTimeout <= 0 {
 		idleTimeout = defaultFallbackIdleTimeout
+		if providerTimeout < idleTimeout {
+			idleTimeout = providerTimeout
+		}
 	}
 	ua := strings.TrimSpace(cfg.UserAgent)
 	if ua == "" {
 		ua = DefaultUserAgent
 	}
 
-	dialer := &net.Dialer{
-		Timeout:   10 * time.Second,
-		KeepAlive: 30 * time.Second,
+	var rt http.RoundTripper
+	if !cfg.AllowLocalhost && cfg.WrapTransport == nil && (cfg.HeaderTimeout <= 0 || cfg.HeaderTimeout == defaultFallbackHeaderTimeout) {
+		rt = getSharedFallbackTransport()
+	} else {
+		dialer := &net.Dialer{
+			Timeout:   defaultFallbackDialTimeout,
+			KeepAlive: 30 * time.Second,
+		}
+		guard := NewGuardedMediaDialer(Weibo, cfg.AllowLocalhost, dialer, "已拦截公共图片缓存指向内网或回环地址")
+		ownedTransport := &http.Transport{
+			Proxy:                 guard.Proxy,
+			DialContext:           guard.DialContext,
+			MaxIdleConns:          8,
+			MaxIdleConnsPerHost:   2,
+			IdleConnTimeout:       30 * time.Second,
+			TLSHandshakeTimeout:   defaultFallbackTLSTimeout,
+			ExpectContinueTimeout: 1 * time.Second,
+			ResponseHeaderTimeout: headerTimeout,
+		}
+		defer ownedTransport.CloseIdleConnections()
+		rt = ownedTransport
+		if cfg.AllowLocalhost {
+			rt = LoopbackTransport(rt)
+		}
+		if cfg.WrapTransport != nil {
+			rt = cfg.WrapTransport(rt)
+		}
 	}
-	guard := NewGuardedMediaDialer(Weibo, cfg.AllowLocalhost, dialer, "已拦截公共图片缓存指向内网或回环地址")
-	ownedTransport := &http.Transport{
-		Proxy:                 guard.Proxy,
-		DialContext:           guard.DialContext,
-		MaxIdleConns:          8,
-		MaxIdleConnsPerHost:   2,
-		IdleConnTimeout:       30 * time.Second,
-		TLSHandshakeTimeout:   10 * time.Second,
-		ExpectContinueTimeout: 1 * time.Second,
-		ResponseHeaderTimeout: headerTimeout,
-	}
-	defer ownedTransport.CloseIdleConnections()
 
-	var rt http.RoundTripper = ownedTransport
-	if cfg.AllowLocalhost {
-		rt = LoopbackTransport(rt)
+	var tracker *fallbackProviderCooldown
+	if cfg.cooldown != nil {
+		tracker = cfg.cooldown
+	} else if !cfg.AllowLocalhost && len(cfg.Providers) == 0 {
+		// Process-level cooldown is enabled only for production default providers;
+		// loopback and custom-provider unit tests remain isolated and deterministic.
+		tracker = defaultFallbackCooldown
 	}
-	if cfg.WrapTransport != nil {
-		rt = cfg.WrapTransport(rt)
-	}
+
+	totalCtx, totalCancel := context.WithTimeout(ctx, totalTimeout)
+	defer totalCancel()
+	totalDeadline, hasTotalDeadline := totalCtx.Deadline()
 
 	skipPhoton := isGIFSlot || isGIFOriginURL(parsedOrigin)
 	for _, prov := range providers {
-		if ctx.Err() != nil {
+		if totalCtx.Err() != nil {
 			return nil, "", "", false
 		}
 		if skipPhoton && strings.EqualFold(strings.TrimSpace(prov.Name), "photon") {
 			continue
 		}
 		if prov.BuildURL == nil {
+			continue
+		}
+		if tracker != nil && tracker.inCooldown(prov.Name) {
 			continue
 		}
 		targetURL, built := prov.BuildURL(parsedOrigin, cleanOrigin)
@@ -495,27 +707,68 @@ func FetchPublicImageCDNFallback(
 			Timeout:   0,
 			CheckRedirect: func(req *http.Request, via []*http.Request) error {
 				if len(via) > maxHops {
-					return errors.New("fallback redirect limit exceeded")
+					return errFallbackRedirectLimit
 				}
 				if !validateFallbackProviderURL(req.URL.String(), allowedDomains, allowLocal) {
-					return errors.New("fallback redirect host blocked")
+					return errFallbackRedirectBlocked
 				}
 				stripSensitiveFallbackHeaders(req, ua)
 				return nil
 			},
 		}
 
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, targetURL, nil)
+		attemptTruncatedByTotal := false
+		if hasTotalDeadline {
+			remaining := time.Until(totalDeadline)
+			if remaining <= 0 {
+				return nil, "", "", false
+			}
+			attemptTruncatedByTotal = remaining < providerTimeout/2
+		}
+
+		attemptCtx, attemptCancel := context.WithTimeout(totalCtx, providerTimeout)
+		req, err := http.NewRequestWithContext(attemptCtx, http.MethodGet, targetURL, nil)
 		if err != nil {
+			attemptCancel()
 			continue
 		}
 		stripSensitiveFallbackHeaders(req, ua)
 
 		resp, err := client.Do(req)
 		if err != nil {
+			attemptErr := attemptCtx.Err()
+			attemptCancel()
+			if ctx.Err() != nil {
+				return nil, "", "", false
+			}
+			if tracker != nil &&
+				!errors.Is(err, errFallbackRedirectLimit) &&
+				!errors.Is(err, errFallbackRedirectBlocked) &&
+				!(attemptTruncatedByTotal && totalCtx.Err() != nil && isFallbackTimeoutErr(err, attemptErr)) {
+				if entered, cd := tracker.recordFailure(prov.Name); entered && cfg.OnProviderCooldown != nil {
+					cfg.OnProviderCooldown(prov.Name, cd)
+				}
+			}
 			continue
 		}
-		raw, ct, valid := readAndValidateFallbackImageResponse(cfg.Site, resp, provLimit, idleTimeout, cleanOrigin, expectedW, expectedH, isGIFSlot)
+
+		raw, ct, valid, readErr := readAndValidateFallbackImageResponse(cfg.Site, resp, provLimit, idleTimeout, cleanOrigin, expectedW, expectedH, isGIFSlot)
+		attemptErr := attemptCtx.Err()
+		attemptCancel()
+		if readErr != nil {
+			if ctx.Err() != nil {
+				return nil, "", "", false
+			}
+			if tracker != nil && !(attemptTruncatedByTotal && totalCtx.Err() != nil && isFallbackTimeoutErr(readErr, attemptErr)) {
+				if entered, cd := tracker.recordFailure(prov.Name); entered && cfg.OnProviderCooldown != nil {
+					cfg.OnProviderCooldown(prov.Name, cd)
+				}
+			}
+			continue
+		}
+		if tracker != nil {
+			tracker.recordSuccess(prov.Name)
+		}
 		if valid {
 			return raw, ct, prov.Name, true
 		}
@@ -564,45 +817,54 @@ func readAndValidateFallbackImageResponse(
 	cleanOriginURL string,
 	expectedW, expectedH int,
 	isGIFSlot bool,
-) ([]byte, string, bool) {
+) ([]byte, string, bool, error) {
 	body := WrapIdleReadCloser(resp.Body, idleTimeout, nil)
 	defer body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, "", false
+		if _, err := io.Copy(io.Discard, io.LimitReader(body, fallbackDrainNonOKLimitBytes)); err != nil {
+			return nil, "", false, err
+		}
+		return nil, "", false, nil
 	}
 	if resp.ContentLength > maxBytes {
-		return nil, "", false
+		return nil, "", false, nil
 	}
 	rawCT := strings.TrimSpace(resp.Header.Get("Content-Type"))
 	mt, _, _ := mime.ParseMediaType(rawCT)
 	mt = strings.ToLower(strings.TrimSpace(mt))
 	switch mt {
 	case "text/html", "application/xhtml+xml", "application/json", "text/json", "text/plain", "text/xml", "application/xml", "application/javascript", "text/javascript":
-		return nil, "", false
+		if _, err := io.Copy(io.Discard, io.LimitReader(body, fallbackDrainNonOKLimitBytes)); err != nil {
+			return nil, "", false, err
+		}
+		return nil, "", false, nil
 	}
 	if mt != "" && !strings.HasPrefix(mt, "image/") && mt != "application/octet-stream" {
-		return nil, "", false
+		return nil, "", false, nil
 	}
 
 	data, err := io.ReadAll(io.LimitReader(body, maxBytes+1))
-	if err != nil || len(data) == 0 || int64(len(data)) > maxBytes {
-		return nil, "", false
+	if err != nil {
+		return nil, "", false, err
+	}
+	if len(data) == 0 || int64(len(data)) > maxBytes {
+		return nil, "", false, nil
 	}
 	if LooksLikeDisguisedImageText(data) {
-		return nil, "", false
+		return nil, "", false, nil
 	}
 	ext, magicOK := SniffImageMagicBytes(data)
 	if !magicOK {
-		return nil, "", false
+		return nil, "", false, nil
 	}
 	if LooksLikeExpiredPlaceholderImageBytesForSite(siteID, data, cleanOriginURL, expectedW, expectedH, isGIFSlot) {
-		return nil, "", false
+		return nil, "", false, nil
 	}
 	if mt == "" || mt == "application/octet-stream" {
 		mt = mimeTypeForImageExt(ext)
 	}
-	return data, mt, true
+	return data, mt, true, nil
 }
 
 func mimeTypeForImageExt(ext string) string {
