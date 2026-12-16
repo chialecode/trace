@@ -340,6 +340,9 @@ func convertSiteDownloadPlan(p site.DownloadPlan) WorkDownloadPlan {
 		} else {
 			kind = "dynamic"
 		}
+		if strings.EqualFold(strings.TrimSpace(p.Kind), "hls_only") {
+			hlsOnly = true
+		}
 	} else if p.Site == site.X {
 		kind = "dynamic"
 		if strings.EqualFold(strings.TrimSpace(p.Kind), "hls_only") {

@@ -401,7 +401,7 @@ func (m *Manager) downloadRangeWithRefresh(
 	if err == nil {
 		return n, sha, ct, nil
 	}
-	if refreshURLs == nil || ctx.Err() != nil {
+	if refreshURLs == nil || ctx.Err() != nil || IsHLSPlaylistStreamError(err) {
 		return 0, "", "", err
 	}
 	isUnavailable := site.IsKind(err, site.ErrKindUnavailable)
@@ -1622,6 +1622,11 @@ func (m *Manager) fetchRangeSegment(
 		if nr > 0 {
 			if !checkedHead {
 				checkedHead = true
+				if !isImage && looksLikeHLSPlaylistBody(buf[:nr]) {
+					_ = f.Close()
+					_ = os.Remove(partPath)
+					return segmentResult{newOffset: 0}, rawCT, newHLSPlaylistStreamError(spec.site, resp.StatusCode, "EXTM3U")
+				}
 				if looksLikeDisguisedTextBody(buf[:nr]) {
 					_ = f.Close()
 					_ = os.Remove(partPath)

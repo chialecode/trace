@@ -13,12 +13,88 @@ import (
 	"trace.invalid/trace/internal/site"
 )
 
+// ErrHLSPlaylistStream indicates a single-file video/audio download received an
+// HLS playlist (M3U8 content type or #EXTM3U body) instead of progressive media.
+// It unwraps to an Unsupported site.ErrKindUnavailable error (never ErrKindSchemaChanged)
+// so callers degrade cleanly to partial without triggering site-level schema stops.
+var ErrHLSPlaylistStream = errors.New("hls playlist stream unsupported")
+
+type hlsPlaylistStreamError struct {
+	siteErr *site.Error
+}
+
+func (e *hlsPlaylistStreamError) Error() string {
+	if e != nil && e.siteErr != nil {
+		return e.siteErr.Error()
+	}
+	return ErrHLSPlaylistStream.Error()
+}
+
+func (e *hlsPlaylistStreamError) Unwrap() []error {
+	if e == nil || e.siteErr == nil {
+		return []error{ErrHLSPlaylistStream}
+	}
+	return []error{ErrHLSPlaylistStream, e.siteErr}
+}
+
+func newHLSPlaylistStreamError(siteID site.ID, statusCode int, detail string) error {
+	msg := WeiboHLSOnlyMissingReason
+	if siteID == site.X {
+		msg = XHLSOnlyMissingReason
+	}
+	if strings.TrimSpace(detail) != "" {
+		msg = msg + " (" + strings.TrimSpace(detail) + ")"
+	}
+	return &hlsPlaylistStreamError{
+		siteErr: &site.Error{
+			Site:        siteID,
+			Kind:        site.ErrKindUnavailable,
+			HTTPStatus:  statusCode,
+			Unsupported: true,
+			Message:     msg,
+		},
+	}
+}
+
+// IsHLSPlaylistStreamError reports whether err is a typed HLS playlist rejection
+// from single-file media sniffing.
+func IsHLSPlaylistStreamError(err error) bool {
+	return errors.Is(err, ErrHLSPlaylistStream)
+}
+
+func looksLikeHLSPlaylistBody(head []byte) bool {
+	trimmed := bytes.TrimPrefix(head, []byte{0xEF, 0xBB, 0xBF})
+	trimmed = bytes.TrimLeft(trimmed, " \t\r\n")
+	if len(trimmed) < len("#EXTM3U") {
+		return false
+	}
+	if !bytes.EqualFold(trimmed[:len("#EXTM3U")], []byte("#EXTM3U")) {
+		return false
+	}
+	if len(trimmed) == len("#EXTM3U") {
+		return true
+	}
+	switch trimmed[len("#EXTM3U")] {
+	case '\r', '\n', ' ', '\t':
+		return true
+	default:
+		return false
+	}
+}
+
 func rejectDisguisedMediaContentType(siteID site.ID, rawCT, role string, statusCode int) error {
 	mediaType, _, err := mime.ParseMediaType(rawCT)
 	if err != nil {
 		mediaType = strings.ToLower(strings.TrimSpace(strings.SplitN(rawCT, ";", 2)[0]))
 	}
 	mediaType = strings.ToLower(strings.TrimSpace(mediaType))
+	isImageRole := role == "image" || role == "cover" || role == "image_nowm"
+	if !isImageRole {
+		switch mediaType {
+		case "application/vnd.apple.mpegurl", "application/x-mpegurl", "audio/mpegurl", "audio/x-mpegurl", "video/x-flv":
+			return newHLSPlaylistStreamError(siteID, statusCode, mediaType)
+		}
+	}
 	switch mediaType {
 	case "text/html", "application/xhtml+xml", "application/json", "text/json", "text/plain", "text/xml", "application/xml", "application/javascript", "text/javascript":
 		return &site.Error{
@@ -28,7 +104,7 @@ func rejectDisguisedMediaContentType(siteID site.ID, rawCT, role string, statusC
 			Message:    fmt.Sprintf("媒体请求返回了非媒体类型 (%s)", mediaType),
 		}
 	}
-	if (role == "image" || role == "cover" || role == "image_nowm") && mediaType != "" &&
+	if isImageRole && mediaType != "" &&
 		!strings.HasPrefix(mediaType, "image/") && mediaType != "application/octet-stream" {
 		return &site.Error{
 			Site:       siteID,

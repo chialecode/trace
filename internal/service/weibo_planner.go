@@ -305,7 +305,7 @@ func canReuseWeiboPostMedia(post *weibo.Post) bool {
 		return false
 	}
 	for _, img := range post.Images {
-		if img.Kind == weibo.MediaKindVideo && (img.VideoStream == nil || strings.TrimSpace(img.VideoStream.URL) == "") {
+		if img.Kind == weibo.MediaKindVideo && !img.HLSOnly && (img.VideoStream == nil || strings.TrimSpace(img.VideoStream.URL) == "") {
 			return false
 		}
 		if img.Kind == weibo.MediaKindLivePhoto && strings.TrimSpace(img.MotionURL) == "" {
@@ -314,7 +314,7 @@ func canReuseWeiboPostMedia(post *weibo.Post) bool {
 	}
 	if post.Retweeted != nil {
 		for _, img := range post.Retweeted.Images {
-			if img.Kind == weibo.MediaKindVideo && (img.VideoStream == nil || strings.TrimSpace(img.VideoStream.URL) == "") {
+			if img.Kind == weibo.MediaKindVideo && !img.HLSOnly && (img.VideoStream == nil || strings.TrimSpace(img.VideoStream.URL) == "") {
 				return false
 			}
 			if img.Kind == weibo.MediaKindLivePhoto && strings.TrimSpace(img.MotionURL) == "" {
@@ -322,10 +322,10 @@ func canReuseWeiboPostMedia(post *weibo.Post) bool {
 			}
 		}
 	}
-	if post.Video != nil && (post.Video.Selected == nil || strings.TrimSpace(post.Video.Selected.URL) == "" || post.Video.LegacyFallback) {
+	if post.Video != nil && !post.Video.HLSOnly && (post.Video.Selected == nil || strings.TrimSpace(post.Video.Selected.URL) == "" || post.Video.LegacyFallback) {
 		return false
 	}
-	if post.Retweeted != nil && post.Retweeted.Video != nil && (post.Retweeted.Video.Selected == nil || strings.TrimSpace(post.Retweeted.Video.Selected.URL) == "" || post.Retweeted.Video.LegacyFallback) {
+	if post.Retweeted != nil && post.Retweeted.Video != nil && !post.Retweeted.Video.HLSOnly && (post.Retweeted.Video.Selected == nil || strings.TrimSpace(post.Retweeted.Video.Selected.URL) == "" || post.Retweeted.Video.LegacyFallback) {
 		return false
 	}
 	return true
@@ -700,7 +700,39 @@ func (b *Backend) buildWeiboWorkPlanFromPost(post *weibo.Post) (download.WorkDow
 }
 
 func (b *Backend) buildWeiboWorkPlanFromStandaloneVideo(vr *weibo.VideoPageResult) (download.WorkDownloadPlan, error) {
-	if vr == nil || vr.Video == nil || vr.Video.Selected == nil || strings.TrimSpace(vr.Video.Selected.URL) == "" {
+	if vr == nil || vr.Video == nil {
+		return download.WorkDownloadPlan{}, &site.Error{
+			Site:    site.Weibo,
+			Kind:    site.ErrKindUnavailable,
+			Message: "该微博视频未提供可缓存的视频流",
+		}
+	}
+	var coverURLs []string
+	if vr.Video.CoverURL != "" {
+		coverURLs = []string{vr.Video.CoverURL}
+	}
+	if vr.Video.Selected == nil || strings.TrimSpace(vr.Video.Selected.URL) == "" {
+		if vr.Video.HLSOnly {
+			sitePlan := site.DownloadPlan{
+				Site:         site.Weibo,
+				ItemKey:      weibo.VideoItemKey(vr.ObjectID),
+				TargetID:     vr.ObjectID,
+				Kind:         "hls_only",
+				CanonicalURL: vr.CanonicalURL,
+				AuthorUID:    vr.AuthorUID,
+				AuthorName:   vr.AuthorName,
+				Title:        vr.Title,
+				DurationSec:  vr.Video.DurationSec,
+				CoverURLs:    coverURLs,
+				Media:        b.weibo.MediaTransport(),
+			}
+			plan := download.WorkDownloadPlanFromSite(sitePlan)
+			if oid := library.SanitizeMediaToken(firstNonEmpty(vr.Video.ObjectID, vr.ObjectID)); oid != "" {
+				plan.MediaID = oid
+				plan.AssetIDs = []string{oid}
+			}
+			return plan, nil
+		}
 		return download.WorkDownloadPlan{}, &site.Error{
 			Site:    site.Weibo,
 			Kind:    site.ErrKindUnavailable,
@@ -719,10 +751,6 @@ func (b *Backend) buildWeiboWorkPlanFromStandaloneVideo(vr *weibo.VideoPageResul
 			seenURL[u] = true
 			videoURLs = append(videoURLs, u)
 		}
-	}
-	var coverURLs []string
-	if vr.Video.CoverURL != "" {
-		coverURLs = []string{vr.Video.CoverURL}
 	}
 	audioOnly := vr.Video.AudioOnly || sel.AudioOnly
 	var planVideoURLs, planAudioURLs []string

@@ -270,6 +270,50 @@ func (a *Adapter) PlanDownloadFromPost(post *Post) (site.DownloadPlan, error) {
 		}, nil
 	}
 
+	// Single HLS-only video (e.g. wblive replay exposing only .m3u8/.flv) -> Kind "hls_only".
+	if len(images) == 0 && video != nil && video.HLSOnly {
+		var coverURLs []string
+		if video.CoverURL != "" {
+			coverURLs = []string{video.CoverURL}
+		}
+		return site.DownloadPlan{
+			Site:                    site.Weibo,
+			ItemKey:                 PostItemKey(post.Mid),
+			TargetID:                post.Mid,
+			Kind:                    "hls_only",
+			CanonicalURL:            post.CanonicalURL,
+			AuthorUID:               post.Author.UID,
+			AuthorName:              post.Author.ScreenName,
+			AuthorFace:              post.Author.AvatarURL,
+			Title:                   title,
+			Desc:                    desc,
+			Links:                   outerLinks,
+			PubTs:                   post.CreatedAt,
+			DurationSec:             video.DurationSec,
+			IsForward:               post.IsRetweet,
+			IsFastRetweet:           post.IsFastRetweet,
+			OriginID:                originID,
+			OriginMblogID:           originMblogID,
+			OriginCanonicalURL:      originCanonicalURL,
+			OriginAuthorUID:         originUID,
+			OriginAuthorName:        originName,
+			OriginAuthorFace:        originFace,
+			OriginPubTs:             originPubTs,
+			OriginText:              originText,
+			OriginLinks:             originLinks,
+			OriginVideoTitle:        originVideoTitle,
+			OriginUnavailable:       originUnavailable,
+			OriginUnavailableReason: originUnavailableReason,
+			OriginCard:              originCard,
+			Card:                    outerCard,
+			VideoFromOrigin:         videoFromOrigin,
+			VisibleType:             post.Visible.Type,
+			VisibleLabel:            post.Visible.Label,
+			CoverURLs:               coverURLs,
+			Media:                   a.client.MediaTransport(),
+		}, nil
+	}
+
 	// Images, >9 images, GIF, LivePhoto, mixed media, or pure text/card post -> Kind "image_note".
 	mediaSpec := a.client.MediaTransport()
 	hasLivePhotoHop := false
@@ -305,9 +349,13 @@ func (a *Adapter) PlanDownloadFromPost(post *Post) (site.DownloadPlan, error) {
 			hasLivePhotoHop = true
 		}
 
+		mediaRole := img.Kind
+		if img.Kind == MediaKindVideo && img.HLSOnly && len(vidURLs) == 0 {
+			mediaRole = "hls_only"
+		}
 		asset := site.MediaImageAsset{
 			Index:            idx,
-			MediaRole:        img.Kind,
+			MediaRole:        mediaRole,
 			FromOrigin:       img.FromOrigin,
 			Width:            img.Width,
 			Height:           img.Height,
@@ -394,7 +442,33 @@ func toRichCardSummary(c *RichCard) *site.RichCardSummary {
 }
 
 func (a *Adapter) planDownloadFromStandaloneVideo(vr *VideoPageResult) (site.DownloadPlan, error) {
-	if vr == nil || vr.Video == nil || vr.Video.Selected == nil {
+	if vr == nil || vr.Video == nil {
+		return site.DownloadPlan{}, &site.Error{
+			Site:    site.Weibo,
+			Kind:    site.ErrKindUnavailable,
+			Message: "该微博视频未提供可缓存的视频流",
+		}
+	}
+	var coverURLs []string
+	if vr.Video.CoverURL != "" {
+		coverURLs = []string{vr.Video.CoverURL}
+	}
+	if vr.Video.Selected == nil {
+		if vr.Video.HLSOnly {
+			return site.DownloadPlan{
+				Site:         site.Weibo,
+				ItemKey:      VideoItemKey(vr.ObjectID),
+				TargetID:     vr.ObjectID,
+				Kind:         "hls_only",
+				CanonicalURL: vr.CanonicalURL,
+				AuthorUID:    vr.AuthorUID,
+				AuthorName:   vr.AuthorName,
+				Title:        vr.Title,
+				DurationSec:  vr.Video.DurationSec,
+				CoverURLs:    coverURLs,
+				Media:        a.client.MediaTransport(),
+			}, nil
+		}
 		return site.DownloadPlan{}, &site.Error{
 			Site:    site.Weibo,
 			Kind:    site.ErrKindUnavailable,
@@ -403,10 +477,6 @@ func (a *Adapter) planDownloadFromStandaloneVideo(vr *VideoPageResult) (site.Dow
 	}
 	sel := vr.Video.Selected
 	streamURLs := buildSelectedStreamCandidateURLs(sel)
-	var coverURLs []string
-	if vr.Video.CoverURL != "" {
-		coverURLs = []string{vr.Video.CoverURL}
-	}
 	audioOnly := vr.Video.AudioOnly || sel.AudioOnly
 	planKind := "single_mp4"
 	var videoURLs, audioURLs []string

@@ -321,13 +321,63 @@ func weiboHasNonGIFFormatInGIFSlot(meta library.ItemMetadata) bool {
 	return false
 }
 
-func weiboHasVideoMedia(meta library.ItemMetadata) bool {
-	if meta.DouyinVideo != nil || strings.EqualFold(strings.TrimSpace(meta.Kind), "video") {
+func weiboSlotHLSOnlyInMissing(missing []library.MissingRecord, slotItem string) bool {
+	want := strings.ToLower(strings.TrimSpace(slotItem))
+	if want == "" || len(missing) == 0 {
+		return false
+	}
+	for _, m := range missing {
+		if strings.ToLower(strings.TrimSpace(m.Item)) == want &&
+			strings.Contains(m.Reason, download.WeiboHLSOnlyMissingReason) {
+			return true
+		}
+	}
+	return false
+}
+
+func weiboHLSOnlyMissingRecovered(item library.ItemMetadata, images []weibo.ImageAsset, singleVideo *weibo.VideoAsset) bool {
+	hasHLSMissing := false
+	for _, m := range item.Missing {
+		if strings.Contains(m.Reason, download.WeiboHLSOnlyMissingReason) {
+			hasHLSMissing = true
+			break
+		}
+	}
+	if !hasHLSMissing {
+		return false
+	}
+	if len(images) == 0 && singleVideo != nil && !singleVideo.HLSOnly && singleVideo.Selected != nil && strings.TrimSpace(singleVideo.Selected.URL) != "" {
 		return true
 	}
-	for _, pg := range meta.NotePages {
-		if strings.EqualFold(strings.TrimSpace(pg.Kind), "video") && !pg.GIF {
+	for _, img := range images {
+		if img.Kind == weibo.MediaKindVideo && !img.HLSOnly && img.VideoStream != nil && strings.TrimSpace(img.VideoStream.URL) != "" {
 			return true
+		}
+	}
+	return false
+}
+
+func weiboHasVideoMedia(meta library.ItemMetadata) bool {
+	if meta.DouyinVideo != nil {
+		return true
+	}
+	if strings.EqualFold(strings.TrimSpace(meta.Kind), "video") {
+		if hasMediaRole(meta.Media, "video") || !weiboSlotHLSOnlyInMissing(meta.Missing, "video.mp4") {
+			return true
+		}
+	}
+	for i, pg := range meta.NotePages {
+		if strings.EqualFold(strings.TrimSpace(pg.Kind), "video") && !pg.GIF {
+			if strings.TrimSpace(pg.Video) != "" {
+				return true
+			}
+			pageIdx := pg.Index
+			if pageIdx <= 0 {
+				pageIdx = i + 1
+			}
+			if !weiboSlotHLSOnlyInMissing(meta.Missing, fmt.Sprintf("images/%02d.mp4", pageIdx)) {
+				return true
+			}
 		}
 	}
 	return false
@@ -475,7 +525,7 @@ func weiboTierC2NeedsFullReenqueue(
 	if post.EditCount > 0 && len(item.EditHistory) == 0 && item.CacheStandardVersion < library.WeiboCacheStandardVersion {
 		return true
 	}
-	if library.NeedsCompletion(item) && !allMissingAreWeiboUnavailable(item.Missing) {
+	if library.NeedsCompletion(item) && (!allMissingAreWeiboUnavailable(item.Missing) || weiboHLSOnlyMissingRecovered(item, images, singleVideo)) {
 		return true
 	}
 	if localBody := strings.TrimSpace(firstNonEmpty(item.Text, item.Desc)); localBody != "" {

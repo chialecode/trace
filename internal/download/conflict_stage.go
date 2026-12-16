@@ -981,7 +981,7 @@ func (m *Manager) stageWeiboConflict(ctx context.Context, t *Task, localMeta lib
 	if len(plan.Pages) == 0 && plan.AudioOnly && len(plan.AudioURLs) > 0 {
 		return m.executeWeiboSingleAudioTask(ctx, t, plan, planner, itemKind, rawID, previous, exists, itemDir, resolvedForward, resolvedVia)
 	}
-	if len(plan.Pages) == 0 && len(plan.VideoURLs) > 0 {
+	if len(plan.Pages) == 0 && (len(plan.VideoURLs) > 0 || isWeiboPlanHLSOnly(plan)) {
 		return m.executeWeiboSingleVideoTask(ctx, t, plan, planner, itemKind, rawID, previous, exists, itemDir, resolvedForward, resolvedVia)
 	}
 	return m.executeWeiboPostTask(ctx, t, plan, planner, itemKind, rawID, previous, exists, itemDir, resolvedForward, resolvedVia)

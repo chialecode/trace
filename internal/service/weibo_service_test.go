@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image/color"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -1187,3 +1188,350 @@ func ioNopCloser(r *bytes.Reader) readCloser { return readCloser{r} }
 type readCloser struct{ *bytes.Reader }
 
 func (readCloser) Close() error { return nil }
+
+func TestWeiboCanReusePostMediaAndBuildPlanHLSOnly(t *testing.T) {
+	t.Parallel()
+	h := newWeiboThreeSiteHarness(t)
+
+	// 1. Single HLS-only live replay post is reusable without extra statuses/show and builds HLSOnly work plan.
+	hlsPost := &weibo.Post{
+		Mid:          "5090000000000901",
+		MblogID:      "O00000901",
+		Author:       weibo.AuthorSummary{UID: synthWeiboUID, ScreenName: synthWeiboName},
+		Text:         "直播回放仅分段流",
+		CanonicalURL: "https://weibo.com/" + synthWeiboUID + "/O00000901",
+		Video: &weibo.VideoAsset{
+			ObjectID:       "1022:2321325090000000000901",
+			Title:          "合成回放",
+			DurationSec:    6240,
+			CoverURL:       "https://wx1.sinaimg.cn/large/hls_replay.jpg",
+			PublicCoverURL: "https://wx1.sinaimg.cn/large/hls_replay.jpg",
+			HLSOnly:        true,
+		},
+	}
+	if !canReuseWeiboPostMedia(hlsPost) {
+		t.Fatal("canReuseWeiboPostMedia(HLSOnly video) = false, want true")
+	}
+	plan, err := h.backend.buildWeiboWorkPlanFromPost(hlsPost)
+	if err != nil {
+		t.Fatalf("buildWeiboWorkPlanFromPost(HLSOnly): %v", err)
+	}
+	if !plan.HLSOnly || len(plan.VideoURLs) != 0 || plan.MediaID != "1022:2321325090000000000901" || len(plan.CoverURLs) != 1 {
+		t.Fatalf("HLSOnly work plan = (hlsOnly=%v vids=%v mediaID=%q covers=%v)", plan.HLSOnly, plan.VideoURLs, plan.MediaID, plan.CoverURLs)
+	}
+
+	// 2. Mixed-media HLS-only video item is reusable and maps to page HLSOnly=true.
+	mixPost := &weibo.Post{
+		Mid:    "5090000000000902",
+		Author: weibo.AuthorSummary{UID: synthWeiboUID, ScreenName: synthWeiboName},
+		Text:   "混排分段流",
+		Images: []weibo.ImageAsset{
+			{Index: 1, PicID: "pic01", Kind: weibo.MediaKindImage, URL: "https://wx1.sinaimg.cn/large/pic01.jpg"},
+			{Index: 2, ObjectID: "1022:2321325090000000000902", Kind: weibo.MediaKindVideo, URL: "https://wx1.sinaimg.cn/large/vidcov.jpg", HLSOnly: true},
+		},
+	}
+	if !canReuseWeiboPostMedia(mixPost) {
+		t.Fatal("canReuseWeiboPostMedia(mixed HLSOnly video) = false, want true")
+	}
+	mixPlan, err := h.backend.buildWeiboWorkPlanFromPost(mixPost)
+	if err != nil {
+		t.Fatalf("buildWeiboWorkPlanFromPost(mixed HLSOnly): %v", err)
+	}
+	if len(mixPlan.Pages) != 2 || !mixPlan.Pages[1].HLSOnly || len(mixPlan.Pages[1].VideoURLs) != 0 {
+		t.Fatalf("mixed HLSOnly work plan pages = %+v", mixPlan.Pages)
+	}
+
+	// 3. Contrast: genuinely abbreviated video (Selected==nil && !HLSOnly) still MUST NOT be reused.
+	abbrevPost := &weibo.Post{
+		Mid:    "5090000000000903",
+		Author: weibo.AuthorSummary{UID: synthWeiboUID, ScreenName: synthWeiboName},
+		Text:   "缺流视频",
+		Video:  &weibo.VideoAsset{ObjectID: "1034:5090000000000903"},
+	}
+	if canReuseWeiboPostMedia(abbrevPost) {
+		t.Fatal("canReuseWeiboPostMedia(abbreviated non-HLS video) = true, want false")
+	}
+}
+
+func TestWeiboHLSOnlyBackfillAndInspectAntiLoopAndMP4Recovery(t *testing.T) {
+	t.Parallel()
+	h := newWeiboThreeSiteHarness(t)
+	hdCover := makeServiceTestJPEG(t, 1280, 720, color.RGBA{R: 32, G: 64, B: 128, A: 255})
+	hdPhoto := makeServiceTestJPEG(t, 1200, 900, color.RGBA{R: 64, G: 128, B: 32, A: 255})
+
+	writeFileAndRecord := func(dir, rel, role, source string, w, h int, data []byte) library.MediaFile {
+		full := filepath.Join(dir, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return library.MediaFile{
+			Role:   role,
+			Path:   rel,
+			Bytes:  int64(len(data)),
+			SHA256: sha256HexBytes(data),
+			Width:  w,
+			Height: h,
+			Source: source,
+		}
+	}
+
+	// 1. Seed 3 cached HLS-only Weibo items (CacheStandardVersion == 0, Status == "partial"):
+	//    (a) unsubscribed single-video live replay, (b) standalone 1034: video, (c) mixed-media post with HLS-only video page.
+	const (
+		midReplay = "5090000000000931"
+		oidAlone  = "1034_5090000000000932"
+		midMixed  = "5090000000000933"
+	)
+
+	dirReplay, err := library.WeiboPostDir(h.backend.lib.CacheDir(), synthWeiboUID, midReplay, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	covReplay := writeFileAndRecord(dirReplay, "cover.jpg", "cover", "https://wx1.sinaimg.cn/large/replay_cov_931.jpg", 1280, 720, hdCover)
+	metaReplay := library.ItemMetadata{
+		Version:      1,
+		ID:           "dynamic:" + midReplay,
+		Site:         string(site.Weibo),
+		Kind:         "dynamic",
+		Status:       "partial",
+		Title:        "未订阅直播回放",
+		Desc:         "未订阅直播回放",
+		Text:         "未订阅直播回放",
+		DynamicType:  "video",
+		TypeLabel:    "视频",
+		URL:          "https://weibo.com/detail/" + midReplay,
+		PubTs:        1765300931,
+		Duration:     6240,
+		Author:       library.ItemAuthor{Site: string(site.Weibo), UID: synthWeiboUID, Name: synthWeiboName},
+		AssetIDs:     []string{"1022:2321325090000000000931"},
+		Media:        []library.MediaFile{covReplay},
+		Missing:      []library.MissingRecord{{Item: "video.mp4", Reason: download.WeiboHLSOnlyMissingReason}},
+		DirectCached: true,
+	}
+	if _, err := h.backend.lib.SaveItem(dirReplay, metaReplay); err != nil {
+		t.Fatalf("SaveItem(replay): %v", err)
+	}
+
+	dirAlone, err := library.WeiboPostDir(h.backend.lib.CacheDir(), synthWeiboUID, oidAlone, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	covAlone := writeFileAndRecord(dirAlone, "cover.jpg", "cover", "https://wx1.sinaimg.cn/large/alone_cov_932.jpg", 1280, 720, hdCover)
+	metaAlone := library.ItemMetadata{
+		Version:      1,
+		ID:           "video:" + oidAlone,
+		Site:         string(site.Weibo),
+		Kind:         "video",
+		Status:       "partial",
+		Title:        "独立分段流视频",
+		Desc:         "独立分段流视频",
+		URL:          "https://weibo.com/tv/show/1034:5090000000000932",
+		PubTs:        1765300932,
+		Duration:     180,
+		Author:       library.ItemAuthor{Site: string(site.Weibo), UID: synthWeiboUID, Name: synthWeiboName},
+		AssetIDs:     []string{"1034:5090000000000932"},
+		Media:        []library.MediaFile{covAlone},
+		Missing:      []library.MissingRecord{{Item: "video.mp4", Reason: download.WeiboHLSOnlyMissingReason}},
+		DirectCached: true,
+	}
+	if _, err := h.backend.lib.SaveItem(dirAlone, metaAlone); err != nil {
+		t.Fatalf("SaveItem(standalone): %v", err)
+	}
+
+	dirMixed, err := library.WeiboPostDir(h.backend.lib.CacheDir(), synthWeiboUID, midMixed, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	imgMix := writeFileAndRecord(dirMixed, "images/01.jpg", "image", "https://wx1.sinaimg.cn/large/mix_933_01.jpg", 1200, 900, hdPhoto)
+	nowmMix := writeFileAndRecord(dirMixed, "images/01_nowm.jpg", "image_nowm", "https://wx1.sinaimg.cn/oslarge/mix_933_01.jpg", 1200, 900, hdPhoto)
+	covMix := writeFileAndRecord(dirMixed, "images/02.jpg", "cover", "https://wx1.sinaimg.cn/large/mix_933_02.jpg", 1280, 720, hdCover)
+	metaMixed := library.ItemMetadata{
+		Version:        1,
+		ID:             "dynamic:" + midMixed,
+		Site:           string(site.Weibo),
+		Kind:           "dynamic",
+		Status:         "partial",
+		Title:          "混排分段流视频帖",
+		Desc:           "混排分段流视频帖",
+		Text:           "混排分段流视频帖",
+		DynamicType:    "draw",
+		TypeLabel:      "图文",
+		URL:            "https://weibo.com/detail/" + midMixed,
+		PubTs:          1765300933,
+		Author:         library.ItemAuthor{Site: string(site.Weibo), UID: synthWeiboUID, Name: synthWeiboName},
+		WeiboNoWMState: library.WeiboNoWMStateChecked,
+		AssetIDs:       []string{"mix_933_01", "1022:2321325090000000000933"},
+		Media:          []library.MediaFile{imgMix, nowmMix, covMix},
+		NotePages: []library.NotePageRecord{
+			{Index: 1, Kind: "image", MediaID: "mix_933_01", Image: "images/01.jpg", NoWatermark: "images/01_nowm.jpg", Width: 1200, Height: 900},
+			{Index: 2, Kind: "video", MediaID: "1022:2321325090000000000933", Cover: "images/02.jpg", Duration: 90},
+		},
+		Missing:      []library.MissingRecord{{Item: "images/02.mp4", Reason: download.WeiboHLSOnlyMissingReason}},
+		DirectCached: true,
+	}
+	if _, err := h.backend.lib.SaveItem(dirMixed, metaMixed); err != nil {
+		t.Fatalf("SaveItem(mixed): %v", err)
+	}
+
+	// Reload persisted metadata so ItemDir / ItemKey / RawID match production queries.
+	savedReplay, ok, err := h.backend.lib.GetItem("weibo:dynamic:" + midReplay)
+	if err != nil || !ok {
+		t.Fatalf("GetItem(replay): ok=%v err=%v", ok, err)
+	}
+	savedAlone, ok, err := h.backend.lib.GetItem("weibo:video:" + oidAlone)
+	if err != nil || !ok {
+		t.Fatalf("GetItem(standalone): ok=%v err=%v", ok, err)
+	}
+	savedMixed, ok, err := h.backend.lib.GetItem("weibo:dynamic:" + midMixed)
+	if err != nil || !ok {
+		t.Fatalf("GetItem(mixed): ok=%v err=%v", ok, err)
+	}
+
+	// 2. Backfill helpers & BackfillSummary() MUST converge to 0 (zero infinite backfill loop).
+	for name, item := range map[string]library.ItemMetadata{
+		"replay":     savedReplay,
+		"standalone": savedAlone,
+		"mixed":      savedMixed,
+	} {
+		if !allMissingAreWeiboUnavailable(item.Missing) {
+			t.Fatalf("%s: allMissingAreWeiboUnavailable = false, want true", name)
+		}
+		if weiboHasVideoMedia(item) {
+			t.Fatalf("%s: weiboHasVideoMedia = true for HLS-only missing item with no local video, want false", name)
+		}
+		if weiboNeedsHistoricalOtherBackfill(item, false, true) {
+			t.Fatalf("%s: weiboNeedsHistoricalOtherBackfill = true, want false", name)
+		}
+		if weiboNeedsQualityBackfill(item, true) {
+			t.Fatalf("%s: weiboNeedsQualityBackfill = true, want false", name)
+		}
+	}
+	// Contrast: genuinely missing non-HLS standalone video or real local video still triggers weiboHasVideoMedia.
+	nonHLSAlone := savedAlone
+	nonHLSAlone.Missing = []library.MissingRecord{{Item: "video.mp4", Reason: "视频尚未完成 (network)"}}
+	if !weiboHasVideoMedia(nonHLSAlone) {
+		t.Fatal("weiboHasVideoMedia(non-HLS missing standalone video) = false, want true")
+	}
+
+	summary, err := h.backend.BackfillSummary()
+	if err != nil {
+		t.Fatalf("BackfillSummary: %v", err)
+	}
+	if summary.TotalItems != 0 || summary.WeiboQualityItems != 0 {
+		t.Fatalf("BackfillSummary = %+v, want TotalItems=0 WeiboQualityItems=0", summary)
+	}
+
+	// 3. inspectWeiboCachedPostDeferred: both abbreviated (MediaIncomplete=true) and full HLS-only polls return inspectSkipNoOp.
+	replayPostHLS := weibo.Post{
+		Mid:          midReplay,
+		Author:       weibo.AuthorSummary{UID: synthWeiboUID, ScreenName: synthWeiboName},
+		Text:         "未订阅直播回放",
+		CanonicalURL: "https://weibo.com/detail/" + midReplay,
+		Video: &weibo.VideoAsset{
+			ObjectID:       "1022:2321325090000000000931",
+			DurationSec:    6240,
+			CoverURL:       "https://wx1.sinaimg.cn/large/replay_cov_931.jpg",
+			PublicCoverURL: "https://wx1.sinaimg.cn/large/replay_cov_931.jpg",
+			HLSOnly:        true,
+		},
+	}
+	replayPostAbbrev := replayPostHLS
+	replayPostAbbrev.MediaIncomplete = true
+	if dec := h.backend.inspectWeiboCachedPostDeferred(replayPostAbbrev, savedReplay, "subscription"); dec.action != inspectSkipNoOp {
+		t.Fatalf("abbreviated inspect(replay HLS) = %v, want inspectSkipNoOp", dec.action)
+	}
+	if dec := h.backend.inspectWeiboCachedPostDeferred(replayPostHLS, savedReplay, "subscription"); dec.action != inspectSkipNoOp {
+		t.Fatalf("full inspect(replay HLS) = %v, want inspectSkipNoOp", dec.action)
+	}
+	effImgs, effVid := replayPostHLS.EffectiveMedia()
+	if weiboTierC2NeedsFullReenqueue(savedReplay, replayPostHLS, effImgs, effVid, true, true) {
+		t.Fatal("weiboTierC2NeedsFullReenqueue(replay HLS) = true, want false")
+	}
+
+	mixedPostHLS := weibo.Post{
+		Mid:          midMixed,
+		Author:       weibo.AuthorSummary{UID: synthWeiboUID, ScreenName: synthWeiboName},
+		Text:         "混排分段流视频帖",
+		CanonicalURL: "https://weibo.com/detail/" + midMixed,
+		Images: []weibo.ImageAsset{
+			{Index: 1, PicID: "mix_933_01", Kind: weibo.MediaKindImage, Width: 1200, Height: 900, URL: "https://wx1.sinaimg.cn/large/mix_933_01.jpg", WatermarkFreeURL: "https://wx1.sinaimg.cn/oslarge/mix_933_01.jpg"},
+			{Index: 2, ObjectID: "1022:2321325090000000000933", Kind: weibo.MediaKindVideo, DurationSec: 90, URL: "https://wx1.sinaimg.cn/large/mix_933_02.jpg", HLSOnly: true},
+		},
+	}
+	mixedPostAbbrev := mixedPostHLS
+	mixedPostAbbrev.MediaIncomplete = true
+	if dec := h.backend.inspectWeiboCachedPostDeferred(mixedPostAbbrev, savedMixed, "subscription"); dec.action != inspectSkipNoOp {
+		t.Fatalf("abbreviated inspect(mixed HLS) = %v, want inspectSkipNoOp", dec.action)
+	}
+	if dec := h.backend.inspectWeiboCachedPostDeferred(mixedPostHLS, savedMixed, "subscription"); dec.action != inspectSkipNoOp {
+		evalPlan := h.backend.buildWeiboWorkPlanForEval(mixedPostHLS, savedMixed.RawID)
+		rep := download.EvaluateWorkPlan(savedMixed, evalPlan, download.WorkEvalOptions{
+			ItemKey:            savedMixed.ItemKey,
+			RawID:              mixedPostHLS.Mid,
+			TrustManifestMedia: true,
+			DownloadSettings:   h.backend.GetSettings().Download,
+		})
+		t.Fatalf("full inspect(mixed HLS) = %v, want inspectSkipNoOp (verdict=%q safeWork=%v tier0=%v conflict=%+v pages=%+v)", dec.action, rep.Verdict, rep.SafeWorkReasons, rep.Tier0Reasons, rep.Conflict, evalPlan.Pages)
+	}
+
+	// 4. MP4 recovery contrast: once remote provides progressive MP4, both inspect & Tier C2 re-enqueue trigger upgrade.
+	replayPostMP4 := replayPostHLS
+	replayPostMP4.Video = &weibo.VideoAsset{
+		ObjectID:       "1022:2321325090000000000931",
+		DurationSec:    6240,
+		CoverURL:       "https://wx1.sinaimg.cn/large/replay_cov_931.jpg",
+		PublicCoverURL: "https://wx1.sinaimg.cn/large/replay_cov_931.jpg",
+		Selected: &weibo.VideoStream{
+			Label:        "mp4_720p_mp4",
+			QualityLabel: "720P",
+			ShortEdge:    720,
+			Width:        1280,
+			Height:       720,
+			DurationSec:  6240,
+			Codec:        "avc",
+			URL:          "https://f.video.weibocdn.com/synth/recovered_931.mp4",
+		},
+	}
+	if dec := h.backend.inspectWeiboCachedPostDeferred(replayPostMP4, savedReplay, "subscription"); dec.action != inspectEnqueue {
+		t.Fatalf("inspect(replay recovered MP4) = %v, want inspectEnqueue", dec.action)
+	}
+	recImgs, recVid := replayPostMP4.EffectiveMedia()
+	if !weiboTierC2NeedsFullReenqueue(savedReplay, replayPostMP4, recImgs, recVid, true, true) {
+		t.Fatal("weiboTierC2NeedsFullReenqueue(replay recovered MP4) = false, want true")
+	}
+
+	mixedPostMP4 := mixedPostHLS
+	mixedPostMP4.Images = []weibo.ImageAsset{
+		mixedPostHLS.Images[0],
+		{
+			Index:       2,
+			ObjectID:    "1022:2321325090000000000933",
+			Kind:        weibo.MediaKindVideo,
+			DurationSec: 90,
+			Width:       1280,
+			Height:      720,
+			URL:         "https://wx1.sinaimg.cn/large/mix_933_02.jpg",
+			MotionURL:   "https://f.video.weibocdn.com/synth/recovered_933.mp4",
+			VideoStream: &weibo.VideoStream{
+				Label:        "mp4_720p_mp4",
+				QualityLabel: "720P",
+				ShortEdge:    720,
+				Width:        1280,
+				Height:       720,
+				DurationSec:  90,
+				Codec:        "avc",
+				URL:          "https://f.video.weibocdn.com/synth/recovered_933.mp4",
+			},
+		},
+	}
+	if dec := h.backend.inspectWeiboCachedPostDeferred(mixedPostMP4, savedMixed, "subscription"); dec.action != inspectEnqueue {
+		t.Fatalf("inspect(mixed recovered MP4) = %v, want inspectEnqueue", dec.action)
+	}
+	recMixImgs, recMixVid := mixedPostMP4.EffectiveMedia()
+	if !weiboTierC2NeedsFullReenqueue(savedMixed, mixedPostMP4, recMixImgs, recMixVid, false, true) {
+		t.Fatal("weiboTierC2NeedsFullReenqueue(mixed recovered MP4) = false, want true")
+	}
+}

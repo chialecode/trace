@@ -3292,3 +3292,618 @@ func TestWeiboEditHistoryDeduplicatesFailedMainAndRevisionImagesAndSkipsCDNFallb
 		t.Fatalf("v1 MediaPaths = %+v, want reused [images/edit_v02_04.jpg]", meta.EditHistory[2].MediaPaths)
 	}
 }
+
+func TestWeiboHLSOnlyLiveReplayDegradesCleanlyToPartial(t *testing.T) {
+	t.Parallel()
+	validJPG := buildSynthJPEG(t, 32, 24)
+	validMP4 := buildProgressiveWithoutElst(t, true, false, 0)
+	hlsBody := []byte("#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:10\n#EXTINF:10.0,\nseg001.ts\n#EXT-X-ENDLIST\n")
+
+	var (
+		mu             sync.Mutex
+		videoHits      int
+		opaqueMimeHits int
+		opaqueBodyHits int
+		opaqueFLVHits  int
+	)
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/large/hls_cover.jpg", "/large/hls_edit_v1.jpg", "/large/mix_img_01.jpg", "/large/mix_vid_cover.jpg":
+			w.Header().Set("Content-Type", "image/jpeg")
+			http.ServeContent(w, r, filepath.Base(r.URL.Path), time.Time{}, bytes.NewReader(validJPG))
+		case "/synth/valid_v1.mp4":
+			w.Header().Set("Content-Type", "video/mp4")
+			http.ServeContent(w, r, "valid_v1.mp4", time.Time{}, bytes.NewReader(validMP4))
+		case "/synth/replay_hd.m3u8", "/synth/replay_sd.flv":
+			mu.Lock()
+			videoHits++
+			mu.Unlock()
+			w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
+			w.Header().Set("Content-Length", strconv.Itoa(len(hlsBody)))
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write(hlsBody)
+		case "/synth/opaque_hls_mime":
+			mu.Lock()
+			opaqueMimeHits++
+			mu.Unlock()
+			w.Header().Set("Content-Type", "application/vnd.apple.mpegurl; charset=utf-8")
+			w.Header().Set("Content-Length", strconv.Itoa(len(hlsBody)))
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write(hlsBody)
+		case "/synth/opaque_hls_body":
+			mu.Lock()
+			opaqueBodyHits++
+			mu.Unlock()
+			// Pathless endpoint returning octet-stream with #EXTM3U playlist payload (matching live replay symptom).
+			w.Header().Set("Content-Type", "application/octet-stream")
+			w.Header().Set("Content-Length", strconv.Itoa(len(hlsBody)))
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write(hlsBody)
+		case "/synth/opaque_flv_mime":
+			mu.Lock()
+			opaqueFLVHits++
+			mu.Unlock()
+			flvStub := []byte("FLV\x01\x05\x00\x00\x00\x09\x00\x00\x00\x00")
+			w.Header().Set("Content-Type", "video/x-flv")
+			w.Header().Set("Content-Length", strconv.Itoa(len(flvStub)))
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write(flvStub)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+
+	mgr, libStore, _, _, _ := setupDouyinDownloadTestEnv(t, http.NotFoundHandler(), 2)
+	mgr.SetMediaTransportWrap(func(_ http.RoundTripper) http.RoundTripper {
+		return roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, req)
+			resp := rec.Result()
+			resp.Request = req
+			return resp, nil
+		})
+	})
+	planner := newFakeWeiboSitePlanner()
+	mgr.RegisterSitePlanner(planner)
+	strictTransport := site.WeiboMediaTransport("TRACE-Test-UA", false)
+
+	// 1. Single-video HLS-only plan (converted via WorkDownloadPlanFromSite with Kind="hls_only")
+	//    saves cover + metadata + editHistory, commits partial with WeiboHLSOnlyMissingReason,
+	//    issues 0 video CDN requests, and never emits schema_changed.
+	const midHLS = "5000000000000911"
+	sitePlanHLS := site.DownloadPlan{
+		Site:         site.Weibo,
+		ItemKey:      "weibo:dynamic:" + midHLS,
+		TargetID:     midHLS,
+		Kind:         "hls_only",
+		CanonicalURL: "https://weibo.com/1000000001/O00000911",
+		AuthorUID:    "1000000001",
+		AuthorName:   "合成主播",
+		Title:        "仅分段流直播回放",
+		Desc:         "仅分段流直播回放正文",
+		PubTs:        1765200911,
+		DurationSec:  6240,
+		CoverURLs:    []string{"https://wx1.sinaimg.cn/large/hls_cover.jpg"},
+		Media:        strictTransport,
+	}
+	planHLS := WorkDownloadPlanFromSite(sitePlanHLS)
+	if !planHLS.HLSOnly {
+		t.Fatalf("WorkDownloadPlanFromSite(weibo hls_only) must set HLSOnly=true")
+	}
+	planHLS.MediaID = "1022_2321325000000000000911"
+	planHLS.AssetIDs = []string{planHLS.MediaID}
+	planHLS.EditHistory = []PlannedEditRevision{
+		{
+			Version: 1,
+			EditTs:  1765200900,
+			Text:    "回放首发版本",
+			Images: []PlannedEditImage{
+				{PicID: "hls_edit_v1", Kind: "image", Width: 32, Height: 24, ImageURLs: []string{"https://wx1.sinaimg.cn/large/hls_edit_v1.jpg"}},
+			},
+		},
+	}
+
+	tkHLS, err := mgr.EnqueueWeiboWork(context.Background(), WeiboWorkEnqueueRequest{
+		TargetID: midHLS,
+		Plan:     &planHLS,
+	})
+	if err != nil {
+		t.Fatalf("EnqueueWeiboWork(hls_only): %v", err)
+	}
+	doneHLS := waitForTaskTerminal(t, mgr, tkHLS.TaskID, 10*time.Second)
+	if doneHLS.Status != "partial" || strings.Contains(doneHLS.ErrorMessage, "schema_changed") || !strings.Contains(doneHLS.ErrorMessage, WeiboHLSOnlyMissingReason) {
+		t.Fatalf("hls_only task = (status=%q err=%q), want partial with %q and no schema_changed", doneHLS.Status, doneHLS.ErrorMessage, WeiboHLSOnlyMissingReason)
+	}
+	metaHLS, ok, err := libStore.GetItem("weibo:dynamic:" + midHLS)
+	if err != nil || !ok {
+		t.Fatalf("GetItem(hls_only): ok=%v err=%v", ok, err)
+	}
+	if metaHLS.Status != "partial" || len(metaHLS.Missing) != 1 || metaHLS.Missing[0].Item != "video.mp4" || metaHLS.Missing[0].Reason != WeiboHLSOnlyMissingReason {
+		t.Fatalf("hls_only meta = (status=%q missing=%+v), want partial with video.mp4 HLS missing", metaHLS.Status, metaHLS.Missing)
+	}
+	if !mediaIsValid(metaHLS, "cover.jpg") {
+		t.Fatalf("hls_only meta missing valid cover.jpg: %+v", metaHLS.Media)
+	}
+	if len(metaHLS.EditHistory) != 1 || metaHLS.EditHistory[0].Text != "回放首发版本" || len(metaHLS.EditHistory[0].MediaPaths) != 1 {
+		t.Fatalf("hls_only meta EditHistory not preserved: %+v", metaHLS.EditHistory)
+	}
+	// Follow-up EvaluateWorkPlan (manifest scan mode) against unchanged HLS-only plan must return NoOp (no re-enqueue loop),
+	// whereas a later progressive MP4 plan must trigger SafeUpgrade.
+	repNoOp := EvaluateWorkPlan(metaHLS, planHLS, WorkEvalOptions{ItemKey: metaHLS.ItemKey, RawID: midHLS, TrustManifestMedia: true})
+	if repNoOp.Verdict != WorkVerdictNoOp {
+		t.Fatalf("EvaluateWorkPlan(same HLS-only) verdict = %q, want noop", repNoOp.Verdict)
+	}
+	upgradedPlan := planHLS
+	upgradedPlan.HLSOnly = false
+	upgradedPlan.VideoURLs = []string{"https://f.video.weibocdn.com/synth/valid_v1.mp4"}
+	repUpgrade := EvaluateWorkPlan(metaHLS, upgradedPlan, WorkEvalOptions{ItemKey: metaHLS.ItemKey, RawID: midHLS, TrustManifestMedia: true})
+	if repUpgrade.Verdict != WorkVerdictSafeUpgrade {
+		t.Fatalf("EvaluateWorkPlan(upgraded to MP4) verdict = %q, want safe_upgrade", repUpgrade.Verdict)
+	}
+
+	// 2. Plan carrying raw .m3u8/.flv URLs (without HLSOnly pre-set) also issues 0 video requests and commits partial.
+	const midRawM3U8 = "5000000000000912"
+	planRawM3U8 := WorkDownloadPlan{
+		Site:         site.Weibo,
+		ItemKey:      "weibo:dynamic:" + midRawM3U8,
+		TargetID:     midRawM3U8,
+		Kind:         "dynamic",
+		CanonicalURL: "https://weibo.com/1000000001/O00000912",
+		AuthorUID:    "1000000001",
+		AuthorName:   "合成主播",
+		Title:        "原始 M3U8 列表兜底过滤",
+		Desc:         "原始 M3U8 列表兜底过滤",
+		PubTs:        1765200912,
+		DurationSec:  180,
+		CoverURLs:    []string{"https://wx1.sinaimg.cn/large/hls_cover.jpg"},
+		VideoURLs:    []string{"https://live.video.weibocdn.com/synth/replay_hd.m3u8", "https://live.video.weibocdn.com/synth/replay_sd.flv"},
+		Transport:    strictTransport,
+	}
+	tkRaw, err := mgr.EnqueueWeiboWork(context.Background(), WeiboWorkEnqueueRequest{
+		TargetID: midRawM3U8,
+		Plan:     &planRawM3U8,
+	})
+	if err != nil {
+		t.Fatalf("EnqueueWeiboWork(raw m3u8): %v", err)
+	}
+	doneRaw := waitForTaskTerminal(t, mgr, tkRaw.TaskID, 10*time.Second)
+	if doneRaw.Status != "partial" || strings.Contains(doneRaw.ErrorMessage, "schema_changed") {
+		t.Fatalf("raw m3u8 task = (status=%q err=%q), want partial without schema_changed", doneRaw.Status, doneRaw.ErrorMessage)
+	}
+	mu.Lock()
+	gotVideoHits := videoHits
+	mu.Unlock()
+	if gotVideoHits != 0 {
+		t.Fatalf("expected 0 CDN requests to .m3u8/.flv URLs, got %d", gotVideoHits)
+	}
+
+	// 3. Protected local valid MP4 MUST NOT be overwritten when remote degrades to HLS-only.
+	const midProtected = "5000000000000913"
+	planValid := WorkDownloadPlan{
+		Site:         site.Weibo,
+		ItemKey:      "weibo:dynamic:" + midProtected,
+		TargetID:     midProtected,
+		Kind:         "dynamic",
+		CanonicalURL: "https://weibo.com/1000000001/O00000913",
+		AuthorUID:    "1000000001",
+		AuthorName:   "合成主播",
+		Title:        "本地有效 MP4 防降级保护",
+		Desc:         "本地有效 MP4 防降级保护",
+		PubTs:        1765200913,
+		DurationSec:  2,
+		MediaID:      "1034_5000000000000913",
+		AssetIDs:     []string{"1034_5000000000000913"},
+		CoverURLs:    []string{"https://wx1.sinaimg.cn/large/hls_cover.jpg"},
+		VideoURLs:    []string{"https://f.video.weibocdn.com/synth/valid_v1.mp4"},
+		Transport:    strictTransport,
+	}
+	tkV1, err := mgr.EnqueueWeiboWork(context.Background(), WeiboWorkEnqueueRequest{TargetID: midProtected, Plan: &planValid})
+	if err != nil {
+		t.Fatalf("EnqueueWeiboWork(valid v1): %v", err)
+	}
+	if doneV1 := waitForTaskTerminal(t, mgr, tkV1.TaskID, 10*time.Second); doneV1.Status != "completed" {
+		t.Fatalf("valid v1 task = (status=%q err=%q), want completed", doneV1.Status, doneV1.ErrorMessage)
+	}
+	metaV1, ok, err := libStore.GetItem("weibo:dynamic:" + midProtected)
+	if err != nil || !ok || !mediaIsValid(metaV1, "video.mp4") {
+		t.Fatalf("expected valid local video.mp4 before HLS downgrade: ok=%v err=%v meta=%+v", ok, err, metaV1)
+	}
+	origSHA := ""
+	for _, mf := range metaV1.Media {
+		if mf.Path == "video.mp4" {
+			origSHA = mf.SHA256
+		}
+	}
+	degradedHLSPlan := planValid
+	degradedHLSPlan.HLSOnly = true
+	degradedHLSPlan.VideoURLs = nil
+	degradedHLSPlan.ForceOverwrite = true
+	repDeg := EvaluateWorkPlan(metaV1, degradedHLSPlan, WorkEvalOptions{ItemKey: metaV1.ItemKey, RawID: midProtected})
+	if repDeg.Verdict != WorkVerdictDegraded || len(repDeg.Downgrades) != 1 || !repDeg.Downgrades[0].HLSOnly {
+		t.Fatalf("EvaluateWorkPlan(protected -> HLS-only) = (verdict=%q downgrades=%+v), want degraded HLSOnly", repDeg.Verdict, repDeg.Downgrades)
+	}
+	tkDeg, err := mgr.EnqueueWeiboWork(context.Background(), WeiboWorkEnqueueRequest{TargetID: midProtected, Plan: &degradedHLSPlan})
+	if err != nil {
+		t.Fatalf("EnqueueWeiboWork(degraded HLS): %v", err)
+	}
+	doneDeg := waitForTaskTerminal(t, mgr, tkDeg.TaskID, 10*time.Second)
+	if doneDeg.Status != "failed" || !strings.Contains(doneDeg.ErrorMessage, "已保留本地 MP4") {
+		t.Fatalf("degraded HLS overwrite task = (status=%q err=%q), want failed preserving local MP4", doneDeg.Status, doneDeg.ErrorMessage)
+	}
+	metaAfterDeg, ok, err := libStore.GetItem("weibo:dynamic:" + midProtected)
+	if err != nil || !ok || metaAfterDeg.Status != "complete" || !mediaIsValid(metaAfterDeg, "video.mp4") {
+		t.Fatalf("local MP4 must remain complete & valid after HLS refusal: ok=%v err=%v meta=%+v", ok, err, metaAfterDeg)
+	}
+	for _, mf := range metaAfterDeg.Media {
+		if mf.Path == "video.mp4" && mf.SHA256 != origSHA {
+			t.Fatalf("local MP4 SHA256 changed: got %q want %q", mf.SHA256, origSHA)
+		}
+	}
+
+	// 4. Defense-in-depth sniff & range_download rejection on pathless URLs:
+	//    (a) Content-Type: application/vnd.apple.mpegurl, and (b) application/octet-stream with #EXTM3U body.
+	//    Must return ErrHLSPlaylistStream (ErrKindUnavailable, Unsupported=true, NOT ErrKindSchemaChanged),
+	//    skip refreshURLs retry, and degrade task cleanly to partial with cover preserved.
+	for _, tc := range []struct {
+		name      string
+		mid       string
+		videoPath string
+		hitCount  *int
+	}{
+		{name: "opaque_mime", mid: "5000000000000914", videoPath: "/synth/opaque_hls_mime", hitCount: &opaqueMimeHits},
+		{name: "opaque_body_extm3u", mid: "5000000000000915", videoPath: "/synth/opaque_hls_body", hitCount: &opaqueBodyHits},
+		{name: "opaque_flv_mime", mid: "5000000000000917", videoPath: "/synth/opaque_flv_mime", hitCount: &opaqueFLVHits},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// Direct unit assertion on downloadRangeWithRefresh typed error & zero refresh call.
+			refreshCalls := 0
+			partDir := t.TempDir()
+			dest := filepath.Join(partDir, "video.mp4.stage.part")
+			dummyTask := &Task{TaskID: "sniff_" + tc.name, Site: string(site.Weibo), ItemDir: partDir}
+			_, _, _, dlErr := mgr.downloadRangeWithRefresh(
+				context.Background(),
+				mgr.transportRangeSpec(strictTransport, "video", false),
+				[]string{"https://f.video.weibocdn.com" + tc.videoPath},
+				dest,
+				dummyTask,
+				func() ([]string, error) {
+					refreshCalls++
+					return []string{"https://f.video.weibocdn.com" + tc.videoPath + "?retry=1"}, nil
+				},
+			)
+			if !IsHLSPlaylistStreamError(dlErr) {
+				t.Fatalf("expected IsHLSPlaylistStreamError, got %v", dlErr)
+			}
+			if site.IsKind(dlErr, site.ErrKindSchemaChanged) || !site.IsKind(dlErr, site.ErrKindUnavailable) {
+				t.Fatalf("err kind mismatch: %v (want ErrKindUnavailable, NOT ErrKindSchemaChanged)", dlErr)
+			}
+			var se *site.Error
+			if !errors.As(dlErr, &se) || !se.Unsupported || se.Site != site.Weibo {
+				t.Fatalf("expected site.Error{Site: weibo, Unsupported: true}, got %+v", se)
+			}
+			if refreshCalls != 0 {
+				t.Fatalf("ErrHLSPlaylistStream must not trigger refreshURLs, got %d calls", refreshCalls)
+			}
+			if fileOrPartExists(dest) {
+				t.Fatalf("rejected HLS playlist must not leave .part file behind at %s", dest)
+			}
+
+			// End-to-end Weibo single-video task on the same opaque URL commits partial cleanly.
+			planner.setPlan(tc.mid, func(_ int) (site.DownloadPlan, error) {
+				t.Fatalf("opaque HLS playlist must not re-invoke site planner refresh for %s", tc.mid)
+				return site.DownloadPlan{}, nil
+			})
+			opaquePlan := WorkDownloadPlan{
+				Site:         site.Weibo,
+				ItemKey:      "weibo:dynamic:" + tc.mid,
+				TargetID:     tc.mid,
+				Kind:         "dynamic",
+				CanonicalURL: "https://weibo.com/1000000001/O" + tc.mid[len(tc.mid)-8:],
+				AuthorUID:    "1000000001",
+				AuthorName:   "合成主播",
+				Title:        "无后缀分段流兜底测试 " + tc.name,
+				Desc:         "无后缀分段流兜底测试",
+				PubTs:        1765200914,
+				DurationSec:  300,
+				CoverURLs:    []string{"https://wx1.sinaimg.cn/large/hls_cover.jpg"},
+				VideoURLs:    []string{"https://f.video.weibocdn.com" + tc.videoPath},
+				Transport:    strictTransport,
+			}
+			tk, err := mgr.EnqueueWeiboWork(context.Background(), WeiboWorkEnqueueRequest{
+				TargetID: tc.mid,
+				Plan:     &opaquePlan,
+			})
+			if err != nil {
+				t.Fatalf("EnqueueWeiboWork(%s): %v", tc.name, err)
+			}
+			done := waitForTaskTerminal(t, mgr, tk.TaskID, 10*time.Second)
+			if done.Status != "partial" || strings.Contains(done.ErrorMessage, "schema_changed") || !strings.Contains(done.ErrorMessage, WeiboHLSOnlyMissingReason) {
+				t.Fatalf("%s task = (status=%q err=%q), want partial with %q", tc.name, done.Status, done.ErrorMessage, WeiboHLSOnlyMissingReason)
+			}
+			meta, ok, err := libStore.GetItem("weibo:dynamic:" + tc.mid)
+			if err != nil || !ok {
+				t.Fatalf("GetItem(%s): ok=%v err=%v", tc.name, ok, err)
+			}
+			if meta.Status != "partial" || !mediaIsValid(meta, "cover.jpg") ||
+				len(meta.Missing) != 1 || meta.Missing[0].Item != "video.mp4" || meta.Missing[0].Reason != WeiboHLSOnlyMissingReason {
+				t.Fatalf("%s meta = (status=%q missing=%+v media=%+v)", tc.name, meta.Status, meta.Missing, meta.Media)
+			}
+		})
+	}
+
+	// 5. Mixed-media Weibo post (page 1 image + page 2 HLSOnly video + page 3 opaque #EXTM3U video):
+	//    saves page 1 image and video covers, records WeiboHLSOnlyMissingReason on pages 2 & 3, commits partial, 0 schema_changed.
+	const midMixed = "5000000000000916"
+	sitePlanMixed := site.DownloadPlan{
+		Site:         site.Weibo,
+		ItemKey:      "weibo:dynamic:" + midMixed,
+		TargetID:     midMixed,
+		Kind:         "image_note",
+		CanonicalURL: "https://weibo.com/1000000001/O00000916",
+		AuthorUID:    "1000000001",
+		AuthorName:   "合成博主",
+		Title:        "混排含分段流视频",
+		Desc:         "混排含分段流视频",
+		PubTs:        1765200916,
+		Media:        strictTransport,
+		Images: []site.MediaImageAsset{
+			{
+				Index:     1,
+				MediaRole: "image",
+				Width:     32,
+				Height:    24,
+				ImageURLs: []string{"https://wx1.sinaimg.cn/large/mix_img_01.jpg"},
+			},
+			{
+				Index:       2,
+				MediaRole:   "hls_only",
+				DurationSec: 90,
+				ImageURLs:   []string{"https://wx1.sinaimg.cn/large/mix_vid_cover.jpg"},
+			},
+			{
+				Index:       3,
+				MediaRole:   "video",
+				DurationSec: 120,
+				ImageURLs:   []string{"https://wx1.sinaimg.cn/large/mix_vid_cover.jpg"},
+				VideoURLs:   []string{"https://f.video.weibocdn.com/synth/opaque_hls_body"},
+			},
+		},
+	}
+	planMixed := WorkDownloadPlanFromSite(sitePlanMixed)
+	if len(planMixed.Pages) != 3 || !planMixed.Pages[1].HLSOnly {
+		t.Fatalf("WorkDownloadPlanFromSite(mixed hls_only) pages = %+v", planMixed.Pages)
+	}
+	tkMixed, err := mgr.EnqueueWeiboWork(context.Background(), WeiboWorkEnqueueRequest{
+		TargetID: midMixed,
+		Plan:     &planMixed,
+	})
+	if err != nil {
+		t.Fatalf("EnqueueWeiboWork(mixed hls): %v", err)
+	}
+	doneMixed := waitForTaskTerminal(t, mgr, tkMixed.TaskID, 10*time.Second)
+	if doneMixed.Status != "partial" || strings.Contains(doneMixed.ErrorMessage, "schema_changed") {
+		t.Fatalf("mixed hls task = (status=%q err=%q), want partial without schema_changed", doneMixed.Status, doneMixed.ErrorMessage)
+	}
+	metaMixed, ok, err := libStore.GetItem("weibo:dynamic:" + midMixed)
+	if err != nil || !ok {
+		t.Fatalf("GetItem(mixed hls): ok=%v err=%v", ok, err)
+	}
+	if metaMixed.Status != "partial" || len(metaMixed.NotePages) != 3 {
+		t.Fatalf("mixed hls meta = (status=%q pages=%+v)", metaMixed.Status, metaMixed.NotePages)
+	}
+	if !mediaIsValid(metaMixed, "images/01.jpg") || !mediaIsValid(metaMixed, "images/02.jpg") || !mediaIsValid(metaMixed, "images/03.jpg") {
+		t.Fatalf("expected page 1 image and page 2/3 video covers saved, media=%+v", metaMixed.Media)
+	}
+	if len(metaMixed.Missing) != 2 ||
+		metaMixed.Missing[0].Item != "images/02.mp4" || metaMixed.Missing[0].Reason != WeiboHLSOnlyMissingReason ||
+		metaMixed.Missing[1].Item != "images/03.mp4" || metaMixed.Missing[1].Reason != WeiboHLSOnlyMissingReason {
+		t.Fatalf("mixed hls missing = %+v, want images/02.mp4 and images/03.mp4 with %q", metaMixed.Missing, WeiboHLSOnlyMissingReason)
+	}
+	if planner.reportedCount() != 0 {
+		t.Fatalf("HLS-only degradations must not report automatic site errors, got %d", planner.reportedCount())
+	}
+}
+
+func TestWeiboSingleVideoHLSOnlyPreservesProtectedNonVideoLocalMedia(t *testing.T) {
+	t.Parallel()
+	validJPG := buildSynthJPEG(t, 48, 36)
+	hlsBody := []byte("#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:10\n#EXTINF:10.0,\nseg001.ts\n#EXT-X-ENDLIST\n")
+
+	var (
+		mu       sync.Mutex
+		m3u8Hits int
+	)
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/large/v1_photo.jpg", "/large/v2_hls_cover.jpg":
+			w.Header().Set("Content-Type", "image/jpeg")
+			http.ServeContent(w, r, filepath.Base(r.URL.Path), time.Time{}, bytes.NewReader(validJPG))
+		case "/synth/v2_raw.m3u8":
+			mu.Lock()
+			m3u8Hits++
+			mu.Unlock()
+			w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
+			w.Header().Set("Content-Length", strconv.Itoa(len(hlsBody)))
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write(hlsBody)
+		case "/synth/v2_opaque_hls":
+			w.Header().Set("Content-Type", "application/octet-stream")
+			w.Header().Set("Content-Length", strconv.Itoa(len(hlsBody)))
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write(hlsBody)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+
+	mgr, libStore, _, _, _ := setupDouyinDownloadTestEnv(t, http.NotFoundHandler(), 2)
+	mgr.SetMediaTransportWrap(func(_ http.RoundTripper) http.RoundTripper {
+		return roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, req)
+			resp := rec.Result()
+			resp.Request = req
+			return resp, nil
+		})
+	})
+	planner := newFakeWeiboSitePlanner()
+	mgr.RegisterSitePlanner(planner)
+	strictTransport := site.WeiboMediaTransport("TRACE-Test-UA", false)
+
+	// 1. Seed a protected local V1 image post (complete, valid images/01.jpg, NO video.mp4).
+	const midImg = "5000000000000921"
+	planV1Img := WorkDownloadPlan{
+		Site:         site.Weibo,
+		ItemKey:      "weibo:dynamic:" + midImg,
+		TargetID:     midImg,
+		Kind:         "dynamic",
+		CanonicalURL: "https://weibo.com/1000000001/O00000921",
+		AuthorUID:    "1000000001",
+		AuthorName:   "合成博主",
+		Title:        "本地有效图文 V1",
+		Desc:         "本地有效图文 V1",
+		PubTs:        1765200921,
+		Transport:    strictTransport,
+		Pages: []PlannedNotePage{
+			{
+				Index:     1,
+				Kind:      "image",
+				MediaID:   "pic_v1_01",
+				Width:     48,
+				Height:    36,
+				ImageURLs: []string{"https://wx1.sinaimg.cn/large/v1_photo.jpg"},
+			},
+		},
+	}
+	tkV1, err := mgr.EnqueueWeiboWork(context.Background(), WeiboWorkEnqueueRequest{TargetID: midImg, Plan: &planV1Img})
+	if err != nil {
+		t.Fatalf("EnqueueWeiboWork(v1 image): %v", err)
+	}
+	if doneV1 := waitForTaskTerminal(t, mgr, tkV1.TaskID, 10*time.Second); doneV1.Status != "completed" {
+		t.Fatalf("v1 image task = (status=%q err=%q), want completed", doneV1.Status, doneV1.ErrorMessage)
+	}
+	metaV1, ok, err := libStore.GetItem("weibo:dynamic:" + midImg)
+	if err != nil || !ok || !mediaIsValid(metaV1, "images/01.jpg") {
+		t.Fatalf("expected valid local images/01.jpg in V1: ok=%v err=%v meta=%+v", ok, err, metaV1)
+	}
+	origPhotoSHA := ""
+	for _, mf := range metaV1.Media {
+		if mf.Path == "images/01.jpg" {
+			origPhotoSHA = mf.SHA256
+		}
+	}
+
+	// 1a. ForceOverwrite with raw .m3u8 URLs must refuse (Hard Invariant #2) and preserve V1 images/01.jpg.
+	planV2RawM3U8 := WorkDownloadPlan{
+		Site:           site.Weibo,
+		ItemKey:        "weibo:dynamic:" + midImg,
+		TargetID:       midImg,
+		Kind:           "dynamic",
+		CanonicalURL:   "https://weibo.com/1000000001/O00000921",
+		AuthorUID:      "1000000001",
+		AuthorName:     "合成博主",
+		Title:          "远端改为仅分段流",
+		Desc:           "远端改为仅分段流",
+		PubTs:          1765200921,
+		DurationSec:    120,
+		CoverURLs:      []string{"https://wx1.sinaimg.cn/large/v2_hls_cover.jpg"},
+		VideoURLs:      []string{"https://live.video.weibocdn.com/synth/v2_raw.m3u8"},
+		ForceOverwrite: true,
+		Transport:      strictTransport,
+	}
+	tkRaw, err := mgr.EnqueueWeiboWork(context.Background(), WeiboWorkEnqueueRequest{TargetID: midImg, Plan: &planV2RawM3U8})
+	if err != nil {
+		t.Fatalf("EnqueueWeiboWork(v2 raw m3u8 overwrite): %v", err)
+	}
+	doneRaw := waitForTaskTerminal(t, mgr, tkRaw.TaskID, 10*time.Second)
+	if doneRaw.Status != "failed" || !strings.Contains(doneRaw.ErrorMessage, "已拒绝覆盖本地有效媒体") {
+		t.Fatalf("v2 raw m3u8 overwrite = (status=%q err=%q), want failed refusing overwrite", doneRaw.Status, doneRaw.ErrorMessage)
+	}
+	mu.Lock()
+	gotM3U8Hits := m3u8Hits
+	mu.Unlock()
+	if gotM3U8Hits != 0 {
+		t.Fatalf("expected 0 CDN requests to raw .m3u8 URL, got %d", gotM3U8Hits)
+	}
+	metaAfterRaw, ok, err := libStore.GetItem("weibo:dynamic:" + midImg)
+	if err != nil || !ok || metaAfterRaw.Status != "complete" || !mediaIsValid(metaAfterRaw, "images/01.jpg") {
+		t.Fatalf("V1 images/01.jpg must stay complete & valid after raw m3u8 refusal: ok=%v err=%v meta=%+v", ok, err, metaAfterRaw)
+	}
+	for _, mf := range metaAfterRaw.Media {
+		if mf.Path == "images/01.jpg" && mf.SHA256 != origPhotoSHA {
+			t.Fatalf("V1 images/01.jpg SHA256 changed after raw m3u8 refusal: got %q want %q", mf.SHA256, origPhotoSHA)
+		}
+	}
+
+	// 1b. ConflictResolveUseRemote with pathless URL returning #EXTM3U must also refuse and preserve V1 images/01.jpg.
+	planV2Opaque := planV2RawM3U8
+	planV2Opaque.ForceOverwrite = false
+	planV2Opaque.ConflictResolution = ConflictResolveUseRemote
+	planV2Opaque.VideoURLs = []string{"https://f.video.weibocdn.com/synth/v2_opaque_hls"}
+	tkOpaque, err := mgr.EnqueueWeiboWork(context.Background(), WeiboWorkEnqueueRequest{TargetID: midImg, Plan: &planV2Opaque})
+	if err != nil {
+		t.Fatalf("EnqueueWeiboWork(v2 opaque hls conflict): %v", err)
+	}
+	doneOpaque := waitForTaskTerminal(t, mgr, tkOpaque.TaskID, 10*time.Second)
+	if doneOpaque.Status != "failed" || strings.Contains(doneOpaque.ErrorMessage, "schema_changed") {
+		t.Fatalf("v2 opaque hls conflict = (status=%q err=%q), want failed (degraded refused) without schema_changed", doneOpaque.Status, doneOpaque.ErrorMessage)
+	}
+	metaAfterOpaque, ok, err := libStore.GetItem("weibo:dynamic:" + midImg)
+	if err != nil || !ok || metaAfterOpaque.Status != "complete" || !mediaIsValid(metaAfterOpaque, "images/01.jpg") {
+		t.Fatalf("V1 images/01.jpg must stay complete & valid after opaque #EXTM3U refusal: ok=%v err=%v meta=%+v", ok, err, metaAfterOpaque)
+	}
+
+	// 2. Contrast: protected pure-text V1 (Status="complete", 0 media files) accepting a newly added HLS-only video
+	//    via ForceOverwrite still succeeds cleanly as partial with cover + WeiboHLSOnlyMissingReason.
+	const midText = "5000000000000922"
+	planV1Text := WorkDownloadPlan{
+		Site:         site.Weibo,
+		ItemKey:      "weibo:dynamic:" + midText,
+		TargetID:     midText,
+		Kind:         "dynamic",
+		CanonicalURL: "https://weibo.com/1000000001/O00000922",
+		AuthorUID:    "1000000001",
+		AuthorName:   "合成博主",
+		Title:        "纯文本帖 V1",
+		Desc:         "纯文本帖 V1",
+		PubTs:        1765200922,
+		Transport:    strictTransport,
+	}
+	tkTextV1, err := mgr.EnqueueWeiboWork(context.Background(), WeiboWorkEnqueueRequest{TargetID: midText, Plan: &planV1Text})
+	if err != nil {
+		t.Fatalf("EnqueueWeiboWork(v1 text): %v", err)
+	}
+	if doneTextV1 := waitForTaskTerminal(t, mgr, tkTextV1.TaskID, 10*time.Second); doneTextV1.Status != "completed" {
+		t.Fatalf("v1 text task = (status=%q err=%q), want completed", doneTextV1.Status, doneTextV1.ErrorMessage)
+	}
+	planTextToHLS := WorkDownloadPlan{
+		Site:           site.Weibo,
+		ItemKey:        "weibo:dynamic:" + midText,
+		TargetID:       midText,
+		Kind:           "dynamic",
+		CanonicalURL:   "https://weibo.com/1000000001/O00000922",
+		AuthorUID:      "1000000001",
+		AuthorName:     "合成博主",
+		Title:          "纯文本帖新增分段流视频",
+		Desc:           "纯文本帖新增分段流视频",
+		PubTs:          1765200922,
+		DurationSec:    90,
+		HLSOnly:        true,
+		CoverURLs:      []string{"https://wx1.sinaimg.cn/large/v2_hls_cover.jpg"},
+		ForceOverwrite: true,
+		Transport:      strictTransport,
+	}
+	tkTextV2, err := mgr.EnqueueWeiboWork(context.Background(), WeiboWorkEnqueueRequest{TargetID: midText, Plan: &planTextToHLS})
+	if err != nil {
+		t.Fatalf("EnqueueWeiboWork(text -> hls): %v", err)
+	}
+	doneTextV2 := waitForTaskTerminal(t, mgr, tkTextV2.TaskID, 10*time.Second)
+	if doneTextV2.Status != "partial" || !strings.Contains(doneTextV2.ErrorMessage, WeiboHLSOnlyMissingReason) {
+		t.Fatalf("text -> hls task = (status=%q err=%q), want partial with %q", doneTextV2.Status, doneTextV2.ErrorMessage, WeiboHLSOnlyMissingReason)
+	}
+	metaTextV2, ok, err := libStore.GetItem("weibo:dynamic:" + midText)
+	if err != nil || !ok || metaTextV2.Status != "partial" || !mediaIsValid(metaTextV2, "cover.jpg") ||
+		len(metaTextV2.Missing) != 1 || metaTextV2.Missing[0].Reason != WeiboHLSOnlyMissingReason {
+		t.Fatalf("text -> hls meta = (ok=%v err=%v status=%q missing=%+v)", ok, err, metaTextV2.Status, metaTextV2.Missing)
+	}
+}

@@ -1584,3 +1584,276 @@ func TestAllDigitMblogIDRetweetOriginAndLongTextSafety(t *testing.T) {
 		}
 	}
 }
+
+func TestParseWeiboHLSOnlyLiveReplayStreams(t *testing.T) {
+	t.Parallel()
+	client := NewClient(ClientOptions{MinInterval: -1, JitterMax: -1})
+	adapter := NewAdapter(client)
+
+	// 1. Ended wblive live replay exposing only .m3u8 in replay_hd / stream_url / stream_url_hd
+	//    must NOT select any progressive stream; it marks Video.HLSOnly=true and emits Kind="hls_only".
+	rawLiveReplay := `{
+		"ok": 1,
+		"idstr": "5000000000000901",
+		"mblogid": "O00000901",
+		"text_raw": "直播回放测试正文",
+		"user": {"idstr": "1000000001", "screen_name": "合成主播"},
+		"page_info": {
+			"object_type": "video",
+			"type": "11",
+			"object_id": "1022:2321325000000000000901",
+			"page_title": "合成直播回放标题",
+			"page_pic": "https://wx1.sinaimg.cn/orj480/synth_replay_cover.jpg",
+			"media_info": {
+				"live_status": 2,
+				"duration": 6240,
+				"replay_hd": "https://live.video.weibocdn.com/synth/replay_hd.m3u8",
+				"stream_url_hd": "https://live.video.weibocdn.com/synth/live?format=hls",
+				"stream_url": "https://live.video.weibocdn.com/synth/replay_sd.m3u"
+			}
+		}
+	}`
+	pReplay, err := client.ParseRawPostJSON([]byte(rawLiveReplay))
+	if err != nil {
+		t.Fatalf("ParseRawPostJSON(live replay): %v", err)
+	}
+	if pReplay.Card != nil {
+		t.Fatalf("live replay should produce VideoAsset(HLSOnly), not RichCard: %+v", pReplay.Card)
+	}
+	if pReplay.Video == nil || !pReplay.Video.HLSOnly || pReplay.Video.Selected != nil || len(pReplay.Video.Streams) != 0 {
+		t.Fatalf("live replay Video = %+v, want HLSOnly=true with Selected=nil and 0 streams", pReplay.Video)
+	}
+	if pReplay.MediaIncomplete {
+		t.Fatalf("HLS-only live replay must not be marked MediaIncomplete")
+	}
+	if pReplay.RuleType != RuleTypeVideo || pReplay.Video.DurationSec != 6240 || pReplay.Video.CoverURL != "https://wx1.sinaimg.cn/large/synth_replay_cover.jpg" {
+		t.Fatalf("live replay metadata mismatch: rule=%q video=%+v", pReplay.RuleType, pReplay.Video)
+	}
+	effImgs, effVid, vidFromOrig := pReplay.EffectiveMediaWithOrigin()
+	if len(effImgs) != 0 || effVid == nil || !effVid.HLSOnly || vidFromOrig {
+		t.Fatalf("EffectiveMediaWithOrigin(live replay) = (%d imgs, %+v, fromOrig=%v)", len(effImgs), effVid, vidFromOrig)
+	}
+	planReplay, err := adapter.PlanDownloadFromPost(pReplay)
+	if err != nil {
+		t.Fatalf("PlanDownloadFromPost(live replay): %v", err)
+	}
+	if planReplay.Kind != "hls_only" || len(planReplay.VideoURLs) != 0 || len(planReplay.CoverURLs) != 1 || planReplay.DurationSec != 6240 {
+		t.Fatalf("PlanDownloadFromPost(live replay) = (kind=%q vids=%v covers=%v dur=%d)", planReplay.Kind, planReplay.VideoURLs, planReplay.CoverURLs, planReplay.DurationSec)
+	}
+
+	// 2. playback_list / urls / video_details with only .m3u8 / .flv / HLS MIME or protocol -> HLSOnly.
+	rawPlaybackHLS := `{
+		"ok": 1,
+		"idstr": "5000000000000902",
+		"mblogid": "O00000902",
+		"text_raw": "仅分段流列表",
+		"user": {"idstr": "1000000001", "screen_name": "合成主播"},
+		"page_info": {
+			"object_type": "video",
+			"object_id": "1022:2321325000000000000902",
+			"page_pic": "https://wx2.sinaimg.cn/large/synth_hls_pb.jpg",
+			"urls": {
+				"hls_hd": "https://f.video.weibocdn.com/synth/list_hd.m3u8",
+				"flv_sd": "https://f.video.weibocdn.com/synth/list_sd.flv"
+			},
+			"media_info": {
+				"duration": 120,
+				"playback_list": [
+					{
+						"meta": {"label": "hls_1080p", "quality_index": 1080},
+						"play_info": {
+							"mime": "application/vnd.apple.mpegurl",
+							"protocol": "hls",
+							"url": "https://f.video.weibocdn.com/synth/pb_1080p.m3u8"
+						}
+					},
+					{
+						"meta": {"label": "mp4_disguised_m3u8", "quality_index": 720},
+						"play_info": {
+							"mime": "video/mp4",
+							"protocol": "general",
+							"url": "https://f.video.weibocdn.com/synth/pb_720p.m3u8?variant=1"
+						}
+					}
+				],
+				"video_details": [
+					{
+						"label": "detail_flv",
+						"url": "https://f.video.weibocdn.com/synth/detail.flv"
+					}
+				]
+			}
+		}
+	}`
+	pPBHLS, err := client.ParseRawPostJSON([]byte(rawPlaybackHLS))
+	if err != nil {
+		t.Fatalf("ParseRawPostJSON(playback HLS): %v", err)
+	}
+	if pPBHLS.Video == nil || !pPBHLS.Video.HLSOnly || pPBHLS.Video.Selected != nil {
+		t.Fatalf("playback HLS Video = %+v, want HLSOnly=true and Selected=nil", pPBHLS.Video)
+	}
+	planPBHLS, err := adapter.PlanDownloadFromPost(pPBHLS)
+	if err != nil || planPBHLS.Kind != "hls_only" || len(planPBHLS.VideoURLs) != 0 {
+		t.Fatalf("PlanDownloadFromPost(playback HLS) = (kind=%q vids=%v, err=%v)", planPBHLS.Kind, planPBHLS.VideoURLs, err)
+	}
+
+	// 3. Mixed .m3u8 + progressive .mp4 -> rejects .m3u8 and selects progressive .mp4.
+	rawMixed := `{
+		"ok": 1,
+		"idstr": "5000000000000903",
+		"mblogid": "O00000903",
+		"text_raw": "混合流优先 MP4",
+		"user": {"idstr": "1000000001", "screen_name": "合成主播"},
+		"page_info": {
+			"object_type": "video",
+			"object_id": "1034:5000000000000903",
+			"media_info": {
+				"duration": 65,
+				"replay_hd": "https://live.video.weibocdn.com/synth/mixed_replay.m3u8",
+				"mp4_720p_mp4": "https://f.video.weibocdn.com/synth/mixed_720p.mp4"
+			}
+		}
+	}`
+	pMixed, err := client.ParseRawPostJSON([]byte(rawMixed))
+	if err != nil {
+		t.Fatalf("ParseRawPostJSON(mixed): %v", err)
+	}
+	if pMixed.Video == nil || pMixed.Video.HLSOnly || pMixed.Video.Selected == nil || pMixed.Video.Selected.URL != "https://f.video.weibocdn.com/synth/mixed_720p.mp4" {
+		t.Fatalf("mixed stream Video = %+v, want progressive mp4 selected", pMixed.Video)
+	}
+	if len(pMixed.Video.Streams) != 1 {
+		t.Fatalf("expected .m3u8 filtered leaving 1 MP4 stream, got %+v", pMixed.Video.Streams)
+	}
+	planMixed, err := adapter.PlanDownloadFromPost(pMixed)
+	if err != nil || planMixed.Kind != "single_mp4" || len(planMixed.VideoURLs) != 1 {
+		t.Fatalf("PlanDownloadFromPost(mixed) = (kind=%q vids=%v err=%v)", planMixed.Kind, planMixed.VideoURLs, err)
+	}
+
+	// 4. mix_media_info with image + HLS-only video -> emits MediaRole="hls_only" with 0 VideoURLs.
+	rawMixMedia := `{
+		"ok": 1,
+		"idstr": "5000000000000904",
+		"mblogid": "O00000904",
+		"text_raw": "图文混排含仅 HLS 视频",
+		"user": {"idstr": "1000000001", "screen_name": "合成博主"},
+		"mix_media_info": {
+			"items": [
+				{
+					"type": "pic",
+					"id": "pic_mix_01",
+					"data": {
+						"pic_id": "pic_mix_01",
+						"largest": {"url": "https://wx1.sinaimg.cn/large/pic_mix_01.jpg", "width": 800, "height": 600}
+					}
+				},
+				{
+					"type": "video",
+					"id": "1022:2321325000000000000904",
+					"data": {
+						"object_id": "1022:2321325000000000000904",
+						"page_pic": "https://wx2.sinaimg.cn/large/mix_vid_cover.jpg",
+						"media_info": {
+							"duration": 90,
+							"replay_hd": "https://live.video.weibocdn.com/synth/mix_only.m3u8"
+						}
+					}
+				}
+			]
+		}
+	}`
+	pMixMedia, err := client.ParseRawPostJSON([]byte(rawMixMedia))
+	if err != nil {
+		t.Fatalf("ParseRawPostJSON(mix_media HLS): %v", err)
+	}
+	if pMixMedia.MediaIncomplete || len(pMixMedia.Images) != 2 || !pMixMedia.Images[1].HLSOnly || pMixMedia.Images[1].Kind != MediaKindVideo {
+		t.Fatalf("mix_media HLS parsed = (incomplete=%v imgs=%+v)", pMixMedia.MediaIncomplete, pMixMedia.Images)
+	}
+	planMixMedia, err := adapter.PlanDownloadFromPost(pMixMedia)
+	if err != nil {
+		t.Fatalf("PlanDownloadFromPost(mix_media HLS): %v", err)
+	}
+	if planMixMedia.Kind != "image_note" || len(planMixMedia.Images) != 2 ||
+		planMixMedia.Images[1].MediaRole != "hls_only" || len(planMixMedia.Images[1].VideoURLs) != 0 || len(planMixMedia.Images[1].ImageURLs) != 1 {
+		t.Fatalf("planMixMedia = (kind=%q imgs=%+v)", planMixMedia.Kind, planMixMedia.Images)
+	}
+
+	// 5. Retweet of an HLS-only live replay preserves OriginIncomplete=false and emits Kind="hls_only" with VideoFromOrigin=true.
+	rawRTHLS := `{
+		"ok": 1,
+		"idstr": "5000000000000905",
+		"mblogid": "O00000905",
+		"text_raw": "转发直播回放",
+		"user": {"idstr": "1000000002", "screen_name": "合成转发者"},
+		"retweeted_status": {
+			"idstr": "5000000000000901",
+			"mblogid": "O00000901",
+			"text_raw": "原帖直播回放",
+			"user": {"idstr": "1000000001", "screen_name": "合成主播"},
+			"page_info": {
+				"object_type": "video",
+				"object_id": "1022:2321325000000000000901",
+				"page_pic": "https://wx1.sinaimg.cn/large/synth_rt_replay.jpg",
+				"media_info": {
+					"duration": 3600,
+					"replay_hd": "https://live.video.weibocdn.com/synth/rt_replay.m3u8"
+				}
+			}
+		}
+	}`
+	pRTHLS, err := client.ParseRawPostJSON([]byte(rawRTHLS))
+	if err != nil {
+		t.Fatalf("ParseRawPostJSON(retweet HLS): %v", err)
+	}
+	if pRTHLS.OriginIncomplete {
+		t.Fatalf("retweet of HLS-only replay must not set OriginIncomplete=true")
+	}
+	planRTHLS, err := adapter.PlanDownloadFromPost(pRTHLS)
+	if err != nil || planRTHLS.Kind != "hls_only" || !planRTHLS.VideoFromOrigin || len(planRTHLS.VideoURLs) != 0 {
+		t.Fatalf("PlanDownloadFromPost(retweet HLS) = (kind=%q fromOrig=%v vids=%v err=%v)", planRTHLS.Kind, planRTHLS.VideoFromOrigin, planRTHLS.VideoURLs, err)
+	}
+
+	// 6. Direct component / video_details helpers reject .m3u8/.m3u/.flv and query markers while keeping MP4.
+	comp := parseComponentVideoStreams(map[string]string{
+		"1080P HLS": "https://f.video.weibocdn.com/synth/comp_1080.m3u8",
+		"720P FLV":  "https://f.video.weibocdn.com/synth/comp_720.flv",
+		"720P QRY":  "https://f.video.weibocdn.com/synth/play?format=m3u8",
+		"480P MP4":  "https://f.video.weibocdn.com/synth/comp_480.mp4",
+	}, "https://f.video.weibocdn.com/synth/fallback_hd.m3u8", "https://f.video.weibocdn.com/synth/fallback_sd.flv", 30, StreamSelectOptions{}, false)
+	if len(comp) != 1 || comp[0].URL != "https://f.video.weibocdn.com/synth/comp_480.mp4" {
+		t.Fatalf("parseComponentVideoStreams = %+v, want only comp_480.mp4", comp)
+	}
+	compHLSOnly, compSkipped := parseComponentVideoStreamsWithStatus(
+		map[string]string{"HD": "https://f.video.weibocdn.com/synth/only.m3u8"},
+		"https://f.video.weibocdn.com/synth/only_hd.m3u",
+		"https://f.video.weibocdn.com/synth/only_sd.flv",
+		30, StreamSelectOptions{}, false,
+	)
+	if len(compHLSOnly) != 0 || !compSkipped {
+		t.Fatalf("parseComponentVideoStreamsWithStatus(HLS-only) = (%+v, skipped=%v), want (nil, true)", compHLSOnly, compSkipped)
+	}
+
+	// 7. Off-allowlist external .flv/.m3u8 video embed still degrades to external link RichCard (not HLSOnly).
+	rawExternal := `{
+		"ok": 1,
+		"idstr": "5000000000000906",
+		"mblogid": "O00000906",
+		"text_raw": "外站视频卡片",
+		"user": {"idstr": "1000000001", "screen_name": "合成用户"},
+		"page_info": {
+			"object_type": "video",
+			"object_id": "2017607:external906",
+			"page_title": "外站旧视频",
+			"page_url": "https://example.org/watch/906",
+			"media_info": {
+				"stream_url": "https://video.example.org/legacy/906.flv"
+			}
+		}
+	}`
+	pExt, err := client.ParseRawPostJSON([]byte(rawExternal))
+	if err != nil {
+		t.Fatalf("ParseRawPostJSON(external flv): %v", err)
+	}
+	if pExt.Video != nil || pExt.Card == nil || pExt.Card.Kind != CardKindWebpage || pExt.Card.Label != "外部视频链接" {
+		t.Fatalf("external flv should degrade to external webpage card, got video=%+v card=%+v", pExt.Video, pExt.Card)
+	}
+}

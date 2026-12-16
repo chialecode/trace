@@ -308,10 +308,12 @@ func EvaluateWorkPlan(local library.ItemMetadata, plan WorkDownloadPlan, opts Wo
 		return report
 	}
 
-	// Single-video X HLS-only degradation check runs before empty-media check
-	// because buildXWorkPlanFromPost sets HLSOnly=true with VideoURLs=nil.
-	if plan.Site == site.X && len(plan.Pages) == 0 && isXPlanHLSOnly(plan) && evalMediaIsValidOrLocallyModified(local, "video.mp4", trustManifest) {
-		detail := buildXSingleHLSOnlyDowngrade(local, plan)
+	// Single-video X/Weibo HLS-only degradation check runs before empty-media check
+	// because HLS-only plans set HLSOnly=true with VideoURLs=nil.
+	if len(plan.Pages) == 0 &&
+		((plan.Site == site.X && isXPlanHLSOnly(plan)) || (plan.Site == site.Weibo && isWeiboPlanHLSOnly(plan))) &&
+		evalMediaIsValidOrLocallyModified(local, "video.mp4", trustManifest) {
+		detail := buildSingleHLSOnlyDowngrade(plan.Site, local, plan)
 		dCopy := detail
 		report.Verdict = WorkVerdictDegraded
 		report.Downgrades = []DowngradeDetail{detail}
@@ -403,8 +405,10 @@ func EvaluateWorkPlan(local library.ItemMetadata, plan WorkDownloadPlan, opts Wo
 			isGIF := lp.GIF || strings.EqualFold(p.Kind, "gif") || strings.EqualFold(p.Kind, "animated_gif")
 			isMotion := hasLocalMotion && !hasLocalVid
 
-			if hasLocalVid && plan.Site == site.X && (p.HLSOnly || isXPageHLSOnly(p)) {
-				detail := buildXPageHLSOnlyDowngrade(local, lp, p, pageIdx, isGIF)
+			if hasLocalVid &&
+				((plan.Site == site.X && (p.HLSOnly || isXPageHLSOnly(p))) ||
+					(plan.Site == site.Weibo && (p.HLSOnly || isWeiboPageHLSOnly(p)))) {
+				detail := buildPageHLSOnlyDowngrade(plan.Site, local, lp, p, pageIdx, isGIF)
 				dCopy := detail
 				hlsDowngrades = append(hlsDowngrades, detail)
 				sd.Action = SlotActionDegraded
@@ -471,7 +475,7 @@ func EvaluateWorkPlan(local library.ItemMetadata, plan WorkDownloadPlan, opts Wo
 	localIsSingleVideo := len(local.NotePages) == 0 && !localIsSingleAudio &&
 		(localHasRealVideo ||
 			(!planIsSingleAudio && local.Kind == "video") ||
-			(!planIsSingleAudio && plan.Site == site.X && hasMissingItemName(local.Missing, "video.mp4")))
+			(!planIsSingleAudio && (plan.Site == site.X || plan.Site == site.Weibo) && hasMissingItemName(local.Missing, "video.mp4")))
 	isXArticleUpgrade := isSafeXArticleUpgrade(local, plan)
 	isXThreadAppend := isSafeXThreadAppendDerived(local, plan)
 	isSupersetEnrichment := isSafeSupersetMediaEnrichmentDerived(local, plan, trustManifest)
@@ -1148,10 +1152,27 @@ func localNeedsRecoverableCompletion(local library.ItemMetadata, plan WorkDownlo
 		}
 		return false
 	case site.Weibo:
-		for _, m := range local.Missing {
-			if !strings.Contains(m.Reason, WeiboImageUnavailableReason) {
-				return true
+		hasRemoteHLS := plan.HLSOnly || isWeiboPlanHLSOnly(plan)
+		hasRecoverableVideo := len(plan.Pages) == 0 && !hasRemoteHLS && len(plan.VideoURLs) > 0
+		for _, pg := range plan.Pages {
+			if pg.HLSOnly || isWeiboPageHLSOnly(pg) {
+				hasRemoteHLS = true
 			}
+			if strings.EqualFold(strings.TrimSpace(pg.Kind), "video") && !pg.HLSOnly && !isWeiboPageHLSOnly(pg) && len(pg.VideoURLs) > 0 {
+				hasRecoverableVideo = true
+			}
+		}
+		for _, m := range local.Missing {
+			if strings.Contains(m.Reason, WeiboImageUnavailableReason) {
+				continue
+			}
+			if strings.Contains(m.Reason, WeiboHLSOnlyMissingReason) {
+				if !hasRemoteHLS && hasRecoverableVideo {
+					return true
+				}
+				continue
+			}
+			return true
 		}
 		return false
 	case site.X:
@@ -1228,6 +1249,44 @@ func weiboHasAnyLocalPlaceholderGIF(local library.ItemMetadata) bool {
 		}
 	}
 	return false
+}
+
+func weiboCoverIsDegradedOnDisk(
+	local library.ItemMetadata,
+	covMF library.MediaFile,
+	covRel string,
+	coverURLs []string,
+	videoW, videoH int,
+) bool {
+	if len(coverURLs) == 0 || local.CacheStandardVersion >= library.WeiboCacheStandardVersion {
+		return false
+	}
+	if weiboSamePrimaryImageURL(covMF.Source, coverURLs) {
+		return false
+	}
+	if strings.TrimSpace(covMF.Source) != "" && weiboImageSourceLooksCompressed(covMF.Source) {
+		return true
+	}
+	dw, dh := covMF.Width, covMF.Height
+	decoded := dw > 0 && dh > 0
+	if strings.TrimSpace(local.ItemDir) != "" && strings.TrimSpace(covRel) != "" {
+		if full, err := library.ResolveItemPathRead(local.ItemDir, covRel); err == nil {
+			if w, h, ok := DecodeImageDimensions(full); ok {
+				dw, dh, decoded = w, h, true
+			} else {
+				return true
+			}
+		}
+	}
+	if !decoded {
+		return true
+	}
+	coverShort := minPositiveInt(dw, dh)
+	if coverShort <= 480 {
+		return true
+	}
+	videoShort := minPositiveInt(videoW, videoH)
+	return videoShort > 0 && coverShort < videoShort
 }
 
 func weiboCoverSlotShouldAttemptUpgrade(
@@ -1547,7 +1606,14 @@ func evaluateNotePageSlotUpgrade(
 				if (vidW <= 0 || vidH <= 0) && lp.VideoInfo != nil {
 					vidW, vidH = lp.VideoInfo.Width, lp.VideoInfo.Height
 				}
-				if weiboCoverSlotShouldAttemptUpgrade(local, mf, lp.Cover, pp.ImageURLs, vidW, vidH) {
+				if pp.HLSOnly || isWeiboPageHLSOnly(pp) {
+					// HLS-only partial items cannot stamp CacheStandardVersion=v6; only retry cover
+					// upgrade when the local cover is genuinely compressed or <=480px on disk
+					// (avoiding infinite page_cover_quality loops from sanitized empty MediaFile.Source).
+					if weiboCoverIsDegradedOnDisk(local, mf, lp.Cover, pp.ImageURLs, vidW, vidH) {
+						return "page_cover_quality"
+					}
+				} else if weiboCoverSlotShouldAttemptUpgrade(local, mf, lp.Cover, pp.ImageURLs, vidW, vidH) {
 					return "page_cover_quality"
 				}
 			}
@@ -2311,6 +2377,10 @@ func evaluateVideoPageDowngradeFull(
 }
 
 func buildXSingleHLSOnlyDowngrade(local library.ItemMetadata, plan WorkDownloadPlan) DowngradeDetail {
+	return buildSingleHLSOnlyDowngrade(site.X, local, plan)
+}
+
+func buildSingleHLSOnlyDowngrade(siteID site.ID, local library.ItemMetadata, plan WorkDownloadPlan) DowngradeDetail {
 	var dv library.DouyinVideoInfo
 	if local.DouyinVideo != nil {
 		dv = *local.DouyinVideo
@@ -2326,7 +2396,7 @@ func buildXSingleHLSOnlyDowngrade(local library.ItemMetadata, plan WorkDownloadP
 		}
 	}
 	return DowngradeDetail{
-		Site:      site.X,
+		Site:      siteID,
 		Slot:      "视频",
 		SlotIndex: 0,
 		Dimension: "传输格式",
@@ -2358,6 +2428,10 @@ func buildXSingleHLSOnlyDowngrade(local library.ItemMetadata, plan WorkDownloadP
 }
 
 func buildXPageHLSOnlyDowngrade(local library.ItemMetadata, lp library.NotePageRecord, p PlannedNotePage, pageIdx int, isGIF bool) DowngradeDetail {
+	return buildPageHLSOnlyDowngrade(site.X, local, lp, p, pageIdx, isGIF)
+}
+
+func buildPageHLSOnlyDowngrade(siteID site.ID, local library.ItemMetadata, lp library.NotePageRecord, p PlannedNotePage, pageIdx int, isGIF bool) DowngradeDetail {
 	var dv library.DouyinVideoInfo
 	if lp.VideoInfo != nil {
 		dv = *lp.VideoInfo
@@ -2374,9 +2448,9 @@ func buildXPageHLSOnlyDowngrade(local library.ItemMetadata, lp library.NotePageR
 		}
 	}
 	rw, rh := p.effectiveVideoDims()
-	slot := formatNotePageSlotLabel(site.X, pageIdx, false, isGIF)
+	slot := formatNotePageSlotLabel(siteID, pageIdx, false, isGIF)
 	return DowngradeDetail{
-		Site:      site.X,
+		Site:      siteID,
 		Slot:      slot,
 		SlotIndex: pageIdx,
 		IsGIF:     isGIF,
@@ -2409,11 +2483,19 @@ func buildXPageHLSOnlyDowngrade(local library.ItemMetadata, lp library.NotePageR
 }
 
 func buildXSingleHLSOnlyReason(local library.ItemMetadata, plan WorkDownloadPlan) qualityDowngradeReason {
-	return formatDowngradeDetail(buildXSingleHLSOnlyDowngrade(local, plan))
+	return buildSingleHLSOnlyReason(site.X, local, plan)
+}
+
+func buildSingleHLSOnlyReason(siteID site.ID, local library.ItemMetadata, plan WorkDownloadPlan) qualityDowngradeReason {
+	return formatDowngradeDetail(buildSingleHLSOnlyDowngrade(siteID, local, plan))
 }
 
 func buildXPageHLSOnlyReason(local library.ItemMetadata, lp library.NotePageRecord, p PlannedNotePage, pageIdx int, isGIF bool) qualityDowngradeReason {
-	return formatDowngradeDetail(buildXPageHLSOnlyDowngrade(local, lp, p, pageIdx, isGIF))
+	return buildPageHLSOnlyReason(site.X, local, lp, p, pageIdx, isGIF)
+}
+
+func buildPageHLSOnlyReason(siteID site.ID, local library.ItemMetadata, lp library.NotePageRecord, p PlannedNotePage, pageIdx int, isGIF bool) qualityDowngradeReason {
+	return formatDowngradeDetail(buildPageHLSOnlyDowngrade(siteID, local, lp, p, pageIdx, isGIF))
 }
 
 func weiboVideoSpecDowngradeReason(

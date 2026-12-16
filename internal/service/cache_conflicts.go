@@ -1626,7 +1626,9 @@ func (b *Backend) inspectWeiboCachedPostDeferred(post weibo.Post, meta library.I
 		needNoWM := removeWM && library.WeiboNeedsNoWMBackfill(meta, true)
 		needEditHist := post.EditCount > 0 && len(meta.EditHistory) == 0 && meta.CacheStandardVersion < library.WeiboCacheStandardVersion
 		needLongText := post.IsLongText && weiboTextLooksTruncated(firstNonEmpty(meta.Text, meta.Desc), post.Text, post.LongTextFetched)
-		if needCompletion || needNoWM || needEditHist || needLongText || weiboHasPlaceholderGIFOnDisk(meta) || meta.CacheStandardVersion < library.WeiboCacheStandardVersion {
+		needStandardUpgrade := meta.CacheStandardVersion < library.WeiboCacheStandardVersion &&
+			(!allMissingAreWeiboUnavailable(meta.Missing) || weiboNeedsQualityBackfill(meta, removeWM))
+		if needCompletion || needNoWM || needEditHist || needLongText || weiboHasPlaceholderGIFOnDisk(meta) || needStandardUpgrade {
 			return pi.apply(cachedInspectDecision{action: inspectEnqueue})
 		}
 		return pi.apply(cachedInspectDecision{action: inspectSkipNoOp})
@@ -2373,7 +2375,8 @@ func allMissingAreWeiboUnavailable(missing []library.MissingRecord) bool {
 		return false
 	}
 	for _, m := range missing {
-		if !strings.Contains(m.Reason, download.WeiboImageUnavailableReason) {
+		if !strings.Contains(m.Reason, download.WeiboImageUnavailableReason) &&
+			!strings.Contains(m.Reason, download.WeiboHLSOnlyMissingReason) {
 			return false
 		}
 	}
