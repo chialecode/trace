@@ -1,8 +1,11 @@
 package library
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
+	"math"
 	"strconv"
 	"strings"
 	"time"
@@ -848,7 +851,15 @@ func ParseItemMetadata(raw []byte) (ItemMetadata, error) {
 		RawQualityRecheckedAt any   `json:"qualityRecheckedAt"`
 		RawEditTs             any   `json:"editTs"`
 	}
-	if err := json.Unmarshal(raw, &flex); err != nil {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	if err := dec.Decode(&flex); err != nil {
+		return ItemMetadata{}, err
+	}
+	if err := dec.Decode(&struct{}{}); err != io.EOF {
+		if err == nil {
+			return ItemMetadata{}, fmt.Errorf("library: unexpected trailing data in item.json")
+		}
 		return ItemMetadata{}, err
 	}
 	meta := flex.ItemMetadata
@@ -870,15 +881,23 @@ func ParseItemMetadata(raw []byte) (ItemMetadata, error) {
 	meta.Author.Face = flex.RawAuthor.Face
 	if flex.RawLive != nil {
 		lv := flex.RawLive.LiveRecordingInfo
-		roomRaw := flex.RawLive.RawRoomID
-		if roomRaw == nil {
-			roomRaw = flex.RawLive.RawSnakeRoom
+		lv.RoomIDStr = strings.TrimSpace(lv.RoomIDStr)
+		roomFromRaw := parseFlexibleIDString(flex.RawLive.RawRoomID)
+		if roomFromRaw == "" {
+			roomFromRaw = parseFlexibleIDString(flex.RawLive.RawSnakeRoom)
 		}
-		if s := parseFlexibleIDString(roomRaw); s != "" {
-			if lv.RoomIDStr == "" {
-				lv.RoomIDStr = s
+		if lv.RoomIDStr == "" && roomFromRaw != "" {
+			lv.RoomIDStr = roomFromRaw
+		}
+		// Prefer parsing numeric RoomID from RoomIDStr when non-empty so rows
+		// previously rounded through float64 self-heal on load/save.
+		if lv.RoomIDStr != "" {
+			if n, err := strconv.ParseInt(lv.RoomIDStr, 10, 64); err == nil && n > 0 {
+				lv.RoomID = n
 			}
-			if n, err := strconv.ParseInt(s, 10, 64); err == nil && n > 0 {
+		}
+		if lv.RoomID <= 0 && roomFromRaw != "" {
+			if n, err := strconv.ParseInt(roomFromRaw, 10, 64); err == nil && n > 0 {
 				lv.RoomID = n
 			}
 		}
@@ -1004,9 +1023,33 @@ func parseFlexibleIDString(v any) string {
 	switch val := v.(type) {
 	case string:
 		return strings.TrimSpace(val)
+	case json.Number:
+		s := strings.TrimSpace(val.String())
+		if s == "" {
+			return ""
+		}
+		if n, err := strconv.ParseInt(s, 10, 64); err == nil {
+			if n > 0 {
+				return strconv.FormatInt(n, 10)
+			}
+			return ""
+		}
+		if u, err := strconv.ParseUint(s, 10, 64); err == nil {
+			if u > 0 {
+				return strconv.FormatUint(u, 10)
+			}
+			return ""
+		}
+		if f, err := strconv.ParseFloat(s, 64); err == nil && !math.IsNaN(f) && !math.IsInf(f, 0) && f > 0 && f < 0x1p63 {
+			if n := int64(f); n > 0 {
+				return strconv.FormatInt(n, 10)
+			}
+		}
 	case float64:
-		if val > 0 {
-			return strconv.FormatInt(int64(val), 10)
+		if !math.IsNaN(val) && !math.IsInf(val, 0) && val > 0 && val < 0x1p63 {
+			if n := int64(val); n > 0 {
+				return strconv.FormatInt(n, 10)
+			}
 		}
 	case int64:
 		if val > 0 {
@@ -1018,15 +1061,26 @@ func parseFlexibleIDString(v any) string {
 
 func parseFlexibleUnix(v any) int64 {
 	switch val := v.(type) {
+	case json.Number:
+		s := strings.TrimSpace(val.String())
+		if n, err := strconv.ParseInt(s, 10, 64); err == nil {
+			return n
+		}
+		if f, err := strconv.ParseFloat(s, 64); err == nil && !math.IsNaN(f) && !math.IsInf(f, 0) && f >= -0x1p63 && f < 0x1p63 {
+			return int64(f)
+		}
 	case float64:
-		return int64(val)
+		if !math.IsNaN(val) && !math.IsInf(val, 0) && val >= -0x1p63 && val < 0x1p63 {
+			return int64(val)
+		}
 	case int64:
 		return val
 	case string:
-		if n, err := strconv.ParseInt(val, 10, 64); err == nil {
+		s := strings.TrimSpace(val)
+		if n, err := strconv.ParseInt(s, 10, 64); err == nil {
 			return n
 		}
-		if t, err := time.Parse(time.RFC3339, val); err == nil {
+		if t, err := time.Parse(time.RFC3339, s); err == nil {
 			return t.Unix()
 		}
 	}
@@ -1037,11 +1091,25 @@ func parseFlexibleTimestamp(v any) string {
 	switch val := v.(type) {
 	case string:
 		return val
-	case float64:
-		if val <= 0 {
-			return ""
+	case json.Number:
+		s := strings.TrimSpace(val.String())
+		if n, err := strconv.ParseInt(s, 10, 64); err == nil {
+			if n <= 0 {
+				return ""
+			}
+			return time.Unix(n, 0).UTC().Format(time.RFC3339)
 		}
-		return time.Unix(int64(val), 0).UTC().Format(time.RFC3339)
+		if f, err := strconv.ParseFloat(s, 64); err == nil && !math.IsNaN(f) && !math.IsInf(f, 0) && f > 0 && f < 0x1p63 {
+			if sec := int64(f); sec > 0 {
+				return time.Unix(sec, 0).UTC().Format(time.RFC3339)
+			}
+		}
+	case float64:
+		if !math.IsNaN(val) && !math.IsInf(val, 0) && val > 0 && val < 0x1p63 {
+			if sec := int64(val); sec > 0 {
+				return time.Unix(sec, 0).UTC().Format(time.RFC3339)
+			}
+		}
 	case int64:
 		if val <= 0 {
 			return ""
