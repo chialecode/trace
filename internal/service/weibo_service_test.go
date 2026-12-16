@@ -84,6 +84,28 @@ func synthWeiboMP4Bytes(t *testing.T) []byte {
 	return raw
 }
 
+func synthServiceHLSFMP4Parts(t *testing.T) (initBytes []byte, segBytes []byte) {
+	t.Helper()
+	raw, err := download.BuildSyntheticVideoM4S(60, 30) // 2.0s @ 30fps
+	if err != nil {
+		t.Fatalf("BuildSyntheticVideoM4S: %v", err)
+	}
+	parsed, err := mp4.DecodeFile(bytes.NewReader(raw))
+	if err != nil || parsed.Init == nil || len(parsed.Segments) == 0 {
+		t.Fatalf("DecodeFile(synth video m4s): err=%v init=%v segs=%d", err, parsed != nil && parsed.Init != nil, len(parsed.Segments))
+	}
+	var initBuf, segBuf bytes.Buffer
+	if err := parsed.Init.Encode(&initBuf); err != nil {
+		t.Fatalf("Init.Encode: %v", err)
+	}
+	for _, seg := range parsed.Segments {
+		if err := seg.Encode(&segBuf); err != nil {
+			t.Fatalf("Segment.Encode: %v", err)
+		}
+	}
+	return initBuf.Bytes(), segBuf.Bytes()
+}
+
 type weiboThreeSiteHarness struct {
 	backend *Backend
 	loc     appdirs.Locations
@@ -1533,5 +1555,30 @@ func TestWeiboHLSOnlyBackfillAndInspectAntiLoopAndMP4Recovery(t *testing.T) {
 	recMixImgs, recMixVid := mixedPostMP4.EffectiveMedia()
 	if !weiboTierC2NeedsFullReenqueue(savedMixed, mixedPostMP4, recMixImgs, recMixVid, false, true) {
 		t.Fatal("weiboTierC2NeedsFullReenqueue(mixed recovered MP4) = false, want true")
+	}
+
+	// 5. Downloadable HLS VOD recovery: once remote exposes allowlisted .m3u8 HLSURLs,
+	//    both inspect & Tier C2 re-enqueue trigger safe upgrade for pre-existing partial replays.
+	replayPostHLSReady := replayPostHLS
+	replayVidCopy := *replayPostHLS.Video
+	replayVidCopy.HLSURLs = []string{"https://live.video.weibocdn.com/synth/replay_931.m3u8"}
+	replayPostHLSReady.Video = &replayVidCopy
+	if dec := h.backend.inspectWeiboCachedPostDeferred(replayPostHLSReady, savedReplay, "subscription"); dec.action != inspectEnqueue {
+		t.Fatalf("inspect(replay downloadable HLS) = %v, want inspectEnqueue", dec.action)
+	}
+	recHLSImgs, recHLSVid := replayPostHLSReady.EffectiveMedia()
+	if !weiboTierC2NeedsFullReenqueue(savedReplay, replayPostHLSReady, recHLSImgs, recHLSVid, true, true) {
+		t.Fatal("weiboTierC2NeedsFullReenqueue(replay downloadable HLS) = false, want true")
+	}
+
+	mixedPostHLSReady := mixedPostHLS
+	mixedPostHLSReady.Images = append([]weibo.ImageAsset(nil), mixedPostHLS.Images...)
+	mixedPostHLSReady.Images[1].HLSURLs = []string{"https://live.video.weibocdn.com/synth/mix_933.m3u8"}
+	if dec := h.backend.inspectWeiboCachedPostDeferred(mixedPostHLSReady, savedMixed, "subscription"); dec.action != inspectEnqueue {
+		t.Fatalf("inspect(mixed downloadable HLS) = %v, want inspectEnqueue", dec.action)
+	}
+	recMixHLSImgs, recMixHLSVid := mixedPostHLSReady.EffectiveMedia()
+	if !weiboTierC2NeedsFullReenqueue(savedMixed, mixedPostHLSReady, recMixHLSImgs, recMixHLSVid, false, true) {
+		t.Fatal("weiboTierC2NeedsFullReenqueue(mixed downloadable HLS) = false, want true")
 	}
 }

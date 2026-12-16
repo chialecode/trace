@@ -520,6 +520,7 @@ type MediaImageAsset struct {
 	ImageURLs         []string `json:"-"`
 	WatermarkFreeURL  string   `json:"-"`
 	VideoURLs         []string `json:"-"`
+	HLSURLs           []string `json:"-"`
 	OriginalURLs      []string `json:"-"`
 }
 
@@ -605,6 +606,7 @@ type DownloadPlan struct {
 	VisibleType             int                  `json:"visibleType,omitempty"`
 	VisibleLabel            string               `json:"visibleLabel,omitempty"`
 	VideoURLs               []string             `json:"-"`
+	HLSURLs                 []string             `json:"-"`
 	// OriginalURLs, when set, point at the untranscoded source (原画) and are tried
 	// before VideoURLs; VideoURLs and the quality fields describe the fallback.
 	OriginalURLs []string           `json:"-"`

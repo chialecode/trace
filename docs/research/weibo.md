@@ -331,6 +331,7 @@
    1. 过滤空 URL、`mime != "video/mp4"`、`is_hidden == true` 及非渐进式/未知加密协议项；
    2. 按分辨率归一化档位（`2160P > 1440P > 1080P > 720P > 480P > 360P`，兼容超宽画幅如 `1920x816 → 1080P`）为主、`quality_index` 降序为辅锁定最高可用档（或用户设置的上限内最高档）；
    3. 同分辨率档内按 `DynamicRange`（HDR 优先）→ `fps` 降序 → 用户编码偏好（H.264 `avc1` vs H.265 `hev1`/`hvc1`）→ `bitrate` 降序 → `size` 降序选出最优单文件 MP4（音画同轨，无需混流合并）；下载计划 `VideoURLs` 仅携带选中最高档流的镜像，绝不混入低分辨率/低码率档位。
+   4. **纯 HLS 分段流直播回放（`ACT-035` 实测确认，2026-12-16）**：已结束的 `1042211:` 类直播回放（`object_type == "video"`、`type == "11"`）不提供任何渐进式 `video/mp4`，仅在 `playback_list[0]` 给出 `mime == "video/mp2t"`、`protocol == "general"` 的 HTTPS `.m3u8`（域名 `live.video.weibocdn.com`，签名 `Expires` TTL 约 1 小时，含 `#EXT-X-ENDLIST` 与多段 `#EXT-X-DISCONTINUITY`，分片为相对路径免 Cookie MPEG-TS `H.264 + AAC 44.1 kHz`，无需扩充媒体域名白名单，且 `media_info` 遗留字段可能返回 `http://` 明文 `.m3u8` 需升为 `https://`）。仅当不存在任何渐进式 MP4 时，TRACE 保留排序后的白名单 HTTPS `.m3u8` 候选（`json:"-"`，不落盘不打日志）并交由纯 Go HLS VOD 引擎流式解复用为 `moov` 在前的渐进式 MP4；加密流（`#EXT-X-KEY` 非 `NONE`）与进行中直播流（缺 `#EXT-X-ENDLIST`）仍拒绝下载，且绝不将本地已有渐进式 MP4 降级覆盖为 HLS。
 4. **登录 vs 访客画质差异**：社区记录访客/未登录通常限 720P 及以下，登录可解锁 1080P，部分 2K/4K/60fps/HDR 可能额外受限于微博 VIP/SVIP（普通登录号 vs 访客 vs VIP 精确差异记为 `unknown`，列 **V-09**）（`社区资料（2026-11-21）`）。TRACE 只缓存当前登录账号有权拿到的明文档，绝不绕过 VIP 限制。
 5. **独立视频专页（`1034:<oid>`）**：
    - 端点：`POST https://weibo.com/tv/api/component?page=/tv/show/1034:<oid>`，表单体 `data={"Component_Play_Playinfo":{"oid":"1034:<oid>"}}`，携带 `Referer` 与 `Page-Referer: /tv/show/1034:<oid>`（`源码阅读（单链接解析参考，2026-11-21）`、`社区资料（2026-11-21）`）。
@@ -698,7 +699,7 @@
 | [`github.com/asticode/go-astits`](https://github.com/asticode/go-astits) | `v1.17.0`（`2026-10-29`） | **`v1.17.0`**（未变） | 未归档，活跃（最新提交 `2026-11-02`，617 stars）；**MIT** | 仅拆 188B TS/PES，不含 Annex-B AU 组装、ADTS 拆帧、B 帧 DTS 推导与 33-bit 回绕；不单独选用（由 `mediacommon/v2` 封装） |
 | [`github.com/Eyevinn/mp4ff`](https://github.com/Eyevinn/mp4ff)（已有） | `v0.62.0` | **`v0.63.0`**（`2026-11-13`，仓库已升级） | 未归档，极活跃（最新提交 `2026-11-20`，669 stars）；**MIT** | 负责 fMP4 分片与 `Defragment` 收尾，继续复用 |
 
-**结论**：因建议微博 MVP 延后直播，`LOOP-008` 继续延后、暂不引入 `mediacommon/v2`；未来若抖音或微博实测确需录制纯 HLS-TS 直播间，在 `v2.10.0+` 满 7 天冷却期后一次为全站补齐 HLS-TS 录制输入。
+**结论（2026-12-16 更新）**：已因微博直播回放点播（`ACT-035`）及 X 纯 HLS 视频缓存需求落地 `LOOP-008` 纯 Go MIT 方案：引入 `github.com/bluenviron/mediacommon/v2@v2.10.1`（MIT）与 `github.com/asticode/go-astits@v1.17.0`（MIT），新增 Layer 1 纯媒体包 `internal/hlsremux` 与 `internal/download` 纯 Go HLS VOD 下载引擎（零 ffmpeg、`CGO_ENABLED=0`，排除在 `cmd/trace-mobile` 之外）；微博实时开播录制仍延后，仅支持带 `#EXT-X-ENDLIST` 的已结束回放点播。
 
 <a id="verify-list"></a>
 ## 11. 待真实验证清单与最小有界检查程序

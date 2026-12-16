@@ -265,10 +265,13 @@ func (a *Adapter) PlanDownloadFromPost(post *Post) (site.DownloadPlan, error) {
 		}
 
 		var vidURLs []string
+		var hlsURLs []string
 		// Never put .m3u8 URL into VideoURLs when HLSOnly == true (x.md §15.1 #15),
 		// and never append lower-bitrate VideoFallbackURLs (mirror contract).
 		if !m.HLSOnly && m.VideoURL != "" {
 			vidURLs = []string{m.VideoURL}
+		} else if m.HLSOnly && strings.TrimSpace(m.HLSURL) != "" {
+			hlsURLs = []string{strings.TrimSpace(m.HLSURL)}
 		}
 
 		role := "image"
@@ -300,6 +303,7 @@ func (a *Adapter) PlanDownloadFromPost(post *Post) (site.DownloadPlan, error) {
 			Bitrate:           m.VideoBitrate,
 			ImageURLs:         imgURLs,
 			VideoURLs:         vidURLs,
+			HLSURLs:           hlsURLs,
 		}
 		if role == "hls_only" || m.HLSOnly {
 			asset.VideoCodec = "hls"

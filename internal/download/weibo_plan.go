@@ -390,10 +390,11 @@ func (m *Manager) executeWeiboSingleVideoTask(
 	planHLSOnly := len(progressiveURLs) == 0 && (plan.HLSOnly || sawHLS || isWeiboPlanHLSOnly(plan))
 	if sess.HasProtectedLocal() && planHLSOnly {
 		if mediaIsValidOrLocallyModified(prev, "video.mp4") {
-			reason := buildSingleHLSOnlyReason(site.Weibo, prev, plan)
-			return wrapRemoteDegradedMsg(formatQualityDowngradesMessage([]qualityDowngradeReason{reason}, "已保留本地 MP4"))
-		}
-		if localHasValidMedia(prev) {
+			if !isLocalVideoCachedFromHLS(prev.DouyinVideo) {
+				reason := buildSingleHLSOnlyReason(site.Weibo, prev, plan)
+				return wrapRemoteDegradedMsg(formatQualityDowngradesMessage([]qualityDowngradeReason{reason}, "已保留本地 MP4"))
+			}
+		} else if len(plan.HLSURLs) == 0 && localHasValidMedia(prev) {
 			return wrapRemoteDegradedMsg("源站视频仅提供分段流，已拒绝覆盖本地有效媒体")
 		}
 	}
@@ -456,6 +457,7 @@ func (m *Manager) executeWeiboSingleVideoTask(
 	})
 
 	refreshOncePlan := m.makeSinglePlanRefresherForSite(ctx, site.Weibo, t.TargetID, planner)
+	refreshFreshPlan := m.makeFreshPlanRefresherForSite(ctx, site.Weibo, t.TargetID, planner)
 	unverifiedLocalVideo := sess.IsAutoPreserve() &&
 		library.SingleVideoMediaID(prev) == "" && mediaIsValidOrLocallyModified(prev, "video.mp4")
 
@@ -546,12 +548,7 @@ func (m *Manager) executeWeiboSingleVideoTask(
 				break
 			}
 		}
-	case planHLSOnly:
-		// Skip non-progressive HLS-only streams (e.g. wblive replays) before issuing any CDN request;
-		// cover, metadata, and editHistory are preserved and committed as partial.
-		m.setFileError(workTask, "video", videoRel, WeiboHLSOnlyMissingReason)
-		missing = addMissingRecord(missing, videoRel, WeiboHLSOnlyMissingReason)
-	case canReuseSingleMedia && ((unverifiedLocalVideo && mediaIsValidOrLocallyModified(prev, videoRel)) || ((!planUpgradesSingleVideoOptsAt(prev, plan, respectChecked, now) || len(progressiveURLs) == 0) && mediaIsValid(prev, videoRel))):
+	case canReuseSingleMedia && ((unverifiedLocalVideo && mediaIsValidOrLocallyModified(prev, videoRel)) || ((!planUpgradesSingleVideoOptsAt(prev, plan, respectChecked, now) || (len(progressiveURLs) == 0 && len(plan.HLSURLs) == 0)) && mediaIsValid(prev, videoRel))):
 		var copied *library.MediaFile
 		var cErr error
 		if unverifiedLocalVideo {
@@ -574,6 +571,54 @@ func (m *Manager) executeWeiboSingleVideoTask(
 		}
 		if prev.Duration > 0 {
 			durSec = prev.Duration
+		}
+	case planHLSOnly && len(plan.HLSURLs) == 0:
+		if sess.HasProtectedLocal() && mediaIsValidOrLocallyModified(prev, videoRel) {
+			return wrapRemoteDegradedMsg("源站视频仅提供不可缓存的分段流，已保留本地视频")
+		}
+		// Skip non-progressive streams without downloadable .m3u8 URLs (e.g. FLV-only) before issuing
+		// any CDN request; cover, metadata, and editHistory are preserved and committed as partial.
+		m.setFileError(workTask, "video", videoRel, WeiboHLSOnlyMissingReason)
+		missing = addMissingRecord(missing, videoRel, WeiboHLSOnlyMissingReason)
+	case planHLSOnly && len(plan.HLSURLs) > 0:
+		refreshHLSURLs := func() ([]string, error) {
+			fresh, err := refreshFreshPlan()
+			if err != nil {
+				return nil, err
+			}
+			return fresh.HLSURLs, nil
+		}
+		vidMedia, vidSummary, vErr := m.cacheHLSVODMediaFile(
+			ctx, workTask, workDir, prev, false, "video", videoRel, plan.HLSURLs,
+			plan.DurationSec, plan.Width, plan.Height, false, plan.Transport, refreshHLSURLs, !sess.HasProtectedLocal(),
+		)
+		if vErr != nil {
+			if isSiteStopError(vErr) || isStorageError(vErr) || ctx.Err() != nil {
+				return vErr
+			}
+			if isHLSUnsupportedForPartial(vErr) {
+				if sess.HasProtectedLocal() && mediaIsValidOrLocallyModified(prev, videoRel) {
+					return wrapRemoteDegraded(vErr)
+				}
+				reason := hlsUnsupportedReason(vErr, WeiboHLSOnlyMissingReason)
+				m.setFileError(workTask, "video", videoRel, reason)
+				missing = addMissingRecord(missing, videoRel, reason)
+				break
+			}
+			return vErr
+		}
+		vidMedia.FromOrigin = plan.VideoFromOrigin
+		mediaFiles = mergeMediaFiles(mediaFiles, []library.MediaFile{*vidMedia})
+		missing = clearMissingRecord(missing, videoRel)
+		durSec = vidMedia.Duration
+		dvInfo = buildWeiboVideoInfoFromProbe(
+			plan.MediaID, videoRel, hlsCachedGear, firstNonEmptyStr(plan.QualityName, hlsQualityLabel(vidSummary)),
+			summaryPrimaryVideoCodec(vidSummary), plan.DynamicRange,
+			plan.Width, plan.Height, plan.FPS, plan.Bitrate, nil,
+			vidSummary, vidMedia.Width, vidMedia.Height, m.nowUTC(),
+		)
+		if dvInfo != nil {
+			dvInfo.Gear = hlsCachedGear
 		}
 	default:
 		refreshVideoURLs := makeOnceURLRefresher(refreshOncePlan, func(fresh WorkDownloadPlan) ([]string, error) {
@@ -1121,6 +1166,7 @@ func (m *Manager) executeWeiboPostTask(
 	})
 
 	refreshOncePlan := m.makeSinglePlanRefresherForSite(ctx, site.Weibo, t.TargetID, planner)
+	refreshFreshPlan := m.makeFreshPlanRefresherForSite(ctx, site.Weibo, t.TargetID, planner)
 	livePhotoTransport := weiboLivePhotoTransport(plan.Transport)
 
 	if cfg.SaveCover && len(coverURLs) > 0 && len(plan.Pages) == 0 {
@@ -1685,24 +1731,33 @@ func (m *Manager) executeWeiboPostTask(
 				Duration:   page.DurationSec,
 			}
 			progressiveURLs, sawHLS := filterProgressiveWeiboVideoURLs(page.VideoURLs)
-			if len(progressiveURLs) == 0 && (page.HLSOnly || sawHLS || isWeiboPageHLSOnly(page)) {
+			pageHLSOnly := len(progressiveURLs) == 0 && (page.HLSOnly || sawHLS || isWeiboPageHLSOnly(page))
+			if pageHLSOnly && len(page.HLSURLs) == 0 {
 				if sess.HasProtectedLocal() && canReuseLocal && reusableLP.Video != "" && mediaIsValidOrLocallyModified(prev, reusableLP.Video) {
-					reason := buildPageHLSOnlyReason(site.Weibo, prev, reusableLP, page, pageIdx, false)
-					return wrapRemoteDegradedMsg(formatQualityDowngradesMessage([]qualityDowngradeReason{reason}, "已保留本地 MP4"))
+					if !isLocalVideoCachedFromHLS(reusableLP.VideoInfo) {
+						reason := buildPageHLSOnlyReason(site.Weibo, prev, reusableLP, page, pageIdx, false)
+						return wrapRemoteDegradedMsg(formatQualityDowngradesMessage([]qualityDowngradeReason{reason}, "已保留本地 MP4"))
+					}
+				} else {
+					m.setFileError(workTask, "video", videoRel, WeiboHLSOnlyMissingReason)
+					missing = append(missing, library.MissingRecord{Item: videoRel, Reason: WeiboHLSOnlyMissingReason})
+					if !(sess.IsConflict() && canReuseLocal && reusableLP.Video == "") {
+						partialErrors = append(partialErrors, WeiboHLSOnlyMissingReason)
+					}
+					notePages = append(notePages, rec)
+					continue
 				}
-				m.setFileError(workTask, "video", videoRel, WeiboHLSOnlyMissingReason)
-				missing = append(missing, library.MissingRecord{Item: videoRel, Reason: WeiboHLSOnlyMissingReason})
-				if !(sess.IsConflict() && canReuseLocal && reusableLP.Video == "") {
-					partialErrors = append(partialErrors, WeiboHLSOnlyMissingReason)
-				}
-				notePages = append(notePages, rec)
-				continue
+			}
+			if pageHLSOnly && sess.HasProtectedLocal() && canReuseLocal && reusableLP.Video != "" && mediaIsValidOrLocallyModified(prev, reusableLP.Video) && !isLocalVideoCachedFromHLS(reusableLP.VideoInfo) {
+				reason := buildPageHLSOnlyReason(site.Weibo, prev, reusableLP, page, pageIdx, false)
+				return wrapRemoteDegradedMsg(formatQualityDowngradesMessage([]qualityDowngradeReason{reason}, "已保留本地 MP4"))
 			}
 
 			var vidMedia *library.MediaFile
 			var vidSummary MuxTrackSummary
 			var vErr error
 			reusedLocalVideo := false
+			pageDownloadedViaHLS := false
 			rejectedVideoUpgrade := false
 			fetchFailedVideoUpgrade := false
 			var rejectedPrevDV library.DouyinVideoInfo
@@ -1718,7 +1773,28 @@ func (m *Manager) executeWeiboPostTask(
 					reusedLocalVideo = true
 				}
 			}
-			if vidMedia == nil {
+			if vidMedia == nil && pageHLSOnly && len(page.HLSURLs) == 0 {
+				return wrapRemoteDegradedMsg("源站视频仅提供不可缓存的分段流，已保留本地视频")
+			}
+			if vidMedia == nil && pageHLSOnly && len(page.HLSURLs) > 0 {
+				refreshPageHLS := func() ([]string, error) {
+					fresh, err := refreshFreshPlan()
+					if err != nil {
+						return nil, err
+					}
+					if p, ok := findPlannedPage(fresh.Pages, remotePageIdx, i); ok {
+						return p.HLSURLs, nil
+					}
+					return nil, nil
+				}
+				vidMedia, vidSummary, vErr = m.cacheHLSVODMediaFile(
+					ctx, workTask, workDir, prev, sess.ExistsUnprotected(), "video", videoRel, page.HLSURLs,
+					page.DurationSec, page.Width, page.Height, false, plan.Transport, refreshPageHLS, false,
+				)
+				if vErr == nil && vidMedia != nil {
+					pageDownloadedViaHLS = true
+				}
+			} else if vidMedia == nil {
 				refreshPageVideo := makeOnceURLRefresher(refreshOncePlan, func(fresh WorkDownloadPlan) ([]string, error) {
 					if p, ok := findPlannedPage(fresh.Pages, remotePageIdx, i); ok {
 						mp4s, _ := filterProgressiveWeiboVideoURLs(p.VideoURLs)
@@ -1769,6 +1845,11 @@ func (m *Manager) executeWeiboPostTask(
 				reason := fmt.Sprintf("第 %02d 项视频下载失败 (%s)", pageIdx, classifyDownloadError(vErr))
 				if IsHLSPlaylistStreamError(vErr) {
 					reason = WeiboHLSOnlyMissingReason
+				} else if isHLSUnsupportedForPartial(vErr) {
+					if sess.HasProtectedLocal() && canReuseLocal && reusableLP.Video != "" && mediaIsValidOrLocallyModified(prev, reusableLP.Video) {
+						return wrapRemoteDegraded(vErr)
+					}
+					reason = hlsUnsupportedReason(vErr, WeiboHLSOnlyMissingReason)
 				}
 				m.setFileError(workTask, "video", videoRel, reason)
 				hasValidLocalVid := sess.HasProtectedLocal() && canReuseLocal && reusableLP.Video != "" && mediaIsValid(prev, reusableLP.Video)
@@ -1831,11 +1912,22 @@ func (m *Manager) executeWeiboPostTask(
 					rec.VideoInfo = &cp
 				} else {
 					pageW, pageH := page.effectiveVideoDims()
+					gear := page.Gear
+					qName := page.QualityName
+					codec := page.Codec
+					if pageDownloadedViaHLS {
+						gear = hlsCachedGear
+						qName = firstNonEmptyStr(qName, hlsQualityLabel(vidSummary))
+						codec = firstNonEmptyStr(summaryPrimaryVideoCodec(vidSummary), codec)
+					}
 					rec.VideoInfo = buildWeiboVideoInfoFromProbe(
-						cleanPageMediaID, vidMedia.Path, page.Gear, page.QualityName, page.Codec, page.DynamicRange,
+						cleanPageMediaID, vidMedia.Path, gear, qName, codec, page.DynamicRange,
 						pageW, pageH, page.FPS, page.Bitrate, nil,
 						vidSummary, rec.Width, rec.Height, m.nowUTC(),
 					)
+					if pageDownloadedViaHLS && rec.VideoInfo != nil {
+						rec.VideoInfo.Gear = hlsCachedGear
+					}
 					if rec.VideoInfo.Width > 0 {
 						rec.Width = rec.VideoInfo.Width
 					}
@@ -3898,7 +3990,7 @@ func isWeiboPlanHLSOnly(plan WorkDownloadPlan) bool {
 	if len(mp4s) > 0 {
 		return false
 	}
-	if sawHLS {
+	if sawHLS || len(plan.HLSURLs) > 0 {
 		return true
 	}
 	if strings.EqualFold(strings.TrimSpace(plan.Codec), "hls") ||
@@ -3919,6 +4011,7 @@ func isWeiboPageHLSOnly(page PlannedNotePage) bool {
 		return false
 	}
 	return sawHLS ||
+		len(page.HLSURLs) > 0 ||
 		strings.EqualFold(strings.TrimSpace(page.Codec), "hls") ||
 		strings.EqualFold(strings.TrimSpace(page.QualityName), "hls") ||
 		strings.EqualFold(strings.TrimSpace(page.QualityName), "hls_only")

@@ -242,7 +242,7 @@ func (b *Backend) inspectXCachedPostDeferred(post x.Post, meta library.ItemMetad
 			nil,
 		)
 		if !unstitchedThreadOnList && !post.IsLongText && !post.OriginUnavailable && (post.SelfThreadID == "" || len(post.Thread) > 1) &&
-			(len(plan.Pages) > 0 || len(plan.VideoURLs) > 0 || len(plan.OriginalURLs) > 0 || !xPostHasValidDownloadableMedia(&post)) {
+			(len(plan.Pages) > 0 || len(plan.VideoURLs) > 0 || len(plan.OriginalURLs) > 0 || len(plan.HLSURLs) > 0 || !xPostHasValidDownloadableMedia(&post)) {
 			planCopy := plan
 			b.stashConflictPrefetch(dec.conflict.ItemKey, sanitizeConflictFingerprint(dec.conflict.RemoteFingerprint), conflictPrefetchedPayload{
 				Site:     site.X,
@@ -593,7 +593,7 @@ func xPostHasValidDownloadableMedia(post *x.Post) bool {
 		return false
 	}
 	items, singleVid, _ := post.EffectiveMediaWithOrigin()
-	if singleVid != nil && !singleVid.HLSOnly && strings.TrimSpace(singleVid.VideoURL) != "" {
+	if singleVid != nil && ((!singleVid.HLSOnly && strings.TrimSpace(singleVid.VideoURL) != "") || strings.TrimSpace(singleVid.HLSURL) != "") {
 		return true
 	}
 	for _, m := range items {
@@ -603,11 +603,11 @@ func xPostHasValidDownloadableMedia(post *x.Post) bool {
 				return true
 			}
 		case x.MediaKindGIF:
-			if strings.TrimSpace(m.VideoURL) != "" {
+			if strings.TrimSpace(m.VideoURL) != "" || strings.TrimSpace(m.HLSURL) != "" {
 				return true
 			}
 		case x.MediaKindVideo:
-			if !m.HLSOnly && strings.TrimSpace(m.VideoURL) != "" {
+			if (!m.HLSOnly && strings.TrimSpace(m.VideoURL) != "") || strings.TrimSpace(m.HLSURL) != "" {
 				return true
 			}
 		}

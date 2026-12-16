@@ -310,9 +310,12 @@ func EvaluateWorkPlan(local library.ItemMetadata, plan WorkDownloadPlan, opts Wo
 
 	// Single-video X/Weibo HLS-only degradation check runs before empty-media check
 	// because HLS-only plans set HLSOnly=true with VideoURLs=nil.
+	// Protect local progressive MP4 from downgrading to HLS, while allowing an
+	// already HLS-cached item (Gear == "hls") to remain a clean no-op.
 	if len(plan.Pages) == 0 &&
 		((plan.Site == site.X && isXPlanHLSOnly(plan)) || (plan.Site == site.Weibo && isWeiboPlanHLSOnly(plan))) &&
-		evalMediaIsValidOrLocallyModified(local, "video.mp4", trustManifest) {
+		evalMediaIsValidOrLocallyModified(local, "video.mp4", trustManifest) &&
+		!isLocalVideoCachedFromHLS(local.DouyinVideo) {
 		detail := buildSingleHLSOnlyDowngrade(plan.Site, local, plan)
 		dCopy := detail
 		report.Verdict = WorkVerdictDegraded
@@ -407,7 +410,8 @@ func EvaluateWorkPlan(local library.ItemMetadata, plan WorkDownloadPlan, opts Wo
 
 			if hasLocalVid &&
 				((plan.Site == site.X && (p.HLSOnly || isXPageHLSOnly(p))) ||
-					(plan.Site == site.Weibo && (p.HLSOnly || isWeiboPageHLSOnly(p)))) {
+					(plan.Site == site.Weibo && (p.HLSOnly || isWeiboPageHLSOnly(p)))) &&
+				!isLocalVideoCachedFromHLS(lp.VideoInfo) {
 				detail := buildPageHLSOnlyDowngrade(plan.Site, local, lp, p, pageIdx, isGIF)
 				dCopy := detail
 				hlsDowngrades = append(hlsDowngrades, detail)
@@ -462,7 +466,7 @@ func EvaluateWorkPlan(local library.ItemMetadata, plan WorkDownloadPlan, opts Wo
 	}
 
 	// Structural relation & V1-vs-V2 conflict evaluation.
-	planIsSingleVideo := len(plan.Pages) == 0 && !planIsSingleAudio && (len(plan.VideoURLs) > 0 || len(plan.OriginalURLs) > 0)
+	planIsSingleVideo := len(plan.Pages) == 0 && !planIsSingleAudio && (len(plan.VideoURLs) > 0 || len(plan.OriginalURLs) > 0 || len(plan.HLSURLs) > 0)
 	localHasRealVideo := local.DouyinVideo != nil && strings.TrimSpace(local.DouyinVideo.File) != ""
 	if !localHasRealVideo {
 		for _, mf := range local.Media {
@@ -1152,22 +1156,36 @@ func localNeedsRecoverableCompletion(local library.ItemMetadata, plan WorkDownlo
 		}
 		return false
 	case site.Weibo:
-		hasRemoteHLS := plan.HLSOnly || isWeiboPlanHLSOnly(plan)
-		hasRecoverableVideo := len(plan.Pages) == 0 && !hasRemoteHLS && len(plan.VideoURLs) > 0
+		hasDownloadableHLS := len(plan.Pages) == 0 && len(plan.HLSURLs) > 0
+		hasRemoteUncacheableHLS := len(plan.Pages) == 0 && (plan.HLSOnly || isWeiboPlanHLSOnly(plan)) && len(plan.HLSURLs) == 0
+		hasRecoverableProgressive := len(plan.Pages) == 0 && !plan.HLSOnly && !isWeiboPlanHLSOnly(plan) && len(plan.VideoURLs) > 0
+		hasRecoverableVideo := hasRecoverableProgressive || hasDownloadableHLS
 		for _, pg := range plan.Pages {
-			if pg.HLSOnly || isWeiboPageHLSOnly(pg) {
-				hasRemoteHLS = true
+			pgHLSOnly := pg.HLSOnly || isWeiboPageHLSOnly(pg)
+			if pgHLSOnly && len(pg.HLSURLs) == 0 {
+				hasRemoteUncacheableHLS = true
 			}
-			if strings.EqualFold(strings.TrimSpace(pg.Kind), "video") && !pg.HLSOnly && !isWeiboPageHLSOnly(pg) && len(pg.VideoURLs) > 0 {
-				hasRecoverableVideo = true
+			if strings.EqualFold(strings.TrimSpace(pg.Kind), "video") {
+				if !pgHLSOnly && len(pg.VideoURLs) > 0 {
+					hasRecoverableProgressive = true
+					hasRecoverableVideo = true
+				} else if len(pg.HLSURLs) > 0 {
+					hasRecoverableVideo = true
+				}
 			}
 		}
 		for _, m := range local.Missing {
 			if strings.Contains(m.Reason, WeiboImageUnavailableReason) {
 				continue
 			}
+			if isEncryptedHLSMissingReason(m.Reason) {
+				if hasRecoverableProgressive {
+					return true
+				}
+				continue
+			}
 			if strings.Contains(m.Reason, WeiboHLSOnlyMissingReason) {
-				if !hasRemoteHLS && hasRecoverableVideo {
+				if !hasRemoteUncacheableHLS && hasRecoverableVideo {
 					return true
 				}
 				continue
@@ -1176,25 +1194,39 @@ func localNeedsRecoverableCompletion(local library.ItemMetadata, plan WorkDownlo
 		}
 		return false
 	case site.X:
-		hasRemoteHLS := plan.HLSOnly
+		hasDownloadableHLS := len(plan.Pages) == 0 && len(plan.HLSURLs) > 0
+		hasRemoteUncacheableHLS := len(plan.Pages) == 0 && (plan.HLSOnly || isXPlanHLSOnly(plan)) && len(plan.HLSURLs) == 0
 		hasRemoteUnavailable := false
-		hasRecoverableVideo := len(plan.Pages) == 0 && !plan.HLSOnly && len(plan.VideoURLs) > 0
+		hasRecoverableProgressive := len(plan.Pages) == 0 && !plan.HLSOnly && !isXPlanHLSOnly(plan) && len(plan.VideoURLs) > 0
+		hasRecoverableVideo := hasRecoverableProgressive || hasDownloadableHLS
 		for _, pg := range plan.Pages {
 			if strings.TrimSpace(pg.UnavailableReason) != "" {
 				hasRemoteUnavailable = true
 			}
-			if pg.HLSOnly {
-				hasRemoteHLS = true
+			pgHLSOnly := pg.HLSOnly || isXPageHLSOnly(pg)
+			if pgHLSOnly && len(pg.HLSURLs) == 0 {
+				hasRemoteUncacheableHLS = true
 			}
 			k := strings.ToLower(strings.TrimSpace(pg.Kind))
-			if (k == "video" || k == "gif" || k == "animated_gif") && !pg.HLSOnly &&
-				strings.TrimSpace(pg.UnavailableReason) == "" && len(pg.VideoURLs) > 0 {
-				hasRecoverableVideo = true
+			if (k == "video" || k == "gif" || k == "animated_gif") &&
+				strings.TrimSpace(pg.UnavailableReason) == "" {
+				if !pgHLSOnly && len(pg.VideoURLs) > 0 {
+					hasRecoverableProgressive = true
+					hasRecoverableVideo = true
+				} else if len(pg.HLSURLs) > 0 {
+					hasRecoverableVideo = true
+				}
 			}
 		}
 		for _, m := range local.Missing {
+			if isEncryptedHLSMissingReason(m.Reason) {
+				if hasRecoverableProgressive {
+					return true
+				}
+				continue
+			}
 			if strings.Contains(m.Reason, XHLSOnlyMissingReason) {
-				if !hasRemoteHLS && hasRecoverableVideo {
+				if !hasRemoteUncacheableHLS && hasRecoverableVideo {
 					return true
 				}
 				continue
@@ -1208,6 +1240,10 @@ func localNeedsRecoverableCompletion(local library.ItemMetadata, plan WorkDownlo
 	default:
 		return true
 	}
+}
+
+func isEncryptedHLSMissingReason(reason string) bool {
+	return strings.Contains(reason, "不支持加密的 HLS") || strings.Contains(reason, "不支持加密的 MP4")
 }
 
 // WeiboHasLocalPlaceholderGIF reports whether any active (non-unavailable)
@@ -2111,6 +2147,9 @@ func planUpgradesSingleVideoEval(local library.ItemMetadata, plan WorkDownloadPl
 		return true
 	}
 	dv := *local.DouyinVideo
+	if isLocalVideoCachedFromHLS(&dv) {
+		return len(plan.VideoURLs) > 0 && !plan.HLSOnly
+	}
 	if plan.Site == site.Douyin && (strings.EqualFold(dv.Gear, douyinOriginalGear) || strings.Contains(dv.QualityName, douyinOriginalQuality)) {
 		return originalVideoResolutionNeedsUpgrade(
 			dv.Width, dv.Height, dv.QualityName, dv.Gear,
@@ -2147,6 +2186,9 @@ func xSingleVideoNeedsUpgradeEval(local library.ItemMetadata, plan WorkDownloadP
 		return true
 	}
 	dv := local.DouyinVideo
+	if isLocalVideoCachedFromHLS(dv) {
+		return len(plan.VideoURLs) > 0 && !plan.HLSOnly
+	}
 	return xExtraVideoBitrateNeedsUpgrade(
 		dv.Width, dv.Height, dv.Bitrate,
 		plan.Width, plan.Height, plan.Bitrate,
@@ -2167,6 +2209,9 @@ func notePageVideoNeedsUpgradeAt(siteID site.ID, itemDir string, local *library.
 		return false
 	}
 	dv := *local
+	if isLocalVideoCachedFromHLS(&dv) {
+		return len(remote.VideoURLs) > 0 && !remote.HLSOnly
+	}
 	remoteW, remoteH := remote.effectiveVideoDims()
 	if siteID == site.Douyin && (strings.EqualFold(dv.Gear, douyinOriginalGear) || strings.Contains(dv.QualityName, douyinOriginalQuality)) {
 		return originalVideoResolutionNeedsUpgrade(
@@ -2395,6 +2440,10 @@ func evaluateSingleVideoDowngradeDerived(local library.ItemMetadata, plan WorkDo
 	if !evalMediaIsValid(local, "video.mp4", trustManifest) || local.DouyinVideo == nil {
 		return DowngradeDetail{}, false
 	}
+	if isLocalVideoCachedFromHLS(local.DouyinVideo) &&
+		((plan.Site == site.X && isXPlanHLSOnly(plan)) || (plan.Site == site.Weibo && isWeiboPlanHLSOnly(plan))) {
+		return DowngradeDetail{}, false
+	}
 	// In zero-API metadata inspection (trustManifest), Douyin API payloads omit
 	// the untranscoded OriginalURLs dimensions and only advertise the transcoded
 	// fallback VOD stream; do not falsely classify an item as degraded while
@@ -2446,6 +2495,11 @@ func evaluateVideoPageDowngrade(
 	isGIF bool,
 ) (DowngradeDetail, bool) {
 	if lp.VideoInfo == nil {
+		return DowngradeDetail{}, false
+	}
+	if isLocalVideoCachedFromHLS(lp.VideoInfo) &&
+		((siteID == site.X && (page.HLSOnly || isXPageHLSOnly(page))) ||
+			(siteID == site.Weibo && (page.HLSOnly || isWeiboPageHLSOnly(page)))) {
 		return DowngradeDetail{}, false
 	}
 	rel := lp.Video
@@ -2829,11 +2883,11 @@ func buildPlanAssetIDs(plan WorkDownloadPlan) []string {
 }
 
 func planHasAnyMediaURLs(plan WorkDownloadPlan) bool {
-	if len(plan.OriginalURLs) > 0 || len(plan.VideoURLs) > 0 || (plan.AudioOnly && len(plan.AudioURLs) > 0) {
+	if len(plan.OriginalURLs) > 0 || len(plan.VideoURLs) > 0 || len(plan.HLSURLs) > 0 || (plan.AudioOnly && len(plan.AudioURLs) > 0) {
 		return true
 	}
 	for _, p := range plan.Pages {
-		if len(p.ImageURLs) > 0 || len(p.VideoURLs) > 0 || len(p.OriginalURLs) > 0 {
+		if len(p.ImageURLs) > 0 || len(p.VideoURLs) > 0 || len(p.HLSURLs) > 0 || len(p.OriginalURLs) > 0 {
 			return true
 		}
 	}

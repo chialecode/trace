@@ -193,6 +193,12 @@ func newXServiceTestHarness(t *testing.T, optsFn func(*Options)) *xServiceTestHa
 			return
 		}
 		if strings.HasSuffix(strings.ToLower(r.URL.Path), ".m3u8") {
+			h.mu.Lock()
+			fn := h.xHandler
+			h.mu.Unlock()
+			if fn != nil && fn(w, r) {
+				return
+			}
 			h.hlsHits.Add(1)
 			w.WriteHeader(http.StatusGone)
 			return
@@ -774,9 +780,27 @@ func TestXCachePostSingleMP4RefreshHLSOnlyGIFThreadAndForward(t *testing.T) {
 	h.loginX(t)
 	ctx := context.Background()
 
+	hlsInitBytes, hlsSegBytes := synthServiceHLSFMP4Parts(t)
 	var mp4DetailCalls atomic.Int32
 	h.mu.Lock()
 	h.xHandler = func(w http.ResponseWriter, r *http.Request) bool {
+		if r.URL.Path == "/xcdn/stream_only.m3u8" {
+			w.Header().Set("Content-Type", "application/x-mpegURL")
+			_, _ = w.Write([]byte("#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:3\n" +
+				"#EXT-X-MAP:URI=\"hls_init.mp4\"\n" +
+				"#EXTINF:2.000,\nhls_seg0.m4s\n#EXT-X-ENDLIST\n"))
+			return true
+		}
+		if r.URL.Path == "/xcdn/hls_init.mp4" {
+			w.Header().Set("Content-Type", "video/mp4")
+			_, _ = w.Write(hlsInitBytes)
+			return true
+		}
+		if r.URL.Path == "/xcdn/hls_seg0.m4s" {
+			w.Header().Set("Content-Type", "video/iso.segment")
+			_, _ = w.Write(hlsSegBytes)
+			return true
+		}
 		if r.URL.Path == "/xcdn/stale_video.mp4" {
 			w.WriteHeader(http.StatusForbidden)
 			return true
@@ -918,21 +942,24 @@ func TestXCachePostSingleMP4RefreshHLSOnlyGIFThreadAndForward(t *testing.T) {
 		t.Fatalf("cached MP4 item = %+v ok=%v err=%v", item1, ok, err)
 	}
 
-	// 2. Single HLS-only video -> partial with XHLSOnlyMissingReason & 0 HLS requests.
+	// 2. Single HLS-only video -> pure-Go HLS VOD download completes to valid progressive video.mp4!
 	t2, err := h.backend.CacheXPost(ctx, hlsID, nil)
 	if err != nil {
 		t.Fatalf("CacheXPost(hls): %v", err)
 	}
 	done2 := waitDownloadTaskTerminal(t, h.backend, t2.TaskID)
-	if done2.Status != "partial" {
-		t.Fatalf("HLS-only task status = %s, want partial", done2.Status)
+	if done2.Status != "completed" {
+		t.Fatalf("HLS-only task status = %s (%s), want completed", done2.Status, done2.ErrorMessage)
 	}
 	if h.hlsHits.Load() != 0 {
-		t.Fatalf("HLS-only post fetched .m3u8 %d times, want 0", h.hlsHits.Load())
+		t.Fatalf("progressive MP4 post's never.m3u8 was unexpectedly fetched %d times", h.hlsHits.Load())
 	}
 	item2, ok, err := h.backend.GetLibraryItem("x:dynamic:" + hlsID)
-	if err != nil || !ok || len(item2.Missing) == 0 || item2.Missing[0].Reason != x.HLSOnlyNoticeText {
-		t.Fatalf("HLS-only item missing = %+v (ok=%v err=%v)", item2.Missing, ok, err)
+	if err != nil || !ok || item2.Status != "complete" || len(item2.Missing) != 0 {
+		t.Fatalf("HLS-only item = %+v (ok=%v err=%v)", item2, ok, err)
+	}
+	if item2.DouyinVideo == nil || item2.DouyinVideo.Gear != "hls" {
+		t.Fatalf("HLS-only item DouyinVideo = %+v, want Gear=hls", item2.DouyinVideo)
 	}
 
 	// 3. Thread with part 1 photo + part 2 GIF -> complete with Thread parts & MediaIndexes!
@@ -1246,5 +1273,47 @@ func TestServicePerfOptimizations(t *testing.T) {
 	}
 	if got := taskEvents.Load(); got != 1 {
 		t.Fatalf("RetryAllTasks emitted %d EventTaskUpdated events for 3 tasks, want 1 coalesced event", got)
+	}
+}
+
+func TestXPostHasValidDownloadableMediaHLSURL(t *testing.T) {
+	t.Parallel()
+	// Single HLS-only video with downloadable HLSURL -> true.
+	pSingleHLS := &x.Post{
+		ID: "1900000000000050001",
+		Media: []x.MediaItem{{
+			Index:   1,
+			Kind:    x.MediaKindVideo,
+			HLSOnly: true,
+			HLSURL:  "https://video.twimg.com/ext_tw_video/1/pl/master.m3u8",
+		}},
+	}
+	if !xPostHasValidDownloadableMedia(pSingleHLS) {
+		t.Fatal("xPostHasValidDownloadableMedia(single HLS with HLSURL) = false, want true")
+	}
+
+	// Single HLS-only video without HLSURL -> false.
+	pEmptyHLS := &x.Post{
+		ID: "1900000000000050002",
+		Media: []x.MediaItem{{
+			Index:   1,
+			Kind:    x.MediaKindVideo,
+			HLSOnly: true,
+		}},
+	}
+	if xPostHasValidDownloadableMedia(pEmptyHLS) {
+		t.Fatal("xPostHasValidDownloadableMedia(single HLS without HLSURL) = true, want false")
+	}
+
+	// Mixed HLS-only video with downloadable HLSURL -> true.
+	pMixedHLS := &x.Post{
+		ID: "1900000000000050003",
+		Media: []x.MediaItem{
+			{Index: 1, Kind: x.MediaKindVideo, HLSOnly: true, HLSURL: "https://video.twimg.com/ext_tw_video/2/pl/master.m3u8"},
+			{Index: 2, Kind: x.MediaKindGIF, HLSOnly: true},
+		},
+	}
+	if !xPostHasValidDownloadableMedia(pMixedHLS) {
+		t.Fatal("xPostHasValidDownloadableMedia(mixed HLS with HLSURL) = false, want true")
 	}
 }

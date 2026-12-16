@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"trace.invalid/trace/internal/hlsremux"
+	"trace.invalid/trace/internal/library"
 	"trace.invalid/trace/internal/site"
 	"trace.invalid/trace/internal/storage"
 )
@@ -31,7 +32,57 @@ const (
 	defaultHLSVODMinFreeBytes     uint64 = 64 << 20 // 64 MiB safety floor
 	defaultHLSVODFinalizeMargin   uint64 = 16 << 20 // 16 MiB headroom above 1.1x part size
 	hlsVODCheckpointVersion       int    = 1
+	hlsCachedGear                 string = "hls"
 )
+
+func isLocalVideoCachedFromHLS(dv *library.DouyinVideoInfo) bool {
+	return dv != nil && strings.EqualFold(strings.TrimSpace(dv.Gear), hlsCachedGear)
+}
+
+func isHLSUnsupportedForPartial(err error) bool {
+	if err == nil {
+		return false
+	}
+	if IsEncryptedMedia(err) || hlsremux.IsEncrypted(err) || hlsremux.IsUnsupported(err) {
+		return true
+	}
+	var se *site.Error
+	return errors.As(err, &se) && se.Unsupported
+}
+
+func hlsUnsupportedReason(err error, fallback string) string {
+	if err == nil {
+		return fallback
+	}
+	var se *site.Error
+	if errors.As(err, &se) && strings.TrimSpace(se.Message) != "" {
+		return strings.TrimSpace(se.Message)
+	}
+	return firstNonEmptyStr(err.Error(), fallback)
+}
+
+func hlsQualityLabel(summary MuxTrackSummary) string {
+	shortEdge := summary.Width
+	if summary.Height > 0 && (shortEdge <= 0 || summary.Height < shortEdge) {
+		shortEdge = summary.Height
+	}
+	switch {
+	case shortEdge >= 2160:
+		return "4K"
+	case shortEdge >= 1440:
+		return "2K"
+	case shortEdge >= 1080:
+		return "1080P"
+	case shortEdge >= 720:
+		return "720P"
+	case shortEdge >= 480:
+		return "480P"
+	case shortEdge > 0:
+		return fmt.Sprintf("%dP", shortEdge)
+	default:
+		return "HLS"
+	}
+}
 
 // HLSVODOptions configures a pure-Go HLS VOD download into a finalized
 // progressive moov-before-mdat MP4 file at FinalPath.
@@ -39,6 +90,7 @@ type HLSVODOptions struct {
 	Transport           site.MediaTransportSpec
 	PlaylistURLs        []string
 	FinalPath           string
+	ProgressPath        string  // optional logical task progress path (defaults to relative FinalPath)
 	Role                string  // task progress role (defaults to "video")
 	ExpectedDurationSec float64 // optional post metadata duration (secondary cross-check)
 	Task                *Task
@@ -203,7 +255,10 @@ func (m *Manager) DownloadHLSVOD(ctx context.Context, opts HLSVODOptions) (summa
 	}
 
 	temps := hlsVODTempPaths(opts.FinalPath)
-	relFinal := hlsTaskRelPath(opts.Task, opts.FinalPath)
+	relFinal := strings.TrimSpace(opts.ProgressPath)
+	if relFinal == "" {
+		relFinal = hlsTaskRelPath(opts.Task, opts.FinalPath)
+	}
 
 	refreshCount := 0
 	currentURLs := append([]string(nil), opts.PlaylistURLs...)
@@ -421,6 +476,104 @@ func (m *Manager) DownloadHLSVOD(ctx context.Context, opts HLSVODOptions) (summa
 		m.setFileProgress(opts.Task, opts.Role, relFinal, "completed", summary.FileBytes, summary.FileBytes, 0)
 	}
 	return summary, nil
+}
+
+// cacheHLSVODMediaFile downloads a single HLS VOD video (or GIF video) into
+// itemDir/relPath (supporting swap-stage directories via stagedRelPath),
+// validates and finalizes it as a progressive moov-before-mdat MP4, and returns
+// the sanitized library.MediaFile (containing zero signed URLs) and probe summary.
+func (m *Manager) cacheHLSVODMediaFile(
+	ctx context.Context,
+	t *Task,
+	itemDir string,
+	previous library.ItemMetadata,
+	exists bool,
+	role string,
+	relPath string,
+	hlsURLs []string,
+	expectedDuration int,
+	fallbackW, fallbackH int,
+	isGIF bool,
+	transport site.MediaTransportSpec,
+	refreshURLs func() ([]string, error),
+	markInterrupted bool,
+) (*library.MediaFile, MuxTrackSummary, error) {
+	inSwapStage := isSwapStageDir(itemDir)
+	if !inSwapStage && exists && mediaIsValid(previous, relPath) {
+		for _, mf := range previous.Media {
+			if mf.Path == relPath {
+				if isGIF {
+					mf.GIF = true
+				}
+				m.setFileProgress(t, role, relPath, "completed", mf.Bytes, mf.Bytes, 0)
+				cp := mf
+				var sum MuxTrackSummary
+				if full, rErr := library.ResolveItemPath(previous.ItemDir, relPath); rErr == nil {
+					if probed, pErr := InspectMP4StructureContext(ctx, full); pErr == nil {
+						sum = probed
+					}
+				}
+				return &cp, sum, nil
+			}
+		}
+	}
+	targetRel := relPath
+	if inSwapStage {
+		targetRel = stagedRelPath(relPath)
+	}
+	fullPath, err := library.ResolveItemPath(itemDir, targetRel)
+	if err != nil {
+		return nil, MuxTrackSummary{}, err
+	}
+	if inSwapStage {
+		if err := os.MkdirAll(filepath.Dir(fullPath), 0o700); err != nil {
+			return nil, MuxTrackSummary{}, err
+		}
+	}
+	if t != nil {
+		m.setFileProgress(t, role, relPath, "downloading", 0, 0, 0)
+	}
+	summary, err := m.DownloadHLSVOD(ctx, HLSVODOptions{
+		Transport:           transport,
+		PlaylistURLs:        hlsURLs,
+		FinalPath:           fullPath,
+		ProgressPath:        relPath,
+		Role:                role,
+		ExpectedDurationSec: float64(expectedDuration),
+		Task:                t,
+		RefreshURLs:         refreshURLs,
+	})
+	if err != nil {
+		if t != nil {
+			if markInterrupted {
+				m.markVideoDownloadInterrupted(ctx, t, role, relPath, err)
+			} else if ctx.Err() == nil {
+				m.setFileError(t, role, relPath, classifyDownloadError(err))
+			}
+		}
+		return nil, MuxTrackSummary{}, err
+	}
+	dur := int(math.Round(summary.DurationSec))
+	if dur <= 0 {
+		dur = expectedDuration
+	}
+	w, h := summary.Width, summary.Height
+	if w <= 0 {
+		w = fallbackW
+	}
+	if h <= 0 {
+		h = fallbackH
+	}
+	return &library.MediaFile{
+		Role:     role,
+		Path:     relPath,
+		GIF:      isGIF,
+		Bytes:    summary.FileBytes,
+		SHA256:   summary.SHA256,
+		Width:    w,
+		Height:   h,
+		Duration: dur,
+	}, summary, nil
 }
 
 func hlsTaskRelPath(t *Task, fullPath string) string {

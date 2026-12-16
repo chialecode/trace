@@ -346,12 +346,22 @@ func weiboHLSOnlyMissingRecovered(item library.ItemMetadata, images []weibo.Imag
 	if !hasHLSMissing {
 		return false
 	}
-	if len(images) == 0 && singleVideo != nil && !singleVideo.HLSOnly && singleVideo.Selected != nil && strings.TrimSpace(singleVideo.Selected.URL) != "" {
-		return true
+	if len(images) == 0 && singleVideo != nil {
+		if !singleVideo.HLSOnly && singleVideo.Selected != nil && strings.TrimSpace(singleVideo.Selected.URL) != "" {
+			return true
+		}
+		if len(singleVideo.HLSURLs) > 0 {
+			return true
+		}
 	}
 	for _, img := range images {
-		if img.Kind == weibo.MediaKindVideo && !img.HLSOnly && img.VideoStream != nil && strings.TrimSpace(img.VideoStream.URL) != "" {
-			return true
+		if img.Kind == weibo.MediaKindVideo {
+			if !img.HLSOnly && img.VideoStream != nil && strings.TrimSpace(img.VideoStream.URL) != "" {
+				return true
+			}
+			if len(img.HLSURLs) > 0 {
+				return true
+			}
 		}
 	}
 	return false

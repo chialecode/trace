@@ -1857,3 +1857,91 @@ func TestParseWeiboHLSOnlyLiveReplayStreams(t *testing.T) {
 		t.Fatalf("external flv should degrade to external webpage card, got video=%+v card=%+v", pExt.Video, pExt.Card)
 	}
 }
+
+func TestParseWeiboLiveReplayVideoMP2TAndHLSURLRankingZeroJSONLeak(t *testing.T) {
+	t.Parallel()
+	client := NewClient(ClientOptions{MinInterval: -1, JitterMax: -1})
+	adapter := NewAdapter(client)
+
+	// Shape observed in ACT-035: object_id 1042211: replay with playback_list[0] carrying
+	// mime="video/mp2t", protocol="general", HTTPS .m3u8 on live.video.weibocdn.com, plus
+	// http:// legacy media_info .m3u8 fields and an .flv entry that must be excluded from HLSURLs.
+	raw := `{
+		"ok": 1,
+		"idstr": "5000000000000911",
+		"mblogid": "O00000911",
+		"text_raw": "直播回放实测结构测试",
+		"user": {"idstr": "1000000001", "screen_name": "合成主播"},
+		"page_info": {
+			"object_type": "video",
+			"type": "11",
+			"object_id": "1042211:synth911",
+			"page_title": "合成直播回放",
+			"page_pic": "https://wx1.sinaimg.cn/orj480/synth_911.jpg",
+			"media_info": {
+				"duration": 6243,
+				"mp4_720p_mp4": "http://live.video.weibocdn.com/synth/legacy_720p.m3u8?Expires=1900000000&ssig=LEGACY_SECRET",
+				"stream_url": "http://live.video.weibocdn.com/synth/legacy_sd.m3u8?Expires=1900000000&ssig=SD_SECRET",
+				"h265_mp4_ld": "http://live.video.weibocdn.com/synth/legacy_flv.flv?ssig=FLV_SECRET",
+				"playback_list": [
+					{
+						"meta": {"label": "mp4_720p", "quality_index": 720, "quality_label": "720p"},
+						"play_info": {
+							"mime": "video/mp2t",
+							"protocol": "general",
+							"width": 720,
+							"height": 1280,
+							"duration": 6243,
+							"url": "https://live.video.weibocdn.com/synth/pb_720p.m3u8?Expires=1900000000&ssig=PB_SECRET_TOKEN"
+						}
+					}
+				]
+			}
+		}
+	}`
+	post, err := client.ParseRawPostJSON([]byte(raw))
+	if err != nil {
+		t.Fatalf("ParseRawPostJSON(1042211 replay): %v", err)
+	}
+	if post.Video == nil || !post.Video.HLSOnly || post.Video.Selected != nil {
+		t.Fatalf("Video = %+v, want HLSOnly=true Selected=nil", post.Video)
+	}
+	if len(post.Video.HLSURLs) < 3 {
+		t.Fatalf("expected >=3 ranked HLSURLs, got %+v", post.Video.HLSURLs)
+	}
+	if !strings.HasPrefix(post.Video.HLSURLs[0], "https://live.video.weibocdn.com/synth/pb_720p.m3u8") {
+		t.Fatalf("expected playback_list video/mp2t .m3u8 ranked first, got %+v", post.Video.HLSURLs)
+	}
+	for _, u := range post.Video.HLSURLs {
+		if !strings.HasPrefix(u, "https://") {
+			t.Fatalf("expected http:// legacy .m3u8 upgraded to https://, got %q", u)
+		}
+		if strings.Contains(u, ".flv") {
+			t.Fatalf("FLV URL must not enter HLSURLs: %q", u)
+		}
+	}
+
+	// Zero URL/secret persistence sentinel on JSON serialization.
+	marshaled, err := json.Marshal(post)
+	if err != nil {
+		t.Fatalf("json.Marshal(post): %v", err)
+	}
+	if strings.Contains(string(marshaled), "PB_SECRET_TOKEN") || strings.Contains(string(marshaled), "LEGACY_SECRET") || strings.Contains(string(marshaled), ".m3u8") {
+		t.Fatalf("signed HLS URL leaked into marshaled Post JSON: %s", string(marshaled))
+	}
+
+	plan, err := adapter.PlanDownloadFromPost(post)
+	if err != nil {
+		t.Fatalf("PlanDownloadFromPost(1042211 replay): %v", err)
+	}
+	if plan.Kind != "hls_only" || len(plan.VideoURLs) != 0 || len(plan.HLSURLs) != len(post.Video.HLSURLs) {
+		t.Fatalf("plan = (kind=%q vids=%v hls=%v)", plan.Kind, plan.VideoURLs, plan.HLSURLs)
+	}
+	planJSON, err := json.Marshal(plan)
+	if err != nil {
+		t.Fatalf("json.Marshal(plan): %v", err)
+	}
+	if strings.Contains(string(planJSON), "PB_SECRET_TOKEN") || strings.Contains(string(planJSON), ".m3u8") {
+		t.Fatalf("signed HLS URL leaked into marshaled DownloadPlan JSON: %s", string(planJSON))
+	}
+}

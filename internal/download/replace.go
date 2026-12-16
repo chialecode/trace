@@ -1448,6 +1448,7 @@ func promoteSingleVideoPlanToSinglePage(plan WorkDownloadPlan) WorkDownloadPlan 
 		FromNestedOrigin: plan.VideoFromNestedOrigin,
 		ImageURLs:        append([]string(nil), plan.CoverURLs...),
 		VideoURLs:        append([]string(nil), plan.VideoURLs...),
+		HLSURLs:          append([]string(nil), plan.HLSURLs...),
 		OriginalURLs:     append([]string(nil), plan.OriginalURLs...),
 		Width:            plan.Width,
 		Height:           plan.Height,
@@ -1461,6 +1462,7 @@ func promoteSingleVideoPlanToSinglePage(plan WorkDownloadPlan) WorkDownloadPlan 
 		HLSOnly:          plan.HLSOnly,
 	}}
 	cp.VideoURLs = nil
+	cp.HLSURLs = nil
 	cp.OriginalURLs = nil
 	return cp
 }

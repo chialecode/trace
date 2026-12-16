@@ -362,8 +362,11 @@ func buildXWorkPlanWithAdapter(adapter *x.Adapter, post *x.Post) (download.WorkD
 		plan.Pages = []download.PlannedNotePage{buildXPlannedPageFromMedia(*singleVideo, 1)}
 		plan.VideoURLs = nil
 	case len(mediaItems) == 1 && mediaItems[0].Kind == x.MediaKindVideo && !mediaItems[0].GIF && mediaItems[0].HLSOnly && !hasThreadExtraMedia:
-		// Single HLS-only video routes through executeXSingleVideoTask to record missing video.mp4 cleanly with 0 HLS fetches.
+		// Single HLS-only video routes through executeXSingleVideoTask (downloading via pure-Go HLS VOD when HLSURL is present).
 		plan.HLSOnly = true
+		if hlsURL := strings.TrimSpace(mediaItems[0].HLSURL); hlsURL != "" {
+			plan.HLSURLs = []string{hlsURL}
+		}
 		plan.VideoFromOrigin = mediaItems[0].FromOrigin
 		plan.VideoFromNestedOrigin = mediaItems[0].FromNestedOrigin
 		plan.Pages = nil
@@ -372,7 +375,7 @@ func buildXWorkPlanWithAdapter(adapter *x.Adapter, post *x.Post) (download.WorkD
 			plan.MediaID = mk
 			plan.AssetIDs = []string{mk}
 		}
-		if plan.DowngradeHint == "" {
+		if len(plan.HLSURLs) == 0 && plan.DowngradeHint == "" {
 			plan.DowngradeHint = firstNonEmpty(mediaItems[0].HLSOnlyNotice, x.HLSOnlyNoticeText)
 		}
 	default:
@@ -385,6 +388,9 @@ func buildXWorkPlanWithAdapter(adapter *x.Adapter, post *x.Post) (download.WorkD
 			if m.HLSOnly {
 				plan.Pages[i].HLSOnly = true
 				plan.Pages[i].VideoURLs = nil
+				if hlsURL := strings.TrimSpace(m.HLSURL); hlsURL != "" {
+					plan.Pages[i].HLSURLs = []string{hlsURL}
+				}
 			}
 		}
 	}
@@ -688,9 +694,12 @@ func buildXPlannedPageFromMedia(m x.MediaItem, index int) download.PlannedNotePa
 	addImg(m.PublicPreviewURL)
 
 	var vidURLs []string
+	var hlsURLs []string
 	// Mirror contract: only include the single top progressive MP4 URL.
 	if !m.HLSOnly && strings.TrimSpace(m.VideoURL) != "" {
 		vidURLs = []string{strings.TrimSpace(m.VideoURL)}
+	} else if m.HLSOnly && strings.TrimSpace(m.HLSURL) != "" {
+		hlsURLs = []string{strings.TrimSpace(m.HLSURL)}
 	}
 	return download.PlannedNotePage{
 		Index:             index,
@@ -702,6 +711,7 @@ func buildXPlannedPageFromMedia(m x.MediaItem, index int) download.PlannedNotePa
 		UnavailableReason: m.UnavailableReason,
 		ImageURLs:         imgURLs,
 		VideoURLs:         vidURLs,
+		HLSURLs:           hlsURLs,
 		Width:             m.Width,
 		Height:            m.Height,
 		DurationSec:       m.DurationSec,

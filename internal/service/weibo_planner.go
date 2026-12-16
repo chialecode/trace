@@ -739,6 +739,7 @@ func (b *Backend) buildWeiboWorkPlanFromStandaloneVideo(vr *weibo.VideoPageResul
 				AuthorName:   vr.AuthorName,
 				Title:        vr.Title,
 				DurationSec:  vr.Video.DurationSec,
+				HLSURLs:      append([]string(nil), vr.Video.HLSURLs...),
 				CoverURLs:    coverURLs,
 				Media:        b.weibo.MediaTransport(),
 			}

@@ -309,6 +309,7 @@ func (a *Adapter) PlanDownloadFromPost(post *Post) (site.DownloadPlan, error) {
 			VideoFromOrigin:         videoFromOrigin,
 			VisibleType:             post.Visible.Type,
 			VisibleLabel:            post.Visible.Label,
+			HLSURLs:                 append([]string(nil), video.HLSURLs...),
 			CoverURLs:               coverURLs,
 			Media:                   a.client.MediaTransport(),
 		}, nil
@@ -363,6 +364,7 @@ func (a *Adapter) PlanDownloadFromPost(post *Post) (site.DownloadPlan, error) {
 			ImageURLs:        imgURLs,
 			WatermarkFreeURL: img.WatermarkFreeURL,
 			VideoURLs:        vidURLs,
+			HLSURLs:          append([]string(nil), img.HLSURLs...),
 		}
 		if img.VideoStream != nil {
 			asset.VideoCodec = img.VideoStream.Codec

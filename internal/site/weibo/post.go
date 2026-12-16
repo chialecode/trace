@@ -122,6 +122,7 @@ type ImageAsset struct {
 	GIFVideoURL        string       `json:"-"` // optional transcoded MP4 for GIF (primary is original .gif in URL)
 	NeedsLivePhotoHop  bool         `json:"needsLivePhotoHop,omitempty"`
 	HLSOnly            bool         `json:"hlsOnly,omitempty"`
+	HLSURLs            []string     `json:"-"`
 	LegacyFallback     bool         `json:"legacyFallback,omitempty"`
 	TVComponentChecked bool         `json:"tvComponentChecked,omitempty"`
 	VideoStream        *VideoStream `json:"videoStream,omitempty"`
@@ -162,6 +163,7 @@ type VideoAsset struct {
 	Streams            []VideoStream `json:"streams,omitempty"`
 	AudioOnly          bool          `json:"audioOnly,omitempty"`
 	HLSOnly            bool          `json:"hlsOnly,omitempty"`
+	HLSURLs            []string      `json:"-"`
 	LegacyFallback     bool          `json:"legacyFallback,omitempty"`
 	TVComponentChecked bool          `json:"tvComponentChecked,omitempty"`
 }
@@ -388,9 +390,11 @@ type rawMediaInfo struct {
 	HEVCMP41080P string             `json:"hevc_mp4_1080p"`
 	H265MP41080P string             `json:"h265_mp4_1080p"`
 	H265MP4HD    string             `json:"h265_mp4_hd"`
+	H265MP4LD    string             `json:"h265_mp4_ld"`
 	HEVCMP4HD    string             `json:"hevc_mp4_hd"`
 	HEVCMP4720P  string             `json:"hevc_mp4_720p"`
 	ReplayHD     string             `json:"replay_hd"`
+	ReplayLD     string             `json:"replay_ld"`
 	URLs         map[string]string  `json:"urls"`
 	LiveStatus   json.RawMessage    `json:"live_status"`
 	Duration     json.RawMessage    `json:"duration"`
@@ -1000,7 +1004,8 @@ func (c *Client) GetVideo(ctx context.Context, oid string, opts ...PostOptions) 
 	coverURL := allowedWeiboMediaCoverURL(pi.CoverImage, c.allowLocalhost)
 	durSec := int(parseJSONFloat64(pi.Duration) + 0.5)
 
-	streams, skippedHLS := parseComponentVideoStreamsWithStatus(pi.URLs, pi.StreamHD, pi.StreamURL, durSec, opt.StreamOptions, c.allowLocalhost)
+	compSel := parseComponentVideoStreamsWithDetails(pi.URLs, pi.StreamHD, pi.StreamURL, durSec, opt.StreamOptions, c.allowLocalhost)
+	streams, skippedHLS := compSel.streams, compSel.skippedHLS
 	var videoAsset *VideoAsset
 	if len(streams) > 0 {
 		sel := streams[0]
@@ -1021,6 +1026,7 @@ func (c *Client) GetVideo(ctx context.Context, oid string, opts ...PostOptions) 
 			PublicCoverURL: SafePublicImageURL(coverURL),
 			CoverURL:       coverURL,
 			HLSOnly:        true,
+			HLSURLs:        append([]string(nil), compSel.hlsURLs...),
 		}
 	}
 
@@ -1344,6 +1350,7 @@ func (p *Post) EffectiveMediaWithOrigin() ([]ImageAsset, *VideoAsset, bool) {
 			PublicPreviewURL: video.PublicCoverURL,
 			URL:              video.CoverURL,
 			HLSOnly:          video.HLSOnly,
+			HLSURLs:          append([]string(nil), video.HLSURLs...),
 		}
 		if video.Selected != nil {
 			sel := *video.Selected
@@ -1353,6 +1360,7 @@ func (p *Post) EffectiveMediaWithOrigin() ([]ImageAsset, *VideoAsset, bool) {
 			promoted.MotionFallbackURLs = append([]string(nil), sel.FallbackURLs...)
 			promoted.VideoStream = &sel
 			promoted.HLSOnly = false
+			promoted.HLSURLs = nil
 		}
 		images = append(images, promoted)
 		video = nil
@@ -1377,6 +1385,12 @@ func videoAssetIsRicher(cand, cur *VideoAsset) bool {
 			return true
 		}
 		if cur.HLSOnly && !cand.HLSOnly {
+			return false
+		}
+		if len(cur.HLSURLs) == 0 && len(cand.HLSURLs) > 0 {
+			return true
+		}
+		if len(cur.HLSURLs) > 0 && len(cand.HLSURLs) == 0 {
 			return false
 		}
 		return cur.CoverURL == "" && cand.CoverURL != ""
@@ -1442,6 +1456,9 @@ func mergeVideoAssetFallbackMeta(dst, src *VideoAsset, oid string) {
 	if dst.PublicCoverURL == "" {
 		dst.PublicCoverURL = src.PublicCoverURL
 	}
+	if dst.Selected == nil && len(dst.HLSURLs) == 0 && len(src.HLSURLs) > 0 {
+		dst.HLSURLs = append([]string(nil), src.HLSURLs...)
+	}
 }
 
 func videoAssetFromImageAsset(item ImageAsset) *VideoAsset {
@@ -1451,6 +1468,7 @@ func videoAssetFromImageAsset(item ImageAsset) *VideoAsset {
 		PublicCoverURL:     item.PublicPreviewURL,
 		CoverURL:           item.URL,
 		HLSOnly:            item.HLSOnly,
+		HLSURLs:            append([]string(nil), item.HLSURLs...),
 		LegacyFallback:     item.LegacyFallback,
 		TVComponentChecked: item.TVComponentChecked,
 	}
@@ -1459,6 +1477,7 @@ func videoAssetFromImageAsset(item ImageAsset) *VideoAsset {
 		video.Selected = &sel
 		video.Streams = []VideoStream{sel}
 		video.AudioOnly = sel.AudioOnly
+		video.HLSURLs = nil
 	}
 	return video
 }
@@ -1470,6 +1489,7 @@ func applyVideoAssetToImageAsset(img *ImageAsset, va *VideoAsset) {
 	img.HLSOnly = va.HLSOnly
 	img.LegacyFallback = va.LegacyFallback
 	if va.Selected != nil {
+		img.HLSURLs = nil
 		sel := *va.Selected
 		img.VideoStream = &sel
 		img.MotionURL = sel.URL
@@ -1483,6 +1503,8 @@ func applyVideoAssetToImageAsset(img *ImageAsset, va *VideoAsset) {
 		if sel.DurationSec > 0 {
 			img.DurationSec = sel.DurationSec
 		}
+	} else if len(va.HLSURLs) > 0 {
+		img.HLSURLs = append([]string(nil), va.HLSURLs...)
 	}
 	if img.DurationSec == 0 && va.DurationSec > 0 {
 		img.DurationSec = va.DurationSec
@@ -1871,6 +1893,7 @@ func (c *Client) parsePostMediaItemsWithMeta(rp *rawPost, opt PostOptions) ([]Im
 						PublicPreviewURL: SafePublicImageURL(coverURL),
 						URL:              coverURL,
 						HLSOnly:          selRes.skippedHLS,
+						HLSURLs:          append([]string(nil), selRes.hlsURLs...),
 					})
 					continue
 				}
@@ -2343,6 +2366,7 @@ func (c *Client) parsePageInfo(pi *rawPageInfo, opts StreamSelectOptions) (*Vide
 				PublicCoverURL: SafePublicImageURL(cover),
 				CoverURL:       cover,
 				HLSOnly:        true,
+				HLSURLs:        append([]string(nil), selRes.hlsURLs...),
 			}, nil
 		}
 		// Legacy external video embeds (e.g. non-1034: Sina Video / Miaopai posts whose only
@@ -2472,7 +2496,7 @@ func isNonProgressiveVideoURL(rawURL string) bool {
 
 func isNonProgressiveVideoMimeOrProtocol(mime, proto string) bool {
 	switch strings.ToLower(strings.TrimSpace(mime)) {
-	case "application/vnd.apple.mpegurl", "application/x-mpegurl", "audio/mpegurl", "audio/x-mpegurl", "video/x-flv":
+	case "application/vnd.apple.mpegurl", "application/x-mpegurl", "audio/mpegurl", "audio/x-mpegurl", "video/x-flv", "video/mp2t":
 		return true
 	}
 	switch strings.ToLower(strings.TrimSpace(proto)) {
@@ -2482,11 +2506,107 @@ func isNonProgressiveVideoMimeOrProtocol(mime, proto string) bool {
 	return false
 }
 
+// isDownloadableHLSURL reports whether rawURL/mime/proto represents an HLS
+// playlist (.m3u8/.m3u or HLS MIME/protocol, including Weibo's video/mp2t + .m3u8
+// live replays) suitable for pure-Go HLS VOD download, excluding FLV/RTMP streams.
+func isDownloadableHLSURL(rawURL, mime, proto string) bool {
+	trimmed := strings.TrimSpace(rawURL)
+	if trimmed == "" {
+		return false
+	}
+	m := strings.ToLower(strings.TrimSpace(mime))
+	p := strings.ToLower(strings.TrimSpace(proto))
+	if m == "video/x-flv" || p == "flv" || p == "rtmp" {
+		return false
+	}
+	if u, err := url.Parse(trimmed); err == nil {
+		lp := strings.ToLower(strings.TrimSpace(u.Path))
+		if strings.HasSuffix(lp, ".flv") {
+			return false
+		}
+		q := u.Query()
+		for _, key := range []string{"format", "protocol", "ext", "stream_type", "play_type"} {
+			for _, val := range q[key] {
+				if strings.EqualFold(strings.TrimSpace(val), "flv") {
+					return false
+				}
+			}
+		}
+		if strings.HasSuffix(lp, ".m3u8") || strings.HasSuffix(lp, ".m3u") || strings.Contains(lp, ".m3u8") {
+			return true
+		}
+		for _, key := range []string{"format", "protocol", "ext", "stream_type", "play_type"} {
+			for _, val := range q[key] {
+				switch strings.ToLower(strings.TrimSpace(val)) {
+				case "m3u8", "m3u", "hls":
+					return true
+				}
+			}
+		}
+		if strings.Contains(strings.ToLower(u.RawQuery), ".m3u8") {
+			return true
+		}
+	}
+	lower := strings.ToLower(trimmed)
+	if strings.HasSuffix(lower, ".flv") {
+		return false
+	}
+	if strings.Contains(lower, ".m3u8") || strings.HasSuffix(lower, ".m3u") {
+		return true
+	}
+	switch m {
+	case "application/vnd.apple.mpegurl", "application/x-mpegurl", "audio/mpegurl", "audio/x-mpegurl":
+		return true
+	}
+	return p == "hls" || p == "m3u8"
+}
+
 type videoStreamSelection struct {
 	streams             []VideoStream
 	legacy              bool
 	skippedOffAllowlist bool
 	skippedHLS          bool
+	hlsURLs             []string
+}
+
+type hlsCandidate struct {
+	url      string
+	priority int // higher wins (e.g. playback_list > replay_hd > legacy fields > component urls)
+	tier     int
+	pixels   int
+	bitrate  int64
+	order    int
+}
+
+func rankHLSCandidates(cands []hlsCandidate) []string {
+	if len(cands) == 0 {
+		return nil
+	}
+	sort.SliceStable(cands, func(i, j int) bool {
+		if cands[i].priority != cands[j].priority {
+			return cands[i].priority > cands[j].priority
+		}
+		if cands[i].tier != cands[j].tier {
+			return cands[i].tier > cands[j].tier
+		}
+		if cands[i].pixels != cands[j].pixels {
+			return cands[i].pixels > cands[j].pixels
+		}
+		if cands[i].bitrate != cands[j].bitrate {
+			return cands[i].bitrate > cands[j].bitrate
+		}
+		return cands[i].order < cands[j].order
+	})
+	seen := make(map[string]bool, len(cands))
+	out := make([]string, 0, len(cands))
+	for _, c := range cands {
+		if c.url == "" || seen[c.url] {
+			continue
+		}
+		seen[c.url] = true
+		out = append(out, c.url)
+	}
+	return out
 }
 
 func (c *Client) selectVideoStreams(mi *rawMediaInfo, opts StreamSelectOptions) ([]VideoStream, bool) {
@@ -2508,6 +2628,23 @@ func (c *Client) selectVideoStreamsWithDetails(mi *rawMediaInfo, pageURLs map[st
 	transport := c.MediaTransport()
 	skippedOffAllowlist := false
 	skippedHLS := false
+	var hlsCands []hlsCandidate
+	addHLSCand := func(u, mime, proto string, priority, tier, pixels int, bitrate int64) {
+		if u == "" || transport.ValidateURL(u) != nil {
+			return
+		}
+		if !isDownloadableHLSURL(u, mime, proto) {
+			return
+		}
+		hlsCands = append(hlsCands, hlsCandidate{
+			url:      u,
+			priority: priority,
+			tier:     tier,
+			pixels:   pixels,
+			bitrate:  bitrate,
+			order:    len(hlsCands),
+		})
+	}
 	isAllowedStreamURL := func(u string) bool {
 		if u == "" {
 			return false
@@ -2565,6 +2702,11 @@ func (c *Client) selectVideoStreamsWithDetails(mi *rawMediaInfo, pageURLs map[st
 					skippedOffAllowlist = true
 				} else {
 					skippedHLS = true
+					w := parseJSONInt(entry.PlayInfo.Width)
+					h := parseJSONInt(entry.PlayInfo.Height)
+					tier := normalizeResolutionTier(w, h, qualityIdx, label, qualityLabel)
+					br := parseJSONInt64(entry.PlayInfo.Bitrate)
+					addHLSCand(rawURL, mime, proto, 300, tier, w*h, br)
 				}
 				continue
 			}
@@ -2703,10 +2845,19 @@ func (c *Client) selectVideoStreamsWithDetails(mi *rawMediaInfo, pageURLs map[st
 			{label: "mp4_ld_mp4", url: mi.MP4LDMP4, codec: "avc", tier: 360},
 			{label: "stream_url", url: mi.StreamURL, codec: "avc", tier: 480},
 			{label: "replay_hd", url: mi.ReplayHD, codec: "avc", tier: 720},
+			{label: "replay_ld", url: mi.ReplayLD, codec: "avc", tier: 360},
+			{label: "h265_mp4_ld", url: mi.H265MP4LD, codec: "hevc", tier: 360},
 		}
 		for _, lf := range legacyFields {
 			u := normalizeWeiboMediaURL(lf.url, c.allowLocalhost)
 			if !isAllowedStreamURL(u) {
+				if u != "" && isNonProgressiveVideoURL(u) {
+					prio := 200
+					if lf.label == "replay_hd" {
+						prio = 250
+					}
+					addHLSCand(u, "", "", prio, lf.tier, 0, 0)
+				}
 				continue
 			}
 			w, h, qLabel, detectedCodec := inferLegacyVideoMetadata(u, lf.label, lf.codec)
@@ -2727,33 +2878,42 @@ func (c *Client) selectVideoStreamsWithDetails(mi *rawMediaInfo, pageURLs map[st
 				URL:          u,
 			})
 		}
-		miURLStreams, miURLOff, miURLHLS := collectComponentVideoStreamsWithStatus(mi.URLs, mediaDur, c.allowLocalhost)
+		miURLStreams, miURLOff, miURLHLS, miURLHLSCands := collectComponentVideoStreamsWithDetails(mi.URLs, mediaDur, c.allowLocalhost)
 		if miURLOff {
 			skippedOffAllowlist = true
 		}
 		if miURLHLS {
 			skippedHLS = true
 		}
+		for _, hc := range miURLHLSCands {
+			addHLSCand(hc.url, "", "", 150, hc.tier, hc.pixels, hc.bitrate)
+		}
 		for _, s := range miURLStreams {
 			addCandidate(s)
 		}
-		vdStreams, vdOff, vdHLS := parseVideoDetailsStreamsWithStatus(mi.VideoDetails, mediaDur, c.allowLocalhost)
+		vdStreams, vdOff, vdHLS, vdHLSCands := parseVideoDetailsStreamsWithDetails(mi.VideoDetails, mediaDur, c.allowLocalhost)
 		if vdOff {
 			skippedOffAllowlist = true
 		}
 		if vdHLS {
 			skippedHLS = true
 		}
+		for _, hc := range vdHLSCands {
+			addHLSCand(hc.url, "", "", 160, hc.tier, hc.pixels, hc.bitrate)
+		}
 		for _, s := range vdStreams {
 			addCandidate(s)
 		}
 	}
-	pageURLStreams, pageURLOff, pageURLHLS := collectComponentVideoStreamsWithStatus(pageURLs, mediaDur, c.allowLocalhost)
+	pageURLStreams, pageURLOff, pageURLHLS, pageURLHLSCands := collectComponentVideoStreamsWithDetails(pageURLs, mediaDur, c.allowLocalhost)
 	if pageURLOff {
 		skippedOffAllowlist = true
 	}
 	if pageURLHLS {
 		skippedHLS = true
+	}
+	for _, hc := range pageURLHLSCands {
+		addHLSCand(hc.url, "", "", 140, hc.tier, hc.pixels, hc.bitrate)
 	}
 	for _, s := range pageURLStreams {
 		addCandidate(s)
@@ -2772,6 +2932,7 @@ func (c *Client) selectVideoStreamsWithDetails(mi *rawMediaInfo, pageURLs map[st
 	return videoStreamSelection{
 		skippedOffAllowlist: skippedOffAllowlist,
 		skippedHLS:          skippedHLS,
+		hlsURLs:             rankHLSCandidates(hlsCands),
 	}
 }
 
@@ -2862,12 +3023,18 @@ func collectComponentVideoStreams(urls map[string]string, durSec int, allowLocal
 }
 
 func collectComponentVideoStreamsWithStatus(urls map[string]string, durSec int, allowLocalhost bool) ([]VideoStream, bool, bool) {
+	streams, skippedOff, skippedHLS, _ := collectComponentVideoStreamsWithDetails(urls, durSec, allowLocalhost)
+	return streams, skippedOff, skippedHLS
+}
+
+func collectComponentVideoStreamsWithDetails(urls map[string]string, durSec int, allowLocalhost bool) ([]VideoStream, bool, bool, []hlsCandidate) {
 	if len(urls) == 0 {
-		return nil, false, false
+		return nil, false, false, nil
 	}
 	transport := site.WeiboMediaTransport("", allowLocalhost)
 	seenURL := make(map[string]bool, len(urls))
 	streams := make([]VideoStream, 0, len(urls))
+	var hlsCands []hlsCandidate
 	skippedOffAllowlist := false
 	skippedHLS := false
 
@@ -2889,6 +3056,17 @@ func collectComponentVideoStreamsWithStatus(urls map[string]string, durSec int, 
 				skippedOffAllowlist = true
 			} else {
 				skippedHLS = true
+				if isDownloadableHLSURL(u, "", "") {
+					w, h, urlLabel, _ := inferLegacyVideoMetadata(u, label, "avc")
+					tier := normalizeResolutionTier(w, h, 0, strings.TrimSpace(label+" "+urlLabel), label)
+					hlsCands = append(hlsCands, hlsCandidate{
+						url:      u,
+						priority: 150,
+						tier:     tier,
+						pixels:   w * h,
+						order:    len(hlsCands),
+					})
+				}
 			}
 			continue
 		}
@@ -2926,7 +3104,7 @@ func collectComponentVideoStreamsWithStatus(urls map[string]string, durSec int, 
 			URL:          u,
 		})
 	}
-	return streams, skippedOffAllowlist, skippedHLS
+	return streams, skippedOffAllowlist, skippedHLS, hlsCands
 }
 
 func parseComponentVideoStreams(urls map[string]string, streamHD, streamURL string, durSec int, opts StreamSelectOptions, allowLocalhost bool) []VideoStream {
@@ -2935,9 +3113,14 @@ func parseComponentVideoStreams(urls map[string]string, streamHD, streamURL stri
 }
 
 func parseComponentVideoStreamsWithStatus(urls map[string]string, streamHD, streamURL string, durSec int, opts StreamSelectOptions, allowLocalhost bool) ([]VideoStream, bool) {
+	sel := parseComponentVideoStreamsWithDetails(urls, streamHD, streamURL, durSec, opts, allowLocalhost)
+	return sel.streams, sel.skippedHLS
+}
+
+func parseComponentVideoStreamsWithDetails(urls map[string]string, streamHD, streamURL string, durSec int, opts StreamSelectOptions, allowLocalhost bool) videoStreamSelection {
 	codecOrder := normalizeWeiboCodecOrder(opts)
 	transport := site.WeiboMediaTransport("", allowLocalhost)
-	rawStreams, _, skippedHLS := collectComponentVideoStreamsWithStatus(urls, durSec, allowLocalhost)
+	rawStreams, skippedOff, skippedHLS, hlsCands := collectComponentVideoStreamsWithDetails(urls, durSec, allowLocalhost)
 	streams := make([]VideoStream, 0, len(rawStreams))
 	for _, s := range rawStreams {
 		if transport.ValidateURL(s.URL) == nil {
@@ -2964,6 +3147,14 @@ func parseComponentVideoStreamsWithStatus(urls map[string]string, streamHD, stre
 			}
 			if isNonProgressiveVideoURL(u) {
 				skippedHLS = true
+				if isDownloadableHLSURL(u, "", "") {
+					hlsCands = append(hlsCands, hlsCandidate{
+						url:      u,
+						priority: 120,
+						tier:     pair.tier,
+						order:    len(hlsCands),
+					})
+				}
 				continue
 			}
 			seenURL[u] = true
@@ -2989,8 +3180,17 @@ func parseComponentVideoStreamsWithStatus(urls map[string]string, streamHD, stre
 
 	if len(streams) > 0 {
 		sortVideoStreams(streams, codecOrder, opts.MaxResolution)
+		return videoStreamSelection{
+			streams:             streams,
+			skippedOffAllowlist: skippedOff,
+			skippedHLS:          skippedHLS,
+		}
 	}
-	return streams, skippedHLS
+	return videoStreamSelection{
+		skippedOffAllowlist: skippedOff,
+		skippedHLS:          skippedHLS,
+		hlsURLs:             rankHLSCandidates(hlsCands),
+	}
 }
 
 func parseVideoDetailsStreams(raw json.RawMessage, durSec int, allowLocalhost bool) []VideoStream {
@@ -2999,13 +3199,19 @@ func parseVideoDetailsStreams(raw json.RawMessage, durSec int, allowLocalhost bo
 }
 
 func parseVideoDetailsStreamsWithStatus(raw json.RawMessage, durSec int, allowLocalhost bool) ([]VideoStream, bool, bool) {
+	streams, skippedOff, skippedHLS, _ := parseVideoDetailsStreamsWithDetails(raw, durSec, allowLocalhost)
+	return streams, skippedOff, skippedHLS
+}
+
+func parseVideoDetailsStreamsWithDetails(raw json.RawMessage, durSec int, allowLocalhost bool) ([]VideoStream, bool, bool, []hlsCandidate) {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
-		return nil, false, false
+		return nil, false, false, nil
 	}
 	transport := site.WeiboMediaTransport("", allowLocalhost)
 	skippedOffAllowlist := false
 	skippedHLS := false
+	var hlsCands []hlsCandidate
 	type detailEntry struct {
 		URL             string               `json:"url"`
 		Label           string               `json:"label"`
@@ -3102,6 +3308,17 @@ func parseVideoDetailsStreamsWithStatus(raw json.RawMessage, durSec int, allowLo
 				skippedOffAllowlist = true
 			} else {
 				skippedHLS = true
+				if isDownloadableHLSURL(u, mime, proto) {
+					tier := normalizeResolutionTier(w, h, parseJSONInt(e.QualityIndex), label, e.QualityLabel)
+					hlsCands = append(hlsCands, hlsCandidate{
+						url:      u,
+						priority: 160,
+						tier:     tier,
+						pixels:   w * h,
+						bitrate:  bitrate,
+						order:    len(hlsCands),
+					})
+				}
 			}
 			return
 		}
@@ -3217,7 +3434,7 @@ func parseVideoDetailsStreamsWithStatus(raw json.RawMessage, durSec int, allowLo
 			}
 		}
 	}
-	return out, skippedOffAllowlist, skippedHLS
+	return out, skippedOffAllowlist, skippedHLS, hlsCands
 }
 
 func dynamicRangeRank(dr string) int {

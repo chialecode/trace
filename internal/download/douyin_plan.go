@@ -39,6 +39,7 @@ type PlannedNotePage struct {
 	ImageURLs         []string
 	WatermarkFreeURL  string `json:"-"`
 	VideoURLs         []string
+	HLSURLs           []string `json:"-"`
 	OriginalURLs      []string // untranscoded source (原画), tried before VideoURLs
 	NeedSetToken      bool
 	Gear              string
@@ -168,6 +169,7 @@ type WorkDownloadPlan struct {
 	AuthorFace              string
 	CoverURLs               []string
 	VideoURLs               []string
+	HLSURLs                 []string `json:"-"`
 	AudioURLs               []string
 	AudioOnly               bool
 	HLSOnly                 bool
@@ -407,6 +409,7 @@ func convertSiteDownloadPlan(p site.DownloadPlan) WorkDownloadPlan {
 			ImageURLs:         append([]string(nil), img.ImageURLs...),
 			WatermarkFreeURL:  img.WatermarkFreeURL,
 			VideoURLs:         append([]string(nil), img.VideoURLs...),
+			HLSURLs:           append([]string(nil), img.HLSURLs...),
 			OriginalURLs:      append([]string(nil), img.OriginalURLs...),
 			QualityName:       img.QualityLabel,
 			Codec:             img.VideoCodec,
@@ -483,6 +486,7 @@ func convertSiteDownloadPlan(p site.DownloadPlan) WorkDownloadPlan {
 		AuthorFace:              p.AuthorFace,
 		CoverURLs:               append([]string(nil), p.CoverURLs...),
 		VideoURLs:               append([]string(nil), p.VideoURLs...),
+		HLSURLs:                 append([]string(nil), p.HLSURLs...),
 		AudioURLs:               append([]string(nil), p.AudioURLs...),
 		AudioOnly:               p.AudioOnly,
 		HLSOnly:                 hlsOnly,
@@ -818,6 +822,25 @@ func (m *Manager) makeSinglePlanRefresherForSite(ctx context.Context, siteID sit
 			cached, cachedErr = planner.PlanWorkDownload(ctx, targetID, opts)
 		})
 		return cached, cachedErr
+	}
+}
+
+// makeFreshPlanRefresherForSite returns an uncached plan refresher for
+// long-running HLS VOD downloads whose signed URLs may expire multiple times
+// across multi-hour replays (isolated from cover/image sync.Once refreshers
+// and bounded by HLSVODOptions.MaxRefreshes).
+func (m *Manager) makeFreshPlanRefresherForSite(ctx context.Context, siteID site.ID, targetID string, planner WorkPlanner) func() (WorkDownloadPlan, error) {
+	return func() (WorkDownloadPlan, error) {
+		if planner == nil {
+			return WorkDownloadPlan{}, &site.Error{Site: siteID, Kind: site.ErrKindUnavailable, Message: "无法刷新过期的媒体地址"}
+		}
+		m.mu.Lock()
+		opts := WorkPlanOptions{
+			VideoQuality: m.dlSettings.VideoQuality,
+			CodecOrder:   append([]string(nil), m.dlSettings.CodecOrder...),
+		}
+		m.mu.Unlock()
+		return planner.PlanWorkDownload(ctx, targetID, opts)
 	}
 }
 
