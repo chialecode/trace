@@ -4,7 +4,7 @@ go 1.27.5
 
 require (
 	github.com/Eyevinn/mp4ff v0.65.0
-	github.com/egoist/mygo v0.10.0
+	github.com/egoist/mygo v0.11.1
 	github.com/yeqown/go-qrcode/v2 v2.3.0
 	golang.org/x/image v0.49.0
 	golang.org/x/sys v0.51.0
