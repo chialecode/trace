@@ -23,7 +23,7 @@
 
 | 站点 | 识别的域名与格式 | 支持的裸标识 | 短链与分享文本处理 |
 | --- | --- | --- | --- |
-| **哔哩哔哩** | `bilibili.com`（视频、用户空间 `space.bilibili.com`、动态 `t.bilibili.com`、直播间 `live.bilibili.com`）、`b23.tv`、`acg.tv` | `BV1...`、`av<数字>`、`uid:<数字>`、`live:<房间号>`、少于 19 位的纯数字（按 UID 解释） | 自动从混合分享文案提取链接并展开 `b23.tv` 短链 |
+| **哔哩哔哩** | `bilibili.com`（视频、用户空间 `space.bilibili.com`、动态 `t.bilibili.com`、直播间 `live.bilibili.com`）、`b23.tv`、`acg.tv`、`bili2233.cn`、`bili22.cn`、`bili23.cn`、`bili33.cn` | `BV1...`、`av<数字>`、`uid:<数字>`、`live:<房间号>`、少于 19 位的纯数字（按 UID 解释） | 自动从混合分享文案提取链接，展开前升级 `http://` 为 `https://` 并剥离跟踪查询参数，最多 3 跳展开上述白名单短链 |
 | **抖音** | `douyin.com`（`/video/`、`/note/`、带 `modal_id` 的用户页、用户主页、`live.douyin.com`）、`iesdouyin.com`、`amemv.com`、`v.douyin.com` | `MS4wLjAB...`（`sec_uid`）、`/user/self` | 自动剥离 App 分享文案末尾中文/口令码尾巴；短链最多跟随 5 跳且严格校验每跳为 HTTPS 抖音域名 |
 | **微博** | `weibo.com`（`/<uid>/<mblogid>`、`/detail/<mid>`、`/u/<uid>`、`/n/<昵称>`、个性域名、`/p/100505...`）、`m.weibo.cn`、`video.weibo.com`、`weibo.cn`、`t.cn` | 无（避免与 B 站纯数字歧义，需粘贴链接） | 分享文本含多个链接时站内直链优先于 `t.cn`；`weibo.cn/sinaurl` 本地解包（零请求）；`t.cn` 不带 Cookie 最多 5 跳 |
 | **X** | `x.com`、`twitter.com`（帖子、用户主页、Articles、公开 List）、`t.co`、以及镜像域 `fxtwitter.com`、`fixupx.com`、`vxtwitter.com`、`fixvx.com`、`twittpr.com`、`nitter.net`、`xcancel.com` | 无（裸 `@handle` 不自动归属 X，请粘贴主页链接） | 第三方镜像域在本地零请求直接改写为 `x.com`；`t.co` 不带 Cookie 最多 5 跳且终主机限 X 域 |

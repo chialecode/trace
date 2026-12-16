@@ -797,7 +797,7 @@ func parseHistoryCursor(raw string) (bilibili.HistoryCursor, error) {
 }
 
 // accountBrowserHosts are the only hosts 我的 offers to open in the browser.
-var accountBrowserHosts = []string{"bilibili.com", "b23.tv", "douyin.com", "weibo.com", "weibo.cn", "x.com", "twitter.com"}
+var accountBrowserHosts = []string{"bilibili.com", "b23.tv", "acg.tv", "bili2233.cn", "bili22.cn", "bili23.cn", "bili33.cn", "douyin.com", "weibo.com", "weibo.cn", "x.com", "twitter.com"}
 
 // safeBrowserURL returns raw only when it is an https URL on a site host.
 func safeBrowserURL(raw string) string {

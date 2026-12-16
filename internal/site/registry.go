@@ -12,7 +12,7 @@ import (
 
 var (
 	reHTTPPrefix      = regexp.MustCompile(`(?i)https?://`)
-	reBareKnownDomain = regexp.MustCompile(`(?:^|[^A-Za-z0-9._/@-])((?i:v\.douyin\.com|www\.douyin\.com|m\.douyin\.com|live\.douyin\.com|iesdouyin\.com|www\.iesdouyin\.com|v\.amemv\.com|webcast\.amemv\.com|mall\.douyin\.com|haohuo\.jinritemai\.com|b23\.tv|www\.b23\.tv|acg\.tv|www\.bilibili\.com|m\.bilibili\.com|space\.bilibili\.com|live\.bilibili\.com|t\.bilibili\.com|www\.weibo\.com|video\.weibo\.com|live\.weibo\.com|weibointl\.api\.weibo\.com|weibo\.com|m\.weibo\.cn|share\.api\.weibo\.cn|weibo\.cn|t\.cn|www\.x\.com|mobile\.x\.com|m\.x\.com|x\.com|www\.twitter\.com|mobile\.twitter\.com|m\.twitter\.com|twitter\.com|t\.co|(?:(?:www|[digm])\.)?(?:fxtwitter\.com|fixupx\.com|vxtwitter\.com|fixvx\.com|twittpr\.com)|(?:www\.)?(?:nitter\.net|xcancel\.com|periscope\.tv|pscp\.tv))/[^\x00-\x20\x7f-\x{10FFFF}"'<>` + "`" + `\\]+)`)
+	reBareKnownDomain = regexp.MustCompile(`(?:^|[^A-Za-z0-9._/@-])((?i:v\.douyin\.com|www\.douyin\.com|m\.douyin\.com|live\.douyin\.com|iesdouyin\.com|www\.iesdouyin\.com|v\.amemv\.com|webcast\.amemv\.com|mall\.douyin\.com|haohuo\.jinritemai\.com|(?:www\.)?(?:b23\.tv|acg\.tv|bili2233\.cn|bili22\.cn|bili23\.cn|bili33\.cn)|www\.bilibili\.com|m\.bilibili\.com|space\.bilibili\.com|live\.bilibili\.com|t\.bilibili\.com|www\.weibo\.com|video\.weibo\.com|live\.weibo\.com|weibointl\.api\.weibo\.com|weibo\.com|m\.weibo\.cn|share\.api\.weibo\.cn|weibo\.cn|t\.cn|www\.x\.com|mobile\.x\.com|m\.x\.com|x\.com|www\.twitter\.com|mobile\.twitter\.com|m\.twitter\.com|twitter\.com|t\.co|(?:(?:www|[digm])\.)?(?:fxtwitter\.com|fixupx\.com|vxtwitter\.com|fixvx\.com|twittpr\.com)|(?:www\.)?(?:nitter\.net|xcancel\.com|periscope\.tv|pscp\.tv))/[^\x00-\x20\x7f-\x{10FFFF}"'<>` + "`" + `\\]+)`)
 	reDouyinGluedCode = regexp.MustCompile(`^(https?://v\.(?:douyin|amemv)\.com/[A-Za-z0-9_-]+)/\d+(?:\.\d+)?/?$`)
 	reDouyinSecUID    = regexp.MustCompile(`^MS4wLjAB[A-Za-z0-9_-]+$`)
 	reBiliBV          = regexp.MustCompile(`(?i)\bBV1[1-9A-NP-Za-km-z]{9}\b`)
@@ -27,6 +27,10 @@ var (
 		"bilibili.com",
 		"b23.tv",
 		"acg.tv",
+		"bili2233.cn",
+		"bili22.cn",
+		"bili23.cn",
+		"bili33.cn",
 	}
 	douyinDispatchDomains = []string{
 		"douyin.com",

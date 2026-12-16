@@ -107,7 +107,7 @@ TRACE 只在登录状态下请求（DEC-018），所有内容接口都附带凭�
 | `https://www.bilibili.com/video/BV1xx411c7mD`（也接受 `bilibili.com`、`m.bilibili.com`，可带 `?p=2`） | 视频，BV 号为 `BV` 加 10 位字母数字（共 12 位） |
 | `https://www.bilibili.com/video/av170001` | 视频，用 `aid` 查询 |
 | 直接粘贴 `BV1xx411c7mD` 或 `av170001` | 视频 |
-| `https://b23.tv/xxxx`（以及 `bili2233.cn`） | 短链：不跟随地读取跳转（最多 3 跳），只接受跳到上面域名的 https 地址，再按跳转后的地址识别 |
+| `https://b23.tv/xxxx`（以及 `acg.tv`、`bili2233.cn`、`bili22.cn`、`bili23.cn`、`bili33.cn`，`http://` 自动升级为 `https://`） | 短链：展开前升级 `https://` 并剥离跟踪查询参数，不自动跟随地读取跳转（最多 3 跳），只接受跳到上述白名单域名的 https 地址，再按跳转后的地址识别 |
 | `https://space.bilibili.com/94697`（可带 `/video` 等后缀和查询串） | 用户，`mid=94697` |
 | 纯数字 `94697`，或 `UID:94697`、`uid94697` | 用户 |
 | `https://live.bilibili.com/<房间号>`（可带查询串；短号也接受） | 直播间：用 `room_init` 换成长号与主播 `uid`（第 20 节），打开主播的用户页（FR-LINK-002） |

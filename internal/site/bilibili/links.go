@@ -87,8 +87,7 @@ func isAllowedBilibiliRelativeWebPath(p string) bool {
 }
 
 func shouldUpgradeBilibiliWebHostHTTPS(host string) bool {
-	return host == "bilibili.com" || strings.HasSuffix(host, ".bilibili.com") ||
-		host == "b23.tv" || host == "bili2233.cn" || host == "acg.tv"
+	return isBilibiliHost(host) || isBilibiliShortLinkHost(host)
 }
 
 func isForbiddenBilibiliLinkCDNHost(host string) bool {

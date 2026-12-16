@@ -138,8 +138,20 @@ func TestResolveLinkRejectsUnsupportedAndMaliciousRedirects(t *testing.T) {
 		w.Header().Set("Location", "http://www.bilibili.com/video/BV17x411w7KC")
 		w.WriteHeader(http.StatusFound)
 	})
+	mux.HandleFunc("/b23/hop1", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Location", "https://b23.tv/hop2")
+		w.WriteHeader(http.StatusFound)
+	})
 	mux.HandleFunc("/b23/hop2", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Location", "https://b23.tv/second")
+		w.Header().Set("Location", "https://acg.tv/hop3")
+		w.WriteHeader(http.StatusFound)
+	})
+	mux.HandleFunc("/b23/hop3", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Location", "https://bili2233.cn/hop4")
+		w.WriteHeader(http.StatusFound)
+	})
+	mux.HandleFunc("/b23/badport", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Location", "https://www.bilibili.com:8443/video/BV17x411w7KC")
 		w.WriteHeader(http.StatusFound)
 	})
 
@@ -156,9 +168,14 @@ func TestResolveLinkRejectsUnsupportedAndMaliciousRedirects(t *testing.T) {
 		t.Fatalf("expected blocked error for non-HTTPS redirect, got %v", err)
 	}
 
-	// 3. Multi-hop shortlink blocked
-	if _, err := client.ResolveLink(ctx, "https://b23.tv/hop2"); !IsKind(err, ErrKindBlocked) {
-		t.Fatalf("expected blocked error for 2-hop shortlink, got %v", err)
+	// 3. Redirect chain exceeding 3 hops blocked
+	if _, err := client.ResolveLink(ctx, "https://b23.tv/hop1"); !IsKind(err, ErrKindBlocked) {
+		t.Fatalf("expected blocked error for >3-hop shortlink, got %v", err)
+	}
+
+	// 3b. Non-standard port redirect target blocked
+	if _, err := client.ResolveLink(ctx, "https://b23.tv/badport"); !IsKind(err, ErrKindBlocked) {
+		t.Fatalf("expected blocked error for non-443 redirect target, got %v", err)
 	}
 
 	// 4. Bangumi ep/ss and Article cv return structured unsupported error

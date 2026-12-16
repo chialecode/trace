@@ -79,6 +79,16 @@ func TestParseDynamicRichTextNodesTopicAndCardLinks(t *testing.T) {
 		}
 	})
 
+	t.Run("upgrades http short-link domains to https", func(t *testing.T) {
+		for _, host := range []string{"b23.tv", "acg.tv", "bili2233.cn", "bili22.cn", "bili23.cn", "bili33.cn"} {
+			got := normalizeBilibiliSafeWebURL("http://" + host + "/synthCode")
+			want := "https://" + host + "/synthCode"
+			if got != want {
+				t.Fatalf("normalizeBilibiliSafeWebURL(http://%s/synthCode) = %q, want %q", host, got, want)
+			}
+		}
+	})
+
 	t.Run("opus rich_text_nodes and degraded article/live major cards", func(t *testing.T) {
 		rawJSON := `{
 			"id_str": "910000000000000002",

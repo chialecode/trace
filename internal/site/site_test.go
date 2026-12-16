@@ -309,6 +309,31 @@ func TestExtractShareURLAndRegistryDispatch(t *testing.T) {
 			want: "https://acg.tv/av170001",
 		},
 		{
+			name: "bare bili2233.cn share text",
+			in:   "【分享】bili2233.cn/SynthCode1 快来看看",
+			want: "https://bili2233.cn/SynthCode1",
+		},
+		{
+			name: "bare www.bili2233.cn and bili22/23/33 short links",
+			in:   "打开 www.bili2233.cn/SynthCode2。",
+			want: "https://www.bili2233.cn/SynthCode2",
+		},
+		{
+			name: "bare bili22.cn link",
+			in:   "快看bili22.cn/Synth22！",
+			want: "https://bili22.cn/Synth22",
+		},
+		{
+			name: "bare bili23.cn link",
+			in:   "快看bili23.cn/Synth23！",
+			want: "https://bili23.cn/Synth23",
+		},
+		{
+			name: "bare bili33.cn link",
+			in:   "快看bili33.cn/Synth33！",
+			want: "https://bili33.cn/Synth33",
+		},
+		{
 			name: "bare m.douyin.com link",
 			in:   "打开 m.douyin.com/share/video/7300000000000000001",
 			want: "https://m.douyin.com/share/video/7300000000000000001",
@@ -324,6 +349,19 @@ func TestExtractShareURLAndRegistryDispatch(t *testing.T) {
 	biliStub := &stubResolver{id: Bilibili}
 	dyStub := &stubResolver{id: Douyin}
 	reg := NewRegistry(biliStub, dyStub)
+
+	for _, domain := range []string{"b23.tv", "acg.tv", "bili2233.cn", "www.bili2233.cn", "bili22.cn", "bili23.cn", "bili33.cn"} {
+		if id, ok := DetectHostSite(domain); !ok || id != Bilibili {
+			t.Fatalf("DetectHostSite(%q) = (%q, %v), want (%q, true)", domain, id, ok, Bilibili)
+		}
+		res, err := reg.Resolve(context.Background(), "http://"+domain+"/SynthShort")
+		if err != nil || res.Site != Bilibili || res.ID != "http://"+domain+"/SynthShort" {
+			t.Fatalf("Registry.Resolve(%q) = (%+v, %v)", domain, res, err)
+		}
+	}
+	if id, ok := DetectHostSite("evilbili2233.cn"); ok || id != "" {
+		t.Fatalf("DetectHostSite(evilbili2233.cn) = (%q, %v), want empty/false", id, ok)
+	}
 
 	res, err := reg.Resolve(context.Background(), "7.46 复制打开抖音 https://v.douyin.com/iRNBho6/7.46 快看")
 	if err != nil || res.Site != Douyin || res.ID != "https://v.douyin.com/iRNBho6/" {

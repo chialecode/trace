@@ -27,7 +27,6 @@ type ResolveTarget struct {
 }
 
 var (
-	reURL       = regexp.MustCompile(`https?://[^\s"'<>]+`)
 	reBV        = regexp.MustCompile(`(?i)\b(BV1[1-9A-NP-Za-km-z]{9})\b`)
 	reAV        = regexp.MustCompile(`(?i)\bav([1-9][0-9]{0,18})\b`)
 	reUIDPrefix = regexp.MustCompile(`(?i)^(?:uid[:：\s]*)([1-9][0-9]{0,18})$`)
@@ -36,10 +35,11 @@ var (
 )
 
 const (
-	bvXorCode  = int64(23442827791579)
-	bvMaskCode = int64(2251799813685247)
-	bvMaxAid   = int64(1) << 51
-	bvAlphabet = "FcwAPNKTMug3GV5Lj7EJnHpWsx4tb8haYeviqBz6rkCy12mUSDQX9RdoZf"
+	bvXorCode               = int64(23442827791579)
+	bvMaskCode              = int64(2251799813685247)
+	bvMaxAid                = int64(1) << 51
+	bvAlphabet              = "FcwAPNKTMug3GV5Lj7EJnHpWsx4tb8haYeviqBz6rkCy12mUSDQX9RdoZf"
+	maxBilibiliShortLinkHop = 3
 )
 
 // AvToBv converts a numeric Bilibili aid to a BV1 string.
@@ -99,10 +99,10 @@ func (c *Client) ResolveLink(ctx context.Context, rawInput string) (ResolveTarge
 		}
 	}
 
-	// 1. Check if input contains an explicit http(s) URL (including inside mixed share text).
-	if m := reURL.FindString(input); m != "" {
-		cleanURL := strings.TrimRight(m, ".,;!?，。；！？】)）]")
-		return c.resolveURL(ctx, cleanURL, true)
+	// 1. Check if input contains an explicit http(s) URL or a bare known domain
+	// (including inside mixed share text, e.g. b23.tv/..., bili2233.cn/..., acg.tv/...).
+	if extracted, ok := site.ExtractShareURL(input); ok {
+		return c.resolveURL(ctx, extracted, true)
 	}
 
 	// 2. Check UID:<mid> prefix.
@@ -191,14 +191,15 @@ func (c *Client) resolveURL(ctx context.Context, rawURL string, allowShortHop bo
 		}
 	}
 
-	host := strings.ToLower(u.Hostname())
-	// Handle b23.tv short link (or localhost shortlink endpoint in unit tests).
-	if host == "b23.tv" || host == "www.b23.tv" || (c.allowLocalhost && (host == "127.0.0.1" || host == "localhost") && strings.HasPrefix(u.Path, "/b23/")) {
+	host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
+	// Handle Bilibili short links (b23.tv, acg.tv, bili2233.cn, bili22.cn, bili23.cn, bili33.cn,
+	// or localhost /b23/ fixture endpoints in unit tests).
+	if isBilibiliShortLinkHost(host) || (c.allowLocalhost && (host == "127.0.0.1" || host == "localhost") && strings.HasPrefix(u.Path, "/b23/")) {
 		if !allowShortHop {
 			return ResolveTarget{}, &SiteError{
 				Site:    site.Bilibili,
 				Kind:    ErrKindBlocked,
-				Message: "短链重定向层数超限（仅允许 1 跳）",
+				Message: fmt.Sprintf("短链重定向层数超限（最多允许 %d 跳）", maxBilibiliShortLinkHop),
 			}
 		}
 		return c.resolveShortLink(ctx, rawURL)
@@ -349,56 +350,98 @@ func (c *Client) resolveURL(ctx context.Context, rawURL string, allowShortHop bo
 }
 
 func (c *Client) resolveShortLink(ctx context.Context, shortURL string) (ResolveTarget, error) {
-	u, parseErr := url.Parse(shortURL)
-	if parseErr != nil || u.Host == "" || u.User != nil {
-		return ResolveTarget{}, &SiteError{
-			Site:    site.Bilibili,
-			Kind:    ErrKindBadRequest,
-			Message: "无效的短链格式",
+	currentURL := shortURL
+	for hop := 1; hop <= maxBilibiliShortLinkHop; hop++ {
+		u, parseErr := url.Parse(currentURL)
+		if parseErr != nil || u.Host == "" || u.User != nil {
+			return ResolveTarget{}, &SiteError{
+				Site:    site.Bilibili,
+				Kind:    ErrKindBadRequest,
+				Message: "无效的短链格式",
+			}
 		}
-	}
-	safeShort := site.SanitizeEndpoint(shortURL)
-	host := strings.ToLower(u.Hostname())
-	isB23 := host == "b23.tv" || host == "www.b23.tv"
-	if !c.allowLocalhost {
-		if !isB23 || !strings.EqualFold(u.Scheme, "https") {
+		safeShort := site.SanitizeEndpoint(currentURL)
+		host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
+		isShortHost := isBilibiliShortLinkHost(host)
+		isLocalShort := c.allowLocalhost && (host == "127.0.0.1" || host == "localhost") && strings.HasPrefix(u.Path, "/b23/")
+
+		if !isShortHost && !isLocalShort {
 			return ResolveTarget{}, &SiteError{
 				Site:     site.Bilibili,
 				Kind:     ErrKindBlocked,
 				Endpoint: safeShort,
-				Message:  "已拦截非 HTTPS 短链地址",
+				Message:  fmt.Sprintf("已拦截非哔哩哔哩短链域名: %s", host),
 			}
 		}
-		if port := u.Port(); port != "" && port != "443" {
-			return ResolveTarget{}, &SiteError{
-				Site:     site.Bilibili,
-				Kind:     ErrKindBlocked,
-				Endpoint: safeShort,
-				Message:  "已拦截非标准端口的短链地址",
+
+		if isShortHost {
+			scheme := strings.ToLower(u.Scheme)
+			port := u.Port()
+			switch {
+			case scheme == "https":
+				if port != "" && port != "443" {
+					return ResolveTarget{}, &SiteError{
+						Site:     site.Bilibili,
+						Kind:     ErrKindBlocked,
+						Endpoint: safeShort,
+						Message:  "已拦截非标准端口的短链地址",
+					}
+				}
+			case scheme == "http" && hop == 1:
+				if port != "" && port != "80" {
+					return ResolveTarget{}, &SiteError{
+						Site:     site.Bilibili,
+						Kind:     ErrKindBlocked,
+						Endpoint: safeShort,
+						Message:  "已拦截非标准端口的短链地址",
+					}
+				}
+			default:
+				return ResolveTarget{}, &SiteError{
+					Site:     site.Bilibili,
+					Kind:     ErrKindBlocked,
+					Endpoint: safeShort,
+					Message:  "已拦截非 HTTPS 短链地址",
+				}
 			}
+			// Always upgrade initial http:// short links to https:// and strip
+			// tracking query parameters / fragments before expanding.
+			u.Scheme = "https"
+			u.Host = host
 		}
-	}
+		u.RawQuery = ""
+		u.Fragment = ""
+		safeShort = site.SanitizeEndpoint(u.String())
 
-	targetURL := shortURL
-	if c.allowLocalhost && isB23 {
-		// Redirect b23.tv to test APIBase /b23/<path> when running against local httptest server.
-		targetURL = strings.TrimRight(c.endpoints.APIBase, "/") + "/b23/" + strings.TrimLeft(u.Path, "/")
-	}
-
-	resp, _, err := c.doAPIRequestWithOptions(ctx, http.MethodGet, targetURL, nil, "", false, apiRequestOptions{
-		omitReferer: true,
-		kind:        reqKindHTML,
-	})
-	if err != nil {
-		if resp == nil {
-			c.ReportAutomaticError(ctx, err)
-			return ResolveTarget{}, err
+		targetURL := u.String()
+		if c.allowLocalhost && isShortHost {
+			// Redirect short-link hosts to test APIBase /b23/<path> when running against local httptest server.
+			targetURL = strings.TrimRight(c.endpoints.APIBase, "/") + "/b23/" + strings.TrimLeft(u.Path, "/")
 		}
-		if resp.StatusCode < 300 || resp.StatusCode >= 400 {
-			if site.IsRoundStop(err) || site.IsKind(err, ErrKindForbidden) {
+
+		resp, _, err := c.doAPIRequestWithOptions(ctx, http.MethodGet, targetURL, nil, "", false, apiRequestOptions{
+			omitReferer: true,
+			kind:        reqKindHTML,
+		})
+		if err != nil {
+			if resp == nil {
 				c.ReportAutomaticError(ctx, err)
 				return ResolveTarget{}, err
 			}
+			if resp.StatusCode < 300 || resp.StatusCode >= 400 {
+				if site.IsRoundStop(err) || site.IsKind(err, ErrKindForbidden) {
+					c.ReportAutomaticError(ctx, err)
+					return ResolveTarget{}, err
+				}
+				return ResolveTarget{}, &SiteError{
+					Site:       site.Bilibili,
+					Kind:       ErrKindBlocked,
+					HTTPStatus: resp.StatusCode,
+					Endpoint:   safeShort,
+					Message:    "短链未返回有效的重定向响应",
+				}
+			}
+		} else if resp.StatusCode < 300 || resp.StatusCode >= 400 {
 			return ResolveTarget{}, &SiteError{
 				Site:       site.Bilibili,
 				Kind:       ErrKindBlocked,
@@ -407,47 +450,60 @@ func (c *Client) resolveShortLink(ctx context.Context, shortURL string) (Resolve
 				Message:    "短链未返回有效的重定向响应",
 			}
 		}
-	} else if resp.StatusCode < 300 || resp.StatusCode >= 400 {
-		return ResolveTarget{}, &SiteError{
-			Site:       site.Bilibili,
-			Kind:       ErrKindBlocked,
-			HTTPStatus: resp.StatusCode,
-			Endpoint:   safeShort,
-			Message:    "短链未返回有效的重定向响应",
-		}
-	}
 
-	loc := strings.TrimSpace(resp.Header.Get("Location"))
-	if loc == "" {
-		return ResolveTarget{}, &SiteError{
-			Site:     site.Bilibili,
-			Kind:     ErrKindBlocked,
-			Endpoint: safeShort,
-			Message:  "短链响应缺少 Location 重定向目标",
+		loc := strings.TrimSpace(resp.Header.Get("Location"))
+		if loc == "" {
+			return ResolveTarget{}, &SiteError{
+				Site:     site.Bilibili,
+				Kind:     ErrKindBlocked,
+				Endpoint: safeShort,
+				Message:  "短链响应缺少 Location 重定向目标",
+			}
 		}
-	}
 
-	locURL, err := url.Parse(loc)
-	if err != nil || locURL.Host == "" {
-		return ResolveTarget{}, &SiteError{
-			Site:     site.Bilibili,
-			Kind:     ErrKindBlocked,
-			Endpoint: safeShort,
-			Message:  "短链重定向目标格式无效",
+		locURL, err := url.Parse(loc)
+		if err != nil || locURL.Host == "" || locURL.User != nil {
+			return ResolveTarget{}, &SiteError{
+				Site:     site.Bilibili,
+				Kind:     ErrKindBlocked,
+				Endpoint: safeShort,
+				Message:  "短链重定向目标格式无效",
+			}
 		}
-	}
 
-	// Enforce HTTPS and *.bilibili.com target host on redirect Location.
-	if !strings.EqualFold(locURL.Scheme, "https") {
-		return ResolveTarget{}, &SiteError{
-			Site:     site.Bilibili,
-			Kind:     ErrKindBlocked,
-			Endpoint: safeShort,
-			Message:  "已拦截非 HTTPS 短链重定向目标",
+		// Enforce HTTPS, standard port, and allowlisted Bilibili target host on redirect Location.
+		if !strings.EqualFold(locURL.Scheme, "https") {
+			return ResolveTarget{}, &SiteError{
+				Site:     site.Bilibili,
+				Kind:     ErrKindBlocked,
+				Endpoint: safeShort,
+				Message:  "已拦截非 HTTPS 短链重定向目标",
+			}
 		}
-	}
-	locHost := strings.ToLower(locURL.Hostname())
-	if !isBilibiliHost(locHost) {
+		if port := locURL.Port(); port != "" && port != "443" {
+			return ResolveTarget{}, &SiteError{
+				Site:     site.Bilibili,
+				Kind:     ErrKindBlocked,
+				Endpoint: safeShort,
+				Message:  "已拦截非标准端口的短链重定向目标",
+			}
+		}
+		locHost := strings.ToLower(strings.TrimSuffix(locURL.Hostname(), "."))
+		if isBilibiliHost(locHost) {
+			return c.resolveURL(ctx, locURL.String(), false)
+		}
+		if isBilibiliShortLinkHost(locHost) {
+			if hop == maxBilibiliShortLinkHop {
+				return ResolveTarget{}, &SiteError{
+					Site:     site.Bilibili,
+					Kind:     ErrKindBlocked,
+					Endpoint: safeShort,
+					Message:  fmt.Sprintf("短链重定向层数超限（最多允许 %d 跳）", maxBilibiliShortLinkHop),
+				}
+			}
+			currentURL = locURL.String()
+			continue
+		}
 		return ResolveTarget{}, &SiteError{
 			Site:     site.Bilibili,
 			Kind:     ErrKindBlocked,
@@ -456,7 +512,11 @@ func (c *Client) resolveShortLink(ctx context.Context, shortURL string) (Resolve
 		}
 	}
 
-	return c.resolveURL(ctx, locURL.String(), false)
+	return ResolveTarget{}, &SiteError{
+		Site:    site.Bilibili,
+		Kind:    ErrKindBlocked,
+		Message: fmt.Sprintf("短链重定向层数超限（最多允许 %d 跳）", maxBilibiliShortLinkHop),
+	}
 }
 
 func (c *Client) resolveLiveRoom(ctx context.Context, roomOrShortID int64) (ResolveTarget, error) {
@@ -476,8 +536,22 @@ func (c *Client) resolveLiveRoom(ctx context.Context, roomOrShortID int64) (Reso
 }
 
 func isBilibiliHost(host string) bool {
-	host = strings.ToLower(host)
+	host = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
 	return host == "bilibili.com" || strings.HasSuffix(host, ".bilibili.com")
+}
+
+func isBilibiliShortLinkHost(host string) bool {
+	switch strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), ".")) {
+	case "b23.tv", "www.b23.tv",
+		"acg.tv", "www.acg.tv",
+		"bili2233.cn", "www.bili2233.cn",
+		"bili22.cn", "www.bili22.cn",
+		"bili23.cn", "www.bili23.cn",
+		"bili33.cn", "www.bili33.cn":
+		return true
+	default:
+		return false
+	}
 }
 
 func normalizeBVID(s string) string {
