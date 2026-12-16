@@ -12,38 +12,6 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-func (a *App) lookupCompactLibEntry(itemKey string) (compactLibEntry, bool) {
-	if itemKey == "" {
-		return compactLibEntry{}, false
-	}
-	if a.compactLibCache == nil || a.compactLibCacheRev != a.cacheStateRev || len(a.compactLibCache) > 600 {
-		a.compactLibCache = make(map[string]compactLibEntry)
-		a.compactLibCacheRev = a.cacheStateRev
-	}
-	if e, ok := a.compactLibCache[itemKey]; ok {
-		return e, e.item != nil
-	}
-	var entry compactLibEntry
-	if it, ok, err := a.backend.GetLibraryItem(itemKey); err == nil && ok {
-		ds := library.ComputeDotState(it)
-		var relCover string
-		for _, m := range it.Media {
-			if m.Role == "cover" && relCover == "" {
-				relCover = m.Path
-			}
-		}
-		itemCopy := it
-		entry = compactLibEntry{
-			dotStatus: ds.Dot,
-			dotLabel:  ds.Label,
-			relCover:  relCover,
-			item:      &itemCopy,
-		}
-	}
-	a.compactLibCache[itemKey] = entry
-	return entry, entry.item != nil
-}
-
 // renderVideoRoute draws /video (and Bilibili items under /library/item):
 // video & dynamic details, multi-part selection, and quality upgrade (docs/ui.md §3.4).
 func (a *App) renderVideoRoute(c *ui.Context) {
@@ -53,19 +21,19 @@ func (a *App) renderVideoRoute(c *ui.Context) {
 				a.renderOpening(c)
 				return
 			}
-			if a.CurrentLibraryDetail != nil {
-				detail := *a.CurrentLibraryDetail
+			detail, hasLibraryDetail := a.snapshotLibraryDetail()
+			if hasLibraryDetail {
 				switch detail.Kind {
 				case "dynamic":
 					a.renderPostCard(c, a.cachedDetailPost(detail))
-					if cur := a.CurrentLibraryDetail; cur != nil && cur.ItemKey == detail.ItemKey {
-						a.renderOfflineCacheDecisionStrip(c, *cur)
+					if cur, ok := a.isSameLibraryDetail(detail.ItemKey); ok {
+						a.renderOfflineCacheDecisionStrip(c, cur)
 					}
 					return
 				case "live":
 					a.renderRecordingDetail(c, detail)
-					if cur := a.CurrentLibraryDetail; cur != nil && cur.ItemKey == detail.ItemKey {
-						a.renderOfflineCacheDecisionStrip(c, *cur)
+					if cur, ok := a.isSameLibraryDetail(detail.ItemKey); ok {
+						a.renderOfflineCacheDecisionStrip(c, cur)
 					}
 					return
 				}
@@ -73,24 +41,22 @@ func (a *App) renderVideoRoute(c *ui.Context) {
 			if a.CurrentVideo != nil {
 				vd := a.CurrentVideo
 				itemKey := firstNonEmptyStrUI(a.CurrentVideoItemKey, library.CanonicalItemKey("bilibili", "video", vd.BVID))
-				var cachedItem *library.ItemMetadata
-				dotStatus := ""
-				dotLabel := ""
-				var relCover string
-				if entry, ok := a.lookupCompactLibEntry(itemKey); ok {
-					cachedItem = entry.item
-					itemKey = cachedItem.ItemKey
-					dotStatus = entry.dotStatus
-					dotLabel = entry.dotLabel
-					relCover = entry.relCover
-				}
-
 				offline := a.CurrentRoute == RouteLibraryItem
-				hasLibraryDetail := a.CurrentLibraryDetail != nil
-				if offline && cachedItem == nil && a.CurrentLibraryDetail != nil {
-					cp := *a.CurrentLibraryDetail
-					cachedItem = &cp
+				var fallbackItem *library.ItemMetadata
+				if offline && hasLibraryDetail {
+					cp := detail
+					fallbackItem = &cp
 				}
+				resolved := a.resolveDetailCachedItem(itemKey, fallbackItem, "", detailCacheOptions{
+					ViewObj: vd,
+				})
+				cachedItem := resolved.item
+				if resolved.itemKey != "" {
+					itemKey = resolved.itemKey
+				}
+				dotStatus := resolved.dotStatus
+				dotLabel := resolved.dotLabel
+				relCover := resolved.relCover
 				// 1. Creator Row + Cache Button + Status Dot (docs/ui.md §3.4)
 				ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(10).ClipX().Children(func() {
 					ui.Row(c).AlignItems(ui.Center).Gap(10).Grow(1).ClipX().Children(func() {
@@ -156,7 +122,7 @@ func (a *App) renderVideoRoute(c *ui.Context) {
 								}
 								var detailCopy = *vd
 								detail := &detailCopy
-								if a.CurrentLibraryDetail != nil {
+								if hasLibraryDetail {
 									// A local manifest is not a complete site response.
 									// The cache worker must resolve fresh metadata by BVID.
 									detail = nil
@@ -567,8 +533,10 @@ func (a *App) renderVideoRoute(c *ui.Context) {
 							}
 						})
 				}
-				if offline && cachedItem != nil && a.CurrentLibraryDetail != nil {
-					a.renderOfflineCacheDecisionStrip(c, *cachedItem)
+				if offline && cachedItem != nil && hasLibraryDetail {
+					if _, ok := a.isSameLibraryDetail(detail.ItemKey); ok {
+						a.renderOfflineCacheDecisionStrip(c, *cachedItem)
+					}
 				}
 				return
 			}

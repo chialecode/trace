@@ -14,22 +14,6 @@ import (
 // Route: /douyin/work (Video & Note Detail + BGM Bar, docs/ui.md §3.4)
 // ============================================================================
 
-func (a *App) lookupDouyinWorkStateCached(itemKey string) library.DotState {
-	if itemKey == "" || a.backend == nil {
-		return library.DotState{}
-	}
-	st := a.fs()
-	if st.douyinWorkStateSet && st.douyinWorkStateKey == itemKey && st.douyinWorkStateRev == a.cacheStateRev {
-		return st.douyinWorkState
-	}
-	res := a.backend.States([]string{itemKey})[itemKey]
-	st.douyinWorkStateKey = itemKey
-	st.douyinWorkStateRev = a.cacheStateRev
-	st.douyinWorkState = res
-	st.douyinWorkStateSet = true
-	return res
-}
-
 func (a *App) renderDouyinWorkRoute(c *ui.Context, viewportHeight float32) {
 	ui.Scroll(c).Grow(1).FillWidth().ClipX().Children(func() {
 		ui.Column(c).FillWidth().Padding(16).Gap(14).ClipX().Children(func() {
@@ -39,36 +23,26 @@ func (a *App) renderDouyinWorkRoute(c *ui.Context, viewportHeight float32) {
 			}
 
 			work := a.CurrentDouyinWork
+			offline := a.CurrentRoute == RouteLibraryItem
+			libDetail, hasLibraryDetail := a.snapshotLibraryDetail()
 			var cachedItem *library.ItemMetadata
 			var relCover string
 			var dotStatus string
-			if a.CurrentLibraryDetail != nil {
-				cp := *a.CurrentLibraryDetail
+			if hasLibraryDetail {
+				cp := libDetail
 				cachedItem = &cp
 				dotStatus = library.ComputeDotState(cp).Dot
-				for _, m := range cp.Media {
-					if m.Role == "cover" && relCover == "" {
-						relCover = m.Path
-					}
-				}
+				relCover = firstItemCoverPath(cp)
 			} else if work != nil {
-				if work.CacheKey != "" {
-					if entry, ok := a.lookupCompactLibEntry(work.CacheKey); ok {
-						cachedItem = entry.item
-						dotStatus = entry.dotStatus
-						relCover = entry.relCover
-					}
-				}
-				if cachedItem == nil && work.CachedItem != nil {
-					cp := *work.CachedItem
-					cachedItem = &cp
-					dotStatus = library.ComputeDotState(cp).Dot
-					for _, m := range cp.Media {
-						if m.Role == "cover" && relCover == "" {
-							relCover = m.Path
-						}
-					}
-				}
+				resolved := a.resolveDetailCachedItem(work.CacheKey, work.CachedItem, "", detailCacheOptions{
+					IncludeLiveState:    !offline,
+					IgnoreNoneLiveState: true,
+					ComputeFallbackMeta: true,
+					ViewObj:             work,
+				})
+				cachedItem = resolved.item
+				dotStatus = resolved.dotStatus
+				relCover = resolved.relCover
 			}
 
 			if work == nil && cachedItem == nil {
@@ -161,9 +135,8 @@ func (a *App) renderDouyinWorkRoute(c *ui.Context, viewportHeight float32) {
 				canonicalURL = douyinWorkFallbackURL(kind, awemeID)
 			}
 
-			offline := a.CurrentRoute == RouteLibraryItem
-			if !offline && itemKey != "" {
-				if st := a.lookupDouyinWorkStateCached(itemKey); st.Dot != "" && st.Dot != "none" {
+			if hasLibraryDetail && !offline && itemKey != "" {
+				if st, found := a.lookupDetailDotStateCached(itemKey); found && st.Dot != "" && st.Dot != "none" {
 					dotStatus = st.Dot
 				}
 			}
@@ -490,7 +463,7 @@ func (a *App) renderDouyinWorkRoute(c *ui.Context, viewportHeight float32) {
 			}
 
 			// 5. Interaction Statistics Row (Online ONLY; NO play count — Douyin Web returns placeholder 0, docs/ui.md §3.4)
-			if a.CurrentLibraryDetail == nil && work != nil {
+			if !hasLibraryDetail && work != nil {
 				stats := []struct {
 					Icon  string
 					Label string
@@ -556,8 +529,10 @@ func (a *App) renderDouyinWorkRoute(c *ui.Context, viewportHeight float32) {
 							}
 						}
 					})
-				if offline {
-					a.renderOfflineCacheDecisionStrip(c, *cachedItem)
+				if offline && hasLibraryDetail {
+					if cur, ok := a.isSameLibraryDetail(libDetail.ItemKey); ok {
+						a.renderOfflineCacheDecisionStrip(c, cur)
+					}
 				}
 			}
 		})

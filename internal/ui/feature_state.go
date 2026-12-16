@@ -60,11 +60,11 @@ type featureState struct {
 	libTilesSig libraryTilesSig
 	libTiles    []libraryTile
 
-	// Cached /douyin/work cache state lookup.
-	douyinWorkStateKey string
-	douyinWorkStateRev int
-	douyinWorkState    library.DotState
-	douyinWorkStateSet bool
+	// Cached per-item backend.States() results for detail views, keyed by cacheStateRev + backend.
+	detailStateRev     int
+	detailStateBackend service.BackendAPI
+	detailStates       map[string]cachedDetailDotState
+	detailViewPtr      any
 
 	// Cached subscription account rows (Subscriptions › 全部账号).
 	subAccRowsSig subAccountRowsSig

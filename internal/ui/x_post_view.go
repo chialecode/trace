@@ -1267,8 +1267,8 @@ func (a *App) renderXPostRoute(c *ui.Context, viewportHeight float32) {
 		a.renderOpening(c)
 		return
 	}
-	if a.CurrentLibraryDetail != nil && normalizeSiteIDUI(a.CurrentLibraryDetail.Site) == "x" {
-		a.renderXOfflineDetail(c, *a.CurrentLibraryDetail)
+	if detail, ok := a.snapshotLibraryDetail(); ok && normalizeSiteIDUI(detail.Site) == "x" {
+		a.renderXOfflineDetail(c, detail)
 		return
 	}
 	if a.CurrentXPost != nil {
@@ -1286,21 +1286,12 @@ func (a *App) renderXPostDetail(c *ui.Context, post *service.XPostDTO) {
 	if itemKey == "" && post.ID != "" {
 		itemKey = library.CanonicalItemKey("x", "dynamic", post.ID)
 	}
-	dot := post.CacheState.Dot
-	cachedItem := post.CachedItem
-	if a.backend != nil && itemKey != "" {
-		if stMap := a.backend.States([]string{itemKey}); stMap != nil {
-			if st, ok := stMap[itemKey]; ok && st.Dot != "" {
-				dot = st.Dot
-			}
-		}
-		if it, ok, err := a.backend.GetLibraryItem(itemKey); err == nil && ok {
-			cachedItem = &it
-			if dot == "" {
-				dot = library.ComputeDotState(it).Dot
-			}
-		}
-	}
+	resolved := a.resolveDetailCachedItem(itemKey, post.CachedItem, post.CacheState.Dot, detailCacheOptions{
+		IncludeLiveState: true,
+		ViewObj:          post,
+	})
+	dot := resolved.dotStatus
+	cachedItem := resolved.item
 
 	authorUID := strings.TrimSpace(post.Author.RestID)
 	authorHandle := strings.TrimPrefix(strings.TrimSpace(post.Author.ScreenName), "@")
@@ -2106,7 +2097,9 @@ func (a *App) renderXOfflineDetail(c *ui.Context, item library.ItemMetadata) {
 		}
 
 		// Quiet offline indicator for accepted partial missing items or pinned local cache.
-		a.renderOfflineCacheDecisionStrip(c, item)
+		if cur, ok := a.isSameLibraryDetail(item.ItemKey); ok {
+			a.renderOfflineCacheDecisionStrip(c, cur)
+		}
 	}
 
 	threadIDs := make([]string, 0, len(threadParts))

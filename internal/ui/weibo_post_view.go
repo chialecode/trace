@@ -934,15 +934,13 @@ func (a *App) weiboPostToPostCard(p service.WeiboPostView, fallbackUser *service
 		cachedItem = p.CachedItem
 	}
 	if itemKey != "" && a.backend != nil {
-		if stMap := a.backend.States([]string{itemKey}); len(stMap) > 0 {
-			if st, ok := stMap[itemKey]; ok && st.Dot != "" {
-				dot = st.Dot
-				cached = dot == "green" || dot == "yellow"
-			}
+		if st, ok := a.lookupDetailDotStateCached(itemKey); ok && st.Dot != "" {
+			dot = st.Dot
+			cached = dot == "green" || dot == "yellow"
 		}
 		if cachedItem == nil && cached {
-			if it, ok, err := a.backend.GetLibraryItem(itemKey); err == nil && ok {
-				cachedItem = &it
+			if entry, ok := a.lookupCompactLibEntry(itemKey); ok {
+				cachedItem = entry.item
 			}
 		}
 	}
@@ -1114,9 +1112,8 @@ func (a *App) renderWeiboPostRoute(c *ui.Context, viewportHeight float32) {
 		a.renderOpening(c)
 		return
 	}
-	offline := a.CurrentRoute == RouteLibraryItem && a.CurrentLibraryDetail != nil
-	if offline {
-		a.renderWeiboOfflineDetail(c, *a.CurrentLibraryDetail)
+	if detail, ok := a.snapshotLibraryDetail(); ok && a.CurrentRoute == RouteLibraryItem {
+		a.renderWeiboOfflineDetail(c, detail)
 		return
 	}
 	if a.CurrentWeiboPost == nil && a.CurrentWeiboVideo != nil {
@@ -1138,24 +1135,12 @@ func (a *App) renderWeiboOnlinePostDetail(c *ui.Context, post *service.WeiboPost
 	if itemKey == "" && post.Mid != "" {
 		itemKey = library.CanonicalItemKey("weibo", "dynamic", post.Mid)
 	}
-	var cachedItem *library.ItemMetadata
-	if post.CachedItem != nil {
-		cachedItem = post.CachedItem
-	}
-	dot := post.CacheState.Dot
-	if itemKey != "" && a.backend != nil {
-		if stMap := a.backend.States([]string{itemKey}); len(stMap) > 0 {
-			if st, ok := stMap[itemKey]; ok && st.Dot != "" {
-				dot = st.Dot
-			}
-		}
-		if it, ok, err := a.backend.GetLibraryItem(itemKey); err == nil && ok {
-			cachedItem = &it
-			if dot == "" {
-				dot = library.ComputeDotState(it).Dot
-			}
-		}
-	}
+	resolved := a.resolveDetailCachedItem(itemKey, post.CachedItem, post.CacheState.Dot, detailCacheOptions{
+		IncludeLiveState: true,
+		ViewObj:          post,
+	})
+	cachedItem := resolved.item
+	dot := resolved.dotStatus
 
 	authorUID := strings.TrimSpace(post.Author.UID)
 	authorName := firstNonEmptyStrUI(post.Author.ScreenName, "未知博主")
@@ -1598,24 +1583,12 @@ func (a *App) renderWeiboStandaloneVideo(c *ui.Context, vv *service.WeiboVideoVi
 	if itemKey == "" && vv.ObjectID != "" {
 		itemKey = library.CanonicalItemKey("weibo", "video", vv.ObjectID)
 	}
-	var cachedItem *library.ItemMetadata
-	if vv.CachedItem != nil {
-		cachedItem = vv.CachedItem
-	}
-	dot := vv.CacheState.Dot
-	if itemKey != "" && a.backend != nil {
-		if stMap := a.backend.States([]string{itemKey}); len(stMap) > 0 {
-			if st, ok := stMap[itemKey]; ok && st.Dot != "" {
-				dot = st.Dot
-			}
-		}
-		if it, ok, err := a.backend.GetLibraryItem(itemKey); err == nil && ok {
-			cachedItem = &it
-			if dot == "" {
-				dot = library.ComputeDotState(it).Dot
-			}
-		}
-	}
+	resolved := a.resolveDetailCachedItem(itemKey, vv.CachedItem, vv.CacheState.Dot, detailCacheOptions{
+		IncludeLiveState: true,
+		ViewObj:          vv,
+	})
+	cachedItem := resolved.item
+	dot := resolved.dotStatus
 
 	authorUID := strings.TrimSpace(vv.AuthorUID)
 	authorName := firstNonEmptyStrUI(vv.AuthorName, "微博作者")
@@ -1892,7 +1865,9 @@ func (a *App) renderWeiboOfflineDetail(c *ui.Context, item library.ItemMetadata)
 			if len(item.EditHistory) > 0 || item.EditCount > 0 {
 				a.renderWeiboOfflineEditHistory(c, item)
 			}
-			a.renderOfflineCacheDecisionStrip(c, item)
+			if cur, ok := a.isSameLibraryDetail(item.ItemKey); ok {
+				a.renderOfflineCacheDecisionStrip(c, cur)
+			}
 		})
 	})
 }
