@@ -1884,3 +1884,120 @@ func TestXNestedOriginSingleVideoFallbackUpgradesLegacyFlag(t *testing.T) {
 		t.Fatalf("guard fallback must retain original 720p video.mp4 bytes (err=%v len=%d want=%d)", err, len(diskBytes), len(mp4HD))
 	}
 }
+
+func TestXSingleVideoPreRollElstDurationNoFalseConflict(t *testing.T) {
+	t.Parallel()
+	mp4Payload := buildXPreRollElstMP4(t, 78.0, 3.0, 78.0)
+	jpegPayload := syntheticJPEGMini()
+
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		host := strings.ToLower(r.Host)
+		if host == "" {
+			host = strings.ToLower(r.URL.Host)
+		}
+		switch {
+		case host == "video.twimg.com" && r.URL.Path == "/ext_tw_video/9901/pu/vid/elst_78s.mp4":
+			serveRangeBytes(w, r, mp4Payload, "video/mp4", 0, nil)
+		case host == "pbs.twimg.com" && r.URL.Path == "/ext_tw_video_thumb/9901/pu/img/cover.jpg":
+			w.Header().Set("Content-Type", "image/jpeg")
+			w.Header().Set("Content-Length", strconv.Itoa(len(jpegPayload)))
+			_, _ = w.Write(jpegPayload)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+
+	mgr, libStore, _, _, _ := setupDouyinDownloadTestEnv(t, http.NotFoundHandler(), 1)
+	mgr.SetMediaTransportWrap(func(_ http.RoundTripper) http.RoundTripper {
+		return roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, req)
+			resp := rec.Result()
+			resp.Request = req
+			return resp, nil
+		})
+	})
+
+	const (
+		tweetID = "100000000000009901"
+		mediaID = "7_100000000000009901"
+	)
+	workPlan := WorkDownloadPlan{
+		Site:         site.X,
+		ItemKey:      "x:dynamic:" + tweetID,
+		TargetID:     tweetID,
+		Kind:         "dynamic",
+		CanonicalURL: "https://x.com/synth_elst/status/" + tweetID,
+		AuthorUID:    "9900001",
+		AuthorName:   "合成创作者",
+		Title:        "合成 pre-roll elst 视频",
+		Desc:         "合成 pre-roll elst 视频",
+		PubTs:        1763800901,
+		MediaID:      mediaID,
+		DurationSec:  78,
+		Width:        1280,
+		Height:       720,
+		Codec:        "avc",
+		QualityName:  "720P",
+		VideoURLs:    []string{"https://video.twimg.com/ext_tw_video/9901/pu/vid/elst_78s.mp4"},
+		CoverURLs:    []string{"https://pbs.twimg.com/ext_tw_video_thumb/9901/pu/img/cover.jpg"},
+		Transport:    site.XMediaTransport("TRACE-X-Test-UA", false),
+	}
+
+	planner := newFakeXSitePlanner()
+	planner.setWorkPlan(tweetID, func(_ int) (WorkDownloadPlan, error) {
+		return workPlan, nil
+	})
+	mgr.RegisterWorkPlanner(planner)
+
+	task, err := mgr.EnqueueXWork(context.Background(), XWorkEnqueueRequest{TargetID: tweetID})
+	if err != nil {
+		t.Fatalf("EnqueueXWork: %v", err)
+	}
+	done := waitForTaskTerminal(t, mgr, task.TaskID, 10*time.Second)
+	if done.Status != "completed" {
+		t.Fatalf("download failed: status=%s err=%s", done.Status, done.ErrorMessage)
+	}
+
+	saved, ok, err := libStore.GetItem("x:dynamic:" + tweetID)
+	if err != nil || !ok {
+		t.Fatalf("GetItem: ok=%v err=%v", ok, err)
+	}
+	if saved.Duration != 78 {
+		t.Fatalf("saved item.Duration = %d, want 78 (not inflated 81)", saved.Duration)
+	}
+	var videoDur int
+	for _, mf := range saved.Media {
+		if mf.Role == "video" {
+			videoDur = mf.Duration
+		}
+	}
+	if videoDur != 78 {
+		t.Fatalf("saved media[video].Duration = %d, want 78", videoDur)
+	}
+
+	evalPlan := workPlan
+	if saved.DouyinVideo != nil && saved.DouyinVideo.Width > 0 && saved.DouyinVideo.Height > 0 {
+		evalPlan.Width = saved.DouyinVideo.Width
+		evalPlan.Height = saved.DouyinVideo.Height
+		evalPlan.Bitrate = saved.DouyinVideo.Bitrate
+	}
+	report := EvaluateWorkPlan(saved, evalPlan, WorkEvalOptions{
+		Origin:             "full_cache",
+		TrustManifestMedia: true,
+	})
+	if report.Verdict != WorkVerdictNoOp {
+		t.Fatalf("EvaluateWorkPlan after elst download = %q (safeReasons=%v conflict=%+v), want %q", report.Verdict, report.SafeWorkReasons, report.Conflict, WorkVerdictNoOp)
+	}
+
+	// Same MediaID with a genuine remote duration change must still raise ConflictReasonMedia.
+	changedPlan := evalPlan
+	changedPlan.DurationSec = 40
+	changedReport := EvaluateWorkPlan(saved, changedPlan, WorkEvalOptions{
+		Origin:             "full_cache",
+		TrustManifestMedia: true,
+	})
+	if changedReport.Verdict != WorkVerdictConflict || changedReport.Conflict == nil || changedReport.Conflict.ReasonKind != ConflictReasonMedia {
+		t.Fatalf("expected ConflictReasonMedia for genuine 78s->40s duration change, got verdict=%q conflict=%+v", changedReport.Verdict, changedReport.Conflict)
+	}
+}

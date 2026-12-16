@@ -87,6 +87,12 @@ const (
 	// post's URL (the #412 misreading) are seeded into quality_recheck once.
 	selfHealMarkerStockXUnidentifiedQuoteRecheckSeedV1 = "stock_x_unidentified_quote_recheck_seed_v1"
 
+	// selfHealMarkerMP4ElstDurationBackfillV1 gates the one-time startup stock
+	// self-heal pass for issue #479 (offline repair of progressive MP4 durations
+	// inflated by edit-list elst pre-roll offsets and exact-match dismissal of
+	// false-positive duration-change conflicts).
+	selfHealMarkerMP4ElstDurationBackfillV1 = "mp4_elst_duration_backfill_v1"
+
 	// QuarantineNoticeSourceSwapRecovery identifies quarantine notices produced
 	// by interrupted swap recovery / startup self-heal (#291).
 	QuarantineNoticeSourceSwapRecovery = "swap_recovery"

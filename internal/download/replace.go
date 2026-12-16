@@ -367,6 +367,12 @@ func conflictOriginFromTask(t *Task) string {
 	}
 }
 
+// DurationChangedSubstantively reports whether two positive media durations
+// differ beyond DEC-060 tolerance (max(2s, 3% of localSec)).
+func DurationChangedSubstantively(localSec, remoteSec int) bool {
+	return durationChangedSubstantively(localSec, remoteSec)
+}
+
 func durationChangedSubstantively(localSec, remoteSec int) bool {
 	if localSec <= 0 || remoteSec <= 0 {
 		return false

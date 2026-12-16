@@ -634,12 +634,295 @@ func TestSingleMP4PositiveDurationDriftAndElstPresentation(t *testing.T) {
 		if err := os.WriteFile(path, raw, 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := EnsureSingleMP4(path, 4.0); err != nil {
+		summary, err := EnsureSingleMP4(path, 4.0)
+		if err != nil {
 			t.Fatalf("EnsureSingleMP4 failed for matching elst presentation duration: %v", err)
+		}
+		if summary.DurationSec < 3.9 || summary.DurationSec > 4.1 {
+			t.Fatalf("EnsureSingleMP4 DurationSec = %.3fs, want ~4.0s", summary.DurationSec)
+		}
+		if summary.RawDurationSec < 9.9 || summary.RawDurationSec > 10.1 {
+			t.Fatalf("EnsureSingleMP4 RawDurationSec = %.3fs, want ~10.0s", summary.RawDurationSec)
+		}
+		if !summary.HasMediaElst {
+			t.Fatal("expected HasMediaElst=true for elst-trimmed MP4")
 		}
 		// Expecting raw 10.0s must fail because elst presentation is only 4.0s (-6.0s truncated).
 		if _, err := EnsureSingleMP4(path, 10.0); err == nil || !IsSingleMP4ValidationError(err) {
 			t.Fatalf("expected SingleMP4ValidationError when elst presentation 4.0s << expected 10.0s, got %v", err)
+		}
+	})
+}
+
+// buildXPreRollElstMP4 constructs a synthetic progressive MP4 matching X's
+// encoder container layout: mvhd holds the playable movie duration, vide.mdhd
+// holds (playableSec + preRollSec) with vide.elst skipping preRollSec via
+// MediaTime > 0, and soun.mdhd holds audioDurSec with no elst box.
+func buildXPreRollElstMP4(t *testing.T, playableSec, preRollSec, audioDurSec float64) []byte {
+	t.Helper()
+	rawProg := buildProgressiveWithDuration(t, 60, 30, true, 0)
+	parsed, err := mp4.DecodeFile(bytes.NewReader(rawProg))
+	if err != nil {
+		t.Fatalf("DecodeFile base progressive MP4: %v", err)
+	}
+	origMoovSize := parsed.Moov.Size()
+	mvhdScale := uint32(1000)
+	if parsed.Moov.Mvhd != nil && parsed.Moov.Mvhd.Timescale > 0 {
+		mvhdScale = parsed.Moov.Mvhd.Timescale
+		movieSec := math.Max(playableSec, audioDurSec)
+		parsed.Moov.Mvhd.Duration = uint64(math.Round(movieSec * float64(mvhdScale)))
+	}
+	for _, trak := range parsed.Moov.Traks {
+		handler := ""
+		if trak.Mdia != nil && trak.Mdia.Hdlr != nil {
+			handler = trak.Mdia.Hdlr.HandlerType
+		}
+		removeTrackEdts(trak)
+		switch handler {
+		case "vide":
+			ts := uint32(90000)
+			if trak.Mdia != nil && trak.Mdia.Mdhd != nil {
+				if trak.Mdia.Mdhd.Timescale > 0 {
+					ts = trak.Mdia.Mdhd.Timescale
+				}
+				trak.Mdia.Mdhd.Duration = uint64(math.Round((playableSec + preRollSec) * float64(ts)))
+			}
+			if trak.Tkhd != nil {
+				trak.Tkhd.Duration = uint64(math.Round(playableSec * float64(mvhdScale)))
+			}
+			setTrackElstEntries(trak, []mp4.ElstEntry{
+				{
+					SegmentDuration:   uint64(math.Round(playableSec * float64(mvhdScale))),
+					MediaTime:         int64(math.Round(preRollSec * float64(ts))),
+					MediaRateInteger:  1,
+					MediaRateFraction: 0,
+				},
+			})
+		case "soun":
+			if trak.Mdia != nil && trak.Mdia.Mdhd != nil && trak.Mdia.Mdhd.Timescale > 0 {
+				trak.Mdia.Mdhd.Duration = uint64(math.Round(audioDurSec * float64(trak.Mdia.Mdhd.Timescale)))
+			}
+			if trak.Tkhd != nil {
+				trak.Tkhd.Duration = uint64(math.Round(audioDurSec * float64(mvhdScale)))
+			}
+		}
+	}
+	adjustChunkOffsetsForMoovDelta(parsed, int64(parsed.Moov.Size())-int64(origMoovSize))
+	var out bytes.Buffer
+	if err := parsed.Encode(&out); err != nil {
+		t.Fatalf("Encode X pre-roll MP4: %v", err)
+	}
+	return out.Bytes()
+}
+
+func removeTrackEdts(trak *mp4.TrakBox) {
+	if trak == nil || trak.Edts == nil {
+		return
+	}
+	filtered := make([]mp4.Box, 0, len(trak.Children))
+	for _, ch := range trak.Children {
+		if ch.Type() != "edts" {
+			filtered = append(filtered, ch)
+		}
+	}
+	trak.Children = filtered
+	trak.Edts = nil
+}
+
+func setTrackElstEntries(trak *mp4.TrakBox, entries []mp4.ElstEntry) {
+	removeTrackEdts(trak)
+	version := byte(0)
+	for _, e := range entries {
+		if e.SegmentDuration > math.MaxUint32 || e.MediaTime > math.MaxInt32 || e.MediaTime < math.MinInt32 {
+			version = 1
+			break
+		}
+	}
+	elst := &mp4.ElstBox{Version: version, Entries: entries}
+	edts := &mp4.EdtsBox{Elst: []*mp4.ElstBox{elst}}
+	edts.AddChild(elst)
+	filtered := make([]mp4.Box, 0, len(trak.Children)+1)
+	inserted := false
+	for _, ch := range trak.Children {
+		filtered = append(filtered, ch)
+		if ch.Type() == "tkhd" && !inserted {
+			filtered = append(filtered, edts)
+			inserted = true
+		}
+	}
+	if !inserted {
+		filtered = append([]mp4.Box{edts}, filtered...)
+	}
+	trak.Children = filtered
+	trak.Edts = edts
+}
+
+func adjustChunkOffsetsForMoovDelta(parsed *mp4.File, delta int64) {
+	if delta == 0 || parsed == nil || parsed.Moov == nil {
+		return
+	}
+	for _, trak := range parsed.Moov.Traks {
+		if trak.Mdia == nil || trak.Mdia.Minf == nil || trak.Mdia.Minf.Stbl == nil {
+			continue
+		}
+		stbl := trak.Mdia.Minf.Stbl
+		if stbl.Stco != nil {
+			for i := range stbl.Stco.ChunkOffset {
+				stbl.Stco.ChunkOffset[i] = uint32(int64(stbl.Stco.ChunkOffset[i]) + delta)
+			}
+		}
+		if stbl.Co64 != nil {
+			for i := range stbl.Co64.ChunkOffset {
+				stbl.Co64.ChunkOffset[i] = uint64(int64(stbl.Co64.ChunkOffset[i]) + delta)
+			}
+		}
+	}
+}
+
+func TestSingleMP4XPreRollElstAndFallbacks(t *testing.T) {
+	t.Parallel()
+
+	t.Run("XPreRoll78sPlayable81sRaw", func(t *testing.T) {
+		raw := buildXPreRollElstMP4(t, 78.0, 3.0, 78.0)
+		p := filepath.Join(t.TempDir(), "x-78s.mp4")
+		if err := os.WriteFile(p, raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		sum, err := EnsureSingleMP4(p, 78.0)
+		if err != nil {
+			t.Fatalf("EnsureSingleMP4(78s): %v", err)
+		}
+		if math.Abs(sum.DurationSec-78.0) > 0.1 || math.Abs(sum.VideoDurSec-78.0) > 0.1 || math.Abs(sum.AudioDurSec-78.0) > 0.1 {
+			t.Fatalf("unexpected playable durations: dur=%.3f vid=%.3f aud=%.3f", sum.DurationSec, sum.VideoDurSec, sum.AudioDurSec)
+		}
+		if sum.MaxTrackDiffSec > 0.05 {
+			t.Fatalf("expected aligned tracks with elst, got MaxTrackDiffSec=%.3f", sum.MaxTrackDiffSec)
+		}
+		if math.Abs(sum.RawDurationSec-81.0) > 0.1 {
+			t.Fatalf("RawDurationSec = %.3f, want ~81.0", sum.RawDurationSec)
+		}
+		if !sum.HasMediaElst || sum.HasElst {
+			t.Fatalf("expected HasMediaElst=true and HasElst=false (audio has no elst), got HasMediaElst=%v HasElst=%v", sum.HasMediaElst, sum.HasElst)
+		}
+		wantBitrate := int64(math.Round(float64(len(raw)) * 8.0 / sum.DurationSec))
+		if sum.Bitrate != wantBitrate {
+			t.Fatalf("Bitrate = %d, want %d (computed from playable DurationSec)", sum.Bitrate, wantBitrate)
+		}
+
+		structSum, err := InspectMP4StructureContext(context.Background(), p)
+		if err != nil {
+			t.Fatalf("InspectMP4StructureContext: %v", err)
+		}
+		if math.Abs(structSum.DurationSec-78.0) > 0.1 || math.Abs(structSum.RawDurationSec-81.0) > 0.1 || !structSum.HasMediaElst {
+			t.Fatalf("InspectMP4StructureContext mismatch: dur=%.3f raw=%.3f hasMediaElst=%v", structSum.DurationSec, structSum.RawDurationSec, structSum.HasMediaElst)
+		}
+	})
+
+	t.Run("XPreRollShort3sPlayable6sRaw", func(t *testing.T) {
+		raw := buildXPreRollElstMP4(t, 3.065, 3.0, 3.065)
+		p := filepath.Join(t.TempDir(), "x-3s.mp4")
+		if err := os.WriteFile(p, raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		sum, err := EnsureSingleMP4(p, 3.0)
+		if err != nil {
+			t.Fatalf("EnsureSingleMP4(3s): %v", err)
+		}
+		if int(math.Round(sum.DurationSec)) != 3 || int(math.Round(sum.RawDurationSec)) != 6 {
+			t.Fatalf("short X elst clip rounded mismatch: dur=%.3f raw=%.3f", sum.DurationSec, sum.RawDurationSec)
+		}
+	})
+
+	t.Run("XPreRollRounding31_533sAudioVs31sAPI", func(t *testing.T) {
+		raw := buildXPreRollElstMP4(t, 31.480, 3.0, 31.533)
+		p := filepath.Join(t.TempDir(), "x-31s.mp4")
+		if err := os.WriteFile(p, raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		sum, err := InspectMP4StructureContext(context.Background(), p)
+		if err != nil {
+			t.Fatalf("InspectMP4StructureContext: %v", err)
+		}
+		presDur := int(math.Round(sum.DurationSec))
+		rawDur := int(math.Round(sum.RawDurationSec))
+		if presDur != 32 || rawDur != 34 {
+			t.Fatalf("got presDur=%d rawDur=%d, want 32 and 34", presDur, rawDur)
+		}
+		if DurationChangedSubstantively(presDur, 31) {
+			t.Fatalf("expected presDur=%d vs remote=31 NOT to be substantive duration change", presDur)
+		}
+	})
+
+	t.Run("ElstZeroSegmentDurationAndEmptyOnlyFallBackToMdhd", func(t *testing.T) {
+		for _, tc := range []struct {
+			name        string
+			makeEntries func(mvhdScale uint32) []mp4.ElstEntry
+			wantDur     float64
+			wantUse     bool
+		}{
+			{
+				name: "ZeroSegmentDuration",
+				makeEntries: func(_ uint32) []mp4.ElstEntry {
+					return []mp4.ElstEntry{{SegmentDuration: 0, MediaTime: 0, MediaRateInteger: 1}}
+				},
+				wantDur: 10.0,
+				wantUse: false,
+			},
+			{
+				name: "EmptyEditOnly",
+				makeEntries: func(scale uint32) []mp4.ElstEntry {
+					return []mp4.ElstEntry{{SegmentDuration: uint64(2 * scale), MediaTime: -1, MediaRateInteger: 1}}
+				},
+				wantDur: 10.0,
+				wantUse: false,
+			},
+			{
+				name: "EmptyPlusMediaEdit",
+				makeEntries: func(scale uint32) []mp4.ElstEntry {
+					return []mp4.ElstEntry{
+						{SegmentDuration: uint64(1 * scale), MediaTime: -1, MediaRateInteger: 1},
+						{SegmentDuration: uint64(4 * scale), MediaTime: 0, MediaRateInteger: 1},
+					}
+				},
+				wantDur: 5.0,
+				wantUse: true,
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				base := buildProgressiveWithDuration(t, 300, 30, true, 0) // 10.0s raw
+				parsed, err := mp4.DecodeFile(bytes.NewReader(base))
+				if err != nil {
+					t.Fatalf("DecodeFile: %v", err)
+				}
+				mvhdScale := uint32(1000)
+				if parsed.Moov.Mvhd != nil && parsed.Moov.Mvhd.Timescale > 0 {
+					mvhdScale = parsed.Moov.Mvhd.Timescale
+				}
+				origMoovSize := parsed.Moov.Size()
+				entries := tc.makeEntries(mvhdScale)
+				for _, trak := range parsed.Moov.Traks {
+					setTrackElstEntries(trak, entries)
+				}
+				adjustChunkOffsetsForMoovDelta(parsed, int64(parsed.Moov.Size())-int64(origMoovSize))
+				var buf bytes.Buffer
+				if err := parsed.Encode(&buf); err != nil {
+					t.Fatalf("Encode: %v", err)
+				}
+				p := filepath.Join(t.TempDir(), tc.name+".mp4")
+				if err := os.WriteFile(p, buf.Bytes(), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				sum, err := InspectMP4StructureContext(context.Background(), p)
+				if err != nil {
+					t.Fatalf("InspectMP4StructureContext: %v", err)
+				}
+				if sum.HasMediaElst != tc.wantUse {
+					t.Fatalf("HasMediaElst = %v, want %v", sum.HasMediaElst, tc.wantUse)
+				}
+				if math.Abs(sum.DurationSec-tc.wantDur) > 0.15 {
+					t.Fatalf("DurationSec = %.3f, want %.3f", sum.DurationSec, tc.wantDur)
+				}
+			})
 		}
 	})
 }

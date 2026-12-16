@@ -85,14 +85,13 @@ type mdatByteSpan struct {
 }
 
 type singleMP4Inspection struct {
-	moovIdx         int
-	firstMdatIdx    int
-	needsReloc      bool
-	width           int
-	height          int
-	durationSec     float64
-	presDurationSec float64
-	tracksAligned   bool
+	moovIdx       int
+	firstMdatIdx  int
+	needsReloc    bool
+	width         int
+	height        int
+	durationSec   float64
+	tracksAligned bool
 }
 
 // EnsureSingleMP4 validates a progressive single-file MP4 on disk (without requiring elst),
@@ -228,11 +227,7 @@ func ensureSingleMP4OrQuickTimeContext(ctx context.Context, path string, expecte
 	if summary.DurationSec <= 0 {
 		return summary, repackaged, &SingleMP4ValidationError{Reason: "MP4 时长必须大于 0"}
 	}
-	checkDur := summary.DurationSec
-	if inspected.presDurationSec > 0 && math.Abs(summary.DurationSec-inspected.durationSec) <= 0.1 {
-		checkDur = inspected.presDurationSec
-	}
-	if reason := singleMP4DurationMismatchWithOptions(checkDur, expectedDurationSec, origFileSize, inspected.tracksAligned, opts); reason != "" {
+	if reason := singleMP4DurationMismatchWithOptions(summary.DurationSec, expectedDurationSec, origFileSize, inspected.tracksAligned, opts); reason != "" {
 		return summary, repackaged, &SingleMP4ValidationError{Reason: reason}
 	}
 	return summary, repackaged, nil
@@ -314,14 +309,18 @@ func validateDecodedSingleMP4(parsed *mp4.File, fileSize uint64, expectedDuratio
 		return singleMP4Inspection{}, &SingleMP4ValidationError{Reason: "moov 不包含任何轨道"}
 	}
 
-	var durationSec float64
+	var mvhdScale float64
+	var mvhdDur float64
 	if moov.Mvhd != nil && moov.Mvhd.Timescale > 0 {
-		durationSec = float64(moov.Mvhd.Duration) / float64(moov.Mvhd.Timescale)
+		mvhdScale = float64(moov.Mvhd.Timescale)
+		mvhdDur = float64(moov.Mvhd.Duration) / mvhdScale
 	}
 
 	videoTracks := 0
 	audioTracks := 0
 	var videoDurSec, audioDurSec float64
+	var maxMediaDur float64
+	usedMediaElst := false
 	maxWidth, maxHeight := 0, 0
 
 	for _, trak := range moov.Traks {
@@ -365,15 +364,18 @@ func validateDecodedSingleMP4(parsed *mp4.File, fileSize uint64, expectedDuratio
 			if h > maxHeight {
 				maxHeight = h
 			}
-			vDur := float64(trak.Mdia.Mdhd.Duration) / float64(trak.Mdia.Mdhd.Timescale)
-			if vDur <= 0 {
+			vDur, vRawDur, vUsedElst := trackPresentationDurationSec(trak, mvhdScale)
+			if vRawDur <= 0 || vDur <= 0 {
 				return singleMP4Inspection{}, &SingleMP4ValidationError{Reason: "视频轨时长必须大于 0"}
 			}
 			if vDur > videoDurSec {
 				videoDurSec = vDur
 			}
-			if vDur > durationSec {
-				durationSec = vDur
+			if vDur > maxMediaDur {
+				maxMediaDur = vDur
+			}
+			if vUsedElst {
+				usedMediaElst = true
 			}
 			videoTracks++
 
@@ -390,15 +392,18 @@ func validateDecodedSingleMP4(parsed *mp4.File, fileSize uint64, expectedDuratio
 			if err := validateChunkOffsetsInMdat(stbl, mdatSpans, true); err != nil {
 				return singleMP4Inspection{}, err
 			}
-			aDur := float64(trak.Mdia.Mdhd.Duration) / float64(trak.Mdia.Mdhd.Timescale)
-			if aDur <= 0 {
+			aDur, aRawDur, aUsedElst := trackPresentationDurationSec(trak, mvhdScale)
+			if aRawDur <= 0 || aDur <= 0 {
 				return singleMP4Inspection{}, &SingleMP4ValidationError{Reason: "音频轨时长必须大于 0"}
 			}
 			if aDur > audioDurSec {
 				audioDurSec = aDur
 			}
-			if aDur > durationSec {
-				durationSec = aDur
+			if aDur > maxMediaDur {
+				maxMediaDur = aDur
+			}
+			if aUsedElst {
+				usedMediaElst = true
 			}
 			audioTracks++
 
@@ -419,6 +424,12 @@ func validateDecodedSingleMP4(parsed *mp4.File, fileSize uint64, expectedDuratio
 	} else if videoTracks == 0 {
 		return singleMP4Inspection{}, &SingleMP4ValidationError{Reason: "MP4 缺少有效视频轨"}
 	}
+	durationSec := mvhdDur
+	if usedMediaElst && maxMediaDur > 0 {
+		durationSec = maxMediaDur
+	} else if maxMediaDur > durationSec {
+		durationSec = maxMediaDur
+	}
 	if durationSec <= 0 {
 		return singleMP4Inspection{}, &SingleMP4ValidationError{Reason: "MP4 总时长必须大于 0"}
 	}
@@ -426,89 +437,21 @@ func validateDecodedSingleMP4(parsed *mp4.File, fileSize uint64, expectedDuratio
 	if videoDurSec > 0 && audioDurSec > 0 {
 		tracksAligned = math.Abs(videoDurSec-audioDurSec) <= durationTolerance(math.Max(videoDurSec, audioDurSec))
 	}
-	presDurationSec := singleMP4PresentationDurationSec(moov)
-	checkDur := durationSec
-	if presDurationSec > 0 {
-		checkDur = presDurationSec
-	}
-	if reason := singleMP4DurationMismatchWithOptions(checkDur, expectedDurationSec, fileSize, tracksAligned, opts); reason != "" {
+	if reason := singleMP4DurationMismatchWithOptions(durationSec, expectedDurationSec, fileSize, tracksAligned, opts); reason != "" {
 		return singleMP4Inspection{}, &SingleMP4ValidationError{Reason: reason}
 	}
 
 	// Relocate whenever moov appears after any mdat box.
 	needsReloc := moovIdx > firstMdatIdx || (lastMdatIdx >= 0 && moovIdx > lastMdatIdx)
 	return singleMP4Inspection{
-		moovIdx:         moovIdx,
-		firstMdatIdx:    firstMdatIdx,
-		needsReloc:      needsReloc,
-		width:           maxWidth,
-		height:          maxHeight,
-		durationSec:     durationSec,
-		presDurationSec: presDurationSec,
-		tracksAligned:   tracksAligned,
+		moovIdx:       moovIdx,
+		firstMdatIdx:  firstMdatIdx,
+		needsReloc:    needsReloc,
+		width:         maxWidth,
+		height:        maxHeight,
+		durationSec:   durationSec,
+		tracksAligned: tracksAligned,
 	}, nil
-}
-
-// singleMP4PresentationDurationSec computes the effective playback duration of
-// moov when at least one video/audio track carries an explicit edit list (elst)
-// with positive segment durations. It returns 0 when no media track uses elst
-// (or mvhd lacks a valid timescale), signaling callers to use raw mvhd/mdhd duration.
-func singleMP4PresentationDurationSec(moov *mp4.MoovBox) float64 {
-	if moov == nil || moov.Mvhd == nil || moov.Mvhd.Timescale == 0 {
-		return 0
-	}
-	mvhdScale := float64(moov.Mvhd.Timescale)
-	hasElst := false
-	var maxPres float64
-	for _, trak := range moov.Traks {
-		if trak == nil || trak.Mdia == nil || trak.Mdia.Hdlr == nil {
-			continue
-		}
-		handler := trak.Mdia.Hdlr.HandlerType
-		if handler != "vide" && handler != "soun" {
-			continue
-		}
-		var trackDur float64
-		if trak.Mdia.Mdhd != nil && trak.Mdia.Mdhd.Timescale > 0 {
-			trackDur = float64(trak.Mdia.Mdhd.Duration) / float64(trak.Mdia.Mdhd.Timescale)
-		}
-		if elstDur, ok := trackElstDurationSec(trak, mvhdScale); ok {
-			hasElst = true
-			trackDur = elstDur
-		}
-		if trackDur > maxPres {
-			maxPres = trackDur
-		}
-	}
-	if !hasElst {
-		return 0
-	}
-	return maxPres
-}
-
-func trackElstDurationSec(trak *mp4.TrakBox, mvhdScale float64) (float64, bool) {
-	if trak == nil || trak.Edts == nil || len(trak.Edts.Elst) == 0 || mvhdScale <= 0 {
-		return 0, false
-	}
-	var totalTicks uint64
-	entries := 0
-	for _, elst := range trak.Edts.Elst {
-		if elst == nil {
-			continue
-		}
-		for _, e := range elst.Entries {
-			// SegmentDuration == 0 means "play until end of track" per ISO 14496-12 §8.6.6.
-			if e.SegmentDuration == 0 {
-				return 0, false
-			}
-			totalTicks += e.SegmentDuration
-			entries++
-		}
-	}
-	if entries == 0 || totalTicks == 0 {
-		return 0, false
-	}
-	return float64(totalTicks) / mvhdScale, true
 }
 
 func checkTrackNotEncrypted(moov *mp4.MoovBox, trak *mp4.TrakBox, trackID uint32) error {

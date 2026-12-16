@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"os"
 	"regexp"
 	"sort"
@@ -552,6 +553,12 @@ func (s *cacheConflictStore) recordOrUpdate(in cacheConflictRecord) (cacheConfli
 	if s == nil {
 		return cacheConflictRecord{}, false, nil
 	}
+	var logMsg string
+	defer func() {
+		if logMsg != "" && s.b != nil {
+			s.b.logInfo(logMsg)
+		}
+	}()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -644,6 +651,8 @@ func (s *cacheConflictStore) recordOrUpdate(in cacheConflictRecord) (cacheConfli
 			*cur = prev
 			return prev, false, err
 		}
+		logMsg = fmt.Sprintf("conflicts.recorded action=updated site=%s id=%s kind=%s reason=%s origin=%s stage=%s",
+			cur.Site, cur.ID, cur.Kind, cur.ReasonKind, firstNonEmpty(cur.Origin, "unknown"), cur.StageState)
 		return *cur, true, nil
 	}
 
@@ -656,6 +665,8 @@ func (s *cacheConflictStore) recordOrUpdate(in cacheConflictRecord) (cacheConfli
 		s.records = s.records[:len(s.records)-1]
 		return cacheConflictRecord{}, false, err
 	}
+	logMsg = fmt.Sprintf("conflicts.recorded action=created site=%s id=%s kind=%s reason=%s origin=%s stage=%s",
+		clean.Site, clean.ID, clean.Kind, clean.ReasonKind, firstNonEmpty(clean.Origin, "unknown"), clean.StageState)
 	return clean, true, nil
 }
 
@@ -1055,8 +1066,17 @@ func (s *cacheConflictStore) removePendingIfMatching(id, fingerprint string) boo
 	return s.removePendingByReasonIfMatching(id, ConflictReasonText, fingerprint)
 }
 
+func (s *cacheConflictStore) removePendingIfMatchingPop(id, fingerprint string) (cacheConflictRecord, bool) {
+	return s.removePendingByReasonIfMatchingPop(id, ConflictReasonText, fingerprint)
+}
+
 func (s *cacheConflictStore) removePendingByReasonIfMatching(id, reasonKind, fingerprint string) bool {
-	return s.removePendingByReasonIf(id, reasonKind, func(r cacheConflictRecord) bool {
+	_, ok := s.removePendingByReasonIfMatchingPop(id, reasonKind, fingerprint)
+	return ok
+}
+
+func (s *cacheConflictStore) removePendingByReasonIfMatchingPop(id, reasonKind, fingerprint string) (cacheConflictRecord, bool) {
+	return s.removePendingByReasonIfPop(id, reasonKind, func(r cacheConflictRecord) bool {
 		return fingerprint == "" || r.RemoteFingerprint == fingerprint
 	})
 }
@@ -1065,14 +1085,24 @@ func (s *cacheConflictStore) removePendingByReasonIfMatching(id, reasonKind, fin
 // and remote summary still equal the snapshot, so a record that a concurrent
 // inspection rewrote in place under the same ID is kept.
 func (s *cacheConflictStore) removePendingIfUnchanged(snapshot cacheConflictRecord) bool {
-	return s.removePendingByReasonIf(snapshot.ID, snapshot.ReasonKind, func(r cacheConflictRecord) bool {
+	_, ok := s.removePendingIfUnchangedPop(snapshot)
+	return ok
+}
+
+func (s *cacheConflictStore) removePendingIfUnchangedPop(snapshot cacheConflictRecord) (cacheConflictRecord, bool) {
+	return s.removePendingByReasonIfPop(snapshot.ID, snapshot.ReasonKind, func(r cacheConflictRecord) bool {
 		return r.RemoteFingerprint == snapshot.RemoteFingerprint && r.RemoteSummary == snapshot.RemoteSummary
 	})
 }
 
 func (s *cacheConflictStore) removePendingByReasonIf(id, reasonKind string, match func(cacheConflictRecord) bool) bool {
+	_, ok := s.removePendingByReasonIfPop(id, reasonKind, match)
+	return ok
+}
+
+func (s *cacheConflictStore) removePendingByReasonIfPop(id, reasonKind string, match func(cacheConflictRecord) bool) (cacheConflictRecord, bool) {
 	if s == nil || strings.TrimSpace(id) == "" {
-		return false
+		return cacheConflictRecord{}, false
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -1082,18 +1112,18 @@ func (s *cacheConflictStore) removePendingByReasonIf(id, reasonKind string, matc
 			continue
 		}
 		if !match(r) {
-			return false
+			return cacheConflictRecord{}, false
 		}
 		prev := append([]cacheConflictRecord(nil), s.records...)
 		s.records = append(s.records[:i], s.records[i+1:]...)
 		delete(s.checkedNonLegacy, id)
 		if err := s.saveLocked(); err != nil {
 			s.records = prev
-			return false
+			return cacheConflictRecord{}, false
 		}
-		return true
+		return r, true
 	}
-	return false
+	return cacheConflictRecord{}, false
 }
 
 func (s *cacheConflictStore) count() int {

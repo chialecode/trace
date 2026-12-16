@@ -51,10 +51,9 @@ func (b *Backend) reconcileLegacyInlineURLConflicts() {
 		}
 		if rec.ReasonKind == ConflictReasonMedia && strings.EqualFold(strings.TrimSpace(rec.Site), "x") {
 			if matchesXUnstitchedThreadConflictFingerprint(rec, localMeta) {
-				if b.conflicts.removePendingByReasonIfMatching(rec.ID, ConflictReasonMedia, rec.RemoteFingerprint) {
-					if rec.StageDirName != "" {
-						b.removeConflictStageDirForItem(rec.ItemKey, rec.StageDirName)
-					}
+				b.cancelConflictStageBeforeDismiss(rec.ID)
+				if removed, ok := b.conflicts.removePendingByReasonIfMatchingPop(rec.ID, ConflictReasonMedia, rec.RemoteFingerprint); ok {
+					b.cleanupDismissedConflictStageAfterRemove(removed, rec.StageDirName)
 					resolvedSites = append(resolvedSites, rec.Site)
 					resolvedKeys = append(resolvedKeys, rec.ItemKey)
 				}
@@ -92,10 +91,9 @@ func (b *Backend) reconcileLegacyInlineURLConflicts() {
 			b.logError("conflicts.reconcile_legacy_save", saveErr)
 			continue
 		}
-		if b.conflicts.removePendingByReasonIfMatching(rec.ID, rec.ReasonKind, rec.RemoteFingerprint) {
-			if rec.StageDirName != "" {
-				b.removeConflictStageDirForItem(rec.ItemKey, rec.StageDirName)
-			}
+		b.cancelConflictStageBeforeDismiss(rec.ID)
+		if removed, ok := b.conflicts.removePendingByReasonIfMatchingPop(rec.ID, rec.ReasonKind, rec.RemoteFingerprint); ok {
+			b.cleanupDismissedConflictStageAfterRemove(removed, rec.StageDirName)
 			resolvedSites = append(resolvedSites, rec.Site)
 			resolvedKeys = append(resolvedKeys, rec.ItemKey)
 			libraryChangedKeys = append(libraryChangedKeys, rec.ItemKey)
@@ -200,6 +198,29 @@ func matchesXUnstitchedThreadConflictFingerprint(rec cacheConflictRecord, localM
 	return false
 }
 
+func (b *Backend) cancelConflictStageBeforeDismiss(conflictID string) {
+	if b != nil && b.conflictStager != nil && strings.TrimSpace(conflictID) != "" {
+		b.conflictStager.CancelConflictAndWait(conflictID)
+	}
+}
+
+func (b *Backend) cleanupDismissedConflictStageAfterRemove(removed cacheConflictRecord, fallbackStageDir string) {
+	if b == nil {
+		return
+	}
+	if b.conflictPrefetch != nil && strings.TrimSpace(removed.ItemKey) != "" {
+		b.conflictPrefetch.DeleteItemKey(removed.ItemKey)
+	}
+	removedDir := strings.TrimSpace(removed.StageDirName)
+	if removedDir != "" {
+		b.removeConflictStageDirForItem(removed.ItemKey, removedDir)
+	}
+	fallbackDir := strings.TrimSpace(fallbackStageDir)
+	if fallbackDir != "" && fallbackDir != removedDir {
+		b.removeConflictStageDirForItem(removed.ItemKey, fallbackDir)
+	}
+}
+
 // reconcileLiveNonConflictMedia dismisses a pending media_changed or part_changed
 // conflict when live inspection proves there is no substantive text change and
 // all media are either unchanged/upgradeable or pure deletion (DEC-102).
@@ -210,9 +231,12 @@ func (b *Backend) reconcileLiveNonConflictMedia(rec cacheConflictRecord) bool {
 	if rec.State != ConflictStatePending || (rec.ReasonKind != ConflictReasonMedia && rec.ReasonKind != ConflictReasonParts) {
 		return false
 	}
-	if !b.conflicts.removePendingByReasonIfMatching(rec.ID, rec.ReasonKind, rec.RemoteFingerprint) {
+	b.cancelConflictStageBeforeDismiss(rec.ID)
+	removed, ok := b.conflicts.removePendingByReasonIfMatchingPop(rec.ID, rec.ReasonKind, rec.RemoteFingerprint)
+	if !ok {
 		return false
 	}
+	b.cleanupDismissedConflictStageAfterRemove(removed, rec.StageDirName)
 	b.cleanupConflictDownloadTasks([]string{rec.ItemKey})
 	if b.events != nil {
 		b.events.PublishSite(EventCacheConflictsChanged, rec.Site, rec.ItemKey)
@@ -245,7 +269,9 @@ func (b *Backend) dismissMediaConflictsExplainedByLocalIDs() int {
 		if err != nil || !ok || library.ItemHasMissingMediaIDs(cur) || !conflictFingerprintMatchesLocal(exact, cur, cur) {
 			continue
 		}
-		if b.conflicts.removePendingIfUnchanged(rec) {
+		b.cancelConflictStageBeforeDismiss(rec.ID)
+		if removed, removedOK := b.conflicts.removePendingIfUnchangedPop(rec); removedOK {
+			b.cleanupDismissedConflictStageAfterRemove(removed, rec.StageDirName)
 			keys = append(keys, rec.ItemKey)
 			sites[rec.Site] = true
 		}
@@ -291,9 +317,12 @@ func (b *Backend) reconcileLiveLegacyTextConflict(itemKey string, remoteLinks []
 		b.logError("conflicts.reconcile_live_legacy_save", saveErr)
 		return library.ItemMetadata{}, false
 	}
-	if !b.conflicts.removePendingIfMatching(rec.ID, rec.RemoteFingerprint) {
+	b.cancelConflictStageBeforeDismiss(rec.ID)
+	removed, removedOK := b.conflicts.removePendingIfMatchingPop(rec.ID, rec.RemoteFingerprint)
+	if !removedOK {
 		return saved, false
 	}
+	b.cleanupDismissedConflictStageAfterRemove(removed, rec.StageDirName)
 	b.cleanupConflictDownloadTasks([]string{rec.ItemKey})
 	if b.events != nil {
 		b.events.PublishSite(EventCacheConflictsChanged, rec.Site, rec.ItemKey)
@@ -348,9 +377,12 @@ func (b *Backend) reconcileLiveBilibiliDupVideosConflict(itemKey string) (librar
 		b.logError("conflicts.reconcile_live_bili_dup_videos_save", saveErr)
 		return library.ItemMetadata{}, false
 	}
-	if !b.conflicts.removePendingByReasonIfMatching(rec.ID, ConflictReasonMedia, rec.RemoteFingerprint) {
+	b.cancelConflictStageBeforeDismiss(rec.ID)
+	removed, removedOK := b.conflicts.removePendingByReasonIfMatchingPop(rec.ID, ConflictReasonMedia, rec.RemoteFingerprint)
+	if !removedOK {
 		return saved, false
 	}
+	b.cleanupDismissedConflictStageAfterRemove(removed, rec.StageDirName)
 	b.cleanupConflictDownloadTasks([]string{rec.ItemKey})
 	if b.events != nil {
 		b.events.PublishSite(EventCacheConflictsChanged, rec.Site, rec.ItemKey)

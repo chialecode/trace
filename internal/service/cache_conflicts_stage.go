@@ -276,6 +276,28 @@ func (s *conflictStageScheduler) NotifyAll() {
 	}
 }
 
+// WakeUnpausedSites nudges each site worker without clearing sitePause, so
+// background startup reconciliation never overrides an active quota/auth/risk
+// stop triggered before reconciliation finished.
+func (s *conflictStageScheduler) WakeUnpausedSites() {
+	if s == nil {
+		return
+	}
+	for _, sid := range conflictStageSites {
+		s.mu.Lock()
+		paused := s.sitePause[sid]
+		ch := s.wakeCh[sid]
+		s.mu.Unlock()
+		if paused || ch == nil {
+			continue
+		}
+		select {
+		case ch <- struct{}{}:
+		default:
+		}
+	}
+}
+
 func (s *conflictStageScheduler) PauseSite(siteID site.ID) {
 	if s == nil || siteID == "" {
 		return
@@ -726,6 +748,9 @@ func (b *Backend) executeConflictStage(ctx context.Context, rec cacheConflictRec
 		if manual {
 			b.onManualSiteRequestSuccess(siteID)
 		}
+		b.logInfo(fmt.Sprintf("conflicts.stage_ready site=%s id=%s status=%s degraded=%v files=%d bytes=%d missing=%d manual=%v",
+			savedRec.Site, savedRec.ID, savedRec.StageState, savedRec.StageDegraded,
+			savedRec.StageFileCount, savedRec.StageTotalBytes, savedRec.StageMissingCount, manual))
 		if b.events != nil {
 			b.events.PublishSite(EventCacheConflictsChanged, savedRec.Site, savedRec.ItemKey)
 		}
@@ -747,6 +772,16 @@ func (b *Backend) handleConflictStageError(
 	// Handle stop/defer errors without marking failed (keeps StageState="pending").
 	if runCtx.Err() != nil || isConflictStageDeferError(stageErr) {
 		_, _, _ = b.conflicts.applyStageDeferredPending(rec.ID)
+		deferKind := string(site.KindOf(stageErr))
+		if deferKind == "" {
+			if runCtx.Err() != nil {
+				deferKind = "canceled"
+			} else {
+				deferKind = "deferred"
+			}
+		}
+		b.logInfo(fmt.Sprintf("conflicts.stage_deferred site=%s id=%s errKind=%s manual=%v",
+			rec.Site, rec.ID, deferKind, manual))
 		if !manual && b.subs != nil && !subscription.IsLocalRateLimitError(stageErr) {
 			k := site.KindOf(stageErr)
 			if k == site.ErrKindRiskControl || k == site.ErrKindRateLimited {
@@ -770,6 +805,10 @@ func (b *Backend) handleConflictStageError(
 		return stageErr
 	}
 
+	failKind := string(site.KindOf(stageErr))
+	if failKind == "" {
+		failKind = "unknown"
+	}
 	stageErr = wrapDegradedIfRemoteInvalid(stageErr)
 	degraded := isConflictStageDegradedError(stageErr)
 	errMsg := stageErr.Error()
@@ -777,6 +816,8 @@ func (b *Backend) handleConflictStageError(
 		errMsg = "检测到更新的版本（V3）暂存失败，继续保留已预缓存的新版：" + errMsg
 	}
 	_, _, _ = b.conflicts.applyStageFailed(rec.ID, degraded, errMsg, prevFallbackState, prevFallbackDegraded)
+	b.logInfo(fmt.Sprintf("conflicts.stage_failed site=%s id=%s errKind=%s degraded=%v fallback=%v manual=%v",
+		rec.Site, rec.ID, failKind, degraded, prevFallbackState != "", manual))
 	if b.events != nil {
 		b.events.PublishSite(EventCacheConflictsChanged, rec.Site, rec.ItemKey)
 	}
@@ -1187,7 +1228,7 @@ func (b *Backend) reconcileConflictStagesStartup(ctx context.Context, nonLiveIte
 		b.events.Publish(EventCacheConflictsChanged, "startup_reconcile")
 	}
 	if anyPending && b.conflictStager != nil {
-		b.conflictStager.NotifyAll()
+		b.conflictStager.WakeUnpausedSites()
 	}
 }
 

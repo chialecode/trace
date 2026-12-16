@@ -27,8 +27,10 @@ type MuxTrackSummary struct {
 	SHA256             string   `json:"sha256,omitempty"`
 	MoovBeforeMdat     bool     `json:"moovBeforeMdat"`
 	HasElst            bool     `json:"hasElst"`
+	HasMediaElst       bool     `json:"-"`
 	Interleaved        bool     `json:"interleaved"`
 	DurationSec        float64  `json:"durationSec"`
+	RawDurationSec     float64  `json:"-"`
 	VideoDurSec        float64  `json:"videoDurSec,omitempty"`
 	AudioDurSec        float64  `json:"audioDurSec,omitempty"`
 	MaxTrackDiffSec    float64  `json:"maxTrackDiffSec"`
@@ -279,11 +281,19 @@ func inspectMP4File(ctx context.Context, path string, computeSHA256 bool) (MuxTr
 		HasElst:        len(moov.Traks) > 0,
 	}
 
+	var mvhdScale float64
+	var mvhdDur float64
 	if moov.Mvhd != nil && moov.Mvhd.Timescale > 0 {
-		summary.DurationSec = float64(moov.Mvhd.Duration) / float64(moov.Mvhd.Timescale)
+		mvhdScale = float64(moov.Mvhd.Timescale)
+		mvhdDur = float64(moov.Mvhd.Duration) / mvhdScale
 	}
+	rawMaxDur := mvhdDur
+	var maxMediaDur float64
+	var maxFallbackTrackDur float64
+	usedMediaElst := false
 
 	var trackDurs []float64
+	var fallbackTrackDurs []float64
 	var trackFirstOffsets []uint64
 	var trackMultiChunks int
 
@@ -296,17 +306,30 @@ func inspectMP4File(ctx context.Context, path string, computeSHA256 bool) (MuxTr
 			handler = trak.Mdia.Hdlr.HandlerType
 			summary.Handlers = append(summary.Handlers, handler)
 		}
-		if trak.Mdia != nil && trak.Mdia.Mdhd != nil && trak.Mdia.Mdhd.Timescale > 0 {
-			d := float64(trak.Mdia.Mdhd.Duration) / float64(trak.Mdia.Mdhd.Timescale)
-			trackDurs = append(trackDurs, d)
-			if handler == "vide" && d > summary.VideoDurSec {
-				summary.VideoDurSec = d
+		effD, rawD, usedElst := trackPresentationDurationSec(trak, mvhdScale)
+		if rawD > rawMaxDur {
+			rawMaxDur = rawD
+		}
+		if handler == "vide" || handler == "soun" {
+			if effD > 0 {
+				trackDurs = append(trackDurs, effD)
+				if handler == "vide" && effD > summary.VideoDurSec {
+					summary.VideoDurSec = effD
+				}
+				if handler == "soun" && effD > summary.AudioDurSec {
+					summary.AudioDurSec = effD
+				}
+				if effD > maxMediaDur {
+					maxMediaDur = effD
+				}
 			}
-			if handler == "soun" && d > summary.AudioDurSec {
-				summary.AudioDurSec = d
+			if usedElst {
+				usedMediaElst = true
 			}
-			if summary.DurationSec == 0 || d > summary.DurationSec {
-				summary.DurationSec = d
+		} else if rawD > 0 {
+			fallbackTrackDurs = append(fallbackTrackDurs, rawD)
+			if rawD > maxFallbackTrackDur {
+				maxFallbackTrackDur = rawD
 			}
 		}
 		if trak.Tkhd != nil {
@@ -343,9 +366,24 @@ func inspectMP4File(ctx context.Context, path string, computeSHA256 bool) (MuxTr
 		}
 	}
 
-	if len(trackDurs) >= 2 {
-		minD, maxD := trackDurs[0], trackDurs[0]
-		for _, d := range trackDurs[1:] {
+	summary.HasMediaElst = usedMediaElst
+	summary.RawDurationSec = rawMaxDur
+	switch {
+	case usedMediaElst && maxMediaDur > 0:
+		summary.DurationSec = maxMediaDur
+	case maxMediaDur > 0:
+		summary.DurationSec = math.Max(mvhdDur, maxMediaDur)
+	case mvhdDur > 0 || maxFallbackTrackDur > 0:
+		summary.DurationSec = math.Max(mvhdDur, maxFallbackTrackDur)
+	}
+
+	diffDurs := trackDurs
+	if len(diffDurs) == 0 {
+		diffDurs = fallbackTrackDurs
+	}
+	if len(diffDurs) >= 2 {
+		minD, maxD := diffDurs[0], diffDurs[0]
+		for _, d := range diffDurs[1:] {
 			if d < minD {
 				minD = d
 			}
@@ -370,6 +408,53 @@ func inspectMP4File(ctx context.Context, path string, computeSHA256 bool) (MuxTr
 	}
 
 	return summary, nil
+}
+
+// trackElstDurationSec sums positive edit-list (elst) segment durations on trak
+// in movie timescale (mvhdScale). Per ISO 14496-12 §8.6.6, any entry with
+// SegmentDuration == 0 ("play until end of track") or an edit list containing
+// only empty edits (MediaTime < 0) returns (0, false) so callers fall back to
+// mdhd duration.
+func trackElstDurationSec(trak *mp4.TrakBox, mvhdScale float64) (float64, bool) {
+	if trak == nil || trak.Edts == nil || len(trak.Edts.Elst) == 0 || mvhdScale <= 0 {
+		return 0, false
+	}
+	var totalTicks uint64
+	entries := 0
+	hasMediaEntry := false
+	for _, elst := range trak.Edts.Elst {
+		if elst == nil {
+			continue
+		}
+		for _, e := range elst.Entries {
+			// SegmentDuration == 0 means "play until end of track" per ISO 14496-12 §8.6.6.
+			if e.SegmentDuration == 0 {
+				return 0, false
+			}
+			if e.MediaTime >= 0 {
+				hasMediaEntry = true
+			}
+			totalTicks += e.SegmentDuration
+			entries++
+		}
+	}
+	if entries == 0 || totalTicks == 0 || !hasMediaEntry {
+		return 0, false
+	}
+	return float64(totalTicks) / mvhdScale, true
+}
+
+// trackPresentationDurationSec computes a track's effective playable duration
+// (honoring explicit positive elst presentation duration when available,
+// otherwise raw mdhd duration), its raw mdhd duration, and whether elst was used.
+func trackPresentationDurationSec(trak *mp4.TrakBox, mvhdScale float64) (effDur, rawDur float64, usedElst bool) {
+	if trak != nil && trak.Mdia != nil && trak.Mdia.Mdhd != nil && trak.Mdia.Mdhd.Timescale > 0 {
+		rawDur = float64(trak.Mdia.Mdhd.Duration) / float64(trak.Mdia.Mdhd.Timescale)
+	}
+	if elstDur, ok := trackElstDurationSec(trak, mvhdScale); ok {
+		return elstDur, rawDur, true
+	}
+	return rawDur, rawDur, false
 }
 
 // probeVideoTrackFPS derives the average frame rate of a video track from its
