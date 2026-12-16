@@ -221,10 +221,10 @@ func (m *Manager) executeDynamicTask(ctx context.Context, t *Task) (result error
 		var existingImg *library.MediaFile
 		// Existing manifests retain their registered names and location.
 		if exists {
-			cleanTarget := bilibiliSourceKey(imgURL)
+			cleanTarget := BilibiliDynamicImageKey(imgURL)
 			for i := range previous.Media {
 				media := previous.Media[i]
-				if media.Role == "image" && (bilibiliSourceKey(media.Source) == cleanTarget || strings.HasPrefix(media.Path, relStem+".")) {
+				if media.Role == "image" && (BilibiliDynamicImageKey(media.Source) == cleanTarget || strings.HasPrefix(media.Path, relStem+".")) {
 					cp := media
 					existingImg = &cp
 					relName = media.Path
@@ -558,7 +558,7 @@ func dedupeDynamicImages(in []site.DynamicMedia) []site.DynamicMedia {
 	out := make([]site.DynamicMedia, 0, len(in))
 	for _, img := range in {
 		img.URL = site.NormalizeBilibiliImageURL(img.URL)
-		key := bilibiliSourceKey(img.URL)
+		key := BilibiliDynamicImageKey(img.URL)
 		if key == "" {
 			key = strings.TrimSpace(img.URL)
 		}
@@ -662,11 +662,11 @@ func (m *Manager) executeBilibiliDynamicStaged(
 			if mf.Role == "image" && mediaIsValid(previous, mf.Path) {
 				prevLocalImages = append(prevLocalImages, mf)
 				if mf.Source != "" {
-					localBySource[bilibiliSourceKey(mf.Source)] = mf
+					localBySource[BilibiliDynamicImageKey(mf.Source)] = mf
 				}
 			} else if mf.Role == "image" && mediaFileIsValidOrModified(previous, mf) {
 				if mf.Source != "" {
-					localModifiedBySource[bilibiliSourceKey(mf.Source)] = mf
+					localModifiedBySource[BilibiliDynamicImageKey(mf.Source)] = mf
 				}
 			}
 		}
@@ -702,7 +702,7 @@ func (m *Manager) executeBilibiliDynamicStaged(
 		}
 		relStem := fmt.Sprintf("images/%02d", slotIdx+1)
 		relName := relStem + ext
-		cleanSrc := bilibiliSourceKey(imgURL)
+		cleanSrc := BilibiliDynamicImageKey(imgURL)
 		localImg, hasSameSource := localBySource[cleanSrc]
 
 		var still library.MediaFile

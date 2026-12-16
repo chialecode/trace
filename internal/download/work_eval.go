@@ -1210,20 +1210,69 @@ func localNeedsRecoverableCompletion(local library.ItemMetadata, plan WorkDownlo
 	}
 }
 
-func weiboHasAnyLocalPlaceholderGIF(local library.ItemMetadata) bool {
+// WeiboHasLocalPlaceholderGIF reports whether any active (non-unavailable)
+// Weibo GIF image or cover slot in local resolves to a Sina expired
+// placeholder GIF on disk.
+func WeiboHasLocalPlaceholderGIF(local library.ItemMetadata) bool {
 	if strings.TrimSpace(local.ItemDir) == "" {
 		return false
+	}
+	var (
+		checked  bool
+		verified string
+		vErr     error
+	)
+	return WeiboHasLocalPlaceholderGIFWithVerifier(local, func() (string, error) {
+		if !checked {
+			checked = true
+			verified, vErr = library.ValidateItemDirRead(local.ItemDir)
+		}
+		return verified, vErr
+	})
+}
+
+// WeiboHasLocalPlaceholderGIFWithVerifier is the caller-cached variant of
+// WeiboHasLocalPlaceholderGIF. ensureVerified is invoked lazily at most once
+// only when a candidate .gif slot exists.
+func WeiboHasLocalPlaceholderGIFWithVerifier(local library.ItemMetadata, ensureVerified func() (string, error)) bool {
+	if ensureVerified == nil || strings.TrimSpace(local.ItemDir) == "" {
+		return false
+	}
+	type gifCheckKey struct {
+		rel   string
+		src   string
+		w, h  int
+		isGIF bool
+	}
+	var checked map[gifCheckKey]bool
+	checkGIF := func(rel, src string, w, h int, isGIF bool) bool {
+		if !strings.HasSuffix(strings.ToLower(strings.TrimSpace(rel)), ".gif") {
+			return false
+		}
+		k := gifCheckKey{rel: rel, src: src, w: w, h: h, isGIF: isGIF}
+		if checked != nil && checked[k] {
+			return false
+		}
+		verified, err := ensureVerified()
+		if err != nil {
+			return false
+		}
+		if checked == nil {
+			checked = make(map[gifCheckKey]bool, 4)
+		}
+		checked[k] = true
+		return IsWeiboLocalPlaceholderImageInVerifiedDir(verified, rel, src, w, h, isGIF)
 	}
 	mediaByPath := make(map[string]library.MediaFile, len(local.Media))
 	for _, mf := range local.Media {
 		if mf.Path != "" {
 			mediaByPath[mf.Path] = mf
 		}
-		if (mf.Role == "image" || mf.Role == "cover") && strings.HasSuffix(strings.ToLower(strings.TrimSpace(mf.Path)), ".gif") {
+		if mf.Role == "image" || mf.Role == "cover" {
 			if slotKey := weiboMediaSlotMissingKeyEval(mf.Role, mf.Path); slotKey != "" && weiboSlotUnavailableInMissingEval(local.Missing, slotKey) {
 				continue
 			}
-			if IsWeiboLocalPlaceholderImage(local.ItemDir, mf.Path, mf.Source, mf.Width, mf.Height, mf.GIF) {
+			if checkGIF(mf.Path, mf.Source, mf.Width, mf.Height, mf.GIF) {
 				return true
 			}
 		}
@@ -1233,22 +1282,24 @@ func weiboHasAnyLocalPlaceholderGIF(local library.ItemMetadata) bool {
 		if idx <= 0 {
 			idx = i + 1
 		}
-		if strings.HasSuffix(strings.ToLower(strings.TrimSpace(pg.Image)), ".gif") &&
-			!weiboSlotUnavailableInMissingEval(local.Missing, fmt.Sprintf("page_%02d", idx)) {
+		if pg.Image != "" && !weiboSlotUnavailableInMissingEval(local.Missing, fmt.Sprintf("page_%02d", idx)) {
 			mf := mediaByPath[pg.Image]
-			if IsWeiboLocalPlaceholderImage(local.ItemDir, pg.Image, mf.Source, firstPositiveInt(mf.Width, pg.Width), firstPositiveInt(mf.Height, pg.Height), pg.GIF || mf.GIF) {
+			if checkGIF(pg.Image, mf.Source, firstPositiveInt(mf.Width, pg.Width), firstPositiveInt(mf.Height, pg.Height), pg.GIF || mf.GIF) {
 				return true
 			}
 		}
-		if strings.HasSuffix(strings.ToLower(strings.TrimSpace(pg.Cover)), ".gif") &&
-			!weiboSlotUnavailableInMissingEval(local.Missing, fmt.Sprintf("page_%02d.cover", idx)) {
+		if pg.Cover != "" && !weiboSlotUnavailableInMissingEval(local.Missing, fmt.Sprintf("page_%02d.cover", idx)) {
 			mf := mediaByPath[pg.Cover]
-			if IsWeiboLocalPlaceholderImage(local.ItemDir, pg.Cover, mf.Source, mf.Width, mf.Height, false) {
+			if checkGIF(pg.Cover, mf.Source, mf.Width, mf.Height, false) {
 				return true
 			}
 		}
 	}
 	return false
+}
+
+func weiboHasAnyLocalPlaceholderGIF(local library.ItemMetadata) bool {
+	return WeiboHasLocalPlaceholderGIF(local)
 }
 
 func weiboCoverIsDegradedOnDisk(
@@ -2230,6 +2281,42 @@ func evaluateWeiboVideoSpecDowngrade(
 			Tier:         remoteTier,
 		},
 	}, true
+}
+
+// CompareWeiboVideoQuality compares a local Weibo video stream against a remote
+// candidate using on-disk MP4 probing (when itemDir is non-empty), raw-disk
+// non-downgrade evaluation, checked-ceiling anti-loop guards, dynamic-range
+// ranking, and Weibo's 5% bitrate hysteresis.
+func CompareWeiboVideoQuality(itemDir string, local *library.DouyinVideoInfo, remote VideoStreamMetrics, now time.Time) (upgraded bool, downgraded bool) {
+	if local == nil {
+		return false, false
+	}
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	lc := *local
+	if strings.TrimSpace(lc.File) == "" {
+		lc.File = "video.mp4"
+	}
+	probed, _, _ := ProbeWeiboLocalVideoInfo(itemDir, lc)
+	if _, down := evaluateWeiboVideoSpecDowngrade(
+		"视频", 0, false, false, probed, 0,
+		remote.Width, remote.Height, remote.FPS, remote.Bitrate,
+		remote.QualityName, remote.Gear, remote.Codec, remote.DynamicRange, remote.Bytes,
+	); down {
+		return false, true
+	}
+	effective := WeiboVideoInfoWithCheckedCeilingAt(probed, now)
+	if videoStreamSpecsNeedUpgrade(
+		effective.Width, effective.Height, effective.FPS, effective.Bitrate,
+		effective.QualityName, effective.Gear, effective.DynamicRange,
+		remote.Width, remote.Height, remote.FPS, remote.Bitrate,
+		remote.QualityName, remote.Gear, remote.DynamicRange,
+		true,
+	) {
+		return true, false
+	}
+	return false, false
 }
 
 func evaluateWorkVideoSpecDowngrade(

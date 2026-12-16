@@ -299,7 +299,18 @@ func (b *Backend) buildXWorkPlanFromPost(post *x.Post) (download.WorkDownloadPla
 		}
 	}
 	b.rememberXPostAvatars(post)
-	sitePlan, err := b.xAdapter.PlanDownloadFromPost(post)
+	return buildXWorkPlanWithAdapter(b.xAdapter, post)
+}
+
+func buildXWorkPlanWithAdapter(adapter *x.Adapter, post *x.Post) (download.WorkDownloadPlan, error) {
+	if adapter == nil {
+		return download.WorkDownloadPlan{}, &site.Error{
+			Site:    site.X,
+			Kind:    site.ErrKindUnavailable,
+			Message: "X 适配器尚未初始化",
+		}
+	}
+	sitePlan, err := adapter.PlanDownloadFromPost(post)
 	if err != nil {
 		return download.WorkDownloadPlan{}, err
 	}

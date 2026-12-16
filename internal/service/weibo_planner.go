@@ -649,7 +649,18 @@ func (b *Backend) buildWeiboWorkPlanFromPost(post *weibo.Post) (download.WorkDow
 		}
 	}
 	b.rememberWeiboPostAvatars(post)
-	sitePlan, err := b.weiboAdapter.PlanDownloadFromPost(post)
+	return buildWeiboWorkPlanWithAdapter(b.weiboAdapter, post)
+}
+
+func buildWeiboWorkPlanWithAdapter(adapter *weibo.Adapter, post *weibo.Post) (download.WorkDownloadPlan, error) {
+	if adapter == nil {
+		return download.WorkDownloadPlan{}, &site.Error{
+			Site:    site.Weibo,
+			Kind:    site.ErrKindUnavailable,
+			Message: "微博适配器尚未初始化",
+		}
+	}
+	sitePlan, err := adapter.PlanDownloadFromPost(post)
 	if err != nil {
 		return download.WorkDownloadPlan{}, err
 	}

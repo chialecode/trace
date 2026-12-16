@@ -1175,23 +1175,82 @@ func bilibiliSourceKey(rawURL string) string {
 	return stripBilibiliImageProcessingSuffix(key)
 }
 
-func isSafeBilibiliDynamicSupersetEnrichment(local library.ItemMetadata, localImages []library.MediaFile, dynImages []site.DynamicMedia, videoRefs []string) bool {
-	localVideos, _ := library.DedupeVideoRefs(local.Videos)
-	if len(dynImages) < len(localImages) || len(videoRefs) < len(localVideos) {
+// BilibiliDynamicImageKey returns the canonical comparison key for a Bilibili
+// dynamic image URL. It strips query/fragment/userinfo and Bilibili CDN
+// processing suffixes (@...), upgrades non-loopback http->https, and folds
+// Bilibili image CDN shards (*.hdslb.com -> hdslb.com, *.biliimg.com ->
+// biliimg.com) so shard rotation (e.g. i0.hdslb.com vs i2.hdslb.com) matches
+// consistently across service and download while distinct third-party hosts
+// with identical paths remain distinct.
+func BilibiliDynamicImageKey(rawURL string) string {
+	trimmed := strings.TrimSpace(rawURL)
+	if trimmed == "" {
+		return ""
+	}
+	parseTarget := trimmed
+	if strings.HasPrefix(parseTarget, "//") {
+		parseTarget = "https:" + parseTarget
+	}
+	if u, err := url.Parse(parseTarget); err == nil && u.Scheme != "" && u.Host != "" {
+		u.User = nil
+		u.RawQuery = ""
+		u.Fragment = ""
+		u.Path = stripBilibiliImageProcessingSuffix(u.Path)
+		u.RawPath = ""
+		scheme := strings.ToLower(u.Scheme)
+		hostName := strings.ToLower(u.Hostname())
+		port := u.Port()
+		if scheme == "http" && hostName != "127.0.0.1" && hostName != "localhost" && hostName != "::1" {
+			scheme = "https"
+		}
+		u.Scheme = scheme
+		switch {
+		case port == "" && (hostName == "hdslb.com" || strings.HasSuffix(hostName, ".hdslb.com")):
+			u.Host = "hdslb.com"
+		case port == "" && (hostName == "biliimg.com" || strings.HasSuffix(hostName, ".biliimg.com")):
+			u.Host = "biliimg.com"
+		default:
+			u.Host = strings.ToLower(u.Host)
+		}
+		return u.String()
+	}
+	if idx := strings.IndexAny(trimmed, "?#"); idx >= 0 {
+		trimmed = trimmed[:idx]
+	}
+	return stripBilibiliImageProcessingSuffix(trimmed)
+}
+
+func dynamicMediaURLs(dynImages []site.DynamicMedia) []string {
+	if len(dynImages) == 0 {
+		return nil
+	}
+	out := make([]string, len(dynImages))
+	for i, img := range dynImages {
+		out[i] = img.URL
+	}
+	return out
+}
+
+// IsSafeBilibiliDynamicSupersetEnrichment reports whether remote Bilibili
+// dynamic images and video refs strictly expand local media while preserving
+// every existing local image and video in order (DEC-102).
+func IsSafeBilibiliDynamicSupersetEnrichment(localVideos []string, localImages []library.MediaFile, remoteImageURLs []string, remoteVideoRefs []string) bool {
+	dedupLocalVideos, _ := library.DedupeVideoRefs(localVideos)
+	if len(remoteImageURLs) < len(localImages) || len(remoteVideoRefs) < len(dedupLocalVideos) {
 		return false
 	}
-	if len(dynImages) == len(localImages) && len(videoRefs) == len(localVideos) {
+	if len(remoteImageURLs) == len(localImages) && len(remoteVideoRefs) == len(dedupLocalVideos) {
 		return false
 	}
 	rIdx := 0
 	for _, li := range localImages {
-		lKey := bilibiliSourceKey(li.Source)
+		lKey := BilibiliDynamicImageKey(li.Source)
 		if lKey == "" {
 			return false
 		}
 		matched := false
-		for rIdx < len(dynImages) {
-			rKey := bilibiliSourceKey(dynImages[rIdx].URL)
+		for rIdx < len(remoteImageURLs) {
+			rKey := BilibiliDynamicImageKey(remoteImageURLs[rIdx])
 			rIdx++
 			if rKey != "" && rKey == lKey {
 				matched = true
@@ -1203,10 +1262,10 @@ func isSafeBilibiliDynamicSupersetEnrichment(local library.ItemMetadata, localIm
 		}
 	}
 	vIdx := 0
-	for _, lv := range localVideos {
+	for _, lv := range dedupLocalVideos {
 		matched := false
-		for vIdx < len(videoRefs) {
-			rv := videoRefs[vIdx]
+		for vIdx < len(remoteVideoRefs) {
+			rv := remoteVideoRefs[vIdx]
 			vIdx++
 			if rv == lv {
 				matched = true
@@ -1220,30 +1279,35 @@ func isSafeBilibiliDynamicSupersetEnrichment(local library.ItemMetadata, localIm
 	return true
 }
 
-// matchBilibiliDynamicPureDeletion reports whether remote images/videos are a
+func isSafeBilibiliDynamicSupersetEnrichment(local library.ItemMetadata, localImages []library.MediaFile, dynImages []site.DynamicMedia, videoRefs []string) bool {
+	return IsSafeBilibiliDynamicSupersetEnrichment(local.Videos, localImages, dynamicMediaURLs(dynImages), videoRefs)
+}
+
+// MatchBilibiliDynamicPureDeletion reports whether remote images/videos are a
 // non-empty ordered subset of localImages/localVideos (DEC-102: author removed
 // some media while leaving all remaining media unchanged). Returns the matched
-// localImages index for each dynImages element.
-func matchBilibiliDynamicPureDeletion(localImages []library.MediaFile, localVideos []string, dynImages []site.DynamicMedia, videoRefs []string) ([]int, bool) {
-	if len(dynImages)+len(videoRefs) == 0 {
+// localImages index for each remoteImageURLs element.
+func MatchBilibiliDynamicPureDeletion(localImages []library.MediaFile, localVideos []string, remoteImageURLs []string, remoteVideoRefs []string) ([]int, bool) {
+	dedupLocalVideos, _ := library.DedupeVideoRefs(localVideos)
+	if len(remoteImageURLs)+len(remoteVideoRefs) == 0 {
 		return nil, false
 	}
-	if len(dynImages) > len(localImages) || len(videoRefs) > len(localVideos) {
+	if len(remoteImageURLs) > len(localImages) || len(remoteVideoRefs) > len(dedupLocalVideos) {
 		return nil, false
 	}
-	if len(dynImages) == len(localImages) && len(videoRefs) == len(localVideos) {
+	if len(remoteImageURLs) == len(localImages) && len(remoteVideoRefs) == len(dedupLocalVideos) {
 		return nil, false
 	}
-	matchedImgs := make([]int, len(dynImages))
+	matchedImgs := make([]int, len(remoteImageURLs))
 	lIdx := 0
-	for r, di := range dynImages {
-		rKey := bilibiliSourceKey(di.URL)
+	for r, rawURL := range remoteImageURLs {
+		rKey := BilibiliDynamicImageKey(rawURL)
 		if rKey == "" {
 			return nil, false
 		}
 		matched := false
 		for lIdx < len(localImages) {
-			lKey := bilibiliSourceKey(localImages[lIdx].Source)
+			lKey := BilibiliDynamicImageKey(localImages[lIdx].Source)
 			curIdx := lIdx
 			lIdx++
 			if lKey != "" && lKey == rKey {
@@ -1257,10 +1321,10 @@ func matchBilibiliDynamicPureDeletion(localImages []library.MediaFile, localVide
 		}
 	}
 	lvIdx := 0
-	for _, rv := range videoRefs {
+	for _, rv := range remoteVideoRefs {
 		matched := false
-		for lvIdx < len(localVideos) {
-			lv := localVideos[lvIdx]
+		for lvIdx < len(dedupLocalVideos) {
+			lv := dedupLocalVideos[lvIdx]
 			lvIdx++
 			if lv == rv {
 				matched = true
@@ -1272,6 +1336,10 @@ func matchBilibiliDynamicPureDeletion(localImages []library.MediaFile, localVide
 		}
 	}
 	return matchedImgs, true
+}
+
+func matchBilibiliDynamicPureDeletion(localImages []library.MediaFile, localVideos []string, dynImages []site.DynamicMedia, videoRefs []string) ([]int, bool) {
+	return MatchBilibiliDynamicPureDeletion(localImages, localVideos, dynamicMediaURLs(dynImages), videoRefs)
 }
 
 func parseDynamicImageSlotIndex(relPath string, fallbackIdx int) int {
@@ -1319,8 +1387,8 @@ func classifyBilibiliDynamicVsLocal(local library.ItemMetadata, dyn site.Dynamic
 					diffDesc = fmt.Sprintf("配图数量变更（%d 张 -> %d 张）", len(localImages), len(dyn.Images))
 					break
 				}
-				lSrc := bilibiliSourceKey(li.Source)
-				rSrc := bilibiliSourceKey(dyn.Images[slot].URL)
+				lSrc := BilibiliDynamicImageKey(li.Source)
+				rSrc := BilibiliDynamicImageKey(dyn.Images[slot].URL)
 				if lSrc != "" && rSrc != "" && lSrc != rSrc {
 					reasonKind = ConflictReasonMedia
 					diffDesc = fmt.Sprintf("第 %d 张配图已替换", slot+1)
