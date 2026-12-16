@@ -22,17 +22,22 @@ import (
 )
 
 const (
-	defaultHLSVODMaxPlaylistBytes int64  = 4 << 20  // 4 MiB (supports 10h+ replays)
-	defaultHLSVODMaxInitBytes     int64  = 4 << 20  // 4 MiB
-	defaultHLSVODMaxSegmentBytes  int64  = 64 << 20 // 64 MiB per segment
-	defaultHLSVODMaxSegments      int    = 10_000
-	defaultHLSVODSegmentAttempts  int    = 4
-	defaultHLSVODMaxRefreshes     int    = 3
-	defaultHLSVODReadIdleTimeout         = 30 * time.Second
-	defaultHLSVODMinFreeBytes     uint64 = 64 << 20 // 64 MiB safety floor
-	defaultHLSVODFinalizeMargin   uint64 = 16 << 20 // 16 MiB headroom above 1.1x part size
-	hlsVODCheckpointVersion       int    = 1
-	hlsCachedGear                 string = "hls"
+	defaultHLSVODMaxPlaylistBytes   int64  = 4 << 20  // 4 MiB (supports 10h+ replays)
+	defaultHLSVODMaxInitBytes       int64  = 4 << 20  // 4 MiB
+	defaultHLSVODMaxSegmentBytes    int64  = 64 << 20 // 64 MiB per segment
+	defaultHLSVODMaxSegments        int    = 10_000
+	defaultHLSVODSegmentAttempts    int    = 4
+	defaultHLSVODMaxRefreshes       int    = 3
+	defaultHLSVODReadIdleTimeout           = 30 * time.Second
+	defaultHLSVODSegmentTimeout            = 3 * time.Minute
+	defaultHLSVODPlaylistTimeout           = 30 * time.Second
+	defaultHLSVODProgressInterval          = 1 * time.Second
+	defaultHLSVODCheckpointInterval        = 2 * time.Second
+	defaultHLSVODCheckpointMaxSegs  int    = 4
+	defaultHLSVODMinFreeBytes       uint64 = 64 << 20 // 64 MiB safety floor
+	defaultHLSVODFinalizeMargin     uint64 = 16 << 20 // 16 MiB headroom above 1.1x part size
+	hlsVODCheckpointVersion         int    = 1
+	hlsCachedGear                   string = "hls"
 )
 
 func isLocalVideoCachedFromHLS(dv *library.DouyinVideoInfo) bool {
@@ -101,6 +106,9 @@ type HLSVODOptions struct {
 	MaxSegments      int
 	MaxSegmentBytes  int64
 	MaxRefreshes     int
+	ReadIdleTimeout  time.Duration
+	SegmentTimeout   time.Duration
+	ProgressInterval time.Duration
 	FreeDiskBytesFn  func(dir string) (uint64, error)
 }
 
@@ -119,6 +127,15 @@ func (o HLSVODOptions) withDefaults() HLSVODOptions {
 	}
 	if o.MaxRefreshes <= 0 {
 		o.MaxRefreshes = defaultHLSVODMaxRefreshes
+	}
+	if o.ReadIdleTimeout <= 0 {
+		o.ReadIdleTimeout = defaultHLSVODReadIdleTimeout
+	}
+	if o.SegmentTimeout <= 0 {
+		o.SegmentTimeout = defaultHLSVODSegmentTimeout
+	}
+	if o.ProgressInterval <= 0 {
+		o.ProgressInterval = defaultHLSVODProgressInterval
 	}
 	if o.FreeDiskBytesFn == nil {
 		o.FreeDiskBytesFn = getFreeDiskBytesForHLS
@@ -302,6 +319,16 @@ func (m *Manager) DownloadHLSVOD(ctx context.Context, opts HLSVODOptions) (summa
 	if err := checkHLSDiskFloor(opts, filepath.Dir(opts.FinalPath), defaultHLSVODMinFreeBytes); err != nil {
 		return MuxTrackSummary{}, err
 	}
+	if opts.Task != nil {
+		initialPhase := formatHLSSegmentPhase(hasSeparateAudio, false, 0, len(resolved.videoPlaylist.Segments))
+		var initEst int64
+		if resolved.variantBandwidth > 0 {
+			if dur := resolved.videoPlaylist.TotalDurationSec(); dur > 0 {
+				initEst = int64(float64(resolved.variantBandwidth) / 8.0 * dur)
+			}
+		}
+		m.publishHLSTaskProgress(opts.Task, opts.Role, relFinal, "downloading", 0, initEst, 0, initialPhase, false)
+	}
 	if err := m.claimHLSTaskFiles(opts.Task, opts.FinalPath, opts.Role, temps, hasSeparateAudio); err != nil {
 		return MuxTrackSummary{}, err
 	}
@@ -315,14 +342,16 @@ func (m *Manager) DownloadHLSVOD(ctx context.Context, opts HLSVODOptions) (summa
 	}()
 
 	videoStream := hlsStreamJob{
-		opts:         opts,
-		partPath:     temps.videoPart,
-		statePath:    temps.videoState,
-		relFinal:     relFinal,
-		playlist:     resolved.videoPlaylist,
-		audioOnly:    false,
-		trackLabel:   "video",
-		variantIndex: resolved.selectedVariant,
+		opts:             opts,
+		partPath:         temps.videoPart,
+		statePath:        temps.videoState,
+		relFinal:         relFinal,
+		playlist:         resolved.videoPlaylist,
+		audioOnly:        false,
+		hasSeparateAudio: hasSeparateAudio,
+		variantBandwidth: resolved.variantBandwidth,
+		trackLabel:       "video",
+		variantIndex:     resolved.selectedVariant,
 		refreshPlaylist: func() (hlsremux.Playlist, error) {
 			refreshed, rErr := refreshAndResolve(resolved.selectedVariant)
 			if rErr != nil {
@@ -337,16 +366,19 @@ func (m *Manager) DownloadHLSVOD(ctx context.Context, opts HLSVODOptions) (summa
 		return MuxTrackSummary{}, err
 	}
 
+	var audioRes hlsStreamResult
 	if hasSeparateAudio {
 		audioStream := hlsStreamJob{
-			opts:         opts,
-			partPath:     temps.audioPart,
-			statePath:    temps.audioState,
-			relFinal:     relFinal,
-			playlist:     *resolved.audioPlaylist,
-			audioOnly:    true,
-			trackLabel:   "audio",
-			variantIndex: resolved.selectedVariant,
+			opts:             opts,
+			partPath:         temps.audioPart,
+			statePath:        temps.audioState,
+			relFinal:         relFinal,
+			playlist:         *resolved.audioPlaylist,
+			audioOnly:        true,
+			hasSeparateAudio: true,
+			baseFetched:      videoRes.totalFetched,
+			trackLabel:       "audio",
+			variantIndex:     resolved.selectedVariant,
 			refreshPlaylist: func() (hlsremux.Playlist, error) {
 				refreshed, rErr := refreshAndResolve(resolved.selectedVariant)
 				if rErr != nil {
@@ -363,7 +395,8 @@ func (m *Manager) DownloadHLSVOD(ctx context.Context, opts HLSVODOptions) (summa
 				return *refreshed.audioPlaylist, nil
 			},
 		}
-		if _, err := m.downloadHLSStreamToFMP4(ctx, audioStream); err != nil {
+		audioRes, err = m.downloadHLSStreamToFMP4(ctx, audioStream)
+		if err != nil {
 			return MuxTrackSummary{}, err
 		}
 	}
@@ -389,8 +422,13 @@ func (m *Manager) DownloadHLSVOD(ctx context.Context, opts HLSVODOptions) (summa
 		}
 	}
 
+	totalDownloaded := videoRes.totalFetched + audioRes.totalFetched
 	if opts.Task != nil {
-		m.setFileProgress(opts.Task, opts.Role, relFinal, "verifying", videoRes.totalFetched, videoRes.totalFetched, 0)
+		verifyPhase := "合并封装中 (0%)"
+		if hasSeparateAudio {
+			verifyPhase = "合并音视频中"
+		}
+		m.publishHLSTaskProgress(opts.Task, opts.Role, relFinal, "verifying", totalDownloaded, totalDownloaded, 0, verifyPhase, true)
 	}
 
 	tmpOut, err := os.CreateTemp(filepath.Dir(opts.FinalPath), storage.TempPrefix+"hls-final-*.part")
@@ -424,10 +462,48 @@ func (m *Manager) DownloadHLSVOD(ctx context.Context, opts HLSVODOptions) (summa
 		if err != nil {
 			return MuxTrackSummary{}, err
 		}
+		lastFinAt := time.Now()
+		var lastFinWritten int64
 		finRes, finErr := hlsremux.FinalizeFMP4(ctx, partFile, tmpOut, hlsremux.FinalizeOptions{
 			StallTimeout:    2 * time.Minute,
 			AllowAudioOnly:  false,
 			WriteBufferSize: 4 << 20,
+			OnProgress: func(written, total int64) {
+				if opts.Task == nil {
+					return
+				}
+				now := time.Now()
+				elapsed := now.Sub(lastFinAt)
+				if written < total && elapsed < opts.ProgressInterval {
+					return
+				}
+				var speedBps int64
+				if elapsed > 0 && written > lastFinWritten {
+					speedBps = int64(float64(written-lastFinWritten) / elapsed.Seconds())
+				}
+				pct := 0
+				if total > 0 {
+					pct = int(written * 100 / total)
+					if pct > 100 {
+						pct = 100
+					}
+				}
+				dispBytes := totalDownloaded
+				if written > dispBytes {
+					dispBytes = written
+				}
+				dispTotal := dispBytes
+				if total > dispTotal {
+					dispTotal = total
+				}
+				m.publishHLSTaskProgress(
+					opts.Task, opts.Role, relFinal, "verifying",
+					dispBytes, dispTotal, speedBps,
+					fmt.Sprintf("合并封装中 (%d%%)", pct), true,
+				)
+				lastFinAt = time.Now()
+				lastFinWritten = written
+			},
 		})
 		_ = partFile.Close()
 		if finErr != nil {
@@ -473,7 +549,7 @@ func (m *Manager) DownloadHLSVOD(ctx context.Context, opts HLSVODOptions) (summa
 	temps.removeAll()
 
 	if opts.Task != nil {
-		m.setFileProgress(opts.Task, opts.Role, relFinal, "completed", summary.FileBytes, summary.FileBytes, 0)
+		m.publishHLSTaskProgress(opts.Task, opts.Role, relFinal, "completed", summary.FileBytes, summary.FileBytes, 0, "", true)
 	}
 	return summary, nil
 }
@@ -531,7 +607,7 @@ func (m *Manager) cacheHLSVODMediaFile(
 		}
 	}
 	if t != nil {
-		m.setFileProgress(t, role, relPath, "downloading", 0, 0, 0)
+		m.publishHLSTaskProgress(t, role, relPath, "downloading", 0, 0, 0, "", false)
 	}
 	summary, err := m.DownloadHLSVOD(ctx, HLSVODOptions{
 		Transport:           transport,
@@ -545,6 +621,9 @@ func (m *Manager) cacheHLSVODMediaFile(
 	})
 	if err != nil {
 		if t != nil {
+			t.SpeedBps = 0
+			t.PhaseHint = ""
+			t.fileLedger().syncStageProgressToOwner()
 			if markInterrupted {
 				m.markVideoDownloadInterrupted(ctx, t, role, relPath, err)
 			} else if ctx.Err() == nil {
@@ -740,7 +819,7 @@ func (m *Manager) resolveSingleHLSPlaylistURL(
 			Message: "HLS 主播放列表嵌套层数超过上限",
 		}
 	}
-	body, finalURL, err := m.fetchHLSBytesWithRetry(ctx, opts, rawURL, nil, opts.MaxPlaylistBytes, "playlist")
+	body, finalURL, err := m.fetchHLSBytesWithRetry(ctx, opts, rawURL, nil, opts.MaxPlaylistBytes, "playlist", hlsFetchHooks{})
 	if err != nil {
 		return resolvedHLSVOD{}, err
 	}
@@ -863,15 +942,18 @@ func validateHLSVODMediaPlaylist(opts HLSVODOptions, p hlsremux.Playlist) error 
 }
 
 type hlsStreamJob struct {
-	opts            HLSVODOptions
-	partPath        string
-	statePath       string
-	relFinal        string
-	playlist        hlsremux.Playlist
-	audioOnly       bool
-	trackLabel      string
-	variantIndex    int
-	refreshPlaylist func() (hlsremux.Playlist, error)
+	opts             HLSVODOptions
+	partPath         string
+	statePath        string
+	relFinal         string
+	playlist         hlsremux.Playlist
+	audioOnly        bool
+	hasSeparateAudio bool
+	baseFetched      int64
+	variantBandwidth int64
+	trackLabel       string
+	variantIndex     int
+	refreshPlaylist  func() (hlsremux.Playlist, error)
 }
 
 type hlsStreamResult struct {
@@ -879,7 +961,56 @@ type hlsStreamResult struct {
 	committed    int64
 }
 
-func (m *Manager) downloadHLSStreamToFMP4(ctx context.Context, job hlsStreamJob) (hlsStreamResult, error) {
+type hlsFetchHooks struct {
+	onAttemptReset func()
+	onChunk        func(delta int64, contentLength int64)
+}
+
+func formatHLSSegmentPhase(hasSeparateAudio, audioOnly bool, doneSegs, totalSegs int) string {
+	if totalSegs <= 0 {
+		return ""
+	}
+	if doneSegs < 0 {
+		doneSegs = 0
+	}
+	if doneSegs > totalSegs {
+		doneSegs = totalSegs
+	}
+	if hasSeparateAudio {
+		if audioOnly {
+			return fmt.Sprintf("正在缓存音频 (%d/%d 片)", doneSegs, totalSegs)
+		}
+		return fmt.Sprintf("正在缓存视频 (%d/%d 片)", doneSegs, totalSegs)
+	}
+	return fmt.Sprintf("正在缓存 (%d/%d 片)", doneSegs, totalSegs)
+}
+
+func (m *Manager) publishHLSTaskProgress(
+	t *Task,
+	role, relPath, status string,
+	downloaded, total, speed int64,
+	phaseHint string,
+	persist bool,
+) {
+	if t == nil {
+		return
+	}
+	m.setFileProgress(t, role, relPath, status, downloaded, total, speed)
+	recalculateTaskProgress(t)
+	if status == "downloading" || status == "verifying" {
+		t.SpeedBps = speed
+		t.PhaseHint = strings.TrimSpace(phaseHint)
+	} else {
+		t.SpeedBps = 0
+		t.PhaseHint = ""
+	}
+	t.fileLedger().syncStageProgressToOwner()
+	if persist {
+		_ = m.saveRunningTaskProgress(*t)
+	}
+}
+
+func (m *Manager) downloadHLSStreamToFMP4(ctx context.Context, job hlsStreamJob) (res hlsStreamResult, retErr error) {
 	playlist := job.playlist
 	mode := "ts"
 	if playlist.HasInitMap() {
@@ -977,13 +1108,8 @@ func (m *Manager) downloadHLSStreamToFMP4(ctx context.Context, job hlsStreamJob)
 		partClosed = true
 		return partFile.Close()
 	}
-	defer func() {
-		if !partClosed {
-			_ = partFile.Close()
-		}
-	}()
 
-	saveCheckpoint := func(completed int, lastSeq int64) error {
+	buildCheckpoint := func(completed int, lastSeq int64) hlsVODCheckpoint {
 		state := hlsVODCheckpoint{
 			Version:           hlsVODCheckpointVersion,
 			Mode:              mode,
@@ -1006,11 +1132,37 @@ func (m *Manager) downloadHLSStreamToFMP4(ctx context.Context, job hlsStreamJob)
 			state.FMP4TrackOffset = cloneTrackOffsetMap(fmp4Timeline.TrackOffsetDTS)
 			state.FMP4NextSeq = fmp4Timeline.NextSeq
 		}
-		return storage.WriteJSONAtomic(job.statePath, state, 0o600)
+		return state
 	}
 
-	fetchWithRefresh := func(segIdx int, targetURI string, br *hlsremux.ByteRange, maxBytes int64, isInit bool) ([]byte, error) {
-		data, _, fErr := m.fetchHLSBytesWithRetry(ctx, job.opts, targetURI, br, maxBytes, job.trackLabel)
+	lastCheckpointedSeg := startIdx
+	lastCheckpointedBytes := committedBytes
+	var pendingCP *hlsVODCheckpoint
+	lastCheckpointAt := time.Now()
+	writeCheckpoint := func(cp hlsVODCheckpoint) error {
+		if err := storage.WriteJSONAtomic(job.statePath, cp, 0o600); err != nil {
+			return err
+		}
+		lastCheckpointedSeg = cp.CompletedSegments
+		lastCheckpointedBytes = cp.CommittedBytes
+		lastCheckpointAt = time.Now()
+		pendingCP = nil
+		return nil
+	}
+	defer func() {
+		// Flush only the clean committed boundary snapshot captured after the last
+		// fully committed segment; never re-read tsRemuxer.State() on an error/cancel
+		// exit because a mid-FeedSegment abort can leave dirty partial GOP state.
+		if retErr != nil && pendingCP != nil && !shouldCleanHLSTempsOnError(retErr) {
+			_ = writeCheckpoint(*pendingCP)
+		}
+		if !partClosed {
+			_ = partFile.Close()
+		}
+	}()
+
+	fetchWithRefresh := func(segIdx int, targetURI string, br *hlsremux.ByteRange, maxBytes int64, isInit bool, hooks hlsFetchHooks) ([]byte, error) {
+		data, _, fErr := m.fetchHLSBytesWithRetry(ctx, job.opts, targetURI, br, maxBytes, job.trackLabel, hooks)
 		if fErr == nil {
 			return data, nil
 		}
@@ -1063,7 +1215,7 @@ func (m *Manager) downloadHLSStreamToFMP4(ctx context.Context, job hlsStreamJob)
 			nextTarget = playlist.Segments[segIdx].MapURI
 			nextBR = playlist.Segments[segIdx].MapByteRange
 		}
-		data, _, fErr = m.fetchHLSBytesWithRetry(ctx, job.opts, nextTarget, nextBR, maxBytes, job.trackLabel)
+		data, _, fErr = m.fetchHLSBytesWithRetry(ctx, job.opts, nextTarget, nextBR, maxBytes, job.trackLabel, hooks)
 		return data, fErr
 	}
 
@@ -1073,8 +1225,18 @@ func (m *Manager) downloadHLSStreamToFMP4(ctx context.Context, job hlsStreamJob)
 			fetchedDurSec += playlist.Segments[i].Duration
 		}
 	}
+	if canResume && startIdx > 0 && job.opts.Task != nil {
+		estStream := estimateHLSTotalBytesWithFallback(totalFetched, totalFetched, fetchedDurSec, playlistDur, startIdx, totalSegs, job.variantBandwidth, 0)
+		m.publishHLSTaskProgress(
+			job.opts.Task, job.opts.Role, job.relFinal, "downloading",
+			job.baseFetched+totalFetched, job.baseFetched+estStream, 0,
+			formatHLSSegmentPhase(job.hasSeparateAudio, job.audioOnly, startIdx, totalSegs), true,
+		)
+	}
+
 	lastProgressAt := time.Now()
 	var windowBytes int64
+	var lastSpeedBps int64
 	lastDiskCheckSeg := -1
 
 	for segIdx := startIdx; segIdx < len(playlist.Segments); segIdx++ {
@@ -1093,7 +1255,7 @@ func (m *Manager) downloadHLSStreamToFMP4(ctx context.Context, job hlsStreamJob)
 
 		// Handle #EXT-X-MAP for fMP4 playlists.
 		if mode == "fmp4" && seg.MapURI != "" && fmp4MapKey(seg.MapURI, seg.MapByteRange) != fmp4CurrentMap {
-			initRaw, err := fetchWithRefresh(segIdx, seg.MapURI, seg.MapByteRange, defaultHLSVODMaxInitBytes, true)
+			initRaw, err := fetchWithRefresh(segIdx, seg.MapURI, seg.MapByteRange, defaultHLSVODMaxInitBytes, true, hlsFetchHooks{})
 			if err != nil {
 				return hlsStreamResult{}, err
 			}
@@ -1119,7 +1281,56 @@ func (m *Manager) downloadHLSStreamToFMP4(ctx context.Context, job hlsStreamJob)
 			fmp4CurrentMap = fmp4MapKey(seg.MapURI, seg.MapByteRange)
 		}
 
-		segBytes, err := fetchWithRefresh(segIdx, seg.URI, seg.ByteRange, job.opts.MaxSegmentBytes, false)
+		var inFlightBytes int64
+		var segContentLen int64
+		segHooks := hlsFetchHooks{
+			onAttemptReset: func() {
+				if inFlightBytes > 0 {
+					windowBytes -= inFlightBytes
+					if windowBytes < 0 {
+						windowBytes = 0
+					}
+				}
+				inFlightBytes = 0
+				segContentLen = 0
+			},
+			onChunk: func(delta int64, contentLen int64) {
+				if delta <= 0 {
+					return
+				}
+				inFlightBytes += delta
+				windowBytes += delta
+				if contentLen > 0 {
+					segContentLen = contentLen
+				}
+				if job.opts.Task == nil {
+					return
+				}
+				now := time.Now()
+				elapsed := now.Sub(lastProgressAt)
+				if elapsed < job.opts.ProgressInterval {
+					return
+				}
+				speedBps := lastSpeedBps
+				if elapsed > 0 && windowBytes > 0 {
+					speedBps = int64(float64(windowBytes) / elapsed.Seconds())
+					lastSpeedBps = speedBps
+				}
+				curFetched := totalFetched + inFlightBytes
+				estStream := estimateHLSTotalBytesWithFallback(
+					totalFetched, curFetched, fetchedDurSec, playlistDur, segIdx, totalSegs, job.variantBandwidth, segContentLen,
+				)
+				m.publishHLSTaskProgress(
+					job.opts.Task, job.opts.Role, job.relFinal, "downloading",
+					job.baseFetched+curFetched, job.baseFetched+estStream, speedBps,
+					formatHLSSegmentPhase(job.hasSeparateAudio, job.audioOnly, segIdx, totalSegs), true,
+				)
+				lastProgressAt = time.Now()
+				windowBytes = 0
+			},
+		}
+
+		segBytes, err := fetchWithRefresh(segIdx, seg.URI, seg.ByteRange, job.opts.MaxSegmentBytes, false, segHooks)
 		if err != nil {
 			return hlsStreamResult{}, err
 		}
@@ -1156,27 +1367,44 @@ func (m *Manager) downloadHLSStreamToFMP4(ctx context.Context, job hlsStreamJob)
 		}
 
 		totalFetched += int64(len(segBytes))
-		windowBytes += int64(len(segBytes))
 		if seg.Duration > 0 {
 			fetchedDurSec += seg.Duration
 		}
+		committedCount := segIdx + 1
+		snap := buildCheckpoint(committedCount, seg.Seq)
+		pendingCP = &snap
 
-		if err := saveCheckpoint(segIdx+1, seg.Seq); err != nil {
-			return hlsStreamResult{}, err
+		nowCP := time.Now()
+		if segIdx == startIdx ||
+			committedCount == totalSegs ||
+			committedCount-lastCheckpointedSeg >= defaultHLSVODCheckpointMaxSegs ||
+			nowCP.Sub(lastCheckpointAt) >= defaultHLSVODCheckpointInterval {
+			if err := writeCheckpoint(snap); err != nil {
+				return hlsStreamResult{}, err
+			}
 		}
 
-		if !job.audioOnly && job.opts.Task != nil {
+		if job.opts.Task != nil {
 			now := time.Now()
 			elapsed := now.Sub(lastProgressAt)
-			if elapsed >= 250*time.Millisecond || segIdx+1 == len(playlist.Segments) {
-				var speedBps int64
-				if elapsed > 0 {
+			if elapsed >= job.opts.ProgressInterval || segIdx == startIdx || committedCount == totalSegs {
+				speedBps := lastSpeedBps
+				if elapsed > 0 && windowBytes > 0 {
 					speedBps = int64(float64(windowBytes) / elapsed.Seconds())
+					lastSpeedBps = speedBps
 				}
-				estTotal := estimateHLSTotalBytes(totalFetched, fetchedDurSec, playlistDur, segIdx+1, len(playlist.Segments))
-				m.setFileProgress(job.opts.Task, job.opts.Role, job.relFinal, "downloading", totalFetched, estTotal, speedBps)
-				lastProgressAt = now
-				windowBytes = 0
+				estStream := estimateHLSTotalBytesWithFallback(
+					totalFetched, totalFetched, fetchedDurSec, playlistDur, committedCount, totalSegs, job.variantBandwidth, 0,
+				)
+				m.publishHLSTaskProgress(
+					job.opts.Task, job.opts.Role, job.relFinal, "downloading",
+					job.baseFetched+totalFetched, job.baseFetched+estStream, speedBps,
+					formatHLSSegmentPhase(job.hasSeparateAudio, job.audioOnly, committedCount, totalSegs), true,
+				)
+				if windowBytes > 0 || elapsed >= job.opts.ProgressInterval {
+					lastProgressAt = time.Now()
+					windowBytes = 0
+				}
 			}
 		}
 	}
@@ -1190,6 +1418,12 @@ func (m *Manager) downloadHLSStreamToFMP4(ctx context.Context, job hlsStreamJob)
 	if err := partFile.Sync(); err != nil {
 		return hlsStreamResult{}, err
 	}
+	if totalSegs > 0 && committedBytes > 0 && (lastCheckpointedSeg < totalSegs || lastCheckpointedBytes != committedBytes) {
+		finalSnap := buildCheckpoint(totalSegs, playlist.Segments[totalSegs-1].Seq)
+		if err := writeCheckpoint(finalSnap); err != nil {
+			return hlsStreamResult{}, err
+		}
+	}
 	if err := closePart(); err != nil {
 		return hlsStreamResult{}, err
 	}
@@ -1197,6 +1431,31 @@ func (m *Manager) downloadHLSStreamToFMP4(ctx context.Context, job hlsStreamJob)
 		totalFetched: totalFetched,
 		committed:    committedBytes,
 	}, nil
+}
+
+func estimateHLSTotalBytesWithFallback(
+	committedBytes, curFetchedBytes int64,
+	fetchedDur, totalDur float64,
+	doneSegs, totalSegs int,
+	variantBandwidthBps, segContentLen int64,
+) int64 {
+	if doneSegs >= totalSegs && totalSegs > 0 {
+		return curFetchedBytes
+	}
+	var est int64
+	if doneSegs > 0 && committedBytes > 0 {
+		est = estimateHLSTotalBytes(committedBytes, fetchedDur, totalDur, doneSegs, totalSegs)
+	} else {
+		if variantBandwidthBps > 0 && totalDur > 0 {
+			est = int64(float64(variantBandwidthBps) / 8.0 * totalDur)
+		} else if segContentLen > 0 && totalSegs > 0 {
+			est = segContentLen * int64(totalSegs)
+		}
+	}
+	if est < curFetchedBytes {
+		est = curFetchedBytes
+	}
+	return est
 }
 
 func estimateHLSTotalBytes(fetchedBytes int64, fetchedDur, totalDur float64, doneSegs, totalSegs int) int64 {
@@ -1332,6 +1591,7 @@ func (m *Manager) fetchHLSBytesWithRetry(
 	br *hlsremux.ByteRange,
 	maxBytes int64,
 	label string,
+	hooks hlsFetchHooks,
 ) ([]byte, string, error) {
 	if err := opts.Transport.ValidateURL(rawURL); err != nil {
 		return nil, rawURL, err
@@ -1339,12 +1599,20 @@ func (m *Manager) fetchHLSBytesWithRetry(
 	httpClient := m.transportHTTPClient(opts.Transport)
 	relFile := hlsTaskRelPath(opts.Task, opts.FinalPath)
 
+	reqTimeout := opts.SegmentTimeout
+	if label == "playlist" && (reqTimeout <= 0 || reqTimeout > defaultHLSVODPlaylistTimeout) {
+		reqTimeout = defaultHLSVODPlaylistTimeout
+	}
+
 	var lastErr error
 	for attempt := 1; attempt <= defaultHLSVODSegmentAttempts; attempt++ {
 		if err := ctx.Err(); err != nil {
 			return nil, rawURL, err
 		}
-		data, finalURL, retryable, statusCode, err := m.fetchHLSBytesOnce(ctx, httpClient, opts.Transport, rawURL, br, maxBytes)
+		if hooks.onAttemptReset != nil {
+			hooks.onAttemptReset()
+		}
+		data, finalURL, retryable, statusCode, err := m.fetchHLSBytesOnce(ctx, httpClient, opts.Transport, rawURL, br, maxBytes, opts.ReadIdleTimeout, reqTimeout, hooks)
 		if err == nil {
 			m.noteHealthyMediaHost(opts.Transport.Site, rawURL)
 			return data, finalURL, nil
@@ -1407,8 +1675,17 @@ func (m *Manager) fetchHLSBytesOnce(
 	rawURL string,
 	br *hlsremux.ByteRange,
 	maxBytes int64,
+	readIdleTimeout time.Duration,
+	reqTimeout time.Duration,
+	hooks hlsFetchHooks,
 ) (data []byte, finalURL string, retryable bool, statusCode int, err error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	reqCtx := ctx
+	var cancelReq context.CancelFunc
+	if reqTimeout > 0 {
+		reqCtx, cancelReq = context.WithTimeout(ctx, reqTimeout)
+		defer cancelReq()
+	}
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, rawURL, nil)
 	if err != nil {
 		return nil, rawURL, false, 0, &site.Error{
 			Site:    transport.Site,
@@ -1430,6 +1707,14 @@ func (m *Manager) fetchHLSBytesOnce(
 		var se *site.Error
 		if errors.As(err, &se) {
 			return nil, rawURL, false, se.HTTPStatus, se
+		}
+		if reqCtx.Err() != nil {
+			return nil, rawURL, true, 0, &site.Error{
+				Site:    transport.Site,
+				Kind:    site.ErrKindNetwork,
+				Message: "请求 HLS 媒体节点超时",
+				Err:     reqCtx.Err(),
+			}
 		}
 		return nil, rawURL, true, 0, &site.Error{
 			Site:    transport.Site,
@@ -1497,7 +1782,10 @@ func (m *Manager) fetchHLSBytesOnce(
 		}
 	}
 
-	idleReader := site.WrapIdleReadCloser(resp.Body, defaultHLSVODReadIdleTimeout, func() error {
+	if readIdleTimeout <= 0 {
+		readIdleTimeout = defaultHLSVODReadIdleTimeout
+	}
+	idleReader := site.WrapIdleReadCloser(resp.Body, readIdleTimeout, func() error {
 		return &site.Error{
 			Site:    transport.Site,
 			Kind:    site.ErrKindNetwork,
@@ -1506,23 +1794,51 @@ func (m *Manager) fetchHLSBytesOnce(
 	})
 	defer idleReader.Close()
 
-	body, err := io.ReadAll(io.LimitReader(idleReader, readLimit+1))
-	if err != nil {
-		if ctx.Err() != nil {
-			return nil, finalURL, false, statusCode, ctx.Err()
+	var body []byte
+	if resp.ContentLength > 0 && resp.ContentLength <= readLimit {
+		prealloc := resp.ContentLength
+		if prealloc > 4<<20 {
+			prealloc = 4 << 20
 		}
-		return nil, finalURL, true, statusCode, &site.Error{
-			Site:    transport.Site,
-			Kind:    site.ErrKindNetwork,
-			Message: "读取 HLS 媒体数据失败",
-			Err:     site.UnwrapURLError(err),
-		}
+		body = make([]byte, 0, prealloc)
 	}
-	if int64(len(body)) > readLimit {
-		return nil, finalURL, false, statusCode, &site.Error{
-			Site:    transport.Site,
-			Kind:    site.ErrKindSchemaChanged,
-			Message: "HLS 媒体响应超过大小上限",
+	var scratch [32 << 10]byte
+	for {
+		n, rErr := idleReader.Read(scratch[:])
+		if n > 0 {
+			if int64(len(body))+int64(n) > readLimit {
+				return nil, finalURL, false, statusCode, &site.Error{
+					Site:    transport.Site,
+					Kind:    site.ErrKindSchemaChanged,
+					Message: "HLS 媒体响应超过大小上限",
+				}
+			}
+			body = append(body, scratch[:n]...)
+			if hooks.onChunk != nil {
+				hooks.onChunk(int64(n), resp.ContentLength)
+			}
+		}
+		if rErr != nil {
+			if errors.Is(rErr, io.EOF) {
+				break
+			}
+			if ctx.Err() != nil {
+				return nil, finalURL, false, statusCode, ctx.Err()
+			}
+			if reqCtx.Err() != nil {
+				return nil, finalURL, true, statusCode, &site.Error{
+					Site:    transport.Site,
+					Kind:    site.ErrKindNetwork,
+					Message: "HLS 媒体分片下载超时",
+					Err:     reqCtx.Err(),
+				}
+			}
+			return nil, finalURL, true, statusCode, &site.Error{
+				Site:    transport.Site,
+				Kind:    site.ErrKindNetwork,
+				Message: "读取 HLS 媒体数据失败",
+				Err:     site.UnwrapURLError(rErr),
+			}
 		}
 	}
 	if resp.ContentLength > 0 && int64(len(body)) != resp.ContentLength {

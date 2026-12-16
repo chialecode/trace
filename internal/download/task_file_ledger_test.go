@@ -472,3 +472,52 @@ func TestAdoptLegacyNamePreservesRunningStatusAndSupplementStatusGuard(t *testin
 		t.Fatalf("canceled executeSupplementTask mutated in-memory Status to %q, want running", suppTask.Status)
 	}
 }
+
+func TestRecalculateTaskProgressUnknownSizeActiveFileNotClampedTo99(t *testing.T) {
+	t.Parallel()
+	// Regression: completed cover.jpg (67 KB) + active video.mp4 (0/0 before first
+	// segment arrives) must NOT jump to 99%; once video bytes & total arrive it
+	// tracks the true combined byte ratio smoothly.
+	tk := Task{
+		Files: []TaskFileProgress{
+			{Role: "cover", Path: "cover.jpg", Status: "completed", DownloadedBytes: 67305, TotalBytes: 67305},
+			{Role: "video", Path: "video.mp4", Status: "downloading", DownloadedBytes: 0, TotalBytes: 0},
+		},
+	}
+	recalculateTaskProgress(&tk)
+	if tk.Progress > 0.5001 {
+		t.Fatalf("unknown-size active video alongside completed cover jumped to %.4f, want <= 0.50", tk.Progress)
+	}
+
+	tk.Files[1].DownloadedBytes = 10 << 20
+	tk.Files[1].TotalBytes = 100 << 20
+	recalculateTaskProgress(&tk)
+	if tk.Progress < 0.09 || tk.Progress > 0.12 {
+		t.Fatalf("known-size active video progress = %.4f, want ~0.10", tk.Progress)
+	}
+
+	// Stage subtask live SpeedBps and PhaseHint sync to owner and clear on terminal sanitize.
+	owner := &Task{TaskID: "dl-live-owner", ItemDir: t.TempDir()}
+	stageSub := &Task{
+		ItemDir:       filepath.Join(owner.ItemDir, library.SwapStageDirPrefix+"live1"),
+		ProgressOwner: owner,
+		SpeedBps:      4_500_000,
+		PhaseHint:     "正在缓存 (12/616 片)",
+		Files: []TaskFileProgress{
+			{Role: "video", Path: "video.mp4", Status: "downloading", DownloadedBytes: 10 << 20, TotalBytes: 100 << 20, SpeedBps: 4_500_000},
+		},
+	}
+	recalculateTaskProgress(stageSub)
+	stageSub.fileLedger().syncStageProgressToOwner()
+	if owner.SpeedBps != 4_500_000 || owner.PhaseHint != "正在缓存 (12/616 片)" {
+		t.Fatalf("syncStageProgressToOwner missed live telemetry: speed=%d phase=%q", owner.SpeedBps, owner.PhaseHint)
+	}
+	merged := stageSub.fileLedger().mergeIntoOwner()
+	if merged != owner || owner.SpeedBps != 4_500_000 || owner.PhaseHint != "正在缓存 (12/616 片)" {
+		t.Fatalf("mergeIntoOwner missed live telemetry: speed=%d phase=%q", owner.SpeedBps, owner.PhaseHint)
+	}
+	sanitizeAndRecomputeTerminalTask(owner)
+	if owner.SpeedBps != 0 || owner.PhaseHint != "" {
+		t.Fatalf("sanitizeAndRecomputeTerminalTask did not clear live telemetry: speed=%d phase=%q", owner.SpeedBps, owner.PhaseHint)
+	}
+}

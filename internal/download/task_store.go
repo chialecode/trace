@@ -225,6 +225,7 @@ func (m *Manager) enqueueSingleTaskWithPlan(in Task, initialPlan *WorkDownloadPl
 			delete(m.pendingPrunedCleanups, old.TaskID)
 			m.clearTaskResolutionStateLocked(old.TaskID)
 			m.taskFaults.Delete(old.TaskID)
+			m.taskLive.Delete(old.TaskID)
 			m.clearTaskOutcome(old.TaskID)
 		}
 		m.notifyMu.Lock()
@@ -531,6 +532,7 @@ func (m *Manager) RequeueSelfHealTask(taskID string) (bool, error) {
 		delete(m.pendingPrunedCleanups, t.TaskID)
 		m.clearTaskResolutionStateLocked(t.TaskID)
 		m.taskFaults.Delete(t.TaskID)
+		m.taskLive.Delete(t.TaskID)
 		m.clearTaskOutcome(t.TaskID)
 	}
 	m.mu.Unlock()
@@ -631,6 +633,7 @@ func (m *Manager) ResolveHealedPartialTask(taskID string, clearCoverURL bool) (b
 		delete(m.pendingPrunedCleanups, t.TaskID)
 		m.clearTaskResolutionStateLocked(t.TaskID)
 		m.taskFaults.Delete(t.TaskID)
+		m.taskLive.Delete(t.TaskID)
 		m.clearTaskOutcome(t.TaskID)
 	}
 	m.mu.Unlock()
@@ -1149,9 +1152,24 @@ func (m *Manager) saveTaskProgressMode(t Task, keepRunning bool) error {
 		return err
 	}
 	if changed, _ := res.RowsAffected(); changed == 0 {
+		m.taskLive.Delete(t.TaskID)
 		return nil
 	}
 	m.taskFaults.Delete(t.TaskID)
+	if t.Status == "running" {
+		live := summarizeTaskLiveState(t)
+		t.SpeedBps = live.speedBps
+		t.PhaseHint = live.phaseHint
+		if live.speedBps > 0 || live.phaseHint != "" {
+			m.taskLive.Store(t.TaskID, live)
+		} else {
+			m.taskLive.Delete(t.TaskID)
+		}
+	} else {
+		t.SpeedBps = 0
+		t.PhaseHint = ""
+		m.taskLive.Delete(t.TaskID)
+	}
 	m.emitUpdate(t)
 	return nil
 }
@@ -1193,9 +1211,48 @@ type taskNotification struct {
 	at     time.Time
 }
 
+type taskLiveState struct {
+	speedBps  int64
+	phaseHint string
+}
+
+func summarizeTaskLiveState(t Task) taskLiveState {
+	var fileSpeed int64
+	hasDownloading := false
+	hasVerifying := false
+	for _, f := range t.Files {
+		switch f.Status {
+		case "downloading":
+			hasDownloading = true
+			if f.SpeedBps > 0 {
+				fileSpeed += f.SpeedBps
+			}
+		case "verifying":
+			hasVerifying = true
+			if f.SpeedBps > 0 {
+				fileSpeed += f.SpeedBps
+			}
+		}
+	}
+	speed := fileSpeed
+	if len(t.Files) == 0 && t.SpeedBps > 0 {
+		speed = t.SpeedBps
+	}
+	phase := strings.TrimSpace(t.PhaseHint)
+	if phase == "" && !hasDownloading && hasVerifying {
+		phase = "合并校验中"
+	}
+	return taskLiveState{
+		speedBps:  speed,
+		phaseHint: phase,
+	}
+}
+
 func (m *Manager) persistTaskProgress(task Task) {
 	if err := m.saveTaskProgress(task); err != nil {
 		task.Status, task.ErrorKind, task.ErrorMessage = "failed", "storage", "任务状态写入失败，请检查存储后重试"
+		task.SpeedBps, task.PhaseHint = 0, ""
+		m.taskLive.Delete(task.TaskID)
 		m.taskFaults.Store(task.TaskID, task)
 		m.emitUpdate(task)
 	}
@@ -1204,6 +1261,19 @@ func (m *Manager) persistTaskProgress(task Task) {
 func (m *Manager) withTaskFault(task Task) Task {
 	if fault, exists := m.taskFaults.Load(task.TaskID); exists {
 		return fault.(Task)
+	}
+	if task.Status == "running" {
+		if raw, exists := m.taskLive.Load(task.TaskID); exists {
+			live := raw.(taskLiveState)
+			if task.SpeedBps == 0 {
+				task.SpeedBps = live.speedBps
+			}
+			if task.PhaseHint == "" {
+				task.PhaseHint = live.phaseHint
+			}
+		}
+	} else if task.TaskID != "" {
+		m.taskLive.Delete(task.TaskID)
 	}
 	return task
 }

@@ -999,3 +999,58 @@ func TestFMP4WriterDelayedAudioPreservedAndEmptyAudioTrackStripped(t *testing.T)
 		t.Fatalf("expected empty audio track stripped cleanly, got %+v", res2)
 	}
 }
+
+func TestFinalizeFMP4_OnProgressReportsMonotonicBytesAndCompletion(t *testing.T) {
+	t.Parallel()
+	sps := mustDecodeHex(t, testAVCSPSHex)
+	pps := mustDecodeHex(t, testAVCPPSHex)
+	idr := mustDecodeHex(t, testAVCIDRHex)
+	vSample := PackLengthPrefixedNALUs([][]byte{idr})
+
+	vCfg, err := NewAVCVideoConfig([][]byte{sps}, [][]byte{pps})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var srcBuf bytes.Buffer
+	w := NewFMP4Writer(&srcBuf, FMP4WriterOptions{})
+	if err := w.SetVideoConfig(vCfg); err != nil {
+		t.Fatal(err)
+	}
+	for gop := 0; gop < 4; gop++ {
+		for i := 0; i < 30; i++ {
+			dts := uint64(gop*30+i) * 3000
+			if err := w.AddVideoSample(dts, 0, i == 0, vSample); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := w.Flush(); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	type tick struct{ written, total int64 }
+	var ticks []tick
+	var out bytes.Buffer
+	res, err := FinalizeFMP4(context.Background(), bytes.NewReader(srcBuf.Bytes()), &out, FinalizeOptions{
+		OnProgress: func(writtenBytes, totalBytes int64) {
+			ticks = append(ticks, tick{written: writtenBytes, total: totalBytes})
+		},
+	})
+	if err != nil {
+		t.Fatalf("FinalizeFMP4: %v", err)
+	}
+	if len(ticks) == 0 {
+		t.Fatal("expected OnProgress to be called at least once")
+	}
+	var prev int64
+	for i, tk := range ticks {
+		if tk.written <= 0 || tk.written < prev || tk.total < tk.written {
+			t.Fatalf("tick[%d] invalid monotonicity/bounds: %+v (prev=%d)", i, tk, prev)
+		}
+		prev = tk.written
+	}
+	last := ticks[len(ticks)-1]
+	if last.written != res.WrittenBytes || last.total != res.WrittenBytes {
+		t.Fatalf("final tick = %+v, want written=total=%d", last, res.WrittenBytes)
+	}
+}

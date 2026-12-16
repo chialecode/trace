@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -12,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -22,6 +24,7 @@ import (
 	"github.com/bluenviron/mediacommon/v2/pkg/formats/mpegts"
 	"github.com/bluenviron/mediacommon/v2/pkg/formats/mpegts/codecs"
 	"trace.invalid/trace/internal/hlsremux"
+	"trace.invalid/trace/internal/library"
 	"trace.invalid/trace/internal/site"
 )
 
@@ -874,5 +877,630 @@ func TestDownloadHLSVOD_403ExhaustedPreservesCheckpointForRetry(t *testing.T) {
 	}
 	if !summary.MoovBeforeMdat || math.Abs(summary.DurationSec-3.0) > 0.25 {
 		t.Fatalf("unexpected retry summary: %+v", summary)
+	}
+}
+
+func TestDownloadHLSVOD_PersistsLiveProgressAcrossDirectAndSwapStage(t *testing.T) {
+	t.Parallel()
+	const segCount = 6
+	segs := make([][]byte, segCount)
+	for i := range segs {
+		segs[i] = buildSynthHLSTSH264Segment(t, int64(i)*90000, 30, 44100)
+	}
+
+	for _, tc := range []struct {
+		name      string
+		swapStage bool
+	}{
+		{name: "DirectTask", swapStage: false},
+		{name: "ProtectedSwapStageWithExistingCover", swapStage: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var (
+				mgr         *Manager
+				ownerTaskID string
+				midObserved atomic.Bool
+				midErr      atomic.Value
+				mu          sync.Mutex
+				updates     []Task
+			)
+
+			handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/replay.m3u8" {
+					var b strings.Builder
+					b.WriteString("#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:0\n")
+					for i := 0; i < segCount; i++ {
+						fmt.Fprintf(&b, "#EXTINF:1.000,\n%d.ts\n", i)
+					}
+					b.WriteString("#EXT-X-ENDLIST\n")
+					_, _ = w.Write([]byte(b.String()))
+					return
+				}
+				var idx int
+				if _, err := fmt.Sscanf(r.URL.Path, "/%d.ts", &idx); err == nil && idx >= 0 && idx < segCount {
+					if idx == 3 && mgr != nil && ownerTaskID != "" {
+						// Mid-download check against real SQLite download_tasks & ListTasksSummary!
+						summaries, lErr := mgr.ListTasksSummary()
+						if lErr != nil {
+							midErr.Store(fmt.Errorf("ListTasksSummary: %w", lErr))
+						} else {
+							var found *Task
+							for i := range summaries {
+								if summaries[i].TaskID == ownerTaskID {
+									found = &summaries[i]
+									break
+								}
+							}
+							if found == nil {
+								midErr.Store(fmt.Errorf("task %s missing from ListTasksSummary", ownerTaskID))
+							} else if found.BytesDownloaded <= 67305 || found.TotalBytes < found.BytesDownloaded {
+								midErr.Store(fmt.Errorf("DB progress frozen mid-HLS: bytes=%d total=%d progress=%.4f",
+									found.BytesDownloaded, found.TotalBytes, found.Progress))
+							} else if found.Progress <= 0 || found.Progress >= 0.99 {
+								midErr.Store(fmt.Errorf("unexpected mid-HLS progress=%.4f (want 0 < p < 0.99)", found.Progress))
+							} else if !strings.Contains(found.PhaseHint, "片") {
+								midErr.Store(fmt.Errorf("expected segment PhaseHint mid-HLS, got %q", found.PhaseHint))
+							} else if detail, ok, dErr := mgr.TaskDetail(ownerTaskID); dErr != nil || !ok {
+								midErr.Store(fmt.Errorf("TaskDetail mid-HLS: ok=%v err=%v", ok, dErr))
+							} else {
+								var videoRow *TaskFileProgress
+								for i := range detail.Files {
+									f := detail.Files[i]
+									if tc.swapStage && (isStageSubpath(f.Path) || isTempStagingPath(f.Path)) {
+										midErr.Store(fmt.Errorf("swap-stage temp path leaked onto owner TaskDetail: %+v", f))
+										break
+									}
+									if f.Path == "video.mp4" {
+										cp := f
+										videoRow = &cp
+									}
+								}
+								if videoRow == nil || videoRow.Status != "downloading" || videoRow.DownloadedBytes <= 0 || videoRow.TotalBytes <= 0 {
+									midErr.Store(fmt.Errorf("unexpected video.mp4 detail row mid-HLS: %+v", videoRow))
+								} else {
+									midObserved.Store(true)
+								}
+							}
+						}
+					}
+					w.Header().Set("Content-Length", fmt.Sprintf("%d", len(segs[idx])))
+					_, _ = w.Write(segs[idx])
+					return
+				}
+				w.WriteHeader(http.StatusNotFound)
+			})
+
+			mux := http.NewServeMux()
+			mux.Handle("/", handler)
+			var srv *httptest.Server
+			mgr, _, srv = setupDownloadEnv(t, mux, 1)
+			mgr.SetBackoffScale(time.Millisecond)
+			mgr.onTaskUpdate = func(tk Task) {
+				mu.Lock()
+				updates = append(updates, tk)
+				mu.Unlock()
+			}
+
+			itemDir := t.TempDir()
+			owner, err := mgr.enqueueSingleTask(Task{
+				Site:     "weibo",
+				Kind:     "dynamic",
+				TargetID: "hls-live-" + tc.name,
+				ItemKey:  "weibo:dynamic:hls-live-" + tc.name,
+				ItemDir:  itemDir,
+			})
+			if err != nil {
+				t.Fatalf("enqueueSingleTask: %v", err)
+			}
+			if _, err := mgr.db.Exec(`UPDATE download_tasks SET status = 'running' WHERE task_id = ?`, owner.TaskID); err != nil {
+				t.Fatalf("mark running: %v", err)
+			}
+			owner.Status = "running"
+			ownerTaskID = owner.TaskID
+
+			var runTask *Task
+			finalPath := filepath.Join(itemDir, "video.mp4")
+			if tc.swapStage {
+				stageDir := filepath.Join(itemDir, library.SwapStageDirPrefix+"hlsprog")
+				if err := os.MkdirAll(stageDir, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				sub := cloneStageSubtask(&owner, stageDir)
+				// Pre-existing cover.jpg already completed (partial live-replay recovery scenario).
+				mgr.setFileProgress(&sub, "cover", "cover.jpg", "completed", 67305, 67305, 0)
+				runTask = &sub
+				finalPath = filepath.Join(stageDir, stagedRelPath("video.mp4"))
+			} else {
+				mgr.setFileProgress(&owner, "cover", "cover.jpg", "completed", 67305, 67305, 0)
+				runTask = &owner
+			}
+
+			summary, err := mgr.DownloadHLSVOD(context.Background(), HLSVODOptions{
+				Transport:        site.WeiboMediaTransport("", true),
+				PlaylistURLs:     []string{srv.URL + "/replay.m3u8"},
+				FinalPath:        finalPath,
+				ProgressPath:     "video.mp4",
+				Task:             runTask,
+				ProgressInterval: time.Millisecond,
+			})
+			if err != nil {
+				t.Fatalf("DownloadHLSVOD: %v", err)
+			}
+			if v := midErr.Load(); v != nil {
+				t.Fatalf("mid-download assertion failed: %v", v)
+			}
+			if !midObserved.Load() {
+				t.Fatal("mid-download SQLite progress check never succeeded")
+			}
+			if !summary.MoovBeforeMdat || summary.FileBytes <= 0 {
+				t.Fatalf("unexpected summary: %+v", summary)
+			}
+			// Final task progress in SQLite must match completed video bytes with cleared PhaseHint/SpeedBps.
+			row, ok, err := mgr.GetTask(ownerTaskID)
+			if err != nil || !ok {
+				t.Fatalf("GetTask after completion: ok=%v err=%v", ok, err)
+			}
+			if row.BytesDownloaded < summary.FileBytes {
+				t.Fatalf("final BytesDownloaded=%d < video FileBytes=%d", row.BytesDownloaded, summary.FileBytes)
+			}
+			if row.PhaseHint != "" || row.SpeedBps != 0 {
+				t.Fatalf("completed HLS left stale runtime telemetry: phase=%q speed=%d", row.PhaseHint, row.SpeedBps)
+			}
+			mu.Lock()
+			gotUpdates := len(updates)
+			mu.Unlock()
+			if gotUpdates == 0 {
+				t.Fatal("expected onTaskUpdate to fire during HLS download")
+			}
+		})
+	}
+}
+
+func TestDownloadHLSVOD_MidSegmentProgressAndTimeoutsRecoverCleanly(t *testing.T) {
+	t.Parallel()
+	seg0 := buildSynthHLSTSH264Segment(t, 90000, 30, 44100)
+	seg1 := buildSynthHLSTSH264Segment(t, 180000, 30, 44100)
+	seg2 := buildSynthHLSTSH264Segment(t, 270000, 30, 44100)
+
+	var (
+		seg0Chunk1Sent = make(chan struct{})
+		seg0AllowRest  = make(chan struct{})
+		closeRestOnce  sync.Once
+		seg1Hits       atomic.Int32
+		seg2Hits       atomic.Int32
+	)
+	releaseSeg0 := func() {
+		closeRestOnce.Do(func() { close(seg0AllowRest) })
+	}
+
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/p.m3u8":
+			_, _ = w.Write([]byte("#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:2\n" +
+				"#EXTINF:1.0,\n0.ts\n#EXTINF:1.0,\n1.ts\n#EXTINF:1.0,\n2.ts\n#EXT-X-ENDLIST\n"))
+		case "/0.ts":
+			// Stream chunk 1, flush, then wait for test to verify live mid-segment DB progress.
+			w.Header().Set("Content-Length", fmt.Sprintf("%d", len(seg0)))
+			half := len(seg0) / 2
+			_, _ = w.Write(seg0[:half])
+			if fl, ok := w.(http.Flusher); ok {
+				fl.Flush()
+			}
+			select {
+			case <-seg0Chunk1Sent:
+			default:
+				close(seg0Chunk1Sent)
+			}
+			select {
+			case <-seg0AllowRest:
+			case <-r.Context().Done():
+				return
+			}
+			_, _ = w.Write(seg0[half:])
+		case "/1.ts":
+			// Attempt 1: slow-drip 1 byte every 20ms to trip SegmentTimeout even though idle timeout does not fire.
+			if seg1Hits.Add(1) == 1 {
+				w.Header().Set("Content-Length", fmt.Sprintf("%d", len(seg1)))
+				w.WriteHeader(http.StatusOK)
+				ticker := time.NewTicker(20 * time.Millisecond)
+				defer ticker.Stop()
+				for i := 0; i < len(seg1); i++ {
+					select {
+					case <-r.Context().Done():
+						return
+					case <-ticker.C:
+						_, _ = w.Write(seg1[i : i+1])
+						if fl, ok := w.(http.Flusher); ok {
+							fl.Flush()
+						}
+					}
+				}
+				return
+			}
+			w.Header().Set("Content-Length", fmt.Sprintf("%d", len(seg1)))
+			_, _ = w.Write(seg1)
+		case "/2.ts":
+			// Attempt 1: send headers and hang silently to trip ReadIdleTimeout.
+			if seg2Hits.Add(1) == 1 {
+				w.Header().Set("Content-Length", fmt.Sprintf("%d", len(seg2)))
+				w.WriteHeader(http.StatusOK)
+				if fl, ok := w.(http.Flusher); ok {
+					fl.Flush()
+				}
+				<-r.Context().Done()
+				return
+			}
+			w.Header().Set("Content-Length", fmt.Sprintf("%d", len(seg2)))
+			_, _ = w.Write(seg2)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+
+	mgr, srv := newTestHLSManager(t, handler)
+	// Per LESSONS.md: release gated handlers BEFORE srv.Close().
+	t.Cleanup(releaseSeg0)
+
+	itemDir := t.TempDir()
+	task, err := mgr.enqueueSingleTask(Task{
+		Site:     "weibo",
+		Kind:     "dynamic",
+		TargetID: "hls-timeout-recovery",
+		ItemKey:  "weibo:dynamic:hls-timeout-recovery",
+		ItemDir:  itemDir,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mgr.db.Exec(`UPDATE download_tasks SET status = 'running' WHERE task_id = ?`, task.TaskID); err != nil {
+		t.Fatal(err)
+	}
+	task.Status = "running"
+
+	doneCh := make(chan error, 1)
+	var summary MuxTrackSummary
+	go func() {
+		var dlErr error
+		summary, dlErr = mgr.DownloadHLSVOD(context.Background(), HLSVODOptions{
+			Transport:        site.WeiboMediaTransport("", true),
+			PlaylistURLs:     []string{srv.URL + "/p.m3u8"},
+			FinalPath:        filepath.Join(itemDir, "video.mp4"),
+			Task:             &task,
+			ProgressInterval: 5 * time.Millisecond,
+			ReadIdleTimeout:  80 * time.Millisecond,
+			SegmentTimeout:   120 * time.Millisecond,
+		})
+		doneCh <- dlErr
+	}()
+
+	select {
+	case <-seg0Chunk1Sent:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for segment 0 chunk 1")
+	}
+
+	// Poll briefly for mid-segment progress persisted to SQLite while segment 0 is still blocked!
+	deadline := time.Now().Add(2 * time.Second)
+	sawMidSeg := false
+	for time.Now().Before(deadline) {
+		row, ok, gErr := mgr.GetTask(task.TaskID)
+		if gErr == nil && ok && row.BytesDownloaded > 0 && row.TotalBytes >= int64(len(seg0))*3 {
+			sawMidSeg = true
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	releaseSeg0()
+
+	select {
+	case err := <-doneCh:
+		if err != nil {
+			t.Fatalf("DownloadHLSVOD failed after timeout retries: %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("DownloadHLSVOD hung instead of recovering from segment/idle timeouts")
+	}
+	if !sawMidSeg {
+		t.Fatal("expected mid-segment chunked progress with ContentLength*N estimate persisted before segment 0 finished")
+	}
+	if seg1Hits.Load() < 2 {
+		t.Fatalf("expected slow-drip segment 1 to time out and retry, hits=%d", seg1Hits.Load())
+	}
+	if seg2Hits.Load() < 2 {
+		t.Fatalf("expected silent-stall segment 2 to trip idle timeout and retry, hits=%d", seg2Hits.Load())
+	}
+	if !summary.MoovBeforeMdat || math.Abs(summary.DurationSec-3.0) > 0.25 {
+		t.Fatalf("unexpected recovered summary: %+v", summary)
+	}
+}
+
+func TestDownloadHLSVOD_ThrottledCheckpointFlushesOnMidBoundaryCancelAndAudioProgress(t *testing.T) {
+	t.Parallel()
+	// Part 1: 8-segment TS stream canceled right before segment 6 (between periodic
+	// 4-segment checkpoint boundaries) must flush segment 6 checkpoint on exit so
+	// resume skips segments 0..5 with zero re-downloads.
+	const segCount = 8
+	segs := make([][]byte, segCount)
+	for i := range segs {
+		segs[i] = buildSynthHLSTSH264Segment(t, int64(i)*90000, 30, 44100)
+	}
+	var hits [segCount]atomic.Int32
+	var cancelOnce atomic.Bool
+	ctx1, cancel1 := context.WithCancel(context.Background())
+
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/p8.m3u8" {
+			var b strings.Builder
+			b.WriteString("#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:2\n")
+			for i := 0; i < segCount; i++ {
+				fmt.Fprintf(&b, "#EXTINF:1.0,\n%d.ts\n", i)
+			}
+			b.WriteString("#EXT-X-ENDLIST\n")
+			_, _ = w.Write([]byte(b.String()))
+			return
+		}
+		var idx int
+		if _, err := fmt.Sscanf(r.URL.Path, "/%d.ts", &idx); err == nil && idx >= 0 && idx < segCount {
+			if idx == 6 && cancelOnce.CompareAndSwap(false, true) {
+				cancel1()
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			hits[idx].Add(1)
+			_, _ = w.Write(segs[idx])
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	})
+
+	mgr, srv := newTestHLSManager(t, handler)
+	dir := t.TempDir()
+	finalPath := filepath.Join(dir, "video.mp4")
+
+	_, err := mgr.DownloadHLSVOD(ctx1, HLSVODOptions{
+		Transport:    site.WeiboMediaTransport("", true),
+		PlaylistURLs: []string{srv.URL + "/p8.m3u8"},
+		FinalPath:    finalPath,
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("run 1 err = %v, want context.Canceled", err)
+	}
+
+	summary, err := mgr.DownloadHLSVOD(context.Background(), HLSVODOptions{
+		Transport:    site.WeiboMediaTransport("", true),
+		PlaylistURLs: []string{srv.URL + "/p8.m3u8"},
+		FinalPath:    finalPath,
+	})
+	if err != nil {
+		t.Fatalf("run 2 resume failed: %v", err)
+	}
+	for i := 0; i < 6; i++ {
+		if hits[i].Load() != 1 {
+			t.Fatalf("segment %d fetched %d times after mid-boundary cancel resume, want 1", i, hits[i].Load())
+		}
+	}
+	if !summary.MoovBeforeMdat || math.Abs(summary.DurationSec-8.0) > 0.35 {
+		t.Fatalf("unexpected resumed 8-seg summary: %+v", summary)
+	}
+
+	// Part 2: Separate audio rendition advances BytesDownloaded and sets audio PhaseHint.
+	vInit, vSegs := buildSynthHLSFMP4TrackParts(t, true, 2)
+	aInit, aSegs := buildSynthHLSFMP4TrackParts(t, false, 2)
+	var sawAudioPhase atomic.Bool
+	var videoBytesBeforeAudio atomic.Int64
+	var audioBytesObserved atomic.Int64
+	var mgr2 *Manager
+	var taskID2 string
+
+	h2 := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/master.m3u8":
+			_, _ = w.Write([]byte("#EXTM3U\n#EXT-X-VERSION:7\n" +
+				"#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"aud\",NAME=\"Main\",DEFAULT=YES,URI=\"audio.m3u8\"\n" +
+				"#EXT-X-STREAM-INF:BANDWIDTH=2500000,RESOLUTION=640x360,CODECS=\"avc1.64001e,mp4a.40.2\",AUDIO=\"aud\"\n" +
+				"video.m3u8\n"))
+		case "/video.m3u8":
+			_, _ = w.Write([]byte("#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:2\n" +
+				"#EXT-X-MAP:URI=\"vinit.mp4\"\n#EXTINF:1.0,\nv0.m4s\n#EXTINF:1.0,\nv1.m4s\n#EXT-X-ENDLIST\n"))
+		case "/audio.m3u8":
+			_, _ = w.Write([]byte("#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:2\n" +
+				"#EXT-X-MAP:URI=\"ainit.mp4\"\n#EXTINF:1.0,\na0.m4s\n#EXTINF:1.0,\na1.m4s\n#EXT-X-ENDLIST\n"))
+		case "/vinit.mp4":
+			_, _ = w.Write(vInit)
+		case "/v0.m4s":
+			_, _ = w.Write(vSegs[0])
+		case "/v1.m4s":
+			_, _ = w.Write(vSegs[1])
+		case "/ainit.mp4":
+			if mgr2 != nil && taskID2 != "" {
+				if row, ok, _ := mgr2.GetTask(taskID2); ok {
+					videoBytesBeforeAudio.Store(row.BytesDownloaded)
+				}
+			}
+			_, _ = w.Write(aInit)
+		case "/a0.m4s":
+			_, _ = w.Write(aSegs[0])
+		case "/a1.m4s":
+			if mgr2 != nil && taskID2 != "" {
+				if row, ok, _ := mgr2.GetTask(taskID2); ok {
+					audioBytesObserved.Store(row.BytesDownloaded)
+					if strings.Contains(row.PhaseHint, "音频") {
+						sawAudioPhase.Store(true)
+					}
+				}
+			}
+			_, _ = w.Write(aSegs[1])
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+	var srv2 *httptest.Server
+	mgr2, srv2 = newTestHLSManager(t, h2)
+	dir2 := t.TempDir()
+	t2, err := mgr2.enqueueSingleTask(Task{
+		Site:     "x",
+		Kind:     "dynamic",
+		TargetID: "hls-sep-audio-prog",
+		ItemKey:  "x:dynamic:hls-sep-audio-prog",
+		ItemDir:  dir2,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mgr2.db.Exec(`UPDATE download_tasks SET status = 'running' WHERE task_id = ?`, t2.TaskID); err != nil {
+		t.Fatal(err)
+	}
+	t2.Status = "running"
+	taskID2 = t2.TaskID
+
+	if _, err := mgr2.DownloadHLSVOD(context.Background(), HLSVODOptions{
+		Transport:        site.XMediaTransport("", true),
+		PlaylistURLs:     []string{srv2.URL + "/master.m3u8"},
+		FinalPath:        filepath.Join(dir2, "video.mp4"),
+		Task:             &t2,
+		ProgressInterval: time.Millisecond,
+	}); err != nil {
+		t.Fatalf("DownloadHLSVOD(separate audio): %v", err)
+	}
+	if !sawAudioPhase.Load() {
+		t.Fatal("expected separate audio PhaseHint persisted during audio rendition download")
+	}
+	if audioBytesObserved.Load() <= videoBytesBeforeAudio.Load() {
+		t.Fatalf("expected BytesDownloaded to advance during separate audio rendition: before=%d during=%d",
+			videoBytesBeforeAudio.Load(), audioBytesObserved.Load())
+	}
+}
+
+type midFeedCancelContext struct {
+	context.Context
+	partPath     string
+	armed        *atomic.Bool
+	baselineSize *atomic.Int64
+	canceled     atomic.Bool
+}
+
+func (c *midFeedCancelContext) Err() error {
+	if c.canceled.Load() {
+		return context.Canceled
+	}
+	if c.armed.Load() {
+		base := c.baselineSize.Load()
+		if base > 0 {
+			if fi, err := os.Stat(c.partPath); err == nil && fi.Size() > base {
+				c.canceled.Store(true)
+				return context.Canceled
+			}
+		}
+	}
+	return c.Context.Err()
+}
+
+func TestDownloadHLSVOD_MidFeedSegmentCancelPreservesCleanThrottledCheckpoint(t *testing.T) {
+	t.Parallel()
+	// Regression for P1 review finding:
+	// - Segment 0 (1s) writes initial checkpoint (CompletedSegments=1).
+	// - Segment 1 (1s) commits inside the throttled checkpoint window (pendingCP=2, not yet on disk).
+	// - Segment 2 (4s / 120 frames) flushes GOP 1 into .hls.part mid-FeedSegment, mutating tsRemuxer.State();
+	//   context cancels right after GOP 1 hits disk (mid-FeedSegment).
+	// - defer MUST persist the clean segment-1 pendingCP snapshot (CommittedBytes == seg1Size < dirtyPartSize),
+	//   NEVER re-reading dirty tsRemuxer.State(), so run 2 truncates the dirty tail and produces an exact 7.0s MP4.
+	seg0 := buildSynthHLSTSH264Segment(t, 90000, 30, 44100)         // 1s
+	seg1 := buildSynthHLSTSH264Segment(t, 180000, 30, 44100)        // 1s
+	seg2 := buildSynthHLSTSH264Segment(t, 270000, 120, 44100)       // 4s (multi-GOP, flushes mid-FeedSegment)
+	seg3 := buildSynthHLSTSH264Segment(t, 270000+360000, 30, 44100) // 1s
+	segs := [][]byte{seg0, seg1, seg2, seg3}
+
+	dir := t.TempDir()
+	finalPath := filepath.Join(dir, "video.mp4")
+	temps := hlsVODTempPaths(finalPath)
+
+	var (
+		hits         [4]atomic.Int32
+		armed        atomic.Bool
+		baselineSize atomic.Int64
+	)
+
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/p.m3u8":
+			_, _ = w.Write([]byte("#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:5\n#EXT-X-MEDIA-SEQUENCE:0\n" +
+				"#EXTINF:1.0,\n0.ts\n#EXTINF:1.0,\n1.ts\n#EXTINF:4.0,\n2.ts\n#EXTINF:1.0,\n3.ts\n#EXT-X-ENDLIST\n"))
+		case "/0.ts", "/1.ts", "/2.ts", "/3.ts":
+			var idx int
+			_, _ = fmt.Sscanf(r.URL.Path, "/%d.ts", &idx)
+			n := hits[idx].Add(1)
+			if idx == 2 && n == 1 {
+				// Segment 1 has committed into temps.videoPart (throttled in pendingCP).
+				// Record exact clean segment-1 .hls.part size and arm mid-FeedSegment cancel.
+				if fi, err := os.Stat(temps.videoPart); err == nil {
+					baselineSize.Store(fi.Size())
+					armed.Store(true)
+				}
+			}
+			_, _ = w.Write(segs[idx])
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+
+	mgr, srv := newTestHLSManager(t, handler)
+
+	cancelCtx := &midFeedCancelContext{
+		Context:      context.Background(),
+		partPath:     temps.videoPart,
+		armed:        &armed,
+		baselineSize: &baselineSize,
+	}
+	_, err := mgr.DownloadHLSVOD(cancelCtx, HLSVODOptions{
+		Transport:    site.WeiboMediaTransport("", true),
+		PlaylistURLs: []string{srv.URL + "/p.m3u8"},
+		FinalPath:    finalPath,
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("run 1 err = %v, want context.Canceled mid-FeedSegment", err)
+	}
+	if !cancelCtx.canceled.Load() {
+		t.Fatal("expected cancelCtx to trip strictly mid-FeedSegment after .hls.part grew past segment 1")
+	}
+
+	dirtyInfo, err := os.Stat(temps.videoPart)
+	if err != nil {
+		t.Fatalf("stat .hls.part after mid-FeedSegment cancel: %v", err)
+	}
+	rawState, err := os.ReadFile(temps.videoState)
+	if err != nil {
+		t.Fatalf("read .hls.state after mid-FeedSegment cancel: %v", err)
+	}
+	var cp hlsVODCheckpoint
+	if err := json.Unmarshal(rawState, &cp); err != nil {
+		t.Fatalf("unmarshal .hls.state: %v", err)
+	}
+	if cp.CompletedSegments != 2 {
+		t.Fatalf("checkpoint CompletedSegments = %d, want 2 (clean segment-1 pendingCP)", cp.CompletedSegments)
+	}
+	if cp.CommittedBytes != baselineSize.Load() {
+		t.Fatalf("checkpoint CommittedBytes = %d != clean segment-1 size %d (dirty TSState leaked!)",
+			cp.CommittedBytes, baselineSize.Load())
+	}
+	if dirtyInfo.Size() <= cp.CommittedBytes {
+		t.Fatalf("expected dirty partial GOP bytes on disk (%d) > clean checkpoint CommittedBytes (%d)",
+			dirtyInfo.Size(), cp.CommittedBytes)
+	}
+
+	// Run 2 resumes cleanly: truncates dirty partial segment-2 bytes, skips 0 & 1, replays 2 & 3 -> exact 7.0s MP4.
+	summary, err := mgr.DownloadHLSVOD(context.Background(), HLSVODOptions{
+		Transport:    site.WeiboMediaTransport("", true),
+		PlaylistURLs: []string{srv.URL + "/p.m3u8"},
+		FinalPath:    finalPath,
+	})
+	if err != nil {
+		t.Fatalf("run 2 clean resume after mid-FeedSegment cancel failed: %v", err)
+	}
+	if hits[0].Load() != 1 || hits[1].Load() != 1 || hits[2].Load() != 2 || hits[3].Load() != 1 {
+		t.Fatalf("unexpected segment hit counts after resume: %d,%d,%d,%d (want 1,1,2,1)",
+			hits[0].Load(), hits[1].Load(), hits[2].Load(), hits[3].Load())
+	}
+	if !summary.MoovBeforeMdat || math.Abs(summary.DurationSec-7.0) > 0.3 {
+		t.Fatalf("unexpected resumed summary after mid-FeedSegment cancel: %+v (want ~7.0s)", summary)
 	}
 }

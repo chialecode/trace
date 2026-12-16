@@ -22,7 +22,9 @@ func (a *App) lookupTaskDetailCached(task download.Task) (download.TaskDetail, b
 		st.taskDetailUpdatedAt == task.UpdatedAt &&
 		st.taskDetailStatus == task.Status &&
 		st.taskDetailBytes == task.BytesDownloaded &&
-		st.taskDetailFileN == len(task.Files) {
+		st.taskDetailFileN == len(task.Files) &&
+		st.taskDetailPhase == task.PhaseHint &&
+		st.taskDetailSpeed == task.SpeedBps {
 		return st.taskDetail, st.taskDetailOK
 	}
 	detail, ok, _ := a.backend.TaskDetail(task.TaskID)
@@ -32,6 +34,8 @@ func (a *App) lookupTaskDetailCached(task download.Task) (download.TaskDetail, b
 	st.taskDetailStatus = task.Status
 	st.taskDetailBytes = task.BytesDownloaded
 	st.taskDetailFileN = len(task.Files)
+	st.taskDetailPhase = task.PhaseHint
+	st.taskDetailSpeed = task.SpeedBps
 	st.taskDetail = detail
 	st.taskDetailOK = ok
 	return detail, ok
@@ -750,11 +754,19 @@ func (a *App) renderDownloadTaskCardOrdered(c *ui.Context, task download.Task, q
 								})
 							}
 						})
-						ui.Text(c, fmt.Sprintf("%s · %.0f%% (%s / %s)",
-							statusLabel,
+						headerStatus := statusLabel
+						if task.Status == "running" && strings.TrimSpace(task.PhaseHint) != "" {
+							headerStatus = strings.TrimSpace(task.PhaseHint)
+						}
+						progressSummary := fmt.Sprintf("%s · %.0f%% (%s / %s)",
+							headerStatus,
 							task.Progress*100,
 							FormatBytes(task.BytesDownloaded),
-							FormatBytes(task.TotalBytes))).
+							FormatBytes(task.TotalBytes))
+						if task.Status == "running" && task.SpeedBps > 0 {
+							progressSummary += " · " + FormatBytes(task.SpeedBps) + "/s"
+						}
+						ui.Text(c, progressSummary).
 							FontSize(12).FontWeight(600).TextColor(ColorTextMuted).SingleLine().Shrink(0)
 					})
 
@@ -1391,10 +1403,14 @@ func (a *App) renderDownloadTaskDetail(c *ui.Context, task download.Task, localM
 					ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(8).ClipX().Children(func() {
 						ui.Text(c, fmt.Sprintf("[%s] %s", taskFileRoleLabel(fl.Role), fl.Path)).
 							FontSize(12).FontWeight(600).TextColor(ColorTextMain).SingleLine().Grow(1).Shrink(1)
-						ui.Text(c, fmt.Sprintf("%s · %s / %s",
+						fileSummary := fmt.Sprintf("%s · %s / %s",
 							taskFileStatusLabel(fl.Status),
 							FormatBytes(fl.DownloadedBytes),
-							FormatBytes(fl.TotalBytes))).FontSize(12).TextColor(ColorTextMuted).SingleLine().Shrink(0)
+							FormatBytes(fl.TotalBytes))
+						if (fl.Status == "downloading" || fl.Status == "verifying") && fl.SpeedBps > 0 {
+							fileSummary += " · " + FormatBytes(fl.SpeedBps) + "/s"
+						}
+						ui.Text(c, fileSummary).FontSize(12).TextColor(ColorTextMuted).SingleLine().Shrink(0)
 					})
 					if fileErr != "" {
 						ui.Box(c).FillWidth().Padding(0, 0, 2, 10).ClipX().Children(func() {

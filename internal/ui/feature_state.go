@@ -39,6 +39,8 @@ type featureState struct {
 	taskDetailStatus    string
 	taskDetailBytes     int64
 	taskDetailFileN     int
+	taskDetailPhase     string
+	taskDetailSpeed     int64
 	taskDetail          download.TaskDetail
 	taskDetailOK        bool
 
@@ -286,8 +288,12 @@ func taskFileStatusLabel(status string) string {
 	switch strings.ToLower(strings.TrimSpace(status)) {
 	case "queued", "pending":
 		return "排队中"
+	case "waiting":
+		return "等待中"
 	case "running", "downloading":
 		return "下载中"
+	case "verifying":
+		return "合并校验中"
 	case "completed", "done":
 		return "已完成"
 	case "failed", "error":

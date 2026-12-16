@@ -96,6 +96,8 @@ type Task struct {
 	BytesDownloaded    int64              `json:"bytesDownloaded"`
 	TotalBytes         int64              `json:"totalBytes"`
 	Progress           float64            `json:"progress"`
+	SpeedBps           int64              `json:"speedBps,omitempty"`
+	PhaseHint          string             `json:"phaseHint,omitempty"`
 	ItemKey            string             `json:"itemKey,omitempty"`
 	ItemDir            string             `json:"itemDir,omitempty"`
 	Files              []TaskFileProgress `json:"files,omitempty"`
@@ -220,6 +222,7 @@ type Manager struct {
 	notifyMu           sync.Mutex
 	lastNotify         map[string]taskNotification
 	taskFaults         sync.Map
+	taskLive           sync.Map
 
 	chunkSize            int64
 	backoffScale         time.Duration
@@ -953,6 +956,7 @@ func (m *Manager) PauseAll(reason, message string) {
 	ids, err := m.pauseTasksWhereLocked(reason, "", message, `status IN ('queued', 'running')`)
 	if err == nil {
 		m.taskFaults.Range(func(key, _ any) bool { m.taskFaults.Delete(key); return true })
+		m.taskLive.Range(func(key, _ any) bool { m.taskLive.Delete(key); return true })
 	}
 	m.mu.Unlock()
 	m.notifyTaskWaiters()
@@ -997,6 +1001,7 @@ func (m *Manager) PauseForSite(siteID site.ID, reason, message string) {
 	if err == nil {
 		for _, id := range pausedIDs {
 			m.taskFaults.Delete(id)
+			m.taskLive.Delete(id)
 		}
 	}
 	m.mu.Unlock()
@@ -1781,6 +1786,7 @@ func (m *Manager) Pause(taskID string) (Task, error) {
 		return Task{}, err
 	}
 	m.taskFaults.Delete(taskID)
+	m.taskLive.Delete(taskID)
 	t, _, err := m.GetTask(taskID)
 	m.emitUpdate(t)
 	m.notifyTaskWaiters()
@@ -1873,6 +1879,7 @@ func (m *Manager) resumeInternal(taskID string, manualProbe bool) (Task, error) 
 		return Task{}, err
 	}
 	m.taskFaults.Delete(taskID)
+	m.taskLive.Delete(taskID)
 	m.clearTaskOutcome(taskID)
 	t, _, err := m.GetTask(taskID)
 	m.emitUpdate(t)
@@ -2135,6 +2142,7 @@ func (m *Manager) RetryActionable(allowedSites map[string]bool) (BatchRetryResul
 			m.clearTaskCachedMetadataLocked(cand.taskID)
 			delete(m.manualProbeTasks, cand.taskID)
 			m.taskFaults.Delete(cand.taskID)
+			m.taskLive.Delete(cand.taskID)
 		}
 		for _, cand := range updated {
 			// Batch retry limits backed-off sites to at most 1 single-shot manual probe task
@@ -2200,6 +2208,7 @@ func (m *Manager) Cancel(taskID string) (Task, error) {
 		return t, fmt.Errorf("任务已结束，无需取消")
 	}
 	m.taskFaults.Delete(taskID)
+	m.taskLive.Delete(taskID)
 	t, ok, readErr := m.getTaskRowLocked(taskID)
 	if !stillRunning {
 		m.drainPendingPrunedCleanupsLocked(taskID)
@@ -2261,6 +2270,7 @@ func (m *Manager) Remove(taskID string) error {
 	delete(m.pendingPrunedCleanups, taskID)
 	m.clearTaskResolutionStateLocked(taskID)
 	m.taskFaults.Delete(taskID)
+	m.taskLive.Delete(taskID)
 	m.clearTaskOutcome(taskID)
 	m.notifyMu.Lock()
 	delete(m.lastNotify, taskID)
@@ -2401,6 +2411,7 @@ func (m *Manager) deleteMatchedTasksLocked(matched []Task, statusWhereClause str
 		delete(m.pendingPrunedCleanups, t.TaskID)
 		m.clearTaskResolutionStateLocked(t.TaskID)
 		m.taskFaults.Delete(t.TaskID)
+		m.taskLive.Delete(t.TaskID)
 		m.clearTaskOutcome(t.TaskID)
 		delete(m.lastNotify, t.TaskID)
 	}

@@ -39,6 +39,9 @@ type FinalizeOptions struct {
 	WriteBufferSize int
 	// SkipHash skips computing SHA-256 over the progressive output stream.
 	SkipHash bool
+	// OnProgress, when non-nil, receives throttled byte progress while streaming
+	// the progressive MP4 output (writtenBytes vs estimated totalBytes).
+	OnProgress func(writtenBytes, totalBytes int64)
 }
 
 // FinalizeResult summarizes a completed fMP4 -> progressive MP4 conversion.
@@ -376,10 +379,13 @@ func FinalizeFMP4(ctx context.Context, src io.ReadSeeker, dst io.Writer, opts Fi
 		hasher = sha256.New()
 	}
 	sink := &countingHashSink{
-		dst:          bufOut,
-		hash:         hasher,
-		ctx:          workCtx,
-		lastProgress: &lastProgress,
+		dst:              bufOut,
+		hash:             hasher,
+		ctx:              workCtx,
+		lastProgress:     &lastProgress,
+		totalBytes:       fileSize,
+		onProgress:       opts.OnProgress,
+		progressInterval: 250 * time.Millisecond,
 	}
 
 	var defragErr error
@@ -395,6 +401,9 @@ func FinalizeFMP4(ctx context.Context, src io.ReadSeeker, dst io.Writer, opts Fi
 	if err := bufOut.Flush(); err != nil {
 		stopWatchdog()
 		return FinalizeResult{}, wrapErr(err)
+	}
+	if opts.OnProgress != nil {
+		opts.OnProgress(sink.written, sink.written)
 	}
 	stopWatchdog()
 
@@ -506,11 +515,15 @@ func (w progressWriter) Write(p []byte) (int, error) {
 }
 
 type countingHashSink struct {
-	dst          *bufio.Writer
-	hash         hash.Hash
-	ctx          context.Context
-	lastProgress *atomic.Int64
-	written      int64
+	dst              *bufio.Writer
+	hash             hash.Hash
+	ctx              context.Context
+	lastProgress     *atomic.Int64
+	written          int64
+	totalBytes       int64
+	onProgress       func(writtenBytes, totalBytes int64)
+	progressInterval time.Duration
+	lastNotifyAt     time.Time
 }
 
 func (w *countingHashSink) Write(p []byte) (int, error) {
@@ -523,7 +536,16 @@ func (w *countingHashSink) Write(p []byte) (int, error) {
 			_, _ = w.hash.Write(p[:n])
 		}
 		w.written += int64(n)
-		w.lastProgress.Store(time.Now().UnixNano())
+		now := time.Now()
+		w.lastProgress.Store(now.UnixNano())
+		if w.onProgress != nil && (w.lastNotifyAt.IsZero() || now.Sub(w.lastNotifyAt) >= w.progressInterval) {
+			w.lastNotifyAt = now
+			total := w.totalBytes
+			if total < w.written {
+				total = w.written
+			}
+			w.onProgress(w.written, total)
+		}
 	}
 	return n, err
 }

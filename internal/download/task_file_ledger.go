@@ -404,6 +404,8 @@ func (l taskFileLedger) syncStageProgressToOwner() {
 	l.task.ProgressOwner.BytesDownloaded = l.task.BytesDownloaded
 	l.task.ProgressOwner.TotalBytes = l.task.TotalBytes
 	l.task.ProgressOwner.Progress = l.task.Progress
+	l.task.ProgressOwner.SpeedBps = l.task.SpeedBps
+	l.task.ProgressOwner.PhaseHint = l.task.PhaseHint
 }
 
 func resetMatchingTaskFiles(files []TaskFileProgress, targetID string) {
@@ -594,6 +596,8 @@ func (l taskFileLedger) mergeIntoOwner() *Task {
 		owner.TotalBytes = t.TotalBytes
 		owner.Progress = t.Progress
 	}
+	owner.SpeedBps = t.SpeedBps
+	owner.PhaseHint = t.PhaseHint
 	owner.Attempts = t.Attempts
 	return owner
 }
@@ -692,7 +696,7 @@ func recalculateTaskProgress(t *Task) {
 	}
 	var downloaded, total int64
 	var activeDownloaded, activeTotal int64
-	var completedFiles, activeFiles, failedFiles, waitingFiles int
+	var completedFiles, activeFiles, unknownActiveFiles, failedFiles, waitingFiles int
 	for _, f := range t.Files {
 		if isSwapStageDir(f.ItemDir) || isStageSubpath(f.Path) {
 			continue
@@ -735,6 +739,8 @@ func recalculateTaskProgress(t *Task) {
 				total += ft
 				activeDownloaded += f.DownloadedBytes
 				activeTotal += ft
+			} else {
+				unknownActiveFiles++
 			}
 			activeFiles++
 		case "failed":
@@ -753,7 +759,7 @@ func recalculateTaskProgress(t *Task) {
 		t.Progress = 0
 	case total > 0:
 		p := float64(downloaded) / float64(total)
-		if totalCounted > 0 && (failedFiles > 0 || waitingFiles > 0) {
+		if totalCounted > 0 && (failedFiles > 0 || waitingFiles > 0 || unknownActiveFiles > 0) {
 			var fileFrac float64
 			if activeFiles == 0 {
 				fileFrac = float64(completedFiles) / float64(totalCounted)
@@ -762,7 +768,8 @@ func recalculateTaskProgress(t *Task) {
 				if activeTotal > 0 {
 					activeFrac = float64(activeDownloaded) / float64(activeTotal)
 				}
-				fileFrac = (float64(completedFiles) + float64(activeFiles)*activeFrac) / float64(totalCounted)
+				knownActive := activeFiles - unknownActiveFiles
+				fileFrac = (float64(completedFiles) + float64(knownActive)*activeFrac) / float64(totalCounted)
 			}
 			if p > fileFrac {
 				p = fileFrac
@@ -858,6 +865,8 @@ func syncStageSubtaskToOwner(owner, stageSub *Task, runErr error) {
 			owner.Files = append(owner.Files, cp)
 		}
 	}
+	owner.SpeedBps = 0
+	owner.PhaseHint = ""
 	recalculateTaskProgress(owner)
 }
 
@@ -974,6 +983,8 @@ func sanitizeAndRecomputeTerminalTask(t *Task) {
 		}
 		t.Files = filtered
 	}
+	t.SpeedBps = 0
+	t.PhaseHint = ""
 	recalculateTaskProgress(t)
 }
 

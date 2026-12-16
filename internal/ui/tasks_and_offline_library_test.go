@@ -1144,3 +1144,50 @@ func drainPosted(ch chan func()) {
 		}
 	}
 }
+
+func TestDownloadTaskCardShowsLivePhaseSpeedAndVerifyingLabel(t *testing.T) {
+	t.Parallel()
+	if got := taskFileStatusLabel("verifying"); got != "合并校验中" {
+		t.Fatalf("taskFileStatusLabel(verifying) = %q, want 合并校验中", got)
+	}
+	if got := taskFileStatusLabel("waiting"); got != "等待中" {
+		t.Fatalf("taskFileStatusLabel(waiting) = %q, want 等待中", got)
+	}
+
+	app, _, cleanup := newTestUIApp(t)
+	defer cleanup()
+	seedUIFeed(t, app, 0)
+	app.Navigate(RouteTasks)
+	app.selectTasksDownloads()
+	app.Tasks = []download.Task{
+		{
+			TaskID:          "dl_hls_live",
+			Site:            "weibo",
+			Kind:            "dynamic",
+			TargetID:        "900001",
+			Title:           "回放测试",
+			Status:          "running",
+			Progress:        0.42,
+			BytesDownloaded: 700 << 20,
+			TotalBytes:      1660 << 20,
+			SpeedBps:        3_670_016, // ~3.5 MB/s
+			PhaseHint:       "正在缓存 (258/616 片)",
+			Files: []download.TaskFileProgress{
+				{Role: "video", Path: "video.mp4", Status: "verifying", DownloadedBytes: 700 << 20, TotalBytes: 1660 << 20, SpeedBps: 38_797_312},
+			},
+		},
+	}
+	app.ExpandedTaskID = "dl_hls_live"
+
+	tt := newTestTester(app.View, 1280, 860)
+	tt.Frame()
+
+	wantHeader := "正在缓存 (258/616 片) · 42% (" + FormatBytes(700<<20) + " / " + FormatBytes(1660<<20) + ") · " + FormatBytes(3_670_016) + "/s"
+	if !tt.HasText(wantHeader) {
+		t.Fatalf("expected running HLS card header %q", wantHeader)
+	}
+	wantFile := "合并校验中 · " + FormatBytes(700<<20) + " / " + FormatBytes(1660<<20) + " · " + FormatBytes(38_797_312) + "/s"
+	if !tt.HasText(wantFile) {
+		t.Fatalf("expected expanded file row %q", wantFile)
+	}
+}
