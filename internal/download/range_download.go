@@ -69,9 +69,11 @@ func (e *redirectBlockedError) Unwrap() error {
 }
 
 const (
-	mediaHostCooldownMaxEntries = 256
-	mediaHostRedirectBlockedTTL = 15 * time.Minute
-	mediaHostTransportFailedTTL = 5 * time.Minute
+	mediaHostCooldownMaxEntries  = 256
+	mediaHostRedirectBlockedTTL  = 15 * time.Minute
+	mediaHostTransportFailedTTL  = 5 * time.Minute
+	minSegmentProgressResetBytes = 64 << 10
+	maxPartialProgressResets     = 64
 )
 
 type mediaHostCooldownKey struct {
@@ -395,7 +397,7 @@ func (m *Manager) downloadRangeWithRefresh(
 	t *Task,
 	refreshURLs func() ([]string, error),
 ) (int64, string, string, error) {
-	n, sha, ct, failedHosts, redirectBlockedHosts, err := m.downloadRangeAttemptWithBlocked(ctx, spec, urls, finalPath, t)
+	n, sha, ct, meta, err := m.downloadRangeAttemptWithBlocked(ctx, spec, urls, finalPath, t)
 	if err == nil {
 		return n, sha, ct, nil
 	}
@@ -404,7 +406,7 @@ func (m *Manager) downloadRangeWithRefresh(
 	}
 	isUnavailable := site.IsKind(err, site.ErrKindUnavailable)
 	isExpired := site.IsKind(err, site.ErrKindForbidden) || isUnavailable
-	isZeroByteNet := isZeroByteNetworkRetryExhausted(n, err, failedHosts)
+	isZeroByteNet := isZeroByteNetworkRetryExhausted(n, err, meta.failedHosts)
 	var redirErr *redirectBlockedError
 	isRedirectBlocked := (isUnavailable && isRedirectBlockedUnavailable(err)) || errors.As(err, &redirErr)
 	// Refresh at most once when URLs expired (403, 404, 410), all CDN
@@ -425,16 +427,29 @@ func (m *Manager) downloadRangeWithRefresh(
 			return 0, "", "", err
 		}
 		// Skip redundant second downloadRange when refresh returned only URLs
-		// that already failed (e.g. identical 404 URLs, or freshly signed URLs
-		// targeting the exact same dead/redirect-blocked hosts).
-		if (isUnavailable || isZeroByteNet) && allURLsAlreadyTried(freshURLs, urls) {
+		// that already failed (e.g. identical 0-byte network URLs, re-signed
+		// 404/410 URLs pointing to the same canonical media resource, or freshly
+		// signed URLs targeting the exact same dead/redirect-blocked hosts).
+		// Filter only against candidates that actually returned ErrKindUnavailable
+		// so a preceding 403/5xx primary URL still retries with its fresh signature.
+		if isZeroByteNet && allURLsAlreadyTried(freshURLs, urls) {
 			return 0, "", "", err
 		}
-		if (isZeroByteNet || isRedirectBlocked) && allValidURLsOnFailedHosts(freshURLs, failedHosts, spec.validateURL) {
+		if isUnavailable && !isRedirectBlocked {
+			freshURLs = filterUntriedUnavailableURLs(freshURLs, meta.unavailableURLs)
+			if len(freshURLs) == 0 {
+				return 0, "", "", err
+			}
+		} else if !isRedirectBlocked && len(meta.unavailableURLs) > 0 {
+			if filtered := filterUntriedUnavailableURLs(freshURLs, meta.unavailableURLs); len(filtered) > 0 {
+				freshURLs = filtered
+			}
+		}
+		if (isZeroByteNet || isRedirectBlocked) && allValidURLsOnFailedHosts(freshURLs, meta.failedHosts, spec.validateURL) {
 			return 0, "", "", err
 		}
-		candidates := excludeRedirectBlockedHosts(freshURLs, redirectBlockedHosts, spec.validateURL)
-		ordered := deprioritizeFailedHosts(candidates, failedHosts)
+		candidates := excludeRedirectBlockedHosts(freshURLs, meta.redirectBlockedHosts, spec.validateURL)
+		ordered := deprioritizeFailedHosts(candidates, meta.failedHosts)
 		return m.downloadRange(ctx, spec, ordered, finalPath, t)
 	}
 	return 0, "", "", err
@@ -602,6 +617,118 @@ func allURLsAlreadyTried(freshURLs, triedURLs []string) bool {
 	return hasFresh
 }
 
+var ephemeralMediaSignatureQueryParams = map[string]bool{
+	"expires":     true,
+	"ssig":        true,
+	"deadline":    true,
+	"sign":        true,
+	"signature":   true,
+	"x-expires":   true,
+	"x-signature": true,
+	"auth_key":    true,
+	"t":           true,
+	"e":           true,
+	"osign":       true,
+	"timestamp":   true,
+}
+
+// canonicalMediaResourceKey normalizes a media URL down to its underlying
+// resource identity by lowercasing scheme/host (stripping default ports),
+// sorting remaining query parameters, stripping only ephemeral signature and
+// expiry parameters, and recursively canonicalizing nested URL-valued
+// redirector parameters (such as Weibo's video.weibo.com/media/play?livephoto=...).
+// Resource-identifying parameters (video_id, ratio, KID, format, name, etc.)
+// are preserved so distinct resources are never collapsed.
+func canonicalMediaResourceKey(rawURL string) string {
+	return canonicalMediaResourceKeyDepth(rawURL, 0)
+}
+
+func canonicalMediaResourceKeyDepth(rawURL string, depth int) string {
+	trimmed := strings.TrimSpace(rawURL)
+	if trimmed == "" {
+		return ""
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return trimmed
+	}
+	scheme := strings.ToLower(strings.TrimSpace(u.Scheme))
+	hostname := strings.ToLower(strings.TrimSpace(u.Hostname()))
+	if hostname == "" {
+		return trimmed
+	}
+	port := strings.TrimSpace(u.Port())
+	host := hostname
+	if port != "" && !((scheme == "http" && port == "80") || (scheme == "https" && port == "443")) {
+		host = net.JoinHostPort(hostname, port)
+	} else if strings.Contains(hostname, ":") {
+		host = "[" + hostname + "]"
+	}
+	path := u.EscapedPath()
+
+	rawQuery, qErr := url.ParseQuery(u.RawQuery)
+	if qErr != nil {
+		return trimmed
+	}
+	normQuery := make(url.Values, len(rawQuery))
+	for k, vals := range rawQuery {
+		lowK := strings.ToLower(strings.TrimSpace(k))
+		if ephemeralMediaSignatureQueryParams[lowK] {
+			continue
+		}
+		normVals := make([]string, len(vals))
+		for i, v := range vals {
+			if depth < 2 && lowK == "livephoto" {
+				lowV := strings.ToLower(strings.TrimSpace(v))
+				if strings.HasPrefix(lowV, "http://") || strings.HasPrefix(lowV, "https://") {
+					normVals[i] = canonicalMediaResourceKeyDepth(v, depth+1)
+					continue
+				}
+			}
+			normVals[i] = v
+		}
+		if len(normVals) > 1 {
+			sort.Strings(normVals)
+		}
+		normQuery[k] = normVals
+	}
+
+	encodedQuery := normQuery.Encode()
+	if encodedQuery != "" {
+		return scheme + "://" + host + path + "?" + encodedQuery
+	}
+	return scheme + "://" + host + path
+}
+
+// filterUntriedUnavailableURLs drops refreshed URLs whose canonical media
+// resource key was already attempted in triedURLs, avoiding duplicate terminal
+// HTTP 404/410 requests when a refresh only regenerates ephemeral signatures.
+func filterUntriedUnavailableURLs(freshURLs, triedURLs []string) []string {
+	tried := make(map[string]bool, len(triedURLs))
+	for _, u := range triedURLs {
+		if key := canonicalMediaResourceKey(u); key != "" {
+			tried[key] = true
+		}
+	}
+	out := make([]string, 0, len(freshURLs))
+	seenFresh := make(map[string]bool, len(freshURLs))
+	for _, raw := range freshURLs {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" {
+			continue
+		}
+		key := canonicalMediaResourceKey(trimmed)
+		if key != "" && (tried[key] || seenFresh[key]) {
+			continue
+		}
+		if key != "" {
+			seenFresh[key] = true
+		}
+		out = append(out, raw)
+	}
+	return out
+}
+
 // excludeRedirectBlockedHosts filters out URLs whose origin host was already
 // proven redirectBlocked in the initial attempt whenever at least one valid
 // alternate host exists in urls; falls back to the original slice only if
@@ -679,6 +806,12 @@ func (m *Manager) downloadRange(
 	return n, sha, ct, err
 }
 
+type rangeAttemptMeta struct {
+	failedHosts          map[string]bool
+	redirectBlockedHosts map[string]bool
+	unavailableURLs      []string
+}
+
 func (m *Manager) downloadRangeAttempt(
 	ctx context.Context,
 	spec rangeDownloadSpec,
@@ -686,8 +819,8 @@ func (m *Manager) downloadRangeAttempt(
 	finalPath string,
 	t *Task,
 ) (int64, string, string, map[string]bool, error) {
-	n, sha, ct, failedHosts, _, err := m.downloadRangeAttemptWithBlocked(ctx, spec, urls, finalPath, t)
-	return n, sha, ct, failedHosts, err
+	n, sha, ct, meta, err := m.downloadRangeAttemptWithBlocked(ctx, spec, urls, finalPath, t)
+	return n, sha, ct, meta.failedHosts, err
 }
 
 func (m *Manager) downloadRangeAttemptWithBlocked(
@@ -696,7 +829,7 @@ func (m *Manager) downloadRangeAttemptWithBlocked(
 	urls []string,
 	finalPath string,
 	t *Task,
-) (int64, string, string, map[string]bool, map[string]bool, error) {
+) (int64, string, string, rangeAttemptMeta, error) {
 	var cleanURLs []string
 	var lastValidateErr error
 	rejectedNodes := 0
@@ -718,17 +851,17 @@ func (m *Manager) downloadRangeAttemptWithBlocked(
 	if len(cleanURLs) == 0 {
 		if rejectedNodes > 0 {
 			if spec.allRejectedMsg != "" {
-				return 0, "", "", nil, nil, &site.Error{
+				return 0, "", "", rangeAttemptMeta{unavailableURLs: append([]string(nil), urls...)}, &site.Error{
 					Site:    spec.site,
 					Kind:    site.ErrKindUnavailable,
 					Message: spec.allRejectedMsg,
 				}
 			}
 			if lastValidateErr != nil {
-				return 0, "", "", nil, nil, lastValidateErr
+				return 0, "", "", rangeAttemptMeta{}, lastValidateErr
 			}
 		}
-		return 0, "", "", nil, nil, &site.Error{
+		return 0, "", "", rangeAttemptMeta{}, &site.Error{
 			Site:    spec.site,
 			Kind:    site.ErrKindUnavailable,
 			Message: "下载地址列表为空",
@@ -740,21 +873,21 @@ func (m *Manager) downloadRangeAttemptWithBlocked(
 		root = t.ItemDir
 		r, err := filepath.Rel(root, finalPath)
 		if err != nil {
-			return 0, "", "", nil, nil, err
+			return 0, "", "", rangeAttemptMeta{}, err
 		}
 		rel = filepath.ToSlash(r)
 	}
 	if _, err := library.ResolveItemPath(root, rel); err != nil {
-		return 0, "", "", nil, nil, err
+		return 0, "", "", rangeAttemptMeta{}, err
 	}
 	if _, err := library.ResolveItemPath(root, rel+".part"); err != nil {
-		return 0, "", "", nil, nil, err
+		return 0, "", "", rangeAttemptMeta{}, err
 	}
 	if err := m.claimTaskFile(t, root, rel, finalPath); err != nil {
-		return 0, "", "", nil, nil, err
+		return 0, "", "", rangeAttemptMeta{}, err
 	}
 	if err := ctx.Err(); err != nil {
-		return 0, "", "", nil, nil, err
+		return 0, "", "", rangeAttemptMeta{}, err
 	}
 
 	relID := taskFileIdentity(rel)
@@ -767,13 +900,13 @@ func (m *Manager) downloadRangeAttemptWithBlocked(
 		for _, file := range t.Files {
 			if taskFileIdentity(file.Path) == relID && file.TotalBytes > 0 && library.VerifyMediaFile(root, library.MediaFile{Path: rel, Bytes: file.TotalBytes, SHA256: file.SHA256}, true) {
 				sha, sz, err := hashFileSHA256(finalPath)
-				return sz, sha, "", nil, nil, err
+				return sz, sha, "", rangeAttemptMeta{}, err
 			}
 		}
 	}
 
 	if err := os.MkdirAll(filepath.Dir(finalPath), 0o700); err != nil {
-		return 0, "", "", nil, nil, err
+		return 0, "", "", rangeAttemptMeta{}, err
 	}
 
 	m.mu.Lock()
@@ -821,7 +954,7 @@ func (m *Manager) downloadRangeAttemptWithBlocked(
 	}
 	if totalSize > 0 && offset > totalSize {
 		if err := os.Truncate(partPath, 0); err != nil {
-			return 0, "", "", nil, nil, err
+			return 0, "", "", rangeAttemptMeta{}, err
 		}
 		offset = 0
 		totalSize = -1
@@ -831,25 +964,26 @@ func (m *Manager) downloadRangeAttemptWithBlocked(
 	var activeURL string
 	urlIdx := 0
 	segRetries := 0
+	partialProgressResets := 0
+	minProgressResetBytes := min(int64(minSegmentProgressResetBytes), max(chunkSize/4, int64(1)))
 	activeURLRetried := false
 	redirectBlockedCount := 0
 	fullResets := 0
 	var lastErr error
 	var lastRecoverableErr error
-	var failedHosts map[string]bool
-	var redirectBlockedHosts map[string]bool
+	var meta rangeAttemptMeta
 	recordFailedHost := func(rawURL, finalHost string) {
-		if failedHosts == nil {
-			failedHosts = make(map[string]bool)
+		if meta.failedHosts == nil {
+			meta.failedHosts = make(map[string]bool)
 		}
-		addFailedHost(failedHosts, rawURL, finalHost)
+		addFailedHost(meta.failedHosts, rawURL, finalHost)
 	}
 	recordRedirectBlockedHost := func(rawURL string) {
 		if hostKey := canonicalMediaHostKey(rawURL); hostKey != "" {
-			if redirectBlockedHosts == nil {
-				redirectBlockedHosts = make(map[string]bool)
+			if meta.redirectBlockedHosts == nil {
+				meta.redirectBlockedHosts = make(map[string]bool)
 			}
-			redirectBlockedHosts[hostKey] = true
+			meta.redirectBlockedHosts[hostKey] = true
 		}
 	}
 	visitedCand := make([]bool, len(cleanURLs))
@@ -866,14 +1000,14 @@ func (m *Manager) downloadRangeAttemptWithBlocked(
 		visitedCount = 0
 	}
 	skipRedirectBlockedSinglePass := func() {
-		for steps := 0; steps < len(cleanURLs) && visitedCount < len(cleanURLs) && len(redirectBlockedHosts) > 0; steps++ {
+		for steps := 0; steps < len(cleanURLs) && visitedCount < len(cleanURLs) && len(meta.redirectBlockedHosts) > 0; steps++ {
 			slot := urlIdx % len(cleanURLs)
 			if visitedCand[slot] {
 				urlIdx++
 				continue
 			}
 			nextHost := canonicalMediaHostKey(cleanURLs[slot])
-			if nextHost == "" || !redirectBlockedHosts[nextHost] {
+			if nextHost == "" || !meta.redirectBlockedHosts[nextHost] {
 				break
 			}
 			markCandidateVisited(slot)
@@ -882,12 +1016,12 @@ func (m *Manager) downloadRangeAttemptWithBlocked(
 		}
 	}
 	skipRedirectBlockedRotation := func() {
-		if len(redirectBlockedHosts) == 0 {
+		if len(meta.redirectBlockedHosts) == 0 {
 			return
 		}
 		for skipped := 0; skipped < len(cleanURLs); skipped++ {
 			nextHost := canonicalMediaHostKey(cleanURLs[urlIdx%len(cleanURLs)])
-			if nextHost == "" || !redirectBlockedHosts[nextHost] {
+			if nextHost == "" || !meta.redirectBlockedHosts[nextHost] {
 				break
 			}
 			urlIdx++
@@ -899,6 +1033,7 @@ func (m *Manager) downloadRangeAttemptWithBlocked(
 		contentType = ""
 		activeURL = ""
 		activeURLRetried = false
+		partialProgressResets = 0
 		resetVisited()
 		t.TotalBytes = 0
 		for i := range t.Files {
@@ -912,7 +1047,7 @@ func (m *Manager) downloadRangeAttemptWithBlocked(
 
 	for {
 		if ctx.Err() != nil {
-			return offset, "", "", failedHosts, redirectBlockedHosts, ctx.Err()
+			return offset, "", "", meta, ctx.Err()
 		}
 		if totalSize > 0 && offset == totalSize {
 			break
@@ -947,6 +1082,7 @@ func (m *Manager) downloadRangeAttemptWithBlocked(
 				}
 			}
 			segRetries = 0
+			partialProgressResets = 0
 			activeURLRetried = false
 			redirectBlockedCount = 0
 			lastRecoverableErr = nil
@@ -986,7 +1122,7 @@ func (m *Manager) downloadRangeAttemptWithBlocked(
 			skipRedirectBlockedSinglePass()
 			if visitedCount >= len(cleanURLs) {
 				if lastRecoverableErr == nil && redirectBlockedCount >= len(cleanURLs) && spec.allRejectedMsg != "" {
-					return offset, "", "", failedHosts, redirectBlockedHosts, &site.Error{
+					return offset, "", "", meta, &site.Error{
 						Site:       spec.site,
 						Kind:       site.ErrKindUnavailable,
 						HTTPStatus: httpStatus,
@@ -995,9 +1131,9 @@ func (m *Manager) downloadRangeAttemptWithBlocked(
 					}
 				}
 				if lastRecoverableErr != nil {
-					return offset, "", "", failedHosts, redirectBlockedHosts, lastRecoverableErr
+					return offset, "", "", meta, lastRecoverableErr
 				}
-				return offset, "", "", failedHosts, redirectBlockedHosts, &redirectBlockedError{err: lastErr}
+				return offset, "", "", meta, &redirectBlockedError{err: lastErr}
 			}
 			continue
 		}
@@ -1006,7 +1142,7 @@ func (m *Manager) downloadRangeAttemptWithBlocked(
 		if errKind == site.ErrKindRiskControl || errKind == site.ErrKindRateLimited || errKind == site.ErrKindAuthRequired || errKind == site.ErrKindBlocked || errKind == site.ErrKindSchemaChanged || isStorageError(err) {
 			m.recordAttemptHost(t, attemptFile, offset, targetURL, res.finalHost, segRetries+1, errKind, httpStatus)
 			m.logDownloadAttemptFailure(spec.site, t, attemptFile, offset, targetURL, res.finalHost, segRetries+1, errKind, httpStatus, err)
-			return offset, "", "", failedHosts, redirectBlockedHosts, err
+			return offset, "", "", meta, err
 		}
 
 		// Rotated candidate (or stale on-disk .part) returned a valid 206 with a
@@ -1051,7 +1187,7 @@ func (m *Manager) downloadRangeAttemptWithBlocked(
 					siteLabel, taskLogID(t), attemptFile, resetHost, prevTotal, res.totalSize, prevOffset, fullResets)
 			}
 			if fullResets >= 5 {
-				return offset, "", "", failedHosts, redirectBlockedHosts, &networkPauseError{
+				return offset, "", "", meta, &networkPauseError{
 					message: "已暂停（网络）：候选文件大小变化且重试已达上限",
 					err:     lastErr,
 				}
@@ -1077,7 +1213,7 @@ func (m *Manager) downloadRangeAttemptWithBlocked(
 			m.recordAttemptHost(t, attemptFile, offset, targetURL, res.finalHost, fullResets, site.ErrKindNetwork, status)
 			m.logDownloadAttemptFailure(spec.site, t, attemptFile, offset, targetURL, res.finalHost, fullResets, site.ErrKindNetwork, status, err)
 			if fullResets >= 5 {
-				return offset, "", "", failedHosts, redirectBlockedHosts, &networkPauseError{
+				return offset, "", "", meta, &networkPauseError{
 					message: "已暂停（网络）：节点不支持分段续传且重试已达上限",
 					err:     lastErr,
 				}
@@ -1092,29 +1228,41 @@ func (m *Manager) downloadRangeAttemptWithBlocked(
 			urlIdx++
 			lastRecoverableErr = err
 			recordFailedHost(targetURL, res.finalHost)
+			if errKind == site.ErrKindUnavailable {
+				meta.unavailableURLs = append(meta.unavailableURLs, targetURL)
+			}
 			m.recordAttemptHost(t, attemptFile, offset, targetURL, res.finalHost, segRetries, errKind, httpStatus)
 			m.logDownloadAttemptFailure(spec.site, t, attemptFile, offset, targetURL, res.finalHost, segRetries, errKind, httpStatus, err)
 			skipRedirectBlockedSinglePass()
 			if visitedCount >= len(cleanURLs) {
-				return offset, "", "", failedHosts, redirectBlockedHosts, lastErr
+				return offset, "", "", meta, lastErr
 			}
 			continue
 		}
 
 		// Transport error (premature EOF, timeout, reset, 5xx): keep written bytes,
 		// retry the active representation once before rotating across candidates
-		// when offset > 0, and bound total segment retries to 5 with backoff.
-		wroteProgress := res.newOffset > offset
+		// when offset > 0, and bound zero-progress/trickle retries to 5 with backoff.
+		// Meaningful forward progress (>= minProgressResetBytes) resets segRetries up
+		// to maxPartialProgressResets consecutive interruptions so mid-segment resets
+		// (e.g. CDN HTTP/2 INTERNAL_ERROR every 512 KiB) finish cleanly without
+		// spurious network pauses while still bounding pathological trickle loops.
+		progressBytes := res.newOffset - offset
+		wroteProgress := progressBytes > 0
 		offset = res.newOffset
 		if res.totalSize > 0 {
 			totalSize = res.totalSize
 		}
+		partialCapReached := partialProgressResets >= maxPartialProgressResets
+		meaningfulProgress := progressBytes >= minProgressResetBytes && !partialCapReached
 		if wroteProgress {
 			activeURL = targetURL
 			if ct != "" {
 				contentType = ct
 			}
-			activeURLRetried = false
+			if !partialCapReached {
+				activeURLRetried = false
+			}
 			for i := range t.Files {
 				fid := taskFileIdentity(t.Files[i].Path)
 				if fid == relID || (trimmedID != "" && fid == trimmedID) {
@@ -1125,10 +1273,27 @@ func (m *Manager) downloadRangeAttemptWithBlocked(
 				}
 			}
 		}
-		segRetries++
-		retrySameURL := offset > 0 && !activeURLRetried && len(cleanURLs) > 1 && ((activeURL != "" && targetURL == activeURL) || (activeURL == "" && urlIdx == 0))
+		var logAttempt int
+		var backoffUnits int64
+		if meaningfulProgress {
+			segRetries = 0
+			partialProgressResets++
+			logAttempt = 1
+			backoffUnits = 1
+		} else {
+			segRetries++
+			logAttempt = segRetries
+			backoffUnits = int64(1 << (segRetries - 1))
+			if backoffUnits > 16 {
+				backoffUnits = 16
+			}
+		}
+		retrySameURL := !partialCapReached && offset > 0 && !activeURLRetried && len(cleanURLs) > 1 && ((activeURL != "" && targetURL == activeURL) || (activeURL == "" && urlIdx == 0))
 		if retrySameURL {
 			activeURLRetried = true
+		} else if meaningfulProgress && len(cleanURLs) == 1 {
+			// Sole candidate URL is actively making forward progress: keep retrying it
+			// without placing it in host cooldown.
 		} else {
 			markCandidateVisited(currSlot)
 			urlIdx++
@@ -1137,37 +1302,33 @@ func (m *Manager) downloadRangeAttemptWithBlocked(
 			m.noteFailedMediaHost(spec.site, targetURL, mediaHostTransportFailedTTL)
 		}
 		lastRecoverableErr = err
-		m.recordAttemptHost(t, attemptFile, offset, targetURL, res.finalHost, segRetries, errKind, httpStatus)
-		m.logDownloadAttemptFailure(spec.site, t, attemptFile, offset, targetURL, res.finalHost, segRetries, errKind, httpStatus, err)
+		m.recordAttemptHost(t, attemptFile, offset, targetURL, res.finalHost, logAttempt, errKind, httpStatus)
+		m.logDownloadAttemptFailure(spec.site, t, attemptFile, offset, targetURL, res.finalHost, logAttempt, errKind, httpStatus, err)
 		if segRetries >= 5 {
 			recordFailedHost(targetURL, res.finalHost)
 			m.noteFailedMediaHost(spec.site, targetURL, mediaHostTransportFailedTTL)
-			return offset, "", "", failedHosts, redirectBlockedHosts, &networkPauseError{
+			return offset, "", "", meta, &networkPauseError{
 				message: "已暂停（网络）：分段重试已达上限",
 				err:     lastErr,
 			}
 		}
 
-		// Exponential backoff: 1, 2, 4, 8, 16 units
-		backoffUnits := int64(1 << (segRetries - 1))
-		if backoffUnits > 16 {
-			backoffUnits = 16
-		}
+		// Exponential backoff: 1, 2, 4, 8, 16 units (1 unit on meaningful forward progress)
 		sleepDur := time.Duration(backoffUnits) * backoffScale
 		sleepDur = time.Duration(float64(sleepDur) * (0.8 + 0.4*jitterrand.Float64()))
 		select {
 		case <-ctx.Done():
-			return offset, "", "", failedHosts, redirectBlockedHosts, ctx.Err()
+			return offset, "", "", meta, ctx.Err()
 		case <-time.After(sleepDur):
 		}
 	}
 
 	shaHex, actualSize, err := hashFileSHA256(partPath)
 	if err != nil {
-		return offset, "", "", failedHosts, redirectBlockedHosts, err
+		return offset, "", "", meta, err
 	}
 	if totalSize > 0 && actualSize != totalSize {
-		return actualSize, "", "", failedHosts, redirectBlockedHosts, &site.Error{
+		return actualSize, "", "", meta, &site.Error{
 			Site:    spec.site,
 			Kind:    site.ErrKindNetwork,
 			Message: fmt.Sprintf("文件大小校验不一致: 实际 %d != 预期 %d", actualSize, totalSize),
@@ -1175,7 +1336,7 @@ func (m *Manager) downloadRangeAttemptWithBlocked(
 	}
 
 	if err := os.Rename(partPath, finalPath); err != nil {
-		return actualSize, "", "", failedHosts, redirectBlockedHosts, err
+		return actualSize, "", "", meta, err
 	}
 	for i := range t.Files {
 		if taskFileIdentity(t.Files[i].Path) == relID {
@@ -1189,7 +1350,7 @@ func (m *Manager) downloadRangeAttemptWithBlocked(
 	if spec.updateFinalRow || spec.reuseVerified {
 		m.persistTaskProgress(*t)
 	}
-	return actualSize, shaHex, contentType, failedHosts, redirectBlockedHosts, nil
+	return actualSize, shaHex, contentType, meta, nil
 }
 
 func (m *Manager) fetchRangeSegment(

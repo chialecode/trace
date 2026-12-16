@@ -3,13 +3,18 @@ package download
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -398,4 +403,697 @@ func TestEnqueueSingleTaskSupersedesPriorFailedAndPartialRows(t *testing.T) {
 	if raw, err := os.ReadFile(unownedUserFile); err != nil || string(raw) != "keep-user-file" {
 		t.Fatalf("unowned user file was modified: raw=%q err=%v", raw, err)
 	}
+}
+
+func TestCanonicalMediaResourceKey(t *testing.T) {
+	t.Parallel()
+
+	sameCases := []struct {
+		name string
+		a    string
+		b    string
+	}{
+		{
+			name: "weibo_resigned_livephoto_redirector",
+			a:    "https://video.weibo.com/media/play?livephoto=" + url.QueryEscape("https://livephoto.us.sinaimg.cn/001synth.mov?Expires=1700000001&ssig=SYNTH_SIG_A&KID=unistore,video"),
+			b:    "https://video.weibo.com/media/play?livephoto=" + url.QueryEscape("https://livephoto.us.sinaimg.cn/001synth.mov?KID=unistore,video&Expires=1700000099&ssig=SYNTH_SIG_B"),
+		},
+		{
+			name: "direct_signed_cdn_url_ephemeral_params_and_case",
+			a:    "https://CDN.Example.COM:443/path/clip.mov?Expires=100&ssig=AAA&KID=unistore,video&sign=s1&deadline=10&x-expires=1&x-signature=x1&auth_key=k1&t=1&e=2&osign=o1&timestamp=9",
+			b:    "https://cdn.example.com/path/clip.mov?KID=unistore,video&expires=200&SSIG=BBB&signature=s2",
+		},
+		{
+			name: "douyin_same_video_id_resigned",
+			a:    "https://www.douyin.com/aweme/v1/play/?video_id=v0200synth1&ratio=1080p&sign=OLD&expires=100",
+			b:    "https://www.douyin.com/aweme/v1/play/?ratio=1080p&video_id=v0200synth1&sign=NEW&expires=200",
+		},
+	}
+	for _, tc := range sameCases {
+		t.Run("same/"+tc.name, func(t *testing.T) {
+			ka, kb := canonicalMediaResourceKey(tc.a), canonicalMediaResourceKey(tc.b)
+			if ka == "" || ka != kb {
+				t.Fatalf("canonical keys differ:\n  a=%q\n  b=%q", ka, kb)
+			}
+		})
+	}
+
+	diffCases := []struct {
+		name string
+		a    string
+		b    string
+	}{
+		{
+			name: "weibo_livephoto_distinct_inner_path",
+			a:    "https://video.weibo.com/media/play?livephoto=" + url.QueryEscape("https://livephoto.us.sinaimg.cn/001synth.mov?Expires=100&ssig=AAA&KID=unistore,video"),
+			b:    "https://video.weibo.com/media/play?livephoto=" + url.QueryEscape("https://livephoto.us.sinaimg.cn/002synth.mov?Expires=100&ssig=AAA&KID=unistore,video"),
+		},
+		{
+			name: "douyin_distinct_video_id",
+			a:    "https://www.douyin.com/aweme/v1/play/?video_id=v0200synth1&ratio=1080p&sign=AAA",
+			b:    "https://www.douyin.com/aweme/v1/play/?video_id=v0200synth2&ratio=1080p&sign=AAA",
+		},
+		{
+			name: "x_distinct_format_or_name",
+			a:    "https://pbs.twimg.com/media/synth1?format=jpg&name=orig",
+			b:    "https://pbs.twimg.com/media/synth1?format=png&name=orig",
+		},
+		{
+			name: "distinct_host",
+			a:    "https://cdn1.example.com/001.mp4?Expires=100&ssig=AAA",
+			b:    "https://cdn2.example.com/001.mp4?Expires=100&ssig=AAA",
+		},
+		{
+			name: "malformed_queries_do_not_collapse",
+			a:    "https://cdn.example.com/001.mp4?bad=%ZZ1",
+			b:    "https://cdn.example.com/001.mp4?bad=%ZZ2",
+		},
+	}
+	for _, tc := range diffCases {
+		t.Run("diff/"+tc.name, func(t *testing.T) {
+			ka, kb := canonicalMediaResourceKey(tc.a), canonicalMediaResourceKey(tc.b)
+			if ka == kb {
+				t.Fatalf("distinct resources unexpectedly collapsed to %q", ka)
+			}
+		})
+	}
+}
+
+func TestDownloadRangeDeduplicatesResigned404Refresh(t *testing.T) {
+	t.Parallel()
+	payload := bytes.Repeat([]byte("synthetic-livephoto-mp4-"), 128)
+
+	var (
+		playHits      atomic.Int32
+		mov001Hits    atomic.Int32
+		mov002Hits    atomic.Int32
+		direct404Hits atomic.Int32
+		directAltHits atomic.Int32
+		forbidOldHits atomic.Int32
+		forbidNewHits atomic.Int32
+		net5xxOldHits atomic.Int32
+		net5xxNewHits atomic.Int32
+	)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/media/play":
+			playHits.Add(1)
+			target := r.URL.Query().Get("livephoto")
+			if target == "" {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			http.Redirect(w, r, target, http.StatusFound)
+		case "/001.mov":
+			mov001Hits.Add(1)
+			w.WriteHeader(http.StatusNotFound)
+		case "/002.mov":
+			mov002Hits.Add(1)
+			w.Header().Set("Content-Type", "video/mp4")
+			http.ServeContent(w, r, "002.mov", time.Time{}, bytes.NewReader(payload))
+		case "/direct404.mov":
+			direct404Hits.Add(1)
+			w.WriteHeader(http.StatusNotFound)
+		case "/direct_alt.mov":
+			directAltHits.Add(1)
+			w.Header().Set("Content-Type", "video/mp4")
+			http.ServeContent(w, r, "direct_alt.mov", time.Time{}, bytes.NewReader(payload))
+		case "/signed403.mov":
+			if r.URL.Query().Get("ssig") == "OLD_SIG" || r.URL.Query().Get("osign") == "OLD_SIG" {
+				forbidOldHits.Add(1)
+				w.WriteHeader(http.StatusForbidden)
+				return
+			}
+			forbidNewHits.Add(1)
+			w.Header().Set("Content-Type", "video/mp4")
+			http.ServeContent(w, r, "signed403.mov", time.Time{}, bytes.NewReader(payload))
+		case "/net5xx.mov":
+			if r.URL.Query().Get("ssig") == "OLD_SIG" {
+				net5xxOldHits.Add(1)
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			net5xxNewHits.Add(1)
+			w.Header().Set("Content-Type", "video/mp4")
+			http.ServeContent(w, r, "net5xx.mov", time.Time{}, bytes.NewReader(payload))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	mgr, _, _ := setupDownloadEnv(t, http.NotFoundHandler(), 1)
+	mgr.backoffScale = time.Millisecond
+
+	t.Run("ResignedWeiboLivePhoto404Skipped", func(t *testing.T) {
+		playHits.Store(0)
+		mov001Hits.Store(0)
+		dir := t.TempDir()
+		task, err := mgr.enqueueSingleTask(Task{
+			Site:     "weibo",
+			Kind:     "dynamic",
+			TargetID: "wb404lp_resigned",
+			ItemDir:  dir,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		initialURL := srv.URL + "/media/play?livephoto=" + url.QueryEscape(srv.URL+"/001.mov?Expires=1700000001&ssig=OLD_SIG&KID=unistore,video")
+		refreshedURL := srv.URL + "/media/play?livephoto=" + url.QueryEscape(srv.URL+"/001.mov?Expires=1700000002&ssig=NEW_SIG&KID=unistore,video")
+
+		var refreshCalls atomic.Int32
+		spec := mgr.transportRangeSpec(localhostTransport(site.Weibo), "motion", true)
+		_, _, _, err = mgr.downloadRangeWithRefresh(
+			context.Background(),
+			spec,
+			[]string{initialURL},
+			filepath.Join(dir, "01_live.mp4"),
+			&task,
+			func() ([]string, error) {
+				refreshCalls.Add(1)
+				return []string{refreshedURL}, nil
+			},
+		)
+		if !site.IsKind(err, site.ErrKindUnavailable) {
+			t.Fatalf("err = %v, want ErrKindUnavailable", err)
+		}
+		if got := refreshCalls.Load(); got != 1 {
+			t.Fatalf("refreshCalls = %d, want 1", got)
+		}
+		if got := playHits.Load(); got != 1 {
+			t.Fatalf("playHits = %d, want 1 (re-signed 404 livephoto redirector must not fire twice)", got)
+		}
+		if got := mov001Hits.Load(); got != 1 {
+			t.Fatalf("mov001Hits = %d, want 1 (same 404 inner target must not fire twice)", got)
+		}
+		if len(task.Attempts) != 1 {
+			t.Fatalf("task.Attempts = %d, want 1", len(task.Attempts))
+		}
+	})
+
+	t.Run("ResignedDirectSigned404Skipped", func(t *testing.T) {
+		direct404Hits.Store(0)
+		dir := t.TempDir()
+		task, err := mgr.enqueueSingleTask(Task{
+			Site:     "weibo",
+			Kind:     "dynamic",
+			TargetID: "wb404direct_resigned",
+			ItemDir:  dir,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		initialURL := srv.URL + "/direct404.mov?Expires=1700000001&ssig=OLD_SIG&KID=unistore,video"
+		refreshedURL := srv.URL + "/direct404.mov?Expires=1700000002&ssig=NEW_SIG&KID=unistore,video"
+
+		spec := mgr.transportRangeSpec(localhostTransport(site.Weibo), "motion", true)
+		_, _, _, err = mgr.downloadRangeWithRefresh(
+			context.Background(),
+			spec,
+			[]string{initialURL},
+			filepath.Join(dir, "02_live.mp4"),
+			&task,
+			func() ([]string, error) {
+				return []string{refreshedURL}, nil
+			},
+		)
+		if !site.IsKind(err, site.ErrKindUnavailable) {
+			t.Fatalf("err = %v, want ErrKindUnavailable", err)
+		}
+		if got := direct404Hits.Load(); got != 1 {
+			t.Fatalf("direct404Hits = %d, want 1", got)
+		}
+		if len(task.Attempts) != 1 {
+			t.Fatalf("task.Attempts = %d, want 1", len(task.Attempts))
+		}
+	})
+
+	t.Run("Resigned404FilteredWhenFreshAlternateAvailable", func(t *testing.T) {
+		direct404Hits.Store(0)
+		directAltHits.Store(0)
+		dir := t.TempDir()
+		task, err := mgr.enqueueSingleTask(Task{
+			Site:     "weibo",
+			Kind:     "dynamic",
+			TargetID: "wb404mixed_alt",
+			ItemDir:  dir,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		spec := mgr.transportRangeSpec(localhostTransport(site.Weibo), "motion", true)
+		n, _, _, err := mgr.downloadRangeWithRefresh(
+			context.Background(),
+			spec,
+			[]string{srv.URL + "/direct404.mov?Expires=100&ssig=OLD"},
+			filepath.Join(dir, "03_live.mp4"),
+			&task,
+			func() ([]string, error) {
+				return []string{
+					srv.URL + "/direct404.mov?Expires=200&ssig=NEW",
+					srv.URL + "/direct_alt.mov?Expires=200&ssig=NEW",
+				}, nil
+			},
+		)
+		if err != nil {
+			t.Fatalf("downloadRangeWithRefresh failed: %v", err)
+		}
+		if n != int64(len(payload)) || direct404Hits.Load() != 1 || directAltHits.Load() != 1 {
+			t.Fatalf("unexpected counts: n=%d direct404=%d alt=%d", n, direct404Hits.Load(), directAltHits.Load())
+		}
+	})
+
+	t.Run("Resigned403ForbiddenStillRetriesAndSucceeds", func(t *testing.T) {
+		forbidOldHits.Store(0)
+		forbidNewHits.Store(0)
+		dir := t.TempDir()
+		task, err := mgr.enqueueSingleTask(Task{
+			Site:     "weibo",
+			Kind:     "dynamic",
+			TargetID: "wb403_resigned",
+			ItemDir:  dir,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		spec := mgr.transportRangeSpec(localhostTransport(site.Weibo), "motion", true)
+		n, _, _, err := mgr.downloadRangeWithRefresh(
+			context.Background(),
+			spec,
+			[]string{srv.URL + "/signed403.mov?Expires=100&ssig=OLD_SIG&KID=unistore,video"},
+			filepath.Join(dir, "04_live.mp4"),
+			&task,
+			func() ([]string, error) {
+				return []string{srv.URL + "/signed403.mov?Expires=200&ssig=FRESH_SIG&KID=unistore,video"}, nil
+			},
+		)
+		if err != nil {
+			t.Fatalf("HTTP 403 re-signed retry failed: %v", err)
+		}
+		if n != int64(len(payload)) || forbidOldHits.Load() != 1 || forbidNewHits.Load() != 1 {
+			t.Fatalf("unexpected 403 retry counts: n=%d old=%d new=%d", n, forbidOldHits.Load(), forbidNewHits.Load())
+		}
+	})
+
+	t.Run("DistinctInnerLivePhoto404RefreshRetriesAndSucceeds", func(t *testing.T) {
+		playHits.Store(0)
+		mov001Hits.Store(0)
+		mov002Hits.Store(0)
+		dir := t.TempDir()
+		task, err := mgr.enqueueSingleTask(Task{
+			Site:     "weibo",
+			Kind:     "dynamic",
+			TargetID: "wb404lp_distinct",
+			ItemDir:  dir,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		initialURL := srv.URL + "/media/play?livephoto=" + url.QueryEscape(srv.URL+"/001.mov?Expires=100&ssig=OLD&KID=unistore,video")
+		refreshedURL := srv.URL + "/media/play?livephoto=" + url.QueryEscape(srv.URL+"/002.mov?Expires=200&ssig=NEW&KID=unistore,video")
+
+		spec := mgr.transportRangeSpec(localhostTransport(site.Weibo), "motion", true)
+		n, _, _, err := mgr.downloadRangeWithRefresh(
+			context.Background(),
+			spec,
+			[]string{initialURL},
+			filepath.Join(dir, "05_live.mp4"),
+			&task,
+			func() ([]string, error) {
+				return []string{refreshedURL}, nil
+			},
+		)
+		if err != nil {
+			t.Fatalf("distinct livephoto refresh failed: %v", err)
+		}
+		if n != int64(len(payload)) || playHits.Load() != 2 || mov001Hits.Load() != 1 || mov002Hits.Load() != 1 {
+			t.Fatalf("unexpected distinct livephoto counts: n=%d play=%d mov001=%d mov002=%d", n, playHits.Load(), mov001Hits.Load(), mov002Hits.Load())
+		}
+	})
+
+	t.Run("Mixed403PrimaryAnd404BackupPreserves403Refresh", func(t *testing.T) {
+		forbidOldHits.Store(0)
+		forbidNewHits.Store(0)
+		direct404Hits.Store(0)
+		dir := t.TempDir()
+		task, err := mgr.enqueueSingleTask(Task{
+			Site:     "bilibili",
+			Kind:     "video",
+			TargetID: "BV1mix403404",
+			ItemDir:  dir,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		spec := mgr.transportRangeSpec(localhostTransport(site.Bilibili), "video", true)
+		n, _, _, err := mgr.downloadRangeWithRefresh(
+			context.Background(),
+			spec,
+			[]string{
+				srv.URL + "/signed403.mov?deadline=1700000100&osign=OLD_SIG",
+				srv.URL + "/direct404.mov?deadline=1700000100&osign=OLD_SIG",
+			},
+			filepath.Join(dir, "06_mixed.mp4"),
+			&task,
+			func() ([]string, error) {
+				return []string{
+					srv.URL + "/signed403.mov?deadline=1700000200&osign=FRESH_SIG",
+					srv.URL + "/direct404.mov?deadline=1700000200&osign=FRESH_SIG",
+				}, nil
+			},
+		)
+		if err != nil {
+			t.Fatalf("mixed [primary 403, backup 404] refresh recovery failed: %v", err)
+		}
+		if n != int64(len(payload)) {
+			t.Fatalf("downloaded %d bytes, want %d", n, len(payload))
+		}
+		if forbidOldHits.Load() != 1 || forbidNewHits.Load() != 1 {
+			t.Fatalf("primary 403 hits = (old=%d, new=%d), want (1, 1)", forbidOldHits.Load(), forbidNewHits.Load())
+		}
+		if direct404Hits.Load() != 1 {
+			t.Fatalf("backup 404 hits = %d, want 1 (404 backup must not be requested twice)", direct404Hits.Load())
+		}
+	})
+
+	t.Run("Mixed404BackupAnd403PrimarySkipsBackup404", func(t *testing.T) {
+		forbidOldHits.Store(0)
+		forbidNewHits.Store(0)
+		direct404Hits.Store(0)
+		dir := t.TempDir()
+		task, err := mgr.enqueueSingleTask(Task{
+			Site:     "bilibili",
+			Kind:     "video",
+			TargetID: "BV1mix404403",
+			ItemDir:  dir,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		spec := mgr.transportRangeSpec(localhostTransport(site.Bilibili), "video", true)
+		n, _, _, err := mgr.downloadRangeWithRefresh(
+			context.Background(),
+			spec,
+			[]string{
+				srv.URL + "/direct404.mov?deadline=1700000100&osign=OLD_SIG",
+				srv.URL + "/signed403.mov?deadline=1700000100&osign=OLD_SIG",
+			},
+			filepath.Join(dir, "07_mixed_rev.mp4"),
+			&task,
+			func() ([]string, error) {
+				return []string{
+					srv.URL + "/direct404.mov?deadline=1700000200&osign=FRESH_SIG",
+					srv.URL + "/signed403.mov?deadline=1700000200&osign=FRESH_SIG",
+				}, nil
+			},
+		)
+		if err != nil {
+			t.Fatalf("mixed [backup 404, primary 403] refresh recovery failed: %v", err)
+		}
+		if n != int64(len(payload)) || forbidOldHits.Load() != 1 || forbidNewHits.Load() != 1 || direct404Hits.Load() != 1 {
+			t.Fatalf("unexpected counts: n=%d old403=%d new403=%d backup404=%d", n, forbidOldHits.Load(), forbidNewHits.Load(), direct404Hits.Load())
+		}
+	})
+
+	t.Run("Mixed5xxPrimaryAnd404BackupPreservesPrimaryRefresh", func(t *testing.T) {
+		net5xxOldHits.Store(0)
+		net5xxNewHits.Store(0)
+		direct404Hits.Store(0)
+		dir := t.TempDir()
+		task, err := mgr.enqueueSingleTask(Task{
+			Site:     "weibo",
+			Kind:     "dynamic",
+			TargetID: "wb_mix_5xx_404",
+			ItemDir:  dir,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		spec := mgr.transportRangeSpec(localhostTransport(site.Weibo), "video", true)
+		n, _, _, err := mgr.downloadRangeWithRefresh(
+			context.Background(),
+			spec,
+			[]string{
+				srv.URL + "/net5xx.mov?Expires=1700000100&ssig=OLD_SIG",
+				srv.URL + "/direct404.mov?Expires=1700000100&ssig=OLD_SIG",
+			},
+			filepath.Join(dir, "08_mixed_5xx.mp4"),
+			&task,
+			func() ([]string, error) {
+				return []string{
+					srv.URL + "/net5xx.mov?Expires=1700000200&ssig=FRESH_SIG",
+					srv.URL + "/direct404.mov?Expires=1700000200&ssig=FRESH_SIG",
+				}, nil
+			},
+		)
+		if err != nil {
+			t.Fatalf("mixed [primary 5xx, backup 404] refresh recovery failed: %v", err)
+		}
+		if n != int64(len(payload)) || net5xxOldHits.Load() != 1 || net5xxNewHits.Load() != 1 || direct404Hits.Load() != 1 {
+			t.Fatalf("unexpected counts: n=%d old5xx=%d new5xx=%d backup404=%d", n, net5xxOldHits.Load(), net5xxNewHits.Load(), direct404Hits.Load())
+		}
+	})
+}
+
+func serveTruncatingRange(w http.ResponseWriter, r *http.Request, payload []byte, maxBytesPerResp int) {
+	rh := strings.TrimSpace(r.Header.Get("Range"))
+	start, end := 0, len(payload)-1
+	if strings.HasPrefix(rh, "bytes=") {
+		parts := strings.SplitN(strings.TrimPrefix(rh, "bytes="), "-", 2)
+		if len(parts) == 2 {
+			if s, err := strconv.Atoi(parts[0]); err == nil && s >= 0 && s < len(payload) {
+				start = s
+			}
+			if e, err := strconv.Atoi(parts[1]); err == nil && e >= start {
+				end = min(e, len(payload)-1)
+			}
+		}
+	}
+	segLen := end - start + 1
+	w.Header().Set("Content-Type", "video/mp4")
+	w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, len(payload)))
+	w.Header().Set("Content-Length", strconv.Itoa(segLen))
+	w.WriteHeader(http.StatusPartialContent)
+
+	toWrite := segLen
+	if maxBytesPerResp > 0 && toWrite > maxBytesPerResp {
+		toWrite = maxBytesPerResp
+	}
+	_, _ = w.Write(payload[start : start+toWrite])
+	// Returning after writing fewer bytes than Content-Length causes net/http
+	// to close the connection prematurely, simulating mid-segment H2 reset/EOF.
+}
+
+func TestDownloadRangeResetsRetriesOnForwardProgressAndBoundsTrickle(t *testing.T) {
+	t.Parallel()
+
+	t.Run("ForwardProgress512KiBCompletesWithoutPause", func(t *testing.T) {
+		// 4 MiB payload with default 8 MiB chunkSize; server drops every 512 KiB
+		// (8 requests = 7 consecutive mid-segment resets > 5).
+		const (
+			totalBytes  = 4 << 20
+			dropPerResp = 512 << 10
+		)
+		payload := make([]byte, totalBytes)
+		for i := range payload {
+			payload[i] = byte((i*31 + 7) & 0xff)
+		}
+		wantSum := sha256.Sum256(payload)
+		wantSHA := hex.EncodeToString(wantSum[:])
+
+		var reqCount atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			reqCount.Add(1)
+			serveTruncatingRange(w, r, payload, dropPerResp)
+		}))
+		defer srv.Close()
+
+		mgr, _, _ := setupDownloadEnv(t, http.NotFoundHandler(), 1)
+		mgr.SetChunkSize(DefaultRangeChunkSize) // 8 MiB
+		mgr.SetBackoffScale(time.Millisecond)
+
+		dir := t.TempDir()
+		dest := filepath.Join(dir, "video.mp4")
+		task, err := mgr.enqueueSingleTask(Task{
+			Site:     "weibo",
+			Kind:     "dynamic",
+			TargetID: "wb_h2_512k_progress",
+			ItemDir:  dir,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		streamURL := srv.URL + "/video.mp4"
+		spec := mgr.transportRangeSpec(localhostTransport(site.Weibo), "video", true)
+		n, sha, _, _, err := mgr.downloadRangeAttempt(context.Background(), spec, []string{streamURL}, dest, &task)
+		if err != nil {
+			t.Fatalf("expected forward-progressing download to complete without network pause, got err=%v (reqs=%d)", err, reqCount.Load())
+		}
+		if n != totalBytes || sha != wantSHA {
+			t.Fatalf("got (n=%d, sha=%s), want (%d, %s)", n, sha, totalBytes, wantSHA)
+		}
+		if got := reqCount.Load(); got != 8 {
+			t.Fatalf("reqCount = %d, want 8 (4 MiB / 512 KiB)", got)
+		}
+		// Progress-reset attempts must log attempt=1 (never climbing to 5) and
+		// must not place the sole progressing host into failure cooldown.
+		if len(task.Attempts) != 7 {
+			t.Fatalf("task.Attempts = %d, want 7 mid-segment interruptions", len(task.Attempts))
+		}
+		for i, att := range task.Attempts {
+			if att.Attempt != 1 {
+				t.Fatalf("attempt[%d].Attempt = %d, want 1 (reset on forward progress)", i, att.Attempt)
+			}
+		}
+		if isMediaHostCooledDown(mgr, site.Weibo, streamURL) {
+			t.Fatalf("sole progressing host was unexpectedly placed into failure cooldown")
+		}
+	})
+
+	t.Run("SubThresholdTrickleStillPausesAt5Retries", func(t *testing.T) {
+		// Server sends only 16 bytes (< 64 KiB threshold) per request before dropping;
+		// must still hit segRetries >= 5 and return *networkPauseError.
+		payload := bytes.Repeat([]byte("T"), 256<<10)
+		var reqCount atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			reqCount.Add(1)
+			serveTruncatingRange(w, r, payload, 16)
+		}))
+		defer srv.Close()
+
+		mgr, _, _ := setupDownloadEnv(t, http.NotFoundHandler(), 1)
+		mgr.SetChunkSize(DefaultRangeChunkSize) // 8 MiB -> minProgressResetBytes = 64 KiB
+		mgr.SetBackoffScale(time.Millisecond)
+
+		dir := t.TempDir()
+		dest := filepath.Join(dir, "trickle.mp4")
+		task, err := mgr.enqueueSingleTask(Task{
+			Site:     "weibo",
+			Kind:     "dynamic",
+			TargetID: "wb_trickle_16b",
+			ItemDir:  dir,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		spec := mgr.transportRangeSpec(localhostTransport(site.Weibo), "video", true)
+		_, _, _, _, err = mgr.downloadRangeAttempt(context.Background(), spec, []string{srv.URL + "/trickle.mp4"}, dest, &task)
+		var np *networkPauseError
+		if !errors.As(err, &np) {
+			t.Fatalf("err = %v, want *networkPauseError on 16-byte trickle", err)
+		}
+		if got := reqCount.Load(); got != 5 {
+			t.Fatalf("reqCount = %d, want 5", got)
+		}
+	})
+
+	t.Run("PartialProgressResetCapBoundsConsecutiveInterruptions", func(t *testing.T) {
+		// With chunkSize=4096, minProgressResetBytes=1024. Server drops every 1024 bytes
+		// across a payload larger than (maxPartialProgressResets+10)*1024 so it can never
+		// finish a full chunk cleanly: must stop at maxPartialProgressResets + 5 retries.
+		const (
+			chunkSize   = 4096
+			dropPerResp = 1024
+		)
+		payload := bytes.Repeat([]byte("C"), (maxPartialProgressResets+10)*dropPerResp)
+		var reqCount atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			reqCount.Add(1)
+			serveTruncatingRange(w, r, payload, dropPerResp)
+		}))
+		defer srv.Close()
+
+		mgr, _, _ := setupDownloadEnv(t, http.NotFoundHandler(), 1)
+		mgr.SetChunkSize(chunkSize)
+		mgr.SetBackoffScale(time.Millisecond)
+
+		dir := t.TempDir()
+		dest := filepath.Join(dir, "capped.mp4")
+		task, err := mgr.enqueueSingleTask(Task{
+			Site:     "weibo",
+			Kind:     "dynamic",
+			TargetID: "wb_partial_cap",
+			ItemDir:  dir,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		spec := mgr.transportRangeSpec(localhostTransport(site.Weibo), "video", true)
+		_, _, _, _, err = mgr.downloadRangeAttempt(context.Background(), spec, []string{srv.URL + "/capped.mp4"}, dest, &task)
+		var np *networkPauseError
+		if !errors.As(err, &np) {
+			t.Fatalf("err = %v, want *networkPauseError after partial-progress reset cap", err)
+		}
+		wantReqs := int32(maxPartialProgressResets + 5)
+		if got := reqCount.Load(); got != wantReqs {
+			t.Fatalf("reqCount = %d, want %d (cap=%d + 5 retries)", got, wantReqs, maxPartialProgressResets)
+		}
+	})
+
+	t.Run("PartialProgressCapRotatesToHealthyAlternate", func(t *testing.T) {
+		const (
+			chunkSize   = 4096
+			dropPerResp = 1024
+		)
+		payload := make([]byte, (maxPartialProgressResets+10)*dropPerResp)
+		for i := range payload {
+			payload[i] = byte((i*17 + 3) & 0xff)
+		}
+		wantSum := sha256.Sum256(payload)
+		wantSHA := hex.EncodeToString(wantSum[:])
+
+		var flakyHits, healthyHits atomic.Int32
+		flakySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			flakyHits.Add(1)
+			serveTruncatingRange(w, r, payload, dropPerResp)
+		}))
+		defer flakySrv.Close()
+
+		healthySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			healthyHits.Add(1)
+			serveTruncatingRange(w, r, payload, 0)
+		}))
+		defer healthySrv.Close()
+
+		mgr, _, _ := setupDownloadEnv(t, http.NotFoundHandler(), 1)
+		mgr.SetChunkSize(chunkSize)
+		mgr.SetBackoffScale(time.Millisecond)
+
+		dir := t.TempDir()
+		dest := filepath.Join(dir, "rotated.mp4")
+		task, err := mgr.enqueueSingleTask(Task{
+			Site:     "weibo",
+			Kind:     "dynamic",
+			TargetID: "wb_partial_cap_rotate",
+			ItemDir:  dir,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		spec := mgr.transportRangeSpec(localhostTransport(site.Weibo), "video", true)
+		n, sha, _, _, err := mgr.downloadRangeAttempt(
+			context.Background(),
+			spec,
+			[]string{flakySrv.URL + "/stream.mp4", healthySrv.URL + "/stream.mp4"},
+			dest,
+			&task,
+		)
+		if err != nil {
+			t.Fatalf("expected rotation to healthy alternate after partial cap, got err=%v", err)
+		}
+		if n != int64(len(payload)) || sha != wantSHA {
+			t.Fatalf("got (n=%d, sha=%s), want (%d, %s)", n, sha, len(payload), wantSHA)
+		}
+		if flakyHits.Load() != int32(maxPartialProgressResets+1) {
+			t.Fatalf("flakyHits = %d, want %d (rotate immediately once cap reached)", flakyHits.Load(), maxPartialProgressResets+1)
+		}
+		if healthyHits.Load() == 0 {
+			t.Fatalf("expected healthy alternate to serve remainder, got 0 hits")
+		}
+	})
 }
