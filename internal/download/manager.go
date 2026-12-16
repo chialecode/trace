@@ -2131,7 +2131,10 @@ func (m *Manager) RetryActionable(allowedSites map[string]bool) (BatchRetryResul
 			}
 			delete(m.initialPlans, cand.taskID)
 			m.clearTaskCachedMetadataLocked(cand.taskID)
+			delete(m.manualProbeTasks, cand.taskID)
 			m.taskFaults.Delete(cand.taskID)
+		}
+		for _, cand := range updated {
 			// Batch retry limits backed-off sites to at most 1 single-shot manual probe task
 			// (accounting for any already active or queued probe on that site) so retrying
 			// many paused/failed tasks never bursts concurrent probes (DEC-089).
@@ -2789,7 +2792,22 @@ func (m *Manager) runTask(ctx context.Context, t Task, isManualProbe bool) {
 			return
 		}
 		if errKind == site.ErrKindQuota || errKind == site.ErrKindBackoff {
-			t.Status, t.PauseReason = "paused", errKind
+			t.Status = "paused"
+			t.PauseReason = errKind
+			t.ErrorKind = errKind
+			t.ErrorMessage = err.Error()
+			m.persistTaskProgress(t)
+			peerMsg := strings.TrimSpace(err.Error())
+			if peerMsg == "" {
+				if errKind == site.ErrKindQuota {
+					peerMsg = "本小时自动请求额度已用尽，已暂停同站点排队中的自动任务"
+				} else {
+					peerMsg = "站点处于退避期，等待退避结束"
+				}
+			}
+			m.pauseSiteQueuedAutoPeers(t.Site, t.TaskID, errKind, errKind, peerMsg)
+			m.recordTaskOutcome(t.TaskID, err)
+			return
 		}
 		if (errKind == site.ErrKindUnavailable || errKind == site.ErrKindBlocked) && t.Site == string(site.Bilibili) {
 			t.Status = "partial"
@@ -2831,6 +2849,7 @@ func (m *Manager) runTask(ctx context.Context, t Task, isManualProbe bool) {
 		t.ErrorKind = errKind
 		t.ErrorMessage = err.Error()
 		sanitizeAndRecomputeTerminalTask(&t)
+		m.capTerminalPartialProgress(&t)
 		m.persistTaskProgress(t)
 		m.recordTaskOutcome(t.TaskID, err)
 		return
@@ -2849,12 +2868,89 @@ func (m *Manager) runTask(ctx context.Context, t Task, isManualProbe bool) {
 			t.BytesDownloaded, t.TotalBytes = prevBytes, prevTotal
 		}
 		t.Progress = 1.0
+	} else {
+		m.capTerminalPartialProgress(&t)
 	}
 	m.persistTaskProgress(t)
 	m.recordTaskOutcome(t.TaskID, nil)
 	if isManualProbe || t.Source == "manual" {
 		m.notifyManualProbeResult(normalizeDownloadSite(t.Site), nil)
 	}
+}
+
+// capTerminalPartialProgress defensively caps terminal "partial" tasks below 100%
+// (0.99, matching recalculateTaskProgress) whenever failed/pending files, an error
+// reason, or persisted library missing items are present.
+func (m *Manager) capTerminalPartialProgress(t *Task) {
+	if t == nil || t.Status != "partial" || t.Progress <= 0.99 {
+		return
+	}
+	hasIncomplete := strings.TrimSpace(t.ErrorMessage) != "" ||
+		strings.TrimSpace(t.LastError) != "" ||
+		strings.TrimSpace(t.ErrorKind) != ""
+	if !hasIncomplete {
+		for _, f := range t.Files {
+			switch f.Status {
+			case "failed", "waiting", "downloading", "verifying":
+				hasIncomplete = true
+			}
+			if hasIncomplete {
+				break
+			}
+		}
+	}
+	if !hasIncomplete && m != nil && m.lib != nil && strings.TrimSpace(t.ItemKey) != "" {
+		if meta, ok, err := m.lib.GetItemMetaOnly(t.ItemKey); err == nil && ok && len(meta.Missing) > 0 {
+			hasIncomplete = true
+		}
+	}
+	if hasIncomplete {
+		t.Progress = 0.99
+	}
+}
+
+// pauseSiteQueuedAutoPeers batch-pauses remaining queued automatic (source IN ('auto', 'queue'))
+// peer tasks on siteID when a task hits ErrKindQuota or ErrKindBackoff. Manual tasks, explicit
+// single-shot manual probes, already-running tasks, and other sites are left untouched.
+func (m *Manager) pauseSiteQueuedAutoPeers(siteID, triggeringTaskID, pauseReason, errKind, msg string) {
+	siteID = strings.ToLower(strings.TrimSpace(siteID))
+	if siteID == "" {
+		return
+	}
+	m.mu.Lock()
+	whereClause := `site = ? AND status = 'queued' AND LOWER(TRIM(source)) IN ('auto', 'queue') AND task_id != ?`
+	whereArgs := []any{siteID, triggeringTaskID}
+	if siteID == string(site.Bilibili) {
+		whereClause = `(site = ? OR site = '') AND status = 'queued' AND LOWER(TRIM(source)) IN ('auto', 'queue') AND task_id != ?`
+	}
+	if len(m.manualProbeTasks) > 0 {
+		probeIDs := make([]string, 0, len(m.manualProbeTasks))
+		for id := range m.manualProbeTasks {
+			probeIDs = append(probeIDs, id)
+		}
+		sort.Strings(probeIDs)
+		whereClause += " AND task_id NOT IN (" + strings.TrimSuffix(strings.Repeat("?,", len(probeIDs)), ",") + ")"
+		for _, id := range probeIDs {
+			whereArgs = append(whereArgs, id)
+		}
+	}
+	ids, err := m.pauseTasksWhereLocked(
+		pauseReason,
+		errKind,
+		msg,
+		whereClause,
+		whereArgs...,
+	)
+	for _, id := range ids {
+		m.removeQueueOrderLocked(id)
+		delete(m.initialPlans, id)
+		m.clearTaskCachedMetadataLocked(id)
+	}
+	m.mu.Unlock()
+	if err == nil && len(ids) > 0 {
+		m.emitBatchTasks("pause_site", ids)
+	}
+	m.notifyTaskWaiters()
 }
 
 func (m *Manager) pauseSitePeers(siteID, triggeringTaskID, pauseReason, errKind, msg string) {
