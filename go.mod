@@ -4,6 +4,8 @@ go 1.27.5
 
 require (
 	github.com/Eyevinn/mp4ff v0.65.0
+	github.com/asticode/go-astits v1.17.0
+	github.com/bluenviron/mediacommon/v2 v2.10.1
 	github.com/egoist/mygo v0.11.1
 	github.com/yeqown/go-qrcode/v2 v2.3.0
 	golang.org/x/image v0.49.0
@@ -14,6 +16,7 @@ require (
 
 require (
 	github.com/ProtonMail/go-crypto v1.4.1 // indirect
+	github.com/asticode/go-astikit v0.30.0 // indirect
 	github.com/cloudflare/circl v1.6.3 // indirect
 	github.com/dustin/go-humanize v1.1.0 // indirect
 	github.com/ebitengine/purego v0.11.1 // indirect

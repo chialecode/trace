@@ -10,6 +10,7 @@ import (
 	"math/bits"
 
 	"github.com/Eyevinn/mp4ff/mp4"
+	"trace.invalid/trace/internal/hlsremux"
 )
 
 const (
@@ -887,42 +888,41 @@ func (ps *partWriterState) writeInitSegment() error {
 	if ps.activeVideoCfg == nil {
 		return &FLVFormatError{Reason: "缺少视频编码参数集"}
 	}
-	init := mp4.CreateEmptyInit()
-	init.Moov.Mvhd.Timescale = videoTimescale
-
-	vTrak := init.AddEmptyTrack(videoTimescale, "video", "und")
-	switch ps.activeVideoCfg.Codec {
-	case VideoCodecAVC:
-		if len(ps.activeVideoCfg.SPS) == 0 || len(ps.activeVideoCfg.PPS) == 0 {
-			return &FLVFormatError{Reason: "AVC 初始化缺少 SPS 或 PPS"}
-		}
-		if err := vTrak.SetAVCDescriptor("avc1", ps.activeVideoCfg.SPS, ps.activeVideoCfg.PPS, true); err != nil {
-			return &FLVFormatError{Reason: "构建 avc1 初始化描述失败", Err: err}
-		}
-	case VideoCodecHEVC:
-		if len(ps.activeVideoCfg.VPS) == 0 || len(ps.activeVideoCfg.SPS) == 0 || len(ps.activeVideoCfg.PPS) == 0 {
-			return &FLVFormatError{Reason: "HEVC 初始化缺少 VPS、SPS 或 PPS"}
-		}
-		if err := vTrak.SetHEVCDescriptor("hvc1", ps.activeVideoCfg.VPS, ps.activeVideoCfg.SPS, ps.activeVideoCfg.PPS, ps.activeVideoCfg.SEI, true); err != nil {
-			return &FLVFormatError{Reason: "构建 hvc1 初始化描述失败", Err: err}
-		}
-	default:
-		return &UnsupportedCodecError{Media: "video", Codec: string(ps.activeVideoCfg.Codec)}
+	vCfg := &hlsremux.VideoConfig{
+		Codec:       hlsremux.VideoCodec(ps.activeVideoCfg.Codec),
+		Width:       ps.activeVideoCfg.Width,
+		Height:      ps.activeVideoCfg.Height,
+		NALULenSize: ps.activeVideoCfg.NALULenSize,
+		VPS:         ps.activeVideoCfg.VPS,
+		SPS:         ps.activeVideoCfg.SPS,
+		PPS:         ps.activeVideoCfg.PPS,
+		SEI:         ps.activeVideoCfg.SEI,
+		Canonical:   ps.activeVideoCfg.Canonical,
 	}
-
 	includeAudio := ps.audioReady && ps.activeAudioCfg != nil && len(ps.aBuf) > 0
+	var aCfg *hlsremux.AudioConfig
 	if includeAudio {
-		aTrak := init.AddEmptyTrack(uint32(ps.activeAudioCfg.SampleRate), "audio", "und")
-		if err := aTrak.SetAACDescriptorFromConfig(ps.activeAudioCfg.ASC); err != nil {
-			return &FLVFormatError{Reason: "构建 mp4a 初始化描述失败", Err: err}
+		aCfg = &hlsremux.AudioConfig{
+			ASC:             ps.activeAudioCfg.ASC,
+			SampleRate:      ps.activeAudioCfg.SampleRate,
+			Channels:        ps.activeAudioCfg.Channels,
+			SamplesPerFrame: ps.activeAudioCfg.SamplesPerFrame,
+			Canonical:       ps.activeAudioCfg.Canonical,
 		}
 	}
-
-	ps.encodeBuf.Reset()
-	if err := init.Encode(&ps.encodeBuf); err != nil {
+	raw, _, _, err := hlsremux.EncodeInitSegment(vCfg, aCfg)
+	if err != nil {
+		var uErr *hlsremux.UnsupportedError
+		if errors.As(err, &uErr) {
+			return &UnsupportedCodecError{Media: uErr.Media, Codec: uErr.Codec, Reason: uErr.Reason}
+		}
+		var fErr *hlsremux.FormatError
+		if errors.As(err, &fErr) {
+			return &FLVFormatError{Reason: fErr.Reason, Err: fErr.Err}
+		}
 		return fmt.Errorf("live: 编码 fMP4 InitSegment 失败: %w", err)
 	}
-	n, err := ps.target.Write(ps.encodeBuf.Bytes())
+	n, err := ps.target.Write(raw)
 	ps.writtenBytes += int64(n)
 	if err != nil {
 		return err

@@ -32,8 +32,9 @@ var internalLayerRank = map[string]int{
 	internalPref + "storage":           0,
 	internalPref + "upload/fakerclone": 0,
 
-	// Layer 1: Persistence, settings, update, and site adapters
+	// Layer 1: Persistence, settings, update, pure media remux, and site adapters
 	internalPref + "companionclient": 1,
+	internalPref + "hlsremux":        1,
 	internalPref + "library":         1,
 	internalPref + "settings":        1,
 	internalPref + "site/bilibili":   1,

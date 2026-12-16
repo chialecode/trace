@@ -56,6 +56,7 @@ var serverForbidden = []string{
 var mobileForbidden = []string{
 	sitePkg,
 	credPkg,
+	internalPref + "hlsremux",
 	internalPref + "download",
 	internalPref + "live",
 	internalPref + "subscription",
@@ -99,6 +100,7 @@ var forbiddenUpperSiteDeps = []string{
 }
 
 var siteAgnosticCorePackages = []string{
+	internalPref + "hlsremux",
 	internalPref + "download",
 	internalPref + "live",
 	internalPref + "subscription",
@@ -109,6 +111,7 @@ var siteAgnosticCorePackages = []string{
 }
 
 var zeroBilibiliDepsPackages = []string{
+	internalPref + "hlsremux",
 	internalPref + "download",
 	internalPref + "library",
 	internalPref + "live",

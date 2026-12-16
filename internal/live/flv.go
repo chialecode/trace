@@ -10,6 +10,7 @@ import (
 	"github.com/Eyevinn/mp4ff/aac"
 	"github.com/Eyevinn/mp4ff/avc"
 	"github.com/Eyevinn/mp4ff/hevc"
+	"trace.invalid/trace/internal/hlsremux"
 	"trace.invalid/trace/internal/site"
 )
 
@@ -644,106 +645,22 @@ func decodeAACConfig(raw []byte) (*AudioConfig, error) {
 }
 
 func filterNonEmptyNALUs(in [][]byte) [][]byte {
-	var out [][]byte
-	for _, nalu := range in {
-		if len(nalu) > 0 {
-			cp := make([]byte, len(nalu))
-			copy(cp, nalu)
-			out = append(out, cp)
-		}
-	}
-	return out
+	return hlsremux.FilterNonEmptyNALUs(in)
 }
 
 func buildCanonicalVideoPS(codec VideoCodec, vps, sps, pps [][]byte) []byte {
-	var buf bytes.Buffer
-	buf.WriteString(string(codec))
-	for _, group := range [][][]byte{vps, sps, pps} {
-		var count [4]byte
-		binary.BigEndian.PutUint32(count[:], uint32(len(group)))
-		buf.Write(count[:])
-		for _, nalu := range group {
-			var sz [4]byte
-			binary.BigEndian.PutUint32(sz[:], uint32(len(nalu)))
-			buf.Write(sz[:])
-			buf.Write(nalu)
-		}
-	}
-	return buf.Bytes()
+	return hlsremux.BuildCanonicalVideoPS(hlsremux.VideoCodec(codec), vps, sps, pps)
 }
 
-// normalizeLengthPrefixedNALUs converts 1-, 2-, or 4-byte length-prefixed NALUs into
-// canonical 4-byte big-endian length-prefixed NALUs required by avc1/hvc1 ISO BMFF samples.
+// normalizeLengthPrefixedNALUs delegates to the shared Layer 1 NALU normalizer.
 func normalizeLengthPrefixedNALUs(payload []byte, naluLenSize int) ([]byte, error) {
-	if naluLenSize != 1 && naluLenSize != 2 && naluLenSize != 4 {
-		return nil, &FLVFormatError{Reason: fmt.Sprintf("不支持的 NALU 长度字节数 %d", naluLenSize)}
-	}
-	if len(payload) == 0 {
-		return nil, &FLVFormatError{Reason: "视频编码帧为空"}
-	}
-
-	// Zero-copy fast path: validate 4-byte length-prefixed NALUs in place and return
-	// payload directly when no zero-length NALU needs to be stripped.
-	if naluLenSize == 4 {
-		hasNonEmpty := false
-		hasEmpty := false
-		for off := 0; off < len(payload); {
-			if len(payload)-off < 4 {
-				return nil, &FLVFormatError{Reason: "NALU 长度前缀截断"}
-			}
-			naluLen := binary.BigEndian.Uint32(payload[off : off+4])
-			off += 4
-			if naluLen == 0 {
-				hasEmpty = true
-				continue
-			}
-			if uint64(naluLen) > uint64(len(payload)-off) {
-				return nil, &FLVFormatError{Reason: "NALU 载荷长度越界"}
-			}
-			hasNonEmpty = true
-			off += int(naluLen)
+	out, err := hlsremux.NormalizeLengthPrefixedNALUs(payload, naluLenSize)
+	if err != nil {
+		var fErr *hlsremux.FormatError
+		if errors.As(err, &fErr) {
+			return nil, &FLVFormatError{Reason: fErr.Reason, Err: fErr.Err}
 		}
-		if !hasNonEmpty {
-			return nil, &FLVFormatError{Reason: "视频帧不含有效非空 NALU"}
-		}
-		if !hasEmpty {
-			return payload, nil
-		}
-	}
-
-	outCap := len(payload)
-	if naluLenSize < 4 {
-		outCap += 32
-	}
-	out := make([]byte, 0, outCap)
-	for off := 0; off < len(payload); {
-		if len(payload)-off < naluLenSize {
-			return nil, &FLVFormatError{Reason: "NALU 长度前缀截断"}
-		}
-		var naluLen uint32
-		switch naluLenSize {
-		case 1:
-			naluLen = uint32(payload[off])
-		case 2:
-			naluLen = uint32(binary.BigEndian.Uint16(payload[off : off+2]))
-		case 4:
-			naluLen = binary.BigEndian.Uint32(payload[off : off+4])
-		}
-		off += naluLenSize
-		if naluLen == 0 {
-			continue
-		}
-		if uint64(naluLen) > uint64(len(payload)-off) {
-			return nil, &FLVFormatError{Reason: "NALU 载荷长度越界"}
-		}
-		var prefix [4]byte
-		binary.BigEndian.PutUint32(prefix[:], naluLen)
-		out = append(out, prefix[:]...)
-		out = append(out, payload[off:off+int(naluLen)]...)
-		off += int(naluLen)
-	}
-	if len(out) == 0 {
-		return nil, &FLVFormatError{Reason: "视频帧不含有效非空 NALU"}
+		return nil, err
 	}
 	return out, nil
 }

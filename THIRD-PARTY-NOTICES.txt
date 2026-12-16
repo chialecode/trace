@@ -37,6 +37,12 @@ Maintenance & policy:
 - github.com/Eyevinn/mp4ff v0.65.0
   License: MIT (Copyright (c) 2019-2022 Edgeware AB, 2023- Eyevinn Technology AB)
 
+- github.com/asticode/go-astits v1.17.0
+  License: MIT (Copyright (c) 2017 Quentin Renard)
+
+- github.com/bluenviron/mediacommon/v2 v2.10.1
+  License: MIT (Copyright (c) 2023 aler9)
+
 - github.com/egoist/mygo v0.11.1
   License: MIT (Copyright (c) 2026 MyGo contributors)
 
@@ -68,6 +74,9 @@ Maintenance & policy:
 
 - github.com/ProtonMail/go-crypto v1.4.1
   License: BSD-3-Clause + Additional IP Rights Grant (Patents) (The Go Authors / Proton AG)
+
+- github.com/asticode/go-astikit v0.30.0
+  License: MIT (Copyright (c) 2020 Quentin Renard)
 
 - github.com/cloudflare/circl v1.6.3
   License: BSD-3-Clause (Copyright (c) 2019 Cloudflare)
