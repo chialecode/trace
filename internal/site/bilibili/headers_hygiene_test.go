@@ -358,7 +358,7 @@ func TestBilibiliPacingJitterDefaultsScaleWithCustomInterval(t *testing.T) {
 		{"custom_small_1ms", time.Millisecond, 0, time.Millisecond, 400 * time.Microsecond},
 		{"custom_medium_100ms", 100 * time.Millisecond, 0, 100 * time.Millisecond, 40 * time.Millisecond},
 		{"custom_large_1s_capped", time.Second, 0, time.Second, DefaultPacingJitterMax},
-		{"disabled_pacing", -1, 0, -1, 0},
+		{"disabled_pacing", -1, 0, 0, 0},
 		{"disabled_jitter", 500 * time.Millisecond, -1, 500 * time.Millisecond, 0},
 		{"explicit_jitter_honored", 15 * time.Millisecond, 25 * time.Millisecond, 15 * time.Millisecond, 25 * time.Millisecond},
 	}
@@ -368,11 +368,12 @@ func TestBilibiliPacingJitterDefaultsScaleWithCustomInterval(t *testing.T) {
 				PacingInterval:  tc.pacing,
 				PacingJitterMax: tc.jitter,
 			})
-			if c.pacingInterval != tc.wantPacing {
-				t.Errorf("pacingInterval = %v, want %v", c.pacingInterval, tc.wantPacing)
+			gotPacing, gotJitter := c.Pacing()
+			if gotPacing != tc.wantPacing {
+				t.Errorf("Pacing() interval = %v, want %v", gotPacing, tc.wantPacing)
 			}
-			if c.pacingJitterMax != tc.wantJitter {
-				t.Errorf("pacingJitterMax = %v, want %v", c.pacingJitterMax, tc.wantJitter)
+			if gotJitter != tc.wantJitter {
+				t.Errorf("Pacing() jitter = %v, want %v", gotJitter, tc.wantJitter)
 			}
 		})
 	}

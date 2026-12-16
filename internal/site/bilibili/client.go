@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/base64"
-	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -92,10 +91,7 @@ type Client struct {
 	mediaClient          *http.Client
 	liveMediaClient      *http.Client
 	mediaIdleTimeout     time.Duration
-	pacingInterval       time.Duration
-	pacingJitterMax      time.Duration
-	pacingJitterFunc     func(maxJitter time.Duration) time.Duration
-	entropy              io.Reader
+	pacer                *site.Pacer
 	authExpired          func()
 	wbiFetchedAt         time.Time
 	allowLocalhost       bool
@@ -103,7 +99,6 @@ type Client struct {
 	fallbackWrap         func(http.RoundTripper) http.RoundTripper
 	nowFunc              func() time.Time
 
-	paceMu                 sync.Mutex
 	sequenceMu             sync.RWMutex
 	apiGate                chan struct{}
 	automationMu           sync.RWMutex
@@ -112,7 +107,6 @@ type Client struct {
 	automaticSourceGuard   func(string) error
 	automaticSourceStopped func(string, string)
 	accountReplacing       func()
-	lastReq                time.Time
 	wbiMu                  sync.Mutex
 	imgKey                 string
 	subKey                 string
@@ -275,14 +269,15 @@ func NewClient(opts ClientOptions) *Client {
 	}
 
 	c := &Client{
-		credStore:            opts.CredStore,
-		endpoints:            ep,
-		profile:              profile,
-		mediaIdleTimeout:     idleTimeout,
-		pacingInterval:       pacing,
-		pacingJitterMax:      jitterMax,
-		pacingJitterFunc:     opts.PacingJitterFunc,
-		entropy:              rand.Reader,
+		credStore:        opts.CredStore,
+		endpoints:        ep,
+		profile:          profile,
+		mediaIdleTimeout: idleTimeout,
+		pacer: site.NewPacer(site.PacerOptions{
+			MinInterval: pacing,
+			JitterMax:   jitterMax,
+			JitterFunc:  opts.PacingJitterFunc,
+		}),
 		allowLocalhost:       opts.AllowLocalhost,
 		cdnFallbackProviders: append([]site.PublicImageCDNProvider(nil), opts.ImageCDNFallbackProviders...),
 		fallbackWrap:         opts.WrapTransport,
@@ -486,99 +481,12 @@ func (c *Client) WrapMediaReader(rc io.ReadCloser) io.ReadCloser {
 
 // SetPacing updates the global API minimum request interval and optional random jitter live.
 func (c *Client) SetPacing(minInterval, jitterMax time.Duration) {
-	if minInterval < 0 {
-		minInterval = 0
-	}
-	if jitterMax < 0 {
-		jitterMax = 0
-	}
-	c.paceMu.Lock()
-	c.pacingInterval = minInterval
-	c.pacingJitterMax = jitterMax
-	c.paceMu.Unlock()
+	c.pacer.Set(minInterval, jitterMax)
 }
 
 // Pacing returns the current global API minimum request interval and random jitter upper bound.
 func (c *Client) Pacing() (time.Duration, time.Duration) {
-	c.paceMu.Lock()
-	defer c.paceMu.Unlock()
-	minInt := c.pacingInterval
-	if minInt < 0 {
-		minInt = 0
-	}
-	return minInt, c.pacingJitterMax
-}
-
-func (c *Client) randomJitterLocked(jitterMax time.Duration) time.Duration {
-	if jitterMax <= 0 {
-		return 0
-	}
-	ent := c.entropy
-	if ent == nil {
-		ent = rand.Reader
-	}
-	var b [8]byte
-	if _, err := io.ReadFull(ent, b[:]); err != nil {
-		return 0
-	}
-	v := binary.LittleEndian.Uint64(b[:])
-	maxNs := uint64(jitterMax.Nanoseconds()) + 1
-	return time.Duration(v % maxNs)
-}
-
-func (c *Client) nextPacingJitterLocked(maxJitter time.Duration) time.Duration {
-	if maxJitter <= 0 {
-		return 0
-	}
-	var jitter time.Duration
-	if c.pacingJitterFunc != nil {
-		jitter = c.pacingJitterFunc(maxJitter)
-	} else {
-		jitter = c.randomJitterLocked(maxJitter)
-	}
-	if jitter < 0 {
-		return 0
-	}
-	if jitter > maxJitter {
-		return maxJitter
-	}
-	return jitter
-}
-
-func (c *Client) waitPacing(ctx context.Context) error {
-	c.paceMu.Lock()
-	interval := c.pacingInterval
-	jitterMax := c.pacingJitterMax
-	if interval <= 0 {
-		c.paceMu.Unlock()
-		return nil
-	}
-	now := time.Now()
-	var wait time.Duration
-	if !c.lastReq.IsZero() {
-		next := c.lastReq.Add(interval + c.nextPacingJitterLocked(jitterMax))
-		if next.After(now) {
-			wait = next.Sub(now)
-			c.lastReq = next
-		} else {
-			c.lastReq = now
-		}
-	} else {
-		c.lastReq = now
-	}
-	c.paceMu.Unlock()
-
-	if wait <= 0 {
-		return nil
-	}
-	timer := time.NewTimer(wait)
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-timer.C:
-		return nil
-	}
+	return c.pacer.Pacing()
 }
 
 type apiEnvelope struct {
@@ -610,7 +518,7 @@ func (e *apiEnvelope) UnmarshalJSON(raw []byte) error {
 func (c *Client) beginAPI(ctx context.Context) (func(), error) {
 	select {
 	case c.apiGate <- struct{}{}:
-		if err := c.waitPacing(ctx); err != nil {
+		if err := c.pacer.Wait(ctx); err != nil {
 			<-c.apiGate
 			return nil, err
 		}

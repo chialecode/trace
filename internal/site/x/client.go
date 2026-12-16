@@ -5,9 +5,7 @@ package x
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
 	"crypto/sha256"
-	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -167,14 +165,9 @@ type Client struct {
 	fallbackWrap         func(http.RoundTripper) http.RoundTripper
 	rateLimitJitterMax   time.Duration
 
-	serialGate  chan struct{}
-	paceMu      sync.Mutex
-	lastReqAt   time.Time
-	minInterval time.Duration
-	jitterMax   time.Duration
-	nowFn       func() time.Time
-	sleepFn     func(ctx context.Context, d time.Duration) error
-	entropy     io.Reader
+	serialGate chan struct{}
+	pacer      *site.Pacer
+	nowFn      func() time.Time
 
 	rlMu                    sync.Mutex
 	rateLimits              map[string]RateLimitState
@@ -205,14 +198,6 @@ func NewClient(opts ClientOptions) *Client {
 	nowFn := opts.Now
 	if nowFn == nil {
 		nowFn = time.Now
-	}
-	ent := opts.Entropy
-	if ent == nil {
-		ent = rand.Reader
-	}
-	sleepFn := opts.Sleep
-	if sleepFn == nil {
-		sleepFn = defaultContextSleep
 	}
 
 	minInterval := DefaultMinInterval
@@ -343,17 +328,20 @@ func NewClient(opts ClientOptions) *Client {
 		fallbackWrap:         fallbackWrap,
 		rateLimitJitterMax:   rlJitter,
 		serialGate:           make(chan struct{}, 1),
-		minInterval:          minInterval,
-		jitterMax:            jitterMax,
-		nowFn:                nowFn,
-		sleepFn:              sleepFn,
-		entropy:              ent,
-		rateLimits:           make(map[string]RateLimitState),
-		profByHandle:         make(map[string]cachedUserProfile),
-		profByRestID:         make(map[string]cachedUserProfile),
-		handleByRestID:       make(map[string]string),
-		onCT0Updated:         opts.OnCT0Updated,
-		onFrontendCharge:     opts.OnFrontendCharge,
+		pacer: site.NewPacer(site.PacerOptions{
+			MinInterval: minInterval,
+			JitterMax:   jitterMax,
+			Entropy:     opts.Entropy,
+			Now:         nowFn,
+			Sleep:       opts.Sleep,
+		}),
+		nowFn:            nowFn,
+		rateLimits:       make(map[string]RateLimitState),
+		profByHandle:     make(map[string]cachedUserProfile),
+		profByRestID:     make(map[string]cachedUserProfile),
+		handleByRestID:   make(map[string]string),
+		onCT0Updated:     opts.OnCT0Updated,
+		onFrontendCharge: opts.OnFrontendCharge,
 	}
 	c.httpClient = &http.Client{
 		Transport:     apiTransport,
@@ -418,20 +406,6 @@ func NewClient(opts ClientOptions) *Client {
 	}
 
 	return c
-}
-
-func defaultContextSleep(ctx context.Context, d time.Duration) error {
-	if d <= 0 {
-		return nil
-	}
-	timer := time.NewTimer(d)
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-timer.C:
-		return nil
-	}
 }
 
 // Endpoints returns the client's configured endpoints.
@@ -626,7 +600,7 @@ func (c *Client) recordOperationRateLimit(operation string, hdr http.Header) Par
 			baseReset = now.Add(15 * time.Minute)
 			st.ResetAt = baseReset
 		}
-		jitter := c.randomDuration(c.rateLimitJitterMax)
+		jitter := c.pacer.RandomDuration(c.rateLimitJitterMax)
 		blockedUntil := baseReset.Add(jitter)
 		if blockedUntil.After(now) {
 			st.BlockedUntil = blockedUntil
@@ -680,36 +654,16 @@ func (c *Client) acquireSlotAndPaceForOp(ctx context.Context, operation string) 
 		}
 	}
 
-	c.paceMu.Lock()
-	minInterval := c.softRateLimitMinInterval(ctx, operation, c.minInterval)
-	if minInterval > 0 {
-		now := c.nowFn()
-		var wait time.Duration
-		if !c.lastReqAt.IsZero() {
-			target := c.lastReqAt.Add(minInterval + c.randomDuration(c.jitterMax))
-			if target.After(now) {
-				wait = target.Sub(now)
-			}
+	baseMin, _ := c.pacer.Pacing()
+	minInterval := c.softRateLimitMinInterval(ctx, operation, baseMin)
+	if err := c.pacer.WaitWithMinInterval(ctx, minInterval); err != nil {
+		release()
+		return nil, &site.Error{
+			Site:    SiteID,
+			Kind:    site.ErrKindNetwork,
+			Message: "请求等待被取消",
+			Err:     err,
 		}
-		c.paceMu.Unlock()
-
-		if wait > 0 {
-			if err := c.sleepFn(ctx, wait); err != nil {
-				release()
-				return nil, &site.Error{
-					Site:    SiteID,
-					Kind:    site.ErrKindNetwork,
-					Message: "请求等待被取消",
-					Err:     err,
-				}
-			}
-		}
-
-		c.paceMu.Lock()
-		c.lastReqAt = c.nowFn()
-		c.paceMu.Unlock()
-	} else {
-		c.paceMu.Unlock()
 	}
 
 	return release, nil
@@ -717,36 +671,12 @@ func (c *Client) acquireSlotAndPaceForOp(ctx context.Context, operation string) 
 
 // SetPacing updates the serial API minimum request interval and random jitter upper bound live.
 func (c *Client) SetPacing(minInterval, jitterMax time.Duration) {
-	if minInterval < 0 {
-		minInterval = 0
-	}
-	if jitterMax < 0 {
-		jitterMax = 0
-	}
-	c.paceMu.Lock()
-	c.minInterval = minInterval
-	c.jitterMax = jitterMax
-	c.paceMu.Unlock()
+	c.pacer.Set(minInterval, jitterMax)
 }
 
 // Pacing returns the current serial API minimum request interval and random jitter upper bound.
 func (c *Client) Pacing() (time.Duration, time.Duration) {
-	c.paceMu.Lock()
-	defer c.paceMu.Unlock()
-	return c.minInterval, c.jitterMax
-}
-
-func (c *Client) randomDuration(maxDur time.Duration) time.Duration {
-	if maxDur <= 0 {
-		return 0
-	}
-	var b [8]byte
-	if _, err := io.ReadFull(c.entropy, b[:]); err != nil {
-		return 0
-	}
-	v := binary.LittleEndian.Uint64(b[:])
-	maxNs := uint64(maxDur.Nanoseconds()) + 1
-	return time.Duration(v % maxNs)
+	return c.pacer.Pacing()
 }
 
 func (c *Client) checkAutomaticBudget(ctx context.Context, endpoint string) error {
