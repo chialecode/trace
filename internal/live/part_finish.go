@@ -162,9 +162,12 @@ func (m *Manager) finishPartWithGate(sess *recordSession, job partJob, serialize
 		if stopping && ctxErr != nil {
 			// App shutdown deadline interrupted conversion: keep .part in PendingParts
 			// for automatic recovery on next startup without recording a false failure.
+			// PendingParts was already persisted before .part creation, and runSessionLoop
+			// immediately writes the authoritative session-end manifest with StopReason
+			// and EndedAt once conversion unwinds; skip a redundant intermediate fsync.
 			m.logEvent("WARN", "live convert interrupted: site=%s room=%s part=%s dur_ms=%d reason=app_closed",
 				liveLogSite(sess), liveLogRoom(sess), job.pending, time.Since(startWall).Milliseconds())
-			return m.writeSessionMeta(sess, false)
+			return nil
 		}
 		if errors.Is(conversionErr, errFinalizeNoMediaSamples) {
 			var discardBytes int64

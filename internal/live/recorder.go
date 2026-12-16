@@ -675,9 +675,12 @@ sessionLoop:
 		// PendingParts and the latest fragment checkpoint are already durable on
 		// disk; skipping a redundant synchronous saveSession avoids an extra
 		// fsync + Store.mu stall right before the next part starts.
+		// When !outcome.willContinue, the loop breaks immediately below and the
+		// session-end saveSession writes StopReason, EndedAt, Status, and
+		// PendingParts in one atomic flush instead of two back-to-back fsyncs.
 		// Likewise, when stream connect failed before beforeCreatePart persisted
 		// PendingParts (partPersisted == false), item.json was never modified.
-		needPostPartSave := (wrotePart && !outcome.willContinue) || (!wrotePart && partPersisted)
+		needPostPartSave := !wrotePart && partPersisted && outcome.willContinue
 		if needPostPartSave {
 			if err := m.saveSession(sess); err != nil {
 				if isDiskFullError(err) {
@@ -798,6 +801,13 @@ sessionLoop:
 	}
 
 	if err := m.saveSession(sess); err != nil {
+		if isDiskFullError(err) {
+			m.recordSessionIncident(sess, library.LiveIncident{
+				Kind:   library.LiveIncidentDisk,
+				At:     m.now().UTC().Format(time.RFC3339),
+				Reason: "保存位置磁盘空间不足，录制已停止",
+			}, true)
+		}
 		m.setSessionStop(sess, "storage", err)
 		state.StopReason = "storage"
 		state.LastError = "录像清单写入失败，已保留可恢复文件"

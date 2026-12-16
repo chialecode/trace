@@ -36,6 +36,7 @@ const (
 	failedHostTTL                       = 5 * time.Minute
 	defaultExitFinalizeDeferBytes       = 256 << 20 // 256 MiB: defer oversized .part to startup recovery on normal exit
 	defaultExitFinalizeSerializeBytes   = 16 << 20  // 16 MiB: serialize concurrent medium .part conversions on normal exit
+	defaultExitGraceTimeout             = time.Second
 )
 
 var errSegmentRollover = errors.New("live: segment rollover required")
@@ -280,6 +281,7 @@ type Manager struct {
 	stopDeadline               time.Time
 	finalizeTimeout            time.Duration
 	finalizeStallTimeout       time.Duration
+	exitGraceTimeout           time.Duration
 	exitFinalizeDeferBytes     int64
 	exitFinalizeSerializeBytes int64
 	finalizeCtx                context.Context
@@ -576,6 +578,7 @@ func (m *Manager) Stop() {
 	m.pollCancel = nil
 	baseCancel := m.baseCancel
 	finCancel := m.finalizeCancel
+	graceDur := m.exitGraceTimeoutLocked()
 	m.mu.Unlock()
 
 	if pollCancel != nil {
@@ -607,10 +610,12 @@ func (m *Manager) Stop() {
 		if finCancel != nil {
 			finCancel()
 		}
+		grace := time.NewTimer(graceDur)
 		select {
 		case <-done:
-		case <-time.After(200 * time.Millisecond):
+		case <-grace.C:
 		}
+		grace.Stop()
 	}
 	if stopFinTimer != nil {
 		stopFinTimer.Stop()
@@ -659,6 +664,7 @@ func (m *Manager) stopRecordingsForExit(timeout time.Duration, deferFinalize boo
 	baseCancel := m.baseCancel
 	_ = m.finalizeCtxLocked()
 	finCancel := m.finalizeCancel
+	graceDur := m.exitGraceTimeoutLocked()
 
 	active := make([]*recordSession, 0, len(m.sessions))
 	for _, sess := range m.sessions {
@@ -727,9 +733,10 @@ func (m *Manager) stopRecordingsForExit(timeout time.Duration, deferFinalize boo
 			finCutFired.Store(true)
 			finCancel()
 		}
-		// Allow interrupted sessions a brief grace window to persist PendingParts
-		// to item.json cleanly without recording a false convert_failed incident.
-		grace := time.NewTimer(200 * time.Millisecond)
+		// Allow interrupted sessions a bounded grace window to flush the final
+		// manifest (PendingParts + stopReason="app_closed") to item.json cleanly
+		// without recording a false convert_failed incident.
+		grace := time.NewTimer(graceDur)
 		for _, sess := range active {
 			select {
 			case <-sess.doneCh:
@@ -744,6 +751,13 @@ func (m *Manager) stopRecordingsForExit(timeout time.Duration, deferFinalize boo
 		return &site.Error{Kind: site.ErrKindStorage, Message: "录制收尾已到应用退出时间上限，临时片段会在下次启动时恢复"}
 	}
 	return nil
+}
+
+func (m *Manager) exitGraceTimeoutLocked() time.Duration {
+	if m.exitGraceTimeout > 0 {
+		return m.exitGraceTimeout
+	}
+	return defaultExitGraceTimeout
 }
 
 // UpdateSettings updates live polling and recording settings.

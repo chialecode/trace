@@ -286,6 +286,234 @@ func TestStopRecordingsForExitHonorsDeadlineWithoutConvertFailed(t *testing.T) {
 	}
 }
 
+// Regression for #415: under -race or slow disk flush, session-end manifest
+// persistence after exit-deadline cancellation must complete within the bounded
+// exit grace window so StopReason="app_closed" is already durable when
+// StopRecordingsForExit returns.
+func TestStopRecordingsForExitSlowSavePersistsAppClosedWithinGrace(t *testing.T) {
+	const (
+		roomID    int64 = 92004
+		uid       int64 = 22004
+		liveSince int64 = 1796504000
+	)
+	initBytes, fragBytes := regressionLiveSamples(t)
+	var stillLive atomic.Bool
+	stillLive.Store(true)
+	var srvURL string
+
+	mux := http.NewServeMux()
+	registerStandardBilibiliLiveHandlers(mux, roomID, uid, liveSince, &stillLive)
+	mux.HandleFunc("/xlive/web-room/v2/index/getRoomPlayInfo", func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(buildBiliPlayInfoResp(roomID, uid, srvURL, "/hls/index.m3u8"))
+	})
+	mux.HandleFunc("/hls/index.m3u8", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXT-X-MEDIA-SEQUENCE:1\n#EXT-X-MAP:URI=\"/hls/init.mp4\"\n#EXTINF:1.0,\n/hls/seg1.m4s\n"))
+	})
+	mux.HandleFunc("/hls/init.mp4", func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write(initBytes) })
+	mux.HandleFunc("/hls/seg1.m4s", func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write(fragBytes) })
+
+	mgr, lib, _, srv, _ := setupLiveTestHarness(t, mux)
+	srvURL = srv.URL
+	mgr.mu.Lock()
+	mgr.hlsPollInterval = 15 * time.Millisecond
+	// Simulate a slow disk / -race manifest flush exceeding the historical 200ms grace window.
+	mgr.testBeforeSessionEndSave = func(string) {
+		time.Sleep(250 * time.Millisecond)
+	}
+	mgr.mu.Unlock()
+
+	var convertCanceled atomic.Bool
+	origConvert := convertPart
+	convertPart = func(ctx context.Context, partPath, finalPath string) (download.MuxTrackSummary, error) {
+		<-ctx.Done()
+		convertCanceled.Store(true)
+		return download.MuxTrackSummary{}, ctx.Err()
+	}
+	t.Cleanup(func() { convertPart = origConvert })
+
+	if _, err := mgr.StartRecording(context.Background(), roomID); err != nil {
+		t.Fatalf("StartRecording: %v", err)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if pv, ok := mgr.RecordingPreview(fmt.Sprint(roomID)); ok && pv.PartReady {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+
+	start := time.Now()
+	exitErr := mgr.StopRecordingsForExit(150 * time.Millisecond)
+	elapsed := time.Since(start)
+	if exitErr == nil {
+		t.Fatal("expected timeout error from StopRecordingsForExit on hung conversion")
+	}
+	if elapsed > 2*time.Second {
+		t.Fatalf("StopRecordingsForExit took %v, expected bounded exit within grace window", elapsed)
+	}
+	if !convertCanceled.Load() {
+		t.Fatal("expected hung convertPart to be canceled by exit deadline")
+	}
+
+	itemKey := library.CanonicalItemKey("bilibili", "live", fmt.Sprintf("%d:%d", roomID, liveSince))
+	meta, ok, err := lib.GetItem(itemKey)
+	if err != nil || !ok || meta.Live == nil {
+		t.Fatalf("GetItem: ok=%v err=%v", ok, err)
+	}
+	if meta.Live.StopReason != "app_closed" {
+		t.Fatalf("StopReason = %q, want app_closed", meta.Live.StopReason)
+	}
+	if len(meta.PendingParts) == 0 {
+		t.Fatalf("expected .part preserved in PendingParts, got %+v", meta)
+	}
+	for _, inc := range meta.Live.Incidents {
+		if inc.Kind == library.LiveIncidentConvertFailed {
+			t.Fatalf("exit deadline interruption must not record convert_failed: %+v", inc)
+		}
+	}
+}
+
+// Regression for #415: even if the bounded exit grace window genuinely expires
+// before the interrupted session flushes item.json (leaving StopReason==""),
+// next-startup RecoverOrphanParts must recover the preserved .part and backfill
+// StopReason="app_closed" and EndedAt.
+func TestStopRecordingsForExitGraceExpiredRecoveryBackfillsAppClosed(t *testing.T) {
+	const (
+		roomID    int64 = 92005
+		uid       int64 = 22005
+		liveSince int64 = 1796505000
+	)
+	initBytes, fragBytes := regressionLiveSamples(t)
+	var stillLive atomic.Bool
+	stillLive.Store(true)
+	var srvURL string
+
+	mux := http.NewServeMux()
+	registerStandardBilibiliLiveHandlers(mux, roomID, uid, liveSince, &stillLive)
+	mux.HandleFunc("/xlive/web-room/v2/index/getRoomPlayInfo", func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(buildBiliPlayInfoResp(roomID, uid, srvURL, "/hls/index.m3u8"))
+	})
+	mux.HandleFunc("/hls/index.m3u8", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXT-X-MEDIA-SEQUENCE:1\n#EXT-X-MAP:URI=\"/hls/init.mp4\"\n#EXTINF:1.0,\n/hls/seg1.m4s\n"))
+	})
+	mux.HandleFunc("/hls/init.mp4", func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write(initBytes) })
+	mux.HandleFunc("/hls/seg1.m4s", func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write(fragBytes) })
+
+	mgr, lib, _, srv, _ := setupLiveTestHarness(t, mux)
+	srvURL = srv.URL
+
+	saveEntered := make(chan struct{})
+	releaseSave := make(chan struct{})
+	var enteredOnce, releaseOnce sync.Once
+	doRelease := func() { releaseOnce.Do(func() { close(releaseSave) }) }
+	t.Cleanup(doRelease)
+
+	mgr.mu.Lock()
+	mgr.hlsPollInterval = 15 * time.Millisecond
+	mgr.exitGraceTimeout = 30 * time.Millisecond
+	mgr.testBeforeSessionEndSave = func(string) {
+		enteredOnce.Do(func() { close(saveEntered) })
+		<-releaseSave
+	}
+	mgr.mu.Unlock()
+
+	origConvert := convertPart
+	convertPart = func(ctx context.Context, partPath, finalPath string) (download.MuxTrackSummary, error) {
+		<-ctx.Done()
+		return download.MuxTrackSummary{}, ctx.Err()
+	}
+	restoreConvert := func() { convertPart = origConvert }
+	t.Cleanup(restoreConvert)
+
+	if _, err := mgr.StartRecording(context.Background(), roomID); err != nil {
+		t.Fatalf("StartRecording: %v", err)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if pv, ok := mgr.RecordingPreview(fmt.Sprint(roomID)); ok && pv.PartReady {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+
+	exitErr := mgr.StopRecordingsForExit(80 * time.Millisecond)
+	if exitErr == nil {
+		t.Fatal("expected timeout error when exit grace expires")
+	}
+	select {
+	case <-saveEntered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for session to reach testBeforeSessionEndSave")
+	}
+
+	// Snapshot the grace-expired item state on disk (StopReason still empty, .part still pending).
+	itemKey := library.CanonicalItemKey("bilibili", "live", fmt.Sprintf("%d:%d", roomID, liveSince))
+	preRecovery, ok, err := lib.GetItem(itemKey)
+	if err != nil || !ok || preRecovery.Live == nil {
+		t.Fatalf("GetItem pre-recovery: ok=%v err=%v", ok, err)
+	}
+	if preRecovery.Live.StopReason != "" {
+		t.Fatalf("expected empty StopReason before final save completes, got %q", preRecovery.Live.StopReason)
+	}
+	if len(preRecovery.PendingParts) == 0 {
+		t.Fatalf("expected preserved PendingParts before recovery, got %+v", preRecovery)
+	}
+
+	// Copy the grace-expired item directory into a fresh library store representing
+	// next startup after process exit, then unblock and stop the old manager.
+	mgr2, lib2, _, _, _ := setupLiveTestHarness(t, http.NewServeMux())
+	relDir, err := filepath.Rel(lib.CacheDir(), preRecovery.ItemDir)
+	if err != nil {
+		t.Fatalf("filepath.Rel: %v", err)
+	}
+	dstDir := filepath.Join(lib2.CacheDir(), relDir)
+	if err := os.MkdirAll(dstDir, 0o700); err != nil {
+		t.Fatalf("MkdirAll dstDir: %v", err)
+	}
+	entries, err := os.ReadDir(preRecovery.ItemDir)
+	if err != nil {
+		t.Fatalf("ReadDir preRecovery.ItemDir: %v", err)
+	}
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		data, rErr := os.ReadFile(filepath.Join(preRecovery.ItemDir, entry.Name()))
+		if rErr != nil {
+			t.Fatalf("ReadFile %s: %v", entry.Name(), rErr)
+		}
+		if wErr := os.WriteFile(filepath.Join(dstDir, entry.Name()), data, 0o600); wErr != nil {
+			t.Fatalf("WriteFile %s: %v", entry.Name(), wErr)
+		}
+	}
+
+	doRelease()
+	mgr.Stop()
+	restoreConvert()
+
+	if _, err := lib2.RefreshIndex(); err != nil {
+		t.Fatalf("lib2.RefreshIndex: %v", err)
+	}
+	mgr2.RecoverOrphanParts()
+
+	recovered, ok, err := lib2.GetItem(itemKey)
+	if err != nil || !ok || recovered.Live == nil {
+		t.Fatalf("GetItem post-recovery: ok=%v err=%v", ok, err)
+	}
+	if recovered.Status != "complete" {
+		t.Fatalf("post-recovery Status = %q, want complete (pending=%v missing=%+v)", recovered.Status, recovered.PendingParts, recovered.Missing)
+	}
+	if recovered.Live.StopReason != "app_closed" {
+		t.Fatalf("post-recovery StopReason = %q, want app_closed", recovered.Live.StopReason)
+	}
+	if recovered.Live.EndedAt == "" {
+		t.Fatal("post-recovery EndedAt is empty, want RFC3339 timestamp")
+	}
+	if len(recovered.PendingParts) != 0 || len(recovered.Live.Segments) != 1 || recovered.Live.Segments[0].File != "part-001.mp4" {
+		t.Fatalf("unexpected post-recovery segments: pending=%v segs=%+v", recovered.PendingParts, recovered.Live.Segments)
+	}
+}
+
 func TestBilibiliStatusEmptyOrPartialPreservesActiveSessionState(t *testing.T) {
 	t.Parallel()
 	const (
