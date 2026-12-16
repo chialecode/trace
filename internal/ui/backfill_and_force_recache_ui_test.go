@@ -111,6 +111,21 @@ func (s *backfillAndForceStub) ForceRecacheItem(_ context.Context, itemKey strin
 	return download.Task{TaskID: "force_" + itemKey, Status: "queued"}, nil
 }
 
+func (s *backfillAndForceStub) lastForcedKey() (string, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.forcedKeys) == 0 {
+		return "", false
+	}
+	return s.forcedKeys[len(s.forcedKeys)-1], true
+}
+
+func (s *backfillAndForceStub) forcedKeysSnapshot() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]string(nil), s.forcedKeys...)
+}
+
 func (s *backfillAndForceStub) GetLibraryItem(itemKey string) (library.ItemMetadata, bool, error) {
 	s.mu.Lock()
 	it, ok := s.cachedByKey[itemKey]
@@ -142,15 +157,18 @@ func TestSettingsStorageAndTasksQueueBackfillUI(t *testing.T) {
 	defer cleanup()
 	posted := make(chan func(), 32)
 	app.dispatch = func(fn func()) { posted <- fn }
-	drain := func() {
-		for {
+	drainUntil := func(timeout time.Duration, done func() bool) bool {
+		timer := time.NewTimer(timeout)
+		defer timer.Stop()
+		for !done() {
 			select {
 			case fn := <-posted:
 				fn()
-			default:
-				return
+			case <-timer.C:
+				return done()
 			}
 		}
+		return true
 	}
 
 	seedUIFeed(t, app, 0)
@@ -175,15 +193,16 @@ func TestSettingsStorageAndTasksQueueBackfillUI(t *testing.T) {
 	}
 
 	// 2. Settings › 存储 with TotalItems == 3 shows count + 补全历史缓存 button; clicking starts backfill & opens Tasks queue!
-	stub.mu.Lock()
-	stub.summary = service.BackfillSummaryDTO{
+	sum2 := service.BackfillSummaryDTO{
 		WeiboMissingNoWM:       2,
 		WeiboLegacyLinks:       1,
 		WeiboFastCDNCandidates: 2,
 		TotalItems:             3,
 	}
+	stub.mu.Lock()
+	stub.summary = sum2
 	stub.mu.Unlock()
-	app.BackfillSummary = stub.summary
+	app.BackfillSummary = sum2
 	tt.Frame()
 	if !tt.HasText("发现 3 条历史缓存可补全") {
 		t.Fatal("Settings › 存储 should show pending backfill count")
@@ -192,12 +211,10 @@ func TestSettingsStorageAndTasksQueueBackfillUI(t *testing.T) {
 		t.Fatalf("failed to click 补全历史缓存 button: %v", err)
 	}
 	// Wait for async requestGuarded goroutine and drain UI dispatch.
-	for i := 0; i < 50; i++ {
-		drain()
-		if app.CurrentRoute == RouteTasks && len(app.CacheQueue) == 1 {
-			break
-		}
-		tt.Frame()
+	if !drainUntil(2*time.Second, func() bool {
+		return app.CurrentRoute == RouteTasks && len(app.CacheQueue) == 1
+	}) {
+		t.Fatalf("timed out waiting for StartBackfill dispatch; route=%s queue=%d", app.CurrentRoute, len(app.CacheQueue))
 	}
 	stub.mu.Lock()
 	started := stub.startedCalls
@@ -244,14 +261,15 @@ func TestSettingsStorageAndTasksQueueBackfillUI(t *testing.T) {
 
 	// 6. Cross-site (Bilibili-only) backfill: shows accurate non-Weibo copy, starts site_backfill via StartBackfill,
 	// renders "历史缓存补全 · B站" (no duplicated "历史缓存补全 · 历史缓存补全"), and hides prompt bar while active.
-	stub.mu.Lock()
-	stub.summary = service.BackfillSummaryDTO{
+	sum6 := service.BackfillSummaryDTO{
 		BilibiliItems: 4,
 		TotalItems:    4,
 	}
+	stub.mu.Lock()
+	stub.summary = sum6
 	stub.queue = nil
 	stub.mu.Unlock()
-	app.BackfillSummary = stub.summary
+	app.BackfillSummary = sum6
 	app.CacheQueue = nil
 	app.Navigate(RouteTasks)
 	app.TasksSection = "queue"
@@ -265,12 +283,10 @@ func TestSettingsStorageAndTasksQueueBackfillUI(t *testing.T) {
 	if err := tt.Click("一键补全历史缓存"); err != nil {
 		t.Fatalf("failed to click 一键补全历史缓存: %v", err)
 	}
-	for i := 0; i < 50; i++ {
-		drain()
-		if len(app.CacheQueue) == 1 && app.CacheQueue[0].ID == "cq_bf_bili" {
-			break
-		}
-		tt.Frame()
+	if !drainUntil(2*time.Second, func() bool {
+		return len(app.CacheQueue) == 1 && app.CacheQueue[0].ID == "cq_bf_bili"
+	}) {
+		t.Fatalf("timed out waiting for Bilibili backfill dispatch; queue=%+v", app.CacheQueue)
 	}
 	tt.Frame()
 	if !tt.HasText("历史缓存补全 · B站") {
@@ -313,15 +329,18 @@ func TestDetailMenusForceRecacheConfirmModalAllFourSites(t *testing.T) {
 	defer cleanup()
 	posted := make(chan func(), 32)
 	app.dispatch = func(fn func()) { posted <- fn }
-	drain := func() {
-		for {
+	drainUntil := func(timeout time.Duration, done func() bool) bool {
+		timer := time.NewTimer(timeout)
+		defer timer.Stop()
+		for !done() {
 			select {
 			case fn := <-posted:
 				fn()
-			default:
-				return
+			case <-timer.C:
+				return done()
 			}
 		}
+		return true
 	}
 
 	seedUIFeed(t, app, 0)
@@ -468,21 +487,13 @@ func TestDetailMenusForceRecacheConfirmModalAllFourSites(t *testing.T) {
 			if err := tt.Click("确认强制重新下载"); err != nil {
 				t.Fatalf("failed to click confirm button 确认强制重新下载: %v", err)
 			}
-			for i := 0; i < 40; i++ {
-				drain()
-				stub.mu.Lock()
-				n := len(stub.forcedKeys)
-				stub.mu.Unlock()
-				if n > 0 && stub.forcedKeys[n-1] == tc.wantKey {
-					break
-				}
-				tt.Frame()
-			}
-			stub.mu.Lock()
-			found := len(stub.forcedKeys) > 0 && stub.forcedKeys[len(stub.forcedKeys)-1] == tc.wantKey
-			stub.mu.Unlock()
+			pendingKey := "force-recache:" + tc.wantKey
+			found := drainUntil(2*time.Second, func() bool {
+				last, ok := stub.lastForcedKey()
+				return ok && last == tc.wantKey && !app.isPending(pendingKey)
+			})
 			if !found {
-				t.Fatalf("ForceRecacheItem not called with %q; got %v", tc.wantKey, stub.forcedKeys)
+				t.Fatalf("ForceRecacheItem not called with %q; got %v", tc.wantKey, stub.forcedKeysSnapshot())
 			}
 		})
 	}

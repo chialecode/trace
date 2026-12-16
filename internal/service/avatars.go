@@ -120,11 +120,12 @@ func (b *Backend) rememberAvatar(siteID, uid, rawFace string, defaultBilibili bo
 	if info, err := os.Stat(path); err == nil && time.Since(info.ModTime()) < avatarRefreshAge && b.isValidLocalAvatarFileCached(path) {
 		return
 	}
-	if _, busy := b.avatarInflight.LoadOrStore(name, struct{}{}); busy {
+	token := b.avatarInflightSeq.Add(1)
+	if _, busy := b.avatarInflight.LoadOrStore(name, token); busy {
 		return
 	}
 	started := b.goBg(func(ctx context.Context) {
-		defer b.avatarInflight.Delete(name)
+		defer b.avatarInflight.CompareAndDelete(name, token)
 		fetchCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 		defer cancel()
 		thumb := b.fetchHistoryThumbForSite(fetchCtx, sid, "avatar", rawFace)
@@ -141,12 +142,15 @@ func (b *Backend) rememberAvatar(siteID, uid, rawFace string, defaultBilibili bo
 			return
 		}
 		b.avatarValidCache.Delete(path)
+		// Release the inflight guard before notifying listeners so any subsequent
+		// avatar refresh triggered upon save completion is never silently dropped.
+		b.avatarInflight.CompareAndDelete(name, token)
 		if onSaved != nil {
 			onSaved(normSite)
 		}
 	})
 	if !started {
-		b.avatarInflight.Delete(name)
+		b.avatarInflight.CompareAndDelete(name, token)
 	}
 }
 

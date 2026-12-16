@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"trace.invalid/trace/internal/appdirs"
@@ -104,6 +105,7 @@ type Backend struct {
 	manualRecacheTasks          map[string]bool
 	silentDismissTasks          map[string]bool
 	avatarInflight              sync.Map
+	avatarInflightSeq           atomic.Uint64
 	avatarValidCache            sync.Map
 	logPath                     string
 	previewDir                  string

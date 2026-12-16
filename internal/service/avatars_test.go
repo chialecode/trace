@@ -289,6 +289,19 @@ func TestStaleLocalAvatarAndHistoryThumbNeverOverwrittenByExpiredPlaceholder(t *
 	if avatarPath == "" {
 		t.Fatal("initial Weibo local avatar was not saved")
 	}
+	waitInflightIdle := func() {
+		t.Helper()
+		for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(2 * time.Millisecond) {
+			if _, busy := h.backend.avatarInflight.Load(filepath.Base(avatarPath)); !busy {
+				return
+			}
+		}
+		t.Fatal("timed out waiting for avatarInflight to clear")
+	}
+	// Ensure the initial CreateSubscription avatar worker has cleared its
+	// inflight marker (waitLocalAvatarPath may wake on the file-stat ticker
+	// right after WriteFileAtomic before CompareAndDelete executes).
+	waitInflightIdle()
 	origAvatarBytes, err := os.ReadFile(avatarPath)
 	if err != nil || len(origAvatarBytes) == 0 {
 		t.Fatalf("read initial avatar: err=%v len=%d", err, len(origAvatarBytes))
@@ -301,17 +314,13 @@ func TestStaleLocalAvatarAndHistoryThumbNeverOverwrittenByExpiredPlaceholder(t *
 
 	// Trigger background avatar refresh with both Sina placeholder GIF and HTTP 404.
 	waitInflightClear := func() {
+		t.Helper()
 		select {
 		case <-deadReqDone:
-		case <-time.After(3 * time.Second):
+		case <-time.After(5 * time.Second):
 			t.Fatal("timed out waiting for expired avatar refresh HTTP request")
 		}
-		for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline); time.Sleep(2 * time.Millisecond) {
-			if _, busy := h.backend.avatarInflight.Load(filepath.Base(avatarPath)); !busy {
-				return
-			}
-		}
-		t.Fatal("timed out waiting for avatarInflight to clear")
+		waitInflightIdle()
 	}
 	h.backend.rememberAccountAvatar("weibo", synthWeiboUID, deadSrv.URL+"/placeholder.jpg")
 	waitInflightClear()
@@ -423,5 +432,53 @@ func TestAccountAvatarPathCacheAndSubscriptionCheckStatus(t *testing.T) {
 	}
 	if got := h.backend.SubscriptionCheckStatus(); got != wantStatus {
 		t.Fatalf("SubscriptionCheckStatus after DROP TABLE library_items = %q, want %q (must not touch library.db)", got, wantStatus)
+	}
+}
+
+// TestRememberAvatarReleasesInflightBeforeOnSaved verifies that rememberAvatar
+// releases its avatarInflight marker before invoking onSaved so a follow-up
+// refresh triggered from the save callback is never dropped as duplicate-inflight.
+func TestRememberAvatarReleasesInflightBeforeOnSaved(t *testing.T) {
+	t.Parallel()
+	h := newWeiboThreeSiteHarness(t)
+	ctx := context.Background()
+	if _, err := h.backend.LoginWithCookie(ctx, "weibo", synthWeiboCookie(), ""); err != nil {
+		t.Fatalf("weibo login: %v", err)
+	}
+
+	secondHit := make(chan struct{}, 2)
+	secondSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case secondHit <- struct{}{}:
+		default:
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer secondSrv.Close()
+
+	const uid = "900012345"
+	path := filepath.Join(h.backend.avatarDir(), avatarFileName("weibo", uid))
+	firstSaved := make(chan struct{}, 1)
+	h.backend.rememberAvatar("weibo", uid, h.wbSrv.URL+"/cdn/avatar_creator.png", false, func(string) {
+		// Backdate immediately inside onSaved and re-trigger rememberAvatar;
+		// if avatarInflight were still held during onSaved, the second fetch would be silently skipped.
+		stale := time.Now().Add(-8 * 24 * time.Hour)
+		_ = os.Chtimes(path, stale, stale)
+		h.backend.rememberAvatar("weibo", uid, secondSrv.URL+"/recheck.png", false, nil)
+		select {
+		case firstSaved <- struct{}{}:
+		default:
+		}
+	})
+
+	select {
+	case <-firstSaved:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for initial rememberAvatar onSaved callback")
+	}
+	select {
+	case <-secondHit:
+	case <-time.After(5 * time.Second):
+		t.Fatal("follow-up rememberAvatar triggered inside onSaved was dropped as inflight")
 	}
 }
