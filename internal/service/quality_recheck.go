@@ -841,23 +841,14 @@ func (m *cacheQueueManager) resumeDelayedRechecksForSettingEnabled() {
 
 // qualityRecheckState holds typed in-memory timeline-batching state for quality_recheck jobs,
 // decoupled from the shared cacheQueueRuntime struct.
-type qualityRecheckState struct {
-	matched        []qualityRecheckMatchedItem
-	subTotal       int
-	subPages       int
-	subZeroPages   int
-	pendingCursor  string
-	pendingUIDDone bool
-}
+type qualityRecheckState = timelineMatchBuffer[qualityRecheckMatchedItem]
 
 type qualityRecheckJob struct {
 	state qualityRecheckState
 }
 
 func (j *qualityRecheckJob) resetSubCounters() {
-	j.state.subTotal = 0
-	j.state.subPages = 0
-	j.state.subZeroPages = 0
+	j.state.resetSubCounters()
 }
 
 func (j *qualityRecheckJob) Kind() queueJobKind                         { return queueJobKindQualityRecheck }
@@ -1107,23 +1098,7 @@ func (j *qualityRecheckJob) Step(ctx context.Context, env *queueStepEnv) stepOut
 			}
 		}
 
-		if len(entry.rec.BackfillSubUIDs) == 0 && len(eligibleSubUIDs) > 0 && entry.rec.BackfillPhase != backfillPhaseFallbackDetail {
-			entry.rec.BackfillSubUIDs = append([]string(nil), eligibleSubUIDs...)
-			entry.rec.BackfillSubIndex = 0
-			entry.rec.BackfillSubCursor = ""
-			j.resetSubCounters()
-		}
-		for entry.rec.BackfillSubIndex < len(entry.rec.BackfillSubUIDs) {
-			uid := entry.rec.BackfillSubUIDs[entry.rec.BackfillSubIndex]
-			if len(subByUID[uid]) > 0 {
-				break
-			}
-			entry.rec.BackfillSubIndex++
-			entry.rec.BackfillSubCursor = ""
-			j.resetSubCounters()
-		}
-		if entry.rec.BackfillSubIndex < len(entry.rec.BackfillSubUIDs) {
-			uid := entry.rec.BackfillSubUIDs[entry.rec.BackfillSubIndex]
+		if uid, ok := j.state.selectActiveUIDLocked(entry, eligibleSubUIDs, subByUID, true); ok {
 			return j.stepSubscribedTimelineLocked(ctx, env, uid, subByUID[uid])
 		}
 		if len(entry.rec.BackfillSubUIDs) > 0 {
@@ -1139,138 +1114,97 @@ func (j *qualityRecheckJob) stepDrainMatchedLocked(ctx context.Context, env *que
 	m := env.m
 	siteID := env.siteID
 	entry := env.entry
-
-	match := j.state.matched[0]
-	j.state.matched = j.state.matched[1:]
-	commitCursor := len(j.state.matched) == 0
 	origin := entry.rec.Origin
-	title := trimQueueSummaryTitle(firstNonEmpty(match.meta.Title, match.meta.Text, match.meta.RawID))
-	entry.rec.BackfillPhase = backfillPhaseSubscribedTimeline
-	entry.rec.ActiveItemKey = sanitizeItemKey(match.itemKey)
-	entry.rec.ActiveTitle = sanitizeQueueText(title)
-	entry.rec.UpdatedAt = m.nowRFC3339()
 
 	var (
 		enq         queueEnqueued
 		postInspect func()
 		conflictRec *cacheConflictRecord
 		verified    bool
-		stepErr     error
 	)
-	aborted := env.runUnlockedCancellable(ctx, false, nil, func(stepCtx context.Context) {
-		enq, postInspect, conflictRec, verified, stepErr = m.b.executeMatchedQualityRecheckItem(stepCtx, siteID, origin, match)
-		if postInspect != nil {
-			postInspect()
-		}
-		if stepErr == nil && len(enq.taskIDs) == 0 && verified {
-			nowUTC := m.clock.Now().UTC()
-			m.b.recordRecheckRetryNoOpOutcome(match.itemKey, nowUTC)
-			m.b.stampQualityRecheckedAt(match.itemKey, nowUTC)
-		}
-	})
-	if aborted {
-		if stepErr != nil && ctx.Err() == nil {
-			j.state.matched = append([]qualityRecheckMatchedItem{match}, j.state.matched...)
-		}
-		return stepOutcome{kind: stepAborted}
-	}
-
-	if commitCursor {
-		if j.state.pendingUIDDone {
-			entry.rec.BackfillSubIndex++
-			entry.rec.BackfillSubCursor = ""
-			j.resetSubCounters()
-		} else if j.state.pendingCursor != "" {
-			entry.rec.BackfillSubCursor = sanitizeQueueCursorForSite(siteID, j.state.pendingCursor)
-		}
-		j.state.pendingCursor = ""
-		j.state.pendingUIDDone = false
-	}
-
-	if stepErr != nil {
-		policy := j.ErrorPolicy(entry.rec, stepErr)
-		switch policy.action {
-		case queueErrorAuthPause:
-			return stepOutcome{
-				kind:          stepPause,
-				pauseReason:   policy.pauseReason,
-				stopReason:    policy.stopReason,
-				siteWidePause: true,
+	return (timelineDrainStep[qualityRecheckMatchedItem]{
+		buf: &j.state,
+		itemMeta: func(match qualityRecheckMatchedItem) (string, string) {
+			return match.itemKey, trimQueueSummaryTitle(firstNonEmpty(match.meta.Title, match.meta.Text, match.meta.RawID))
+		},
+		execute: func(stepCtx context.Context, match qualityRecheckMatchedItem) error {
+			var stepErr error
+			enq, postInspect, conflictRec, verified, stepErr = m.b.executeMatchedQualityRecheckItem(stepCtx, siteID, origin, match)
+			if postInspect != nil {
+				postInspect()
 			}
-		case queueErrorBackoff:
-			return stepOutcome{
-				kind:      stepBackoff,
-				errKind:   policy.errKind,
-				err:       stepErr,
-				fromProbe: false,
+			if stepErr == nil && len(enq.taskIDs) == 0 && verified {
+				nowUTC := m.clock.Now().UTC()
+				m.b.recordRecheckRetryNoOpOutcome(match.itemKey, nowUTC)
+				m.b.stampQualityRecheckedAt(match.itemKey, nowUTC)
 			}
-		case queueErrorStoragePause:
-			return stepOutcome{
-				kind:        stepPause,
-				pauseReason: policy.pauseReason,
-				stopReason:  policy.stopReason,
-				saveOp:      policy.saveOp,
-			}
-		}
-		matchKey := match.itemKey
-		errCopy := stepErr
-		return stepOutcome{
-			kind:    stepItemDone,
-			itemKey: matchKey,
-			title:   "",
-			cached:  false,
-			zeroAPI: true,
-			afterUnlock: func() {
-				if ctx.Err() == nil && isRemoteDegradedOrUnavailableError(errCopy) {
-					nowUTC := m.clock.Now().UTC()
-					m.b.recordRecheckRetryNoOpOutcome(matchKey, nowUTC)
-					m.b.stampQualityRecheckedAt(matchKey, nowUTC)
+			return stepErr
+		},
+		finalize: func(match qualityRecheckMatchedItem, itemKey, title string, stepErr error) stepOutcome {
+			if stepErr != nil {
+				if out, handled := env.errorOutcomeLocked(j, stepErr, false, true, nil); handled {
+					return out
 				}
-			},
-		}
-	}
+				errCopy := stepErr
+				return stepOutcome{
+					kind:    stepItemDone,
+					itemKey: itemKey,
+					title:   "",
+					cached:  false,
+					zeroAPI: true,
+					afterUnlock: func() {
+						if ctx.Err() == nil && isRemoteDegradedOrUnavailableError(errCopy) {
+							nowUTC := m.clock.Now().UTC()
+							m.b.recordRecheckRetryNoOpOutcome(itemKey, nowUTC)
+							m.b.stampQualityRecheckedAt(itemKey, nowUTC)
+						}
+					},
+				}
+			}
 
-	var conflicts []cacheConflictRecord
-	if conflictRec != nil {
-		if saved := env.recordConflictLocked(*conflictRec); saved != nil {
-			conflicts = append(conflicts, *saved)
-		}
-	}
-	if len(enq.taskIDs) > 0 {
-		// Keep match.itemKey in RecheckItemKeys until Phase B download finishes!
-		return stepOutcome{
-			kind:      stepEnqueued,
-			enqueued:  enq,
-			itemKey:   match.itemKey,
-			title:     firstNonEmpty(enq.title, title),
-			zeroAPI:   enq.reusedListPlan,
-			saveOp:    "quality_recheck_timeline_enqueued",
-			conflicts: conflicts,
-		}
-	}
+			var conflicts []cacheConflictRecord
+			if conflictRec != nil {
+				if saved := env.recordConflictLocked(*conflictRec); saved != nil {
+					conflicts = append(conflicts, *saved)
+				}
+			}
+			if len(enq.taskIDs) > 0 {
+				// Keep match.itemKey in RecheckItemKeys until Phase B download finishes!
+				return stepOutcome{
+					kind:      stepEnqueued,
+					enqueued:  enq,
+					itemKey:   itemKey,
+					title:     firstNonEmpty(enq.title, title),
+					zeroAPI:   enq.reusedListPlan,
+					saveOp:    "quality_recheck_timeline_enqueued",
+					conflicts: conflicts,
+				}
+			}
 
-	// Defense-in-depth: if a Tier 1 timeline payload could not complete a genuine
-	// quality check (e.g., abbreviated/degraded/preview payload), keep the key in
-	// RecheckItemKeys without stamping QualityRecheckedAt so Tier 2 detail lookup
-	// verifies it cleanly.
-	if !verified && conflictRec == nil {
-		entry.rec.ActiveItemKey = ""
-		entry.rec.ActiveTitle = ""
-		return stepOutcome{
-			kind:   stepContinue,
-			saveOp: "quality_recheck_timeline_fallback",
-			notify: true,
-		}
-	}
+			// Defense-in-depth: if a Tier 1 timeline payload could not complete a genuine
+			// quality check (e.g., abbreviated/degraded/preview payload), keep the key in
+			// RecheckItemKeys without stamping QualityRecheckedAt so Tier 2 detail lookup
+			// verifies it cleanly.
+			if !verified && conflictRec == nil {
+				entry.rec.ActiveItemKey = ""
+				entry.rec.ActiveTitle = ""
+				return stepOutcome{
+					kind:   stepContinue,
+					saveOp: "quality_recheck_timeline_fallback",
+					notify: true,
+				}
+			}
 
-	return stepOutcome{
-		kind:      stepItemDone,
-		itemKey:   match.itemKey,
-		title:     "",
-		cached:    false,
-		zeroAPI:   true,
-		conflicts: conflicts,
-	}
+			return stepOutcome{
+				kind:      stepItemDone,
+				itemKey:   itemKey,
+				title:     "",
+				cached:    false,
+				zeroAPI:   true,
+				conflicts: conflicts,
+			}
+		},
+	}).runLocked(ctx, env)
 }
 
 func (j *qualityRecheckJob) stepSubscribedTimelineLocked(
@@ -1281,296 +1215,190 @@ func (j *qualityRecheckJob) stepSubscribedTimelineLocked(
 ) stepOutcome {
 	m := env.m
 	siteID := env.siteID
-	entry := env.entry
-
-	isProbe, blockedOut, blocked := env.acquireProbeOrBackoffLocked()
-	if blocked {
-		return blockedOut
-	}
-
-	cur := entry.rec.BackfillSubCursor
-	totalFetched := j.state.subTotal
 	maxPagesForUID := delayedQualityTimelineMaxPages
 	if len(uidCands) == 1 {
 		maxPagesForUID = 1
 	}
-	pendingForUID := make(map[string]library.ItemMetadata, len(uidCands))
-	for _, it := range uidCands {
-		if rawID := strings.TrimSpace(it.RawID); rawID != "" {
-			pendingForUID[rawID] = it
-		}
-	}
-
-	entry.rec.BackfillPhase = backfillPhaseSubscribedTimeline
-	entry.rec.ActiveItemKey = ""
-	entry.rec.ActiveTitle = sanitizeQueueText("按已订阅列表复查画质 · " + uid)
-	entry.rec.UpdatedAt = m.nowRFC3339()
-
-	var (
-		matched               []qualityRecheckMatchedItem
-		nextCur               string
-		hasMore               bool
-		uncertainEmpty        bool
-		fetchedCount          int
-		pageMaxNonPinnedPubTs int64
-		fetchErr              error
-	)
-	aborted := env.runUnlockedCancellable(ctx, isProbe, nil, func(stepCtx context.Context) {
-		switch siteID {
-		case site.Douyin:
-			res, details, err := m.b.douyinUserWorks(stepCtx, uid, cur, nil)
-			fetchErr = err
-			if err == nil {
-				uncertainEmpty = res.UncertainEmpty
-				hasMore = res.HasMore && res.NextCursor != ""
-				nextCur = res.NextCursor
-				fetchedCount = len(details)
-				for i := range details {
-					if !details[i].IsTop && details[i].CreateTime > pageMaxNonPinnedPubTs {
-						pageMaxNonPinnedPubTs = details[i].CreateTime
-					}
-					id := strings.TrimSpace(details[i].ID)
-					meta, ok := pendingForUID[id]
-					if !ok {
-						continue
-					}
-					delete(pendingForUID, id)
-					// Skip uncacheable / unsupported timeline entries so Tier 2 detail confirms.
-					if details[i].Uncacheable || details[i].Kind == douyin.WorkKindUnsupported {
-						continue
-					}
-					cp := cloneDouyinWorkDetail(&details[i])
-					matched = append(matched, qualityRecheckMatchedItem{
-						itemKey: meta.ItemKey,
-						meta:    meta,
-						douyin:  &cp,
-					})
-				}
+	return (timelineMatchStep[qualityRecheckMatchedItem]{
+		strat:             j,
+		buf:               &j.state,
+		uid:               uid,
+		uidCands:          uidCands,
+		activeTitlePrefix: "按已订阅列表复查画质 · ",
+		matchedSaveOp:     "quality_recheck_sub_matched",
+		maxPages:          maxPagesForUID,
+		maxZeroMatchPages: delayedQualityTimelineMaxZeroMatchPages,
+		timeCutoffSlack:   siteBackfillSubTimeCutoffSlack,
+		waitOutcome: func(reason string) stepOutcome {
+			return stepOutcome{
+				kind:                stepWait,
+				useSkippedPageDelay: true,
+				waitReason:          reason,
 			}
-
-		case site.Weibo:
-			pageNum, sinceID := weibo.ParseCursor(cur)
-			pg, err := m.b.weibo.GetUserPosts(stepCtx, weibo.UserPostsRequest{
-				UID:     uid,
-				Page:    pageNum,
-				SinceID: sinceID,
-				Feature: weibo.FeatureAll,
-				StreamOptions: weibo.StreamSelectOptions{
-					PreferredCodec: m.b.preferredWeiboCodec(),
-					MaxResolution:  m.b.currentWeiboMaxResolution(),
-				},
-			})
-			fetchErr = err
-			if err == nil && pg != nil {
-				uncertainEmpty = pg.UncertainEmpty
-				if pg.HasMore && !pg.BottomTipsVisible {
-					nextCur = weibo.FormatCursor(pg.NextPage, pg.NextSinceID)
-					hasMore = nextCur != ""
-				}
-				fetchedCount = len(pg.Posts)
-				for i := range pg.Posts {
-					p := pg.Posts[i]
-					if !p.IsTop && p.CreatedAt > pageMaxNonPinnedPubTs {
-						pageMaxNonPinnedPubTs = p.CreatedAt
-					}
-					id := strings.TrimSpace(p.Mid)
-					meta, ok := pendingForUID[id]
-					if !ok {
-						continue
-					}
-					delete(pendingForUID, id)
-					// Skip unavailable, abbreviated, or LegacyFallback (direct or retweeted)
-					// timeline posts so Tier 2 GetPost resolves full media + /tv/api/component HD streams.
-					images, singleVideo := p.EffectiveMedia()
-					mediaAbbrev := p.MediaIncomplete || p.OriginIncomplete || (p.Retweeted != nil && p.Retweeted.MediaIncomplete)
-					originGone := p.Retweeted != nil && p.Retweeted.Unavailable && meta.Origin != nil && !meta.Origin.Unavailable
-					legacyVid := (p.Video != nil && p.Video.LegacyFallback && !p.Video.TVComponentChecked) ||
-						(p.Retweeted != nil && p.Retweeted.Video != nil && p.Retweeted.Video.LegacyFallback && !p.Retweeted.Video.TVComponentChecked) ||
-						(singleVideo != nil && len(images) == 0 && singleVideo.LegacyFallback && !singleVideo.TVComponentChecked)
-					if p.Unavailable || originGone || mediaAbbrev || legacyVid {
-						continue
-					}
-					cp := p
-					matched = append(matched, qualityRecheckMatchedItem{
-						itemKey: meta.ItemKey,
-						meta:    meta,
-						weibo:   &cp,
-					})
-				}
-			}
-
-		case site.X:
-			pg, err := m.b.x.GetUserTweets(stepCtx, x.UserTweetsRequest{
-				RestID:            uid,
-				Cursor:            strings.TrimSpace(cur),
-				CrossCheckProfile: strings.TrimSpace(cur) == "",
-				TotalFetched:      totalFetched,
-			})
-			fetchErr = err
-			if err == nil && pg != nil {
-				uncertainEmpty = pg.UncertainEmpty
-				hasMore = pg.HasMore && !pg.ReachedVisibleLimit && !pg.BottomTipsVisible && strings.TrimSpace(pg.NextCursor) != ""
-				nextCur = strings.TrimSpace(pg.NextCursor)
-				fetchedCount = len(pg.Posts)
-				for i := range pg.Posts {
-					if !pg.Posts[i].Pinned && pg.Posts[i].CreatedAt > pageMaxNonPinnedPubTs {
-						pageMaxNonPinnedPubTs = pg.Posts[i].CreatedAt
-					}
-					id := strings.TrimSpace(pg.Posts[i].ID)
-					meta, ok := pendingForUID[id]
-					if !ok {
-						continue
-					}
-					delete(pendingForUID, id)
-					p := pg.Posts[i]
-					if xTimelinePostNeedsDetail(&p, meta) {
-						continue
-					}
-					cp := p
-					matched = append(matched, qualityRecheckMatchedItem{
-						itemKey: meta.ItemKey,
-						meta:    meta,
-						xPost:   &cp,
-					})
-				}
-			}
-
-		case site.Bilibili:
-			mid, parseErr := strconv.ParseInt(strings.TrimSpace(uid), 10, 64)
-			if parseErr != nil || mid <= 0 {
-				fetchErr = fmt.Errorf("invalid bilibili mid")
-			} else {
-				res, err := m.b.bili.UserDynamics(stepCtx, mid, cur)
-				fetchErr = err
+		},
+		skipErrReason:      "跳过异常博主，等待下一次列表匹配",
+		uncertainEmptyMsg:  "该博主列表暂为空，等待下一次列表匹配",
+		continueWaitReason: "正在按已订阅博主列表复查画质",
+		fetchPage: func(stepCtx context.Context, uid, cur string, totalFetched int, pending map[string]library.ItemMetadata) timelinePageFetchResult[qualityRecheckMatchedItem] {
+			var out timelinePageFetchResult[qualityRecheckMatchedItem]
+			switch siteID {
+			case site.Douyin:
+				res, details, err := m.b.douyinUserWorks(stepCtx, uid, cur, nil)
+				out.err = err
 				if err == nil {
-					hasMore = res.HasMore && strings.TrimSpace(res.Offset) != ""
-					nextCur = strings.TrimSpace(res.Offset)
-					fetchedCount = len(res.Items)
-					for i := range res.Items {
-						d := res.Items[i]
-						if !d.Pinned && d.PubTs > pageMaxNonPinnedPubTs {
-							pageMaxNonPinnedPubTs = d.PubTs
+					out.uncertainEmpty = res.UncertainEmpty
+					out.hasMore = res.HasMore && res.NextCursor != ""
+					out.nextCursor = res.NextCursor
+					out.fetchedCount = len(details)
+					for i := range details {
+						if !details[i].IsTop && details[i].CreateTime > out.pageMaxNonPinnedPubTs {
+							out.pageMaxNonPinnedPubTs = details[i].CreateTime
 						}
-						id := strings.TrimSpace(d.ID)
-						meta, ok := pendingForUID[id]
+						id := strings.TrimSpace(details[i].ID)
+						meta, ok := pending[id]
 						if !ok {
 							continue
 						}
-						delete(pendingForUID, id)
-						// Skip degraded or missing-origin timeline dynamics so Tier 2 DynamicDetail verifies.
-						if d.Degraded || (hasSnapshotMedia(meta, "orig.json") && d.Origin == nil) {
+						delete(pending, id)
+						// Skip uncacheable / unsupported timeline entries so Tier 2 detail confirms.
+						if details[i].Uncacheable || details[i].Kind == douyin.WorkKindUnsupported {
 							continue
 						}
-						cp := d
-						matched = append(matched, qualityRecheckMatchedItem{
+						cp := cloneDouyinWorkDetail(&details[i])
+						out.matched = append(out.matched, qualityRecheckMatchedItem{
 							itemKey: meta.ItemKey,
 							meta:    meta,
-							biliDyn: &cp,
+							douyin:  &cp,
 						})
 					}
 				}
+
+			case site.Weibo:
+				pageNum, sinceID := weibo.ParseCursor(cur)
+				pg, err := m.b.weibo.GetUserPosts(stepCtx, weibo.UserPostsRequest{
+					UID:     uid,
+					Page:    pageNum,
+					SinceID: sinceID,
+					Feature: weibo.FeatureAll,
+					StreamOptions: weibo.StreamSelectOptions{
+						PreferredCodec: m.b.preferredWeiboCodec(),
+						MaxResolution:  m.b.currentWeiboMaxResolution(),
+					},
+				})
+				out.err = err
+				if err == nil && pg != nil {
+					out.uncertainEmpty = pg.UncertainEmpty
+					if pg.HasMore && !pg.BottomTipsVisible {
+						out.nextCursor = weibo.FormatCursor(pg.NextPage, pg.NextSinceID)
+						out.hasMore = out.nextCursor != ""
+					}
+					out.fetchedCount = len(pg.Posts)
+					for i := range pg.Posts {
+						p := pg.Posts[i]
+						if !p.IsTop && p.CreatedAt > out.pageMaxNonPinnedPubTs {
+							out.pageMaxNonPinnedPubTs = p.CreatedAt
+						}
+						id := strings.TrimSpace(p.Mid)
+						meta, ok := pending[id]
+						if !ok {
+							continue
+						}
+						delete(pending, id)
+						// Skip unavailable, abbreviated, or LegacyFallback (direct or retweeted)
+						// timeline posts so Tier 2 GetPost resolves full media + /tv/api/component HD streams.
+						images, singleVideo := p.EffectiveMedia()
+						mediaAbbrev := p.MediaIncomplete || p.OriginIncomplete || (p.Retweeted != nil && p.Retweeted.MediaIncomplete)
+						originGone := p.Retweeted != nil && p.Retweeted.Unavailable && meta.Origin != nil && !meta.Origin.Unavailable
+						legacyVid := (p.Video != nil && p.Video.LegacyFallback && !p.Video.TVComponentChecked) ||
+							(p.Retweeted != nil && p.Retweeted.Video != nil && p.Retweeted.Video.LegacyFallback && !p.Retweeted.Video.TVComponentChecked) ||
+							(singleVideo != nil && len(images) == 0 && singleVideo.LegacyFallback && !singleVideo.TVComponentChecked)
+						if p.Unavailable || originGone || mediaAbbrev || legacyVid {
+							continue
+						}
+						cp := p
+						out.matched = append(out.matched, qualityRecheckMatchedItem{
+							itemKey: meta.ItemKey,
+							meta:    meta,
+							weibo:   &cp,
+						})
+					}
+				}
+
+			case site.X:
+				pg, err := m.b.x.GetUserTweets(stepCtx, x.UserTweetsRequest{
+					RestID:            uid,
+					Cursor:            strings.TrimSpace(cur),
+					CrossCheckProfile: strings.TrimSpace(cur) == "",
+					TotalFetched:      totalFetched,
+				})
+				out.err = err
+				if err == nil && pg != nil {
+					out.uncertainEmpty = pg.UncertainEmpty
+					out.hasMore = pg.HasMore && !pg.ReachedVisibleLimit && !pg.BottomTipsVisible && strings.TrimSpace(pg.NextCursor) != ""
+					out.nextCursor = strings.TrimSpace(pg.NextCursor)
+					out.fetchedCount = len(pg.Posts)
+					for i := range pg.Posts {
+						if !pg.Posts[i].Pinned && pg.Posts[i].CreatedAt > out.pageMaxNonPinnedPubTs {
+							out.pageMaxNonPinnedPubTs = pg.Posts[i].CreatedAt
+						}
+						id := strings.TrimSpace(pg.Posts[i].ID)
+						meta, ok := pending[id]
+						if !ok {
+							continue
+						}
+						delete(pending, id)
+						p := pg.Posts[i]
+						if xTimelinePostNeedsDetail(&p, meta) {
+							continue
+						}
+						cp := p
+						out.matched = append(out.matched, qualityRecheckMatchedItem{
+							itemKey: meta.ItemKey,
+							meta:    meta,
+							xPost:   &cp,
+						})
+					}
+				}
+
+			case site.Bilibili:
+				mid, parseErr := strconv.ParseInt(strings.TrimSpace(uid), 10, 64)
+				if parseErr != nil || mid <= 0 {
+					out.err = fmt.Errorf("invalid bilibili mid")
+				} else {
+					res, err := m.b.bili.UserDynamics(stepCtx, mid, cur)
+					out.err = err
+					if err == nil {
+						out.hasMore = res.HasMore && strings.TrimSpace(res.Offset) != ""
+						out.nextCursor = strings.TrimSpace(res.Offset)
+						out.fetchedCount = len(res.Items)
+						for i := range res.Items {
+							d := res.Items[i]
+							if !d.Pinned && d.PubTs > out.pageMaxNonPinnedPubTs {
+								out.pageMaxNonPinnedPubTs = d.PubTs
+							}
+							id := strings.TrimSpace(d.ID)
+							meta, ok := pending[id]
+							if !ok {
+								continue
+							}
+							delete(pending, id)
+							// Skip degraded or missing-origin timeline dynamics so Tier 2 DynamicDetail verifies.
+							if d.Degraded || (hasSnapshotMedia(meta, "orig.json") && d.Origin == nil) {
+								continue
+							}
+							cp := d
+							out.matched = append(out.matched, qualityRecheckMatchedItem{
+								itemKey: meta.ItemKey,
+								meta:    meta,
+								biliDyn: &cp,
+							})
+						}
+					}
+				}
 			}
-		}
-
-		if fetchErr == nil && !uncertainEmpty && m.b != nil {
-			if isProbe {
-				m.b.onManualSiteRequestSuccess(siteID)
-			} else {
-				m.recordQueueAutomaticSuccess(siteID)
-			}
-		}
-	})
-	if aborted {
-		return stepOutcome{kind: stepAborted}
-	}
-
-	if fetchErr != nil {
-		policy := j.ErrorPolicy(entry.rec, fetchErr)
-		switch policy.action {
-		case queueErrorAuthPause:
-			return stepOutcome{
-				kind:          stepPause,
-				pauseReason:   policy.pauseReason,
-				stopReason:    policy.stopReason,
-				siteWidePause: true,
-			}
-		case queueErrorBackoff:
-			return stepOutcome{
-				kind:      stepBackoff,
-				errKind:   policy.errKind,
-				err:       fetchErr,
-				fromProbe: isProbe,
-			}
-		}
-		entry.rec.BackfillSubIndex++
-		entry.rec.BackfillSubCursor = ""
-		j.resetSubCounters()
-		return stepOutcome{
-			kind:                stepWait,
-			useSkippedPageDelay: true,
-			waitReason:          "跳过异常博主，等待下一次列表匹配",
-		}
-	}
-	if uncertainEmpty {
-		entry.rec.BackfillSubIndex++
-		entry.rec.BackfillSubCursor = ""
-		j.resetSubCounters()
-		return stepOutcome{
-			kind:                stepWait,
-			useSkippedPageDelay: true,
-			waitReason:          "该博主列表暂为空，等待下一次列表匹配",
-		}
-	}
-
-	j.state.subTotal += fetchedCount
-	j.state.subPages++
-	if len(matched) > 0 {
-		j.state.subZeroPages = 0
-	} else {
-		j.state.subZeroPages++
-	}
-	var minPendingPubTs int64
-	allPendingHavePubTs := len(pendingForUID) > 0
-	for _, pm := range pendingForUID {
-		if pm.PubTs <= 0 {
-			allPendingHavePubTs = false
-			break
-		}
-		if minPendingPubTs == 0 || pm.PubTs < minPendingPubTs {
-			minPendingPubTs = pm.PubTs
-		}
-	}
-	olderThanCutoff := allPendingHavePubTs && minPendingPubTs > 0 &&
-		pageMaxNonPinnedPubTs > 0 &&
-		pageMaxNonPinnedPubTs < minPendingPubTs-int64(siteBackfillSubTimeCutoffSlack/time.Second)
-	hitPageCap := j.state.subPages >= maxPagesForUID ||
-		j.state.subZeroPages >= delayedQualityTimelineMaxZeroMatchPages
-	cleanNext := sanitizeQueueCursorForSite(siteID, nextCur)
-	uidDone := !hasMore || cleanNext == "" || cleanNext == cur || len(pendingForUID) == 0 || olderThanCutoff || hitPageCap
-
-	if len(matched) > 0 {
-		j.state.matched = matched
-		j.state.pendingCursor = cleanNext
-		j.state.pendingUIDDone = uidDone
-		return stepOutcome{
-			kind:   stepContinue,
-			saveOp: "quality_recheck_sub_matched",
-			notify: true,
-		}
-	}
-
-	if uidDone {
-		entry.rec.BackfillSubIndex++
-		entry.rec.BackfillSubCursor = ""
-		j.resetSubCounters()
-	} else {
-		entry.rec.BackfillSubCursor = cleanNext
-	}
-	return stepOutcome{
-		kind:                stepWait,
-		useSkippedPageDelay: true,
-		waitReason:          "正在按已订阅博主列表复查画质",
-	}
+			return out
+		},
+	}).runLocked(ctx, env)
 }
 
 func (j *qualityRecheckJob) stepDetailFallbackLocked(
@@ -1625,29 +1453,8 @@ func (j *qualityRecheckJob) stepDetailFallbackLocked(
 	}
 
 	if stepErr != nil {
-		policy := j.ErrorPolicy(entry.rec, stepErr)
-		switch policy.action {
-		case queueErrorAuthPause:
-			return stepOutcome{
-				kind:          stepPause,
-				pauseReason:   policy.pauseReason,
-				stopReason:    policy.stopReason,
-				siteWidePause: true,
-			}
-		case queueErrorBackoff:
-			return stepOutcome{
-				kind:      stepBackoff,
-				errKind:   policy.errKind,
-				err:       stepErr,
-				fromProbe: isProbe,
-			}
-		case queueErrorStoragePause:
-			return stepOutcome{
-				kind:        stepPause,
-				pauseReason: policy.pauseReason,
-				stopReason:  policy.stopReason,
-				saveOp:      policy.saveOp,
-			}
+		if out, handled := env.errorOutcomeLocked(j, stepErr, isProbe, true, nil); handled {
+			return out
 		}
 		itemKey := item.ItemKey
 		errCopy := stepErr

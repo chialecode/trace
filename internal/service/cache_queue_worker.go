@@ -673,21 +673,18 @@ func (m *cacheQueueManager) applyBackoffPolicyLocked(e *cacheQueueEntry, siteID 
 					}
 				}
 			}
-			now := m.clock.Now().UTC()
-			e.rec.Status = CacheQueuePaused
-			e.rec.PauseReason = "risk_control"
-			e.rec.StopReason = "历史补全连续触发风控，已自动暂停（避免影响定时检查与直播录制，可稍后手动恢复）"
-			e.rec.NextRunAt = ""
-			e.rec.ActiveItemKey = ""
-			e.rec.ActiveTitle = ""
-			e.rec.UpdatedAt = now.Format(time.RFC3339)
 			e.rt.resumePendingDownloads = len(e.rec.ActiveDownloadIDs) > 0
 			if m.b != nil {
 				m.b.logInfo(fmt.Sprintf("cache_queue.backfill_risk_pause site=%s id=%s consec=%d isolated=%v",
 					siteID, e.rec.ID, e.rec.BackfillConsecRiskStops, isolatedBackfillRisk))
 			}
-			m.saveLoggedLocked("backfill_risk_pause")
-			return e.rec
+			return m.pauseEntryLocked(
+				e,
+				"risk_control",
+				"历史补全连续触发风控，已自动暂停（避免影响定时检查与直播录制，可稍后手动恢复）",
+				"backfill_risk_pause",
+				pauseEntryOpts{clearActiveItem: true},
+			)
 		}
 	}
 	if isProbe {
@@ -719,13 +716,8 @@ func (m *cacheQueueManager) selectActiveSiteEntryLocked(siteID site.ID) (*cacheQ
 				continue
 			}
 			if !m.hasSiteLogin(siteID) && strat.RequiresLogin(e.rec) {
-				e.rec.Status = CacheQueuePaused
-				e.rec.PauseReason = "auth_required"
-				e.rec.StopReason = "未登录或登录已失效，重新登录后自动继续"
-				e.rec.NextRunAt = ""
-				e.rec.UpdatedAt = m.nowRFC3339()
-				m.saveLoggedLocked("select_auth_pause")
-				notify = append(notify, e.rec)
+				rec := m.pauseEntryLocked(e, "auth_required", "未登录或登录已失效，重新登录后自动继续", "select_auth_pause", pauseEntryOpts{})
+				notify = append(notify, rec)
 				continue
 			}
 			if e.rec.RestThreshold <= 0 {
@@ -863,336 +855,389 @@ func (m *cacheQueueManager) runSiteLoop(ctx context.Context, siteID site.ID) {
 
 		// Phase B: Monitor or resume the single active derived download item.
 		if len(entry.rec.ActiveDownloadIDs) > 0 {
-			activeIDs := append([]string(nil), entry.rec.ActiveDownloadIDs...)
-			activeItemKey := entry.rec.ActiveItemKey
-			needResume := entry.rt.resumePendingDownloads
-			nonUserOnly := entry.rt.resumeNonUserDownloadsOnly
-			isProbe := entry.rt.manualProbeOnce
-			entry.rt.resumePendingDownloads = false
-			entry.rt.resumeNonUserDownloadsOnly = false
-			m.mu.Unlock()
-
-			if needResume && m.b != nil && m.b.dl != nil {
-				for _, dlID := range activeIDs {
-					if t, ok, err := m.b.dl.GetTask(dlID); err == nil && ok {
-						if isProbe && (t.Status == "paused" || t.Status == "queued" || t.Status == "failed") {
-							_, _ = m.b.dl.ResumeManualProbe(dlID)
-						} else if t.Status == "paused" && (!nonUserOnly || strings.ToLower(strings.TrimSpace(t.PauseReason)) != "user") {
-							_, _ = m.b.dl.Resume(dlID)
-						}
-					}
-				}
-			}
-
-			stillRunning := false
-			hasActiveExecution := false
-			var queuedDLIDs []string
-			var authStopped bool
-			var backoffKind string
-			var appClosed bool
-			var storagePaused bool
-			var storagePauseMsg string
-			var networkPaused bool
-			var networkPauseMsg string
-			var userPaused bool
-			var otherPauseReason string
-			var otherPauseMsg string
-			var terminalDegradedOrUnavailable bool
-			allSucceeded := true
-
-			if m.b != nil && m.b.dl != nil {
-				for _, dlID := range activeIDs {
-					t, ok, err := m.b.dl.GetTask(dlID)
-					if err != nil || !ok {
-						allSucceeded = false
-						continue
-					}
-					switch t.Status {
-					case "queued":
-						stillRunning = true
-						queuedDLIDs = append(queuedDLIDs, dlID)
-					case "running", "downloading", "muxing":
-						stillRunning = true
-						hasActiveExecution = true
-					case "completed":
-						// Part succeeded.
-					case "partial":
-						if m.b != nil && m.b.lib != nil {
-							checkKey := firstNonEmpty(t.ItemKey, activeItemKey)
-							if _, exists, lErr := m.b.lib.GetItem(checkKey); lErr != nil || !exists {
-								allSucceeded = false
-							}
-						}
-					case "paused":
-						allSucceeded = false
-						pauseReason := strings.ToLower(strings.TrimSpace(t.PauseReason))
-						switch {
-						case pauseReason == "user":
-							userPaused = true
-						case pauseReason == "auth_required" || t.ErrorKind == site.ErrKindAuthRequired:
-							authStopped = true
-						case pauseReason == "risk_control" || isBackoffOrQuotaKind(pauseReason) || isBackoffOrQuotaKind(t.ErrorKind):
-							backoffKind = firstNonEmpty(t.ErrorKind, pauseReason)
-						case pauseReason == "app_closed":
-							appClosed = true
-						case pauseReason == "storage" || pauseReason == "disk_full" || pauseReason == "no_space" || t.ErrorKind == site.ErrKindStorage:
-							storagePaused = true
-							if storagePauseMsg == "" {
-								storagePauseMsg = strings.TrimSpace(t.ErrorMessage)
-							}
-						case pauseReason == "network" || t.ErrorKind == site.ErrKindNetwork:
-							networkPaused = true
-							if networkPauseMsg == "" {
-								networkPauseMsg = strings.TrimSpace(t.ErrorMessage)
-							}
-						case pauseReason == "" && strings.TrimSpace(t.ErrorKind) == "":
-							userPaused = true
-						default:
-							if otherPauseReason == "" {
-								otherPauseReason = firstNonEmpty(pauseReason, strings.ToLower(strings.TrimSpace(t.ErrorKind)))
-								otherPauseMsg = strings.TrimSpace(t.ErrorMessage)
-							}
-						}
-					default: // "failed", "canceled"
-						allSucceeded = false
-						if t.ErrorKind == site.ErrKindAuthRequired {
-							authStopped = true
-						} else if isBackoffOrQuotaKind(t.ErrorKind) {
-							backoffKind = t.ErrorKind
-						} else if isRemoteDegradedOrUnavailableTaskErrorKind(t.ErrorKind) {
-							terminalDegradedOrUnavailable = true
-						}
-					}
-				}
-			}
-
-			// If derived download(s) are still queued (not yet running) while this site is
-			// already in backoff, pause those queued tasks for backoff and transition this
-			// queue entry to waiting_backoff so the UI stays accurate and other sites run freely.
-			// Skip this short-circuit while a one-shot manual probe is in flight for this entry.
-			if stillRunning && !hasActiveExecution && len(queuedDLIDs) > 0 && !isProbe {
-				if inBackoff, _ := m.siteRiskBackoffOnly(siteID, m.clock.Now()); inBackoff {
-					if m.b != nil && m.b.dl != nil {
-						for _, dlID := range queuedDLIDs {
-							m.b.dl.PauseQueuedForBackoff(dlID, "站点处于退避期，等待退避结束")
-						}
-					}
-					m.mu.Lock()
-					var notify *cacheQueueRecord
-					if entry.rec.Status == CacheQueueRunning && slices.Equal(entry.rec.ActiveDownloadIDs, activeIDs) {
-						rec := m.enterWaitingBackoffLocked(entry, siteID, site.ErrKindBackoff)
-						notify = &rec
-					}
-					m.mu.Unlock()
-					if notify != nil {
-						m.notifyState(*notify)
-					}
-					continue
-				}
-			}
-
-			if stillRunning {
-				select {
-				case <-ctx.Done():
-					return
-				case <-wakeCh:
-					continue
-				}
-			}
-			if ctx.Err() != nil {
+			if m.reconcileActiveDownloads(ctx, siteID, entry, wakeCh) {
 				return
 			}
-			if appClosed {
-				m.mu.Lock()
-				var notify *cacheQueueRecord
-				if entry.rec.Status == CacheQueueRunning && slices.Equal(entry.rec.ActiveDownloadIDs, activeIDs) {
-					entry.rec.Status = CacheQueuePaused
-					entry.rec.PauseReason = "app_closed"
-					entry.rec.StopReason = "已暂停（应用关闭）"
-					entry.rec.UpdatedAt = m.nowRFC3339()
-					entry.rt.resumePendingDownloads = true
-					entry.rt.downloadNetworkRetries = 0
-					m.saveLoggedLocked("pause_app_closed")
-					r := entry.rec
-					notify = &r
-				}
-				m.mu.Unlock()
-				if notify != nil {
-					m.notifyState(*notify)
-				}
-				continue
-			}
-
-			m.mu.Lock()
-			if entry.rec.Status != CacheQueueRunning || !slices.Equal(entry.rec.ActiveDownloadIDs, activeIDs) {
-				m.mu.Unlock()
-				continue
-			}
-			wasProbe := entry.rt.manualProbeOnce
-			entry.rt.manualProbeOnce = false
-			if authStopped {
-				entry.rt.downloadNetworkRetries = 0
-				m.mu.Unlock()
-				m.pauseForSite(siteID, "auth_required", "登录已失效，重新登录后自动继续")
-				continue
-			}
-			if backoffKind != "" {
-				entry.rt.downloadNetworkRetries = 0
-				rec := m.applyBackoffPolicyLocked(entry, siteID, backoffKind, nil, wasProbe)
-				m.mu.Unlock()
-				m.notifyState(rec)
-				continue
-			}
-			if storagePaused {
-				entry.rt.downloadNetworkRetries = 0
-				entry.rec.Status = CacheQueuePaused
-				entry.rec.PauseReason = "storage"
-				entry.rec.StopReason = firstNonEmpty(m.sanitizeText(storagePauseMsg), "存储空间不足或写入失败，已自动暂停")
-				entry.rec.NextRunAt = ""
-				entry.rec.UpdatedAt = m.nowRFC3339()
-				entry.rt.resumePendingDownloads = true
-				entry.rt.resumeNonUserDownloadsOnly = false
-				m.saveLoggedLocked("pause_storage_dl")
-				rec := entry.rec
-				m.mu.Unlock()
-				m.notifyState(rec)
-				continue
-			}
-			if userPaused {
-				entry.rt.downloadNetworkRetries = 0
-				entry.rec.Status = CacheQueuePaused
-				entry.rec.PauseReason = "user"
-				entry.rec.StopReason = "已手动暂停"
-				entry.rec.NextRunAt = ""
-				entry.rec.UpdatedAt = m.nowRFC3339()
-				entry.rt.resumePendingDownloads = true
-				entry.rt.resumeNonUserDownloadsOnly = false
-				m.saveLoggedLocked("pause_user_dl")
-				rec := entry.rec
-				m.mu.Unlock()
-				m.notifyState(rec)
-				continue
-			}
-			if networkPaused {
-				if entry.rt.downloadNetworkRetries < len(cacheQueuePagerNetworkRetryDelays) {
-					delay := cacheQueuePagerNetworkRetryDelays[entry.rt.downloadNetworkRetries]
-					entry.rt.downloadNetworkRetries++
-					now := m.clock.Now().UTC()
-					nextAt := now.Add(delay)
-					entry.rec.Status = CacheQueueWaiting
-					entry.rec.PauseReason = ""
-					entry.rec.StopReason = fmt.Sprintf("下载遇到网络异常，等待重试（第 %d/%d 次）", entry.rt.downloadNetworkRetries, len(cacheQueuePagerNetworkRetryDelays))
-					entry.rec.NextRunAt = nextAt.Format(time.RFC3339)
-					entry.rec.UpdatedAt = now.Format(time.RFC3339)
-					entry.rt.resumePendingDownloads = true
-					entry.rt.resumeNonUserDownloadsOnly = true
-					if m.b != nil {
-						m.b.logInfo(fmt.Sprintf("cache_queue.download_network_retry site=%s id=%s attempt=%d/%d next=%s",
-							siteID, entry.rec.ID, entry.rt.downloadNetworkRetries, len(cacheQueuePagerNetworkRetryDelays), nextAt.Format(time.RFC3339)))
-					}
-					m.saveLoggedLocked("dl_network_retry")
-					rec := entry.rec
-					m.mu.Unlock()
-					m.notifyState(rec)
-					continue
-				}
-				entry.rt.downloadNetworkRetries = 0
-				entry.rec.Status = CacheQueuePaused
-				entry.rec.PauseReason = "network"
-				entry.rec.StopReason = m.formatDownloadNetworkPauseStopReason(networkPauseMsg)
-				entry.rec.NextRunAt = ""
-				entry.rec.UpdatedAt = m.nowRFC3339()
-				entry.rt.resumePendingDownloads = true
-				entry.rt.resumeNonUserDownloadsOnly = false
-				m.saveLoggedLocked("pause_network_dl")
-				rec := entry.rec
-				m.mu.Unlock()
-				m.notifyState(rec)
-				continue
-			}
-			if otherPauseReason != "" {
-				entry.rt.downloadNetworkRetries = 0
-				cleanReason := sanitizeCursor(otherPauseReason)
-				if cleanReason == "" {
-					cleanReason = "download_paused"
-				}
-				entry.rec.Status = CacheQueuePaused
-				entry.rec.PauseReason = cleanReason
-				entry.rec.StopReason = firstNonEmpty(m.sanitizeText(otherPauseMsg), "下载已暂停")
-				entry.rec.NextRunAt = ""
-				entry.rec.UpdatedAt = m.nowRFC3339()
-				entry.rt.resumePendingDownloads = true
-				entry.rt.resumeNonUserDownloadsOnly = false
-				m.saveLoggedLocked("pause_other_dl")
-				rec := entry.rec
-				m.mu.Unlock()
-				m.notifyState(rec)
-				continue
-			}
-
-			// Reconstruct remaining multi-part video enqueuers across app restarts from persisted page numbers.
-			if allSucceeded && len(entry.rt.nextPartEnqueuers) == 0 && len(entry.rec.ActivePendingPages) > 0 && m.b != nil {
-				if bvid, ok := bilibiliVideoIDFromItemKey(entry.rec.ActiveItemKey); ok {
-					entry.rt.nextPartEnqueuers = m.b.buildBilibiliPartEnqueuers(bvid, entry.rec.ActivePendingPages, queueForMid(entry.rec.User))
-				} else {
-					entry.rec.ActivePendingPages = nil
-				}
-			}
-
-			// If this was a multi-part video with remaining parts, enqueue the next part before marking the video done.
-			if allSucceeded && len(entry.rt.nextPartEnqueuers) > 0 {
-				m.advanceMultiPartLocked(ctx, siteID, entry)
-				continue
-			}
-
-			recSnapshot := entry.rec
-			phaseBStrat := entry.ensureStrategy()
-			m.mu.Unlock()
-			silentDismissedAny := false
-			if m.b != nil && m.b.dl != nil {
-				for _, dlID := range activeIDs {
-					// Wait for runTask (and its synchronous onTaskUpdate -> reconcileManualTaskCompletion)
-					// to finish and release activeRun[dlID] BEFORE checking silentDismissTasks or removing.
-					_ = m.b.dl.WaitTasks(ctx, dlID)
-					if ctx.Err() != nil {
-						break
-					}
-					if m.b.consumeSilentDismissTask(dlID) {
-						silentDismissedAny = true
-						_ = m.b.dl.Remove(dlID)
-						if m.b.events != nil {
-							m.b.events.PublishSite(EventTaskUpdated, string(siteID), "auto_refreeze:"+dlID)
-						}
-					}
-				}
-			}
-			if ctx.Err() != nil {
-				return
-			}
-			phaseBStrat.OnPhaseBFinished(m.b, recSnapshot, queuePhaseBResult{
-				itemKey:                       activeItemKey,
-				allSucceeded:                  allSucceeded,
-				terminalDegradedOrUnavailable: terminalDegradedOrUnavailable,
-				silentDismissedAny:            silentDismissedAny,
-				now:                           m.clock.Now().UTC(),
-			})
-			m.mu.Lock()
-			if entry.rec.Status != CacheQueueRunning || !slices.Equal(entry.rec.ActiveDownloadIDs, activeIDs) {
-				m.mu.Unlock()
-				continue
-			}
-			rec := m.finishItemOutcomeLocked(entry, allSucceeded)
-			m.mu.Unlock()
-			if allSucceeded && wasProbe && m.b != nil {
-				m.b.onManualSiteRequestSuccess(siteID)
-			}
-			m.notifyState(rec)
 			continue
 		}
 
 		// Phase C: Advance the entry's strategy by one step and apply its declarative outcome.
 		m.runStrategyStepLocked(ctx, siteID, entry)
 	}
+}
+
+type pauseEntryOpts struct {
+	keepNextRunAt             bool
+	clearActiveItem           bool
+	resumePendingDownloads    bool
+	clearResumeNonUserOnly    bool
+	resetDownloadNetworkRetry bool
+}
+
+// pauseEntryLocked transitions entry into CacheQueuePaused with normalized reason
+// fields, updates timestamp/runtime flags, persists state, and returns the record.
+// Caller must hold m.mu.
+func (m *cacheQueueManager) pauseEntryLocked(
+	entry *cacheQueueEntry,
+	pauseReason, stopReason, saveOp string,
+	opts pauseEntryOpts,
+) cacheQueueRecord {
+	entry.rec.Status = CacheQueuePaused
+	entry.rec.PauseReason = sanitizeCursor(pauseReason)
+	entry.rec.StopReason = sanitizeQueueText(stopReason)
+	if !opts.keepNextRunAt {
+		entry.rec.NextRunAt = ""
+	}
+	if opts.clearActiveItem {
+		entry.rec.ActiveItemKey = ""
+		entry.rec.ActiveTitle = ""
+	}
+	if opts.resumePendingDownloads {
+		entry.rt.resumePendingDownloads = true
+	}
+	if opts.clearResumeNonUserOnly {
+		entry.rt.resumeNonUserDownloadsOnly = false
+	}
+	if opts.resetDownloadNetworkRetry {
+		entry.rt.downloadNetworkRetries = 0
+	}
+	entry.rec.UpdatedAt = m.nowRFC3339()
+	m.saveLoggedLocked(saveOp)
+	return entry.rec
+}
+
+// activeDownloadPauseKind orders terminal/paused states across derived downloads
+// in strictly increasing precedence: other < network < user < storage < backoff < auth < app_closed.
+type activeDownloadPauseKind int
+
+const (
+	activePauseNone activeDownloadPauseKind = iota
+	activePauseOther
+	activePauseNetwork
+	activePauseUser
+	activePauseStorage
+	activePauseBackoff
+	activePauseAuth
+	activePauseAppClosed
+)
+
+type activeDownloadSummary struct {
+	stillRunning                  bool
+	hasActiveExecution            bool
+	queuedDLIDs                   []string
+	allSucceeded                  bool
+	terminalDegradedOrUnavailable bool
+
+	pauseKind   activeDownloadPauseKind
+	pauseReason string
+	pauseMsg    string
+}
+
+func (s *activeDownloadSummary) recordPause(kind activeDownloadPauseKind, reason, msg string) {
+	if kind > s.pauseKind {
+		s.pauseKind = kind
+		s.pauseReason = reason
+		s.pauseMsg = msg
+		return
+	}
+	if kind == s.pauseKind {
+		if s.pauseReason == "" && reason != "" {
+			s.pauseReason = reason
+		}
+		if s.pauseMsg == "" && msg != "" {
+			s.pauseMsg = msg
+		}
+	}
+}
+
+func (m *cacheQueueManager) inspectActiveDownloads(activeIDs []string, activeItemKey string) activeDownloadSummary {
+	summary := activeDownloadSummary{allSucceeded: true}
+	if m.b == nil || m.b.dl == nil {
+		return summary
+	}
+	for _, dlID := range activeIDs {
+		t, ok, err := m.b.dl.GetTask(dlID)
+		if err != nil || !ok {
+			summary.allSucceeded = false
+			continue
+		}
+		switch t.Status {
+		case "queued":
+			summary.stillRunning = true
+			summary.queuedDLIDs = append(summary.queuedDLIDs, dlID)
+		case "running", "downloading", "muxing":
+			summary.stillRunning = true
+			summary.hasActiveExecution = true
+		case "completed":
+			// Part succeeded.
+		case "partial":
+			if m.b != nil && m.b.lib != nil {
+				checkKey := firstNonEmpty(t.ItemKey, activeItemKey)
+				if _, exists, lErr := m.b.lib.GetItem(checkKey); lErr != nil || !exists {
+					summary.allSucceeded = false
+				}
+			}
+		case "paused":
+			summary.allSucceeded = false
+			pauseReason := strings.ToLower(strings.TrimSpace(t.PauseReason))
+			switch {
+			case pauseReason == "user":
+				summary.recordPause(activePauseUser, "user", "")
+			case pauseReason == "auth_required" || t.ErrorKind == site.ErrKindAuthRequired:
+				summary.recordPause(activePauseAuth, "auth_required", "")
+			case pauseReason == "risk_control" || isBackoffOrQuotaKind(pauseReason) || isBackoffOrQuotaKind(t.ErrorKind):
+				summary.recordPause(activePauseBackoff, firstNonEmpty(t.ErrorKind, pauseReason), "")
+			case pauseReason == "app_closed":
+				summary.recordPause(activePauseAppClosed, "app_closed", "")
+			case pauseReason == "storage" || pauseReason == "disk_full" || pauseReason == "no_space" || t.ErrorKind == site.ErrKindStorage:
+				summary.recordPause(activePauseStorage, "storage", strings.TrimSpace(t.ErrorMessage))
+			case pauseReason == "network" || t.ErrorKind == site.ErrKindNetwork:
+				summary.recordPause(activePauseNetwork, "network", strings.TrimSpace(t.ErrorMessage))
+			case pauseReason == "" && strings.TrimSpace(t.ErrorKind) == "":
+				summary.recordPause(activePauseUser, "user", "")
+			default:
+				summary.recordPause(
+					activePauseOther,
+					firstNonEmpty(pauseReason, strings.ToLower(strings.TrimSpace(t.ErrorKind))),
+					strings.TrimSpace(t.ErrorMessage),
+				)
+			}
+		default: // "failed", "canceled"
+			summary.allSucceeded = false
+			if t.ErrorKind == site.ErrKindAuthRequired {
+				summary.recordPause(activePauseAuth, "auth_required", "")
+			} else if isBackoffOrQuotaKind(t.ErrorKind) {
+				summary.recordPause(activePauseBackoff, t.ErrorKind, "")
+			} else if isRemoteDegradedOrUnavailableTaskErrorKind(t.ErrorKind) {
+				summary.terminalDegradedOrUnavailable = true
+			}
+		}
+	}
+	return summary
+}
+
+// reconcileActiveDownloads handles Phase B of runSiteLoop: resuming pending derived
+// downloads, polling active task states, applying pause/retry/backoff transitions,
+// advancing multi-part videos, and finalizing completed items.
+// Caller holds m.mu on entry; this method ALWAYS unlocks m.mu before returning.
+// Returns exitLoop=true only when ctx has been canceled.
+func (m *cacheQueueManager) reconcileActiveDownloads(
+	ctx context.Context,
+	siteID site.ID,
+	entry *cacheQueueEntry,
+	wakeCh <-chan struct{},
+) (exitLoop bool) {
+	activeIDs := append([]string(nil), entry.rec.ActiveDownloadIDs...)
+	activeItemKey := entry.rec.ActiveItemKey
+	needResume := entry.rt.resumePendingDownloads
+	nonUserOnly := entry.rt.resumeNonUserDownloadsOnly
+	isProbe := entry.rt.manualProbeOnce
+	entry.rt.resumePendingDownloads = false
+	entry.rt.resumeNonUserDownloadsOnly = false
+	m.mu.Unlock()
+
+	if needResume && m.b != nil && m.b.dl != nil {
+		for _, dlID := range activeIDs {
+			if t, ok, err := m.b.dl.GetTask(dlID); err == nil && ok {
+				if isProbe && (t.Status == "paused" || t.Status == "queued" || t.Status == "failed") {
+					_, _ = m.b.dl.ResumeManualProbe(dlID)
+				} else if t.Status == "paused" && (!nonUserOnly || strings.ToLower(strings.TrimSpace(t.PauseReason)) != "user") {
+					_, _ = m.b.dl.Resume(dlID)
+				}
+			}
+		}
+	}
+
+	summary := m.inspectActiveDownloads(activeIDs, activeItemKey)
+
+	// If derived download(s) are still queued (not yet running) while this site is
+	// already in backoff, pause those queued tasks for backoff and transition this
+	// queue entry to waiting_backoff so the UI stays accurate and other sites run freely.
+	// Skip this short-circuit while a one-shot manual probe is in flight for this entry.
+	if summary.stillRunning && !summary.hasActiveExecution && len(summary.queuedDLIDs) > 0 && !isProbe {
+		if inBackoff, _ := m.siteRiskBackoffOnly(siteID, m.clock.Now()); inBackoff {
+			if m.b != nil && m.b.dl != nil {
+				for _, dlID := range summary.queuedDLIDs {
+					m.b.dl.PauseQueuedForBackoff(dlID, "站点处于退避期，等待退避结束")
+				}
+			}
+			m.mu.Lock()
+			var notify *cacheQueueRecord
+			if entry.rec.Status == CacheQueueRunning && slices.Equal(entry.rec.ActiveDownloadIDs, activeIDs) {
+				rec := m.enterWaitingBackoffLocked(entry, siteID, site.ErrKindBackoff)
+				notify = &rec
+			}
+			m.mu.Unlock()
+			if notify != nil {
+				m.notifyState(*notify)
+			}
+			return false
+		}
+	}
+
+	if summary.stillRunning {
+		select {
+		case <-ctx.Done():
+			return true
+		case <-wakeCh:
+			return false
+		}
+	}
+	if ctx.Err() != nil {
+		return true
+	}
+	if summary.pauseKind == activePauseAppClosed {
+		m.mu.Lock()
+		var notify *cacheQueueRecord
+		if entry.rec.Status == CacheQueueRunning && slices.Equal(entry.rec.ActiveDownloadIDs, activeIDs) {
+			rec := m.pauseEntryLocked(entry, "app_closed", "已暂停（应用关闭）", "pause_app_closed", pauseEntryOpts{
+				keepNextRunAt:             true,
+				resumePendingDownloads:    true,
+				resetDownloadNetworkRetry: true,
+			})
+			notify = &rec
+		}
+		m.mu.Unlock()
+		if notify != nil {
+			m.notifyState(*notify)
+		}
+		return false
+	}
+
+	m.mu.Lock()
+	if entry.rec.Status != CacheQueueRunning || !slices.Equal(entry.rec.ActiveDownloadIDs, activeIDs) {
+		m.mu.Unlock()
+		return false
+	}
+	wasProbe := entry.rt.manualProbeOnce
+	entry.rt.manualProbeOnce = false
+
+	dlPauseOpts := pauseEntryOpts{
+		resumePendingDownloads:    true,
+		clearResumeNonUserOnly:    true,
+		resetDownloadNetworkRetry: true,
+	}
+	switch summary.pauseKind {
+	case activePauseAuth:
+		entry.rt.downloadNetworkRetries = 0
+		m.mu.Unlock()
+		m.pauseForSite(siteID, "auth_required", "登录已失效，重新登录后自动继续")
+		return false
+	case activePauseBackoff:
+		entry.rt.downloadNetworkRetries = 0
+		rec := m.applyBackoffPolicyLocked(entry, siteID, summary.pauseReason, nil, wasProbe)
+		m.mu.Unlock()
+		m.notifyState(rec)
+		return false
+	case activePauseStorage:
+		rec := m.pauseEntryLocked(
+			entry,
+			"storage",
+			firstNonEmpty(m.sanitizeText(summary.pauseMsg), "存储空间不足或写入失败，已自动暂停"),
+			"pause_storage_dl",
+			dlPauseOpts,
+		)
+		m.mu.Unlock()
+		m.notifyState(rec)
+		return false
+	case activePauseUser:
+		rec := m.pauseEntryLocked(entry, "user", "已手动暂停", "pause_user_dl", dlPauseOpts)
+		m.mu.Unlock()
+		m.notifyState(rec)
+		return false
+	case activePauseNetwork:
+		if entry.rt.downloadNetworkRetries < len(cacheQueuePagerNetworkRetryDelays) {
+			delay := cacheQueuePagerNetworkRetryDelays[entry.rt.downloadNetworkRetries]
+			entry.rt.downloadNetworkRetries++
+			now := m.clock.Now().UTC()
+			nextAt := now.Add(delay)
+			entry.rec.Status = CacheQueueWaiting
+			entry.rec.PauseReason = ""
+			entry.rec.StopReason = fmt.Sprintf("下载遇到网络异常，等待重试（第 %d/%d 次）", entry.rt.downloadNetworkRetries, len(cacheQueuePagerNetworkRetryDelays))
+			entry.rec.NextRunAt = nextAt.Format(time.RFC3339)
+			entry.rec.UpdatedAt = now.Format(time.RFC3339)
+			entry.rt.resumePendingDownloads = true
+			entry.rt.resumeNonUserDownloadsOnly = true
+			if m.b != nil {
+				m.b.logInfo(fmt.Sprintf("cache_queue.download_network_retry site=%s id=%s attempt=%d/%d next=%s",
+					siteID, entry.rec.ID, entry.rt.downloadNetworkRetries, len(cacheQueuePagerNetworkRetryDelays), nextAt.Format(time.RFC3339)))
+			}
+			m.saveLoggedLocked("dl_network_retry")
+			rec := entry.rec
+			m.mu.Unlock()
+			m.notifyState(rec)
+			return false
+		}
+		rec := m.pauseEntryLocked(entry, "network", m.formatDownloadNetworkPauseStopReason(summary.pauseMsg), "pause_network_dl", dlPauseOpts)
+		m.mu.Unlock()
+		m.notifyState(rec)
+		return false
+	case activePauseOther:
+		cleanReason := firstNonEmpty(sanitizeCursor(summary.pauseReason), "download_paused")
+		rec := m.pauseEntryLocked(entry, cleanReason, firstNonEmpty(m.sanitizeText(summary.pauseMsg), "下载已暂停"), "pause_other_dl", dlPauseOpts)
+		m.mu.Unlock()
+		m.notifyState(rec)
+		return false
+	}
+
+	// Reconstruct remaining multi-part video enqueuers across app restarts from persisted page numbers.
+	if summary.allSucceeded && len(entry.rt.nextPartEnqueuers) == 0 && len(entry.rec.ActivePendingPages) > 0 && m.b != nil {
+		if bvid, ok := bilibiliVideoIDFromItemKey(entry.rec.ActiveItemKey); ok {
+			entry.rt.nextPartEnqueuers = m.b.buildBilibiliPartEnqueuers(bvid, entry.rec.ActivePendingPages, queueForMid(entry.rec.User))
+		} else {
+			entry.rec.ActivePendingPages = nil
+		}
+	}
+
+	// If this was a multi-part video with remaining parts, enqueue the next part before marking the video done.
+	if summary.allSucceeded && len(entry.rt.nextPartEnqueuers) > 0 {
+		m.advanceMultiPartLocked(ctx, siteID, entry)
+		return false
+	}
+
+	recSnapshot := entry.rec
+	phaseBStrat := entry.ensureStrategy()
+	m.mu.Unlock()
+	silentDismissedAny := false
+	if m.b != nil && m.b.dl != nil {
+		for _, dlID := range activeIDs {
+			// Wait for runTask (and its synchronous onTaskUpdate -> reconcileManualTaskCompletion)
+			// to finish and release activeRun[dlID] BEFORE checking silentDismissTasks or removing.
+			_ = m.b.dl.WaitTasks(ctx, dlID)
+			if ctx.Err() != nil {
+				break
+			}
+			if m.b.consumeSilentDismissTask(dlID) {
+				silentDismissedAny = true
+				_ = m.b.dl.Remove(dlID)
+				if m.b.events != nil {
+					m.b.events.PublishSite(EventTaskUpdated, string(siteID), "auto_refreeze:"+dlID)
+				}
+			}
+		}
+	}
+	if ctx.Err() != nil {
+		return true
+	}
+	phaseBStrat.OnPhaseBFinished(m.b, recSnapshot, queuePhaseBResult{
+		itemKey:                       activeItemKey,
+		allSucceeded:                  summary.allSucceeded,
+		terminalDegradedOrUnavailable: summary.terminalDegradedOrUnavailable,
+		silentDismissedAny:            silentDismissedAny,
+		now:                           m.clock.Now().UTC(),
+	})
+	m.mu.Lock()
+	if entry.rec.Status != CacheQueueRunning || !slices.Equal(entry.rec.ActiveDownloadIDs, activeIDs) {
+		m.mu.Unlock()
+		return false
+	}
+	rec := m.finishItemOutcomeLocked(entry, summary.allSucceeded)
+	m.mu.Unlock()
+	if summary.allSucceeded && wasProbe && m.b != nil {
+		m.b.onManualSiteRequestSuccess(siteID)
+	}
+	m.notifyState(rec)
+	return false
 }
 
 // advanceMultiPartLocked enqueues remaining parts of a multi-part video one by one.
@@ -1456,18 +1501,10 @@ func (m *cacheQueueManager) applyStepOutcomeLocked(siteID site.ID, entry *cacheQ
 			m.pauseForSite(siteID, out.pauseReason, out.stopReason)
 			return
 		}
-		entry.rec.Status = CacheQueuePaused
-		entry.rec.PauseReason = sanitizeCursor(out.pauseReason)
-		entry.rec.StopReason = sanitizeQueueText(out.stopReason)
-		entry.rec.NextRunAt = ""
-		entry.rt.downloadNetworkRetries = 0
-		if out.clearActive {
-			entry.rec.ActiveItemKey = ""
-			entry.rec.ActiveTitle = ""
-		}
-		entry.rec.UpdatedAt = m.nowRFC3339()
-		m.saveLoggedLocked(firstNonEmpty(out.saveOp, "step_pause"))
-		rec := entry.rec
+		rec := m.pauseEntryLocked(entry, out.pauseReason, out.stopReason, firstNonEmpty(out.saveOp, "step_pause"), pauseEntryOpts{
+			clearActiveItem:           out.clearActive,
+			resetDownloadNetworkRetry: true,
+		})
 		m.mu.Unlock()
 		m.flushStepSideEffects(out.postActions, out.conflicts, out.afterUnlock)
 		m.notifyState(rec)
@@ -1623,6 +1660,244 @@ func queueCursorGuardReason(siteID site.ID, prevCursor, rawNext, cleanNext strin
 		return "cursor_stalled"
 	}
 	return "no_more"
+}
+
+// timelineMatchBuffer holds shared in-memory subscribed-timeline pagination and
+// matched-item draining state for backfill and quality-recheck queue jobs.
+type timelineMatchBuffer[T any] struct {
+	matched        []T
+	subTotal       int
+	subPages       int
+	subZeroPages   int
+	pendingCursor  string
+	pendingUIDDone bool
+}
+
+func (b *timelineMatchBuffer[T]) resetSubCounters() {
+	b.subTotal = 0
+	b.subPages = 0
+	b.subZeroPages = 0
+}
+
+func (b *timelineMatchBuffer[T]) popMatched() (item T, remaining int) {
+	item = b.matched[0]
+	b.matched = b.matched[1:]
+	return item, len(b.matched)
+}
+
+func (b *timelineMatchBuffer[T]) restoreMatched(item T) {
+	b.matched = append([]T{item}, b.matched...)
+}
+
+func (b *timelineMatchBuffer[T]) advanceUIDLocked(entry *cacheQueueEntry) {
+	entry.rec.BackfillSubIndex++
+	entry.rec.BackfillSubCursor = ""
+	b.resetSubCounters()
+}
+
+func (b *timelineMatchBuffer[T]) commitPendingCursorLocked(siteID site.ID, entry *cacheQueueEntry) {
+	if b.pendingUIDDone {
+		b.advanceUIDLocked(entry)
+	} else if b.pendingCursor != "" {
+		entry.rec.BackfillSubCursor = sanitizeQueueCursorForSite(siteID, b.pendingCursor)
+	}
+	b.pendingCursor = ""
+	b.pendingUIDDone = false
+}
+
+func (b *timelineMatchBuffer[T]) selectActiveUIDLocked(
+	entry *cacheQueueEntry,
+	candidateUIDs []string,
+	pendingByUID map[string][]library.ItemMetadata,
+	skipIfFallbackPhase bool,
+) (string, bool) {
+	if len(entry.rec.BackfillSubUIDs) == 0 && len(candidateUIDs) > 0 &&
+		(!skipIfFallbackPhase || entry.rec.BackfillPhase != backfillPhaseFallbackDetail) {
+		entry.rec.BackfillSubUIDs = append([]string(nil), candidateUIDs...)
+		entry.rec.BackfillSubIndex = 0
+		entry.rec.BackfillSubCursor = ""
+		b.resetSubCounters()
+	}
+	for entry.rec.BackfillSubIndex < len(entry.rec.BackfillSubUIDs) {
+		uid := entry.rec.BackfillSubUIDs[entry.rec.BackfillSubIndex]
+		if len(pendingByUID[uid]) > 0 {
+			return uid, true
+		}
+		b.advanceUIDLocked(entry)
+	}
+	return "", false
+}
+
+type timelinePageFetchResult[T any] struct {
+	matched               []T
+	nextCursor            string
+	hasMore               bool
+	uncertainEmpty        bool
+	fetchedCount          int
+	pageMaxNonPinnedPubTs int64
+	err                   error
+}
+
+type timelineMatchStep[T any] struct {
+	strat               queueJobStrategy
+	buf                 *timelineMatchBuffer[T]
+	uid                 string
+	uidCands            []library.ItemMetadata
+	activeTitlePrefix   string
+	matchedSaveOp       string
+	maxPages            int
+	maxZeroMatchPages   int
+	timeCutoffSlack     time.Duration
+	resetConsecRiskStop bool
+	waitOutcome         func(reason string) stepOutcome
+	skipErrReason       string
+	uncertainEmptyMsg   string
+	continueWaitReason  string
+	fetchPage           func(stepCtx context.Context, uid, cur string, totalFetched int, pending map[string]library.ItemMetadata) timelinePageFetchResult[T]
+}
+
+func timelinePageOlderThanPendingCutoff(pending map[string]library.ItemMetadata, pageMaxNonPinnedPubTs int64, slack time.Duration) bool {
+	if slack <= 0 || pageMaxNonPinnedPubTs <= 0 || len(pending) == 0 {
+		return false
+	}
+	var minPendingPubTs int64
+	for _, pm := range pending {
+		if pm.PubTs <= 0 {
+			return false
+		}
+		if minPendingPubTs == 0 || pm.PubTs < minPendingPubTs {
+			minPendingPubTs = pm.PubTs
+		}
+	}
+	return minPendingPubTs > 0 && pageMaxNonPinnedPubTs < minPendingPubTs-int64(slack/time.Second)
+}
+
+func (s timelineMatchStep[T]) runLocked(ctx context.Context, env *queueStepEnv) stepOutcome {
+	m := env.m
+	siteID := env.siteID
+	entry := env.entry
+
+	isProbe, blockedOut, blocked := env.acquireProbeOrBackoffLocked()
+	if blocked {
+		return blockedOut
+	}
+
+	cur := entry.rec.BackfillSubCursor
+	totalFetched := s.buf.subTotal
+	pendingForUID := make(map[string]library.ItemMetadata, len(s.uidCands))
+	for _, it := range s.uidCands {
+		if rawID := strings.TrimSpace(it.RawID); rawID != "" {
+			pendingForUID[rawID] = it
+		}
+	}
+
+	entry.rec.BackfillPhase = backfillPhaseSubscribedTimeline
+	entry.rec.ActiveItemKey = ""
+	entry.rec.ActiveTitle = sanitizeQueueText(s.activeTitlePrefix + s.uid)
+	entry.rec.UpdatedAt = m.nowRFC3339()
+
+	var page timelinePageFetchResult[T]
+	aborted := env.runUnlockedCancellable(ctx, isProbe, nil, func(stepCtx context.Context) {
+		page = s.fetchPage(stepCtx, s.uid, cur, totalFetched, pendingForUID)
+		if page.err == nil && !page.uncertainEmpty {
+			env.recordAPISuccess(isProbe)
+		}
+	})
+	if aborted {
+		return stepOutcome{kind: stepAborted}
+	}
+
+	if page.err != nil {
+		if out, handled := env.errorOutcomeLocked(s.strat, page.err, isProbe, true, nil); handled {
+			return out
+		}
+		s.buf.advanceUIDLocked(entry)
+		return s.waitOutcome(s.skipErrReason)
+	}
+	if page.uncertainEmpty {
+		if s.resetConsecRiskStop {
+			entry.rec.BackfillConsecRiskStops = 0
+		}
+		s.buf.advanceUIDLocked(entry)
+		return s.waitOutcome(s.uncertainEmptyMsg)
+	}
+	if s.resetConsecRiskStop {
+		entry.rec.BackfillConsecRiskStops = 0
+	}
+
+	s.buf.subTotal += page.fetchedCount
+	s.buf.subPages++
+	if len(page.matched) > 0 {
+		s.buf.subZeroPages = 0
+	} else {
+		s.buf.subZeroPages++
+	}
+
+	olderThanCutoff := timelinePageOlderThanPendingCutoff(pendingForUID, page.pageMaxNonPinnedPubTs, s.timeCutoffSlack)
+	hitPageCap := (s.maxPages > 0 && s.buf.subPages >= s.maxPages) ||
+		(s.maxZeroMatchPages > 0 && s.buf.subZeroPages >= s.maxZeroMatchPages)
+
+	cleanNext, canAdvance := canAdvanceQueuePageCursor(siteID, entry.rec.List, cur, page.nextCursor, page.hasMore, true)
+	if page.hasMore && !canAdvance && m.b != nil {
+		m.b.logInfo(fmt.Sprintf("cache_queue.timeline_cursor_guard_stop site=%s id=%s uid=%s reason=%s",
+			siteID, entry.rec.ID, s.uid, queueCursorGuardReason(siteID, cur, page.nextCursor, cleanNext)))
+	}
+	uidDone := !canAdvance || len(pendingForUID) == 0 || olderThanCutoff || hitPageCap
+
+	if len(page.matched) > 0 {
+		s.buf.matched = page.matched
+		s.buf.pendingCursor = cleanNext
+		s.buf.pendingUIDDone = uidDone
+		return stepOutcome{
+			kind:   stepContinue,
+			saveOp: s.matchedSaveOp,
+			notify: true,
+		}
+	}
+
+	if uidDone {
+		s.buf.advanceUIDLocked(entry)
+	} else {
+		entry.rec.BackfillSubCursor = cleanNext
+	}
+	return s.waitOutcome(s.continueWaitReason)
+}
+
+type timelineDrainStep[T any] struct {
+	buf      *timelineMatchBuffer[T]
+	itemMeta func(T) (itemKey, title string)
+	execute  func(stepCtx context.Context, match T) error
+	finalize func(match T, itemKey, title string, stepErr error) stepOutcome
+}
+
+func (s timelineDrainStep[T]) runLocked(ctx context.Context, env *queueStepEnv) stepOutcome {
+	m := env.m
+	siteID := env.siteID
+	entry := env.entry
+
+	match, remaining := s.buf.popMatched()
+	commitCursor := remaining == 0
+	itemKey, title := s.itemMeta(match)
+	entry.rec.BackfillPhase = backfillPhaseSubscribedTimeline
+	entry.rec.ActiveItemKey = sanitizeItemKey(itemKey)
+	entry.rec.ActiveTitle = sanitizeQueueText(title)
+	entry.rec.UpdatedAt = m.nowRFC3339()
+
+	var stepErr error
+	aborted := env.runUnlockedCancellable(ctx, false, nil, func(stepCtx context.Context) {
+		stepErr = s.execute(stepCtx, match)
+	})
+	if aborted {
+		if stepErr != nil && ctx.Err() == nil {
+			s.buf.restoreMatched(match)
+		}
+		return stepOutcome{kind: stepAborted}
+	}
+
+	if commitCursor {
+		s.buf.commitPendingCursorLocked(siteID, entry)
+	}
+	return s.finalize(match, itemKey, title, stepErr)
 }
 
 func (m *cacheQueueManager) enterSkippedPageWaitLocked(entry *cacheQueueEntry, siteID site.ID, reason string) cacheQueueRecord {

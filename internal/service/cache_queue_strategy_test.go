@@ -936,12 +936,14 @@ func TestCacheQueueBackfillTypedStateDecoupling(t *testing.T) {
 	// 3. siteBackfillJob owns siteBackfillState independently (matched, sub counters, pending cursor, offlineAudioDone).
 	sbJob := &siteBackfillJob{
 		state: siteBackfillState{
-			matched:          []siteBackfillMatchedItem{{itemKey: "douyin:video:7001"}},
-			subTotal:         40,
-			subPages:         3,
-			subZeroPages:     2,
-			pendingCursor:    "cursor_next",
-			pendingUIDDone:   true,
+			timelineMatchBuffer: timelineMatchBuffer[siteBackfillMatchedItem]{
+				matched:        []siteBackfillMatchedItem{{itemKey: "douyin:video:7001"}},
+				subTotal:       40,
+				subPages:       3,
+				subZeroPages:   2,
+				pendingCursor:  "cursor_next",
+				pendingUIDDone: true,
+			},
 			offlineAudioDone: map[string]bool{"bilibili:video:BV1audio001": true},
 		},
 	}

@@ -1078,11 +1078,7 @@ func isBackfillStorageError(err error) bool {
 
 // weiboBackfillState holds typed in-memory timeline-match buffering state for the
 // 3-tier Weibo historical backfill queue, decoupled from cacheQueueRuntime.
-type weiboBackfillState struct {
-	matched        []backfillMatchedItem
-	pendingCursor  string
-	pendingUIDDone bool
-}
+type weiboBackfillState = timelineMatchBuffer[backfillMatchedItem]
 
 type weiboBackfillJob struct {
 	state weiboBackfillState
@@ -1273,21 +1269,8 @@ func (j *weiboBackfillJob) Step(ctx context.Context, env *queueStepEnv) stepOutc
 	}
 
 	// --- Tier C1: Batch-match subscribed Weibo authors via mymblog ---
-	if len(entry.rec.BackfillSubUIDs) == 0 && len(buckets.subscribedUIDs) > 0 {
-		entry.rec.BackfillSubUIDs = append([]string(nil), buckets.subscribedUIDs...)
-		entry.rec.BackfillSubIndex = 0
-		entry.rec.BackfillSubCursor = ""
-	}
-	for entry.rec.BackfillSubIndex < len(entry.rec.BackfillSubUIDs) {
-		uid := entry.rec.BackfillSubUIDs[entry.rec.BackfillSubIndex]
-		if len(buckets.subscribedByUID[uid]) > 0 {
-			break
-		}
-		entry.rec.BackfillSubIndex++
-		entry.rec.BackfillSubCursor = ""
-	}
-	if entry.rec.BackfillSubIndex < len(entry.rec.BackfillSubUIDs) {
-		return j.stepSubscribedTimelineLocked(ctx, env, buckets)
+	if uid, ok := j.state.selectActiveUIDLocked(entry, buckets.subscribedUIDs, buckets.subscribedByUID, false); ok {
+		return j.stepSubscribedTimelineLocked(ctx, env, uid, buckets.subscribedByUID[uid])
 	}
 
 	// --- Tier C2: Fallback per-item GetPost (statuses/show) ---
@@ -1371,10 +1354,9 @@ func (j *weiboBackfillJob) stepDrainMatchedLocked(ctx context.Context, env *queu
 	m := env.m
 	entry := env.entry
 
-	match := j.state.matched[0]
-	j.state.matched = j.state.matched[1:]
+	match, _ := j.state.popMatched()
 	restore := func() {
-		j.state.matched = append([]backfillMatchedItem{match}, j.state.matched...)
+		j.state.restoreMatched(match)
 	}
 	return j.runFastCDNItemLocked(
 		ctx, env,
@@ -1386,14 +1368,7 @@ func (j *weiboBackfillJob) stepDrainMatchedLocked(ctx context.Context, env *queu
 			}
 			// Once the buffered page matches drain completely, commit the pending mymblog cursor advance
 			// and pace the next JSON API call under slow API pacing, NOT 2–5s CDN pacing.
-			if j.state.pendingUIDDone {
-				entry.rec.BackfillSubIndex++
-				entry.rec.BackfillSubCursor = ""
-			} else if j.state.pendingCursor != "" {
-				entry.rec.BackfillSubCursor = sanitizeQueueCursor(j.state.pendingCursor)
-			}
-			j.state.pendingCursor = ""
-			j.state.pendingUIDDone = false
+			j.state.commitPendingCursorLocked(site.Weibo, entry)
 			return j.slowAPIWaitOutcomeLocked(m, entry, backfillPhaseSubscribedTimeline, "等待下一次微博列表检查", false, afterUnlock)
 		},
 	)
@@ -1550,111 +1525,69 @@ func (j *weiboBackfillJob) stepFastCDNLocked(
 func (j *weiboBackfillJob) stepSubscribedTimelineLocked(
 	ctx context.Context,
 	env *queueStepEnv,
-	buckets weiboBackfillBuckets,
+	uid string,
+	uidCands []library.ItemMetadata,
 ) stepOutcome {
 	m := env.m
 	entry := env.entry
-
-	isProbe, blockedOut, blocked := env.acquireProbeOrBackoffLocked()
-	if blocked {
-		return blockedOut
-	}
-
-	uid := entry.rec.BackfillSubUIDs[entry.rec.BackfillSubIndex]
-	cur := entry.rec.BackfillSubCursor
-	pendingForUID := make(map[string]library.ItemMetadata, len(buckets.subscribedByUID[uid]))
-	for _, item := range buckets.subscribedByUID[uid] {
-		pendingForUID[strings.TrimSpace(item.RawID)] = item
-	}
-
-	entry.rec.BackfillPhase = backfillPhaseSubscribedTimeline
-	entry.rec.ActiveItemKey = ""
-	entry.rec.ActiveTitle = sanitizeQueueText("查询已订阅微博列表 · " + uid)
-	entry.rec.UpdatedAt = m.nowRFC3339()
-
-	var (
-		pg       *weibo.UserPostsPage
-		fetchErr error
-	)
-	aborted := env.runUnlockedCancellable(ctx, isProbe, nil, func(stepCtx context.Context) {
-		pageNum, sinceID := weibo.ParseCursor(cur)
-		pg, fetchErr = m.b.weibo.GetUserPosts(stepCtx, weibo.UserPostsRequest{
-			UID:     uid,
-			Page:    pageNum,
-			SinceID: sinceID,
-			Feature: weibo.FeatureAll,
-			StreamOptions: weibo.StreamSelectOptions{
-				PreferredCodec: m.b.preferredWeiboCodec(),
-				MaxResolution:  m.b.currentWeiboMaxResolution(),
-			},
-		})
-		if fetchErr == nil {
-			env.recordAPISuccess(isProbe)
-		}
-	})
-	if aborted {
-		return stepOutcome{kind: stepAborted}
-	}
-
-	if fetchErr != nil {
-		if out, handled := env.errorOutcomeLocked(j, fetchErr, isProbe, true, nil); handled {
-			return out
-		}
-		// Account unavailable/schema/network on timeline: skip remaining pages for this UID
-		// so unmatched items automatically fall back to Tier C2 statuses/show.
-		entry.rec.BackfillSubIndex++
-		entry.rec.BackfillSubCursor = ""
-		return j.slowAPIWaitOutcomeLocked(m, entry, backfillPhaseSubscribedTimeline, "跳过异常博主，等待下一次微博列表检查", false, nil)
-	}
-	entry.rec.BackfillConsecRiskStops = 0
-	if pg.UncertainEmpty {
-		// DEC-089: never upgrade single-account UncertainEmpty to site-wide risk_control;
-		// skip this UID's timeline so unmatched items fall back to Tier C2 cleanly.
-		entry.rec.BackfillSubIndex++
-		entry.rec.BackfillSubCursor = ""
-		return j.slowAPIWaitOutcomeLocked(m, entry, backfillPhaseSubscribedTimeline, "该博主列表暂无可见微博，等待下一次列表检查", false, nil)
-	}
-
-	var matched []backfillMatchedItem
-	for _, post := range pg.Posts {
-		meta, ok := pendingForUID[strings.TrimSpace(post.Mid)]
-		if !ok {
-			continue
-		}
-		delete(pendingForUID, strings.TrimSpace(post.Mid))
-		overrides, remoteLinks := buildWeiboOverridesFromPost(post)
-		matched = append(matched, backfillMatchedItem{
-			itemKey:     meta.ItemKey,
-			title:       trimQueueSummaryTitle(firstNonEmpty(meta.Title, meta.Text, post.Text, meta.RawID)),
-			overrides:   overrides,
-			remoteLinks: remoteLinks,
-		})
-	}
-
-	nextCur := ""
-	if pg.HasMore && !pg.BottomTipsVisible {
-		nextCur = weibo.FormatCursor(pg.NextPage, pg.NextSinceID)
-	}
-	uidDone := !pg.HasMore || pg.BottomTipsVisible || nextCur == "" || nextCur == cur || len(pendingForUID) == 0
-
-	if len(matched) > 0 {
-		j.state.matched = matched
-		j.state.pendingCursor = nextCur
-		j.state.pendingUIDDone = uidDone
-		return stepOutcome{
-			kind:   stepContinue,
-			saveOp: "backfill_sub_matched",
-			notify: true,
-		}
-	}
-
-	if uidDone {
-		entry.rec.BackfillSubIndex++
-		entry.rec.BackfillSubCursor = ""
-	} else {
-		entry.rec.BackfillSubCursor = sanitizeQueueCursor(nextCur)
-	}
-	return j.slowAPIWaitOutcomeLocked(m, entry, backfillPhaseSubscribedTimeline, "正在按已订阅博主列表匹配历史条目", false, nil)
+	return (timelineMatchStep[backfillMatchedItem]{
+		strat:               j,
+		buf:                 &j.state,
+		uid:                 uid,
+		uidCands:            uidCands,
+		activeTitlePrefix:   "查询已订阅微博列表 · ",
+		matchedSaveOp:       "backfill_sub_matched",
+		resetConsecRiskStop: true,
+		waitOutcome: func(reason string) stepOutcome {
+			return j.slowAPIWaitOutcomeLocked(m, entry, backfillPhaseSubscribedTimeline, reason, false, nil)
+		},
+		skipErrReason:      "跳过异常博主，等待下一次微博列表检查",
+		uncertainEmptyMsg:  "该博主列表暂无可见微博，等待下一次列表检查",
+		continueWaitReason: "正在按已订阅博主列表匹配历史条目",
+		fetchPage: func(stepCtx context.Context, uid, cur string, _ int, pending map[string]library.ItemMetadata) timelinePageFetchResult[backfillMatchedItem] {
+			pageNum, sinceID := weibo.ParseCursor(cur)
+			pg, fetchErr := m.b.weibo.GetUserPosts(stepCtx, weibo.UserPostsRequest{
+				UID:     uid,
+				Page:    pageNum,
+				SinceID: sinceID,
+				Feature: weibo.FeatureAll,
+				StreamOptions: weibo.StreamSelectOptions{
+					PreferredCodec: m.b.preferredWeiboCodec(),
+					MaxResolution:  m.b.currentWeiboMaxResolution(),
+				},
+			})
+			if fetchErr != nil || pg == nil {
+				return timelinePageFetchResult[backfillMatchedItem]{err: fetchErr}
+			}
+			res := timelinePageFetchResult[backfillMatchedItem]{
+				uncertainEmpty: pg.UncertainEmpty,
+				fetchedCount:   len(pg.Posts),
+			}
+			if pg.UncertainEmpty {
+				return res
+			}
+			for _, post := range pg.Posts {
+				mid := strings.TrimSpace(post.Mid)
+				meta, ok := pending[mid]
+				if !ok {
+					continue
+				}
+				delete(pending, mid)
+				overrides, remoteLinks := buildWeiboOverridesFromPost(post)
+				res.matched = append(res.matched, backfillMatchedItem{
+					itemKey:     meta.ItemKey,
+					title:       trimQueueSummaryTitle(firstNonEmpty(meta.Title, meta.Text, post.Text, meta.RawID)),
+					overrides:   overrides,
+					remoteLinks: remoteLinks,
+				})
+			}
+			if pg.HasMore && !pg.BottomTipsVisible {
+				res.nextCursor = weibo.FormatCursor(pg.NextPage, pg.NextSinceID)
+				res.hasMore = res.nextCursor != ""
+			}
+			return res
+		},
+	}).runLocked(ctx, env)
 }
 
 type weiboFallbackDetailResult struct {
@@ -2089,12 +2022,7 @@ func (b *Backend) repairBilibiliOfflineSidecars(ctx context.Context, meta librar
 // siteBackfillState holds typed in-memory timeline-batching and offline-audio
 // state for non-Weibo site backfill jobs, decoupled from cacheQueueRuntime.
 type siteBackfillState struct {
-	matched          []siteBackfillMatchedItem
-	subTotal         int
-	subPages         int
-	subZeroPages     int
-	pendingCursor    string
-	pendingUIDDone   bool
+	timelineMatchBuffer[siteBackfillMatchedItem]
 	offlineAudioDone map[string]bool
 }
 
@@ -2103,9 +2031,7 @@ type siteBackfillJob struct {
 }
 
 func (j *siteBackfillJob) resetSubCounters() {
-	j.state.subTotal = 0
-	j.state.subPages = 0
-	j.state.subZeroPages = 0
+	j.state.resetSubCounters()
 }
 
 func (j *siteBackfillJob) Kind() queueJobKind                         { return queueJobKindSiteBackfill }
@@ -2235,23 +2161,7 @@ func (j *siteBackfillJob) Step(ctx context.Context, env *queueStepEnv) stepOutco
 	// --- Tier C1 (Douyin & X): Subscribed creator timeline batch matching (18–20 items/call) ---
 	if siteID == site.Douyin || siteID == site.X {
 		subscribedUIDs, subByUID := m.b.groupSiteBackfillSubscribed(siteID, cands)
-		if len(entry.rec.BackfillSubUIDs) == 0 && len(subscribedUIDs) > 0 && entry.rec.BackfillPhase != backfillPhaseFallbackDetail {
-			entry.rec.BackfillSubUIDs = append([]string(nil), subscribedUIDs...)
-			entry.rec.BackfillSubIndex = 0
-			entry.rec.BackfillSubCursor = ""
-			j.resetSubCounters()
-		}
-		for entry.rec.BackfillSubIndex < len(entry.rec.BackfillSubUIDs) {
-			uid := entry.rec.BackfillSubUIDs[entry.rec.BackfillSubIndex]
-			if len(subByUID[uid]) > 0 {
-				break
-			}
-			entry.rec.BackfillSubIndex++
-			entry.rec.BackfillSubCursor = ""
-			j.resetSubCounters()
-		}
-		if entry.rec.BackfillSubIndex < len(entry.rec.BackfillSubUIDs) {
-			uid := entry.rec.BackfillSubUIDs[entry.rec.BackfillSubIndex]
+		if uid, ok := j.state.selectActiveUIDLocked(entry, subscribedUIDs, subByUID, true); ok {
 			return j.stepSubscribedTimelineLocked(ctx, env, uid, subByUID[uid])
 		}
 		if len(entry.rec.BackfillSubUIDs) > 0 {
@@ -2362,52 +2272,31 @@ func (j *siteBackfillJob) stepBilibiliOfflineAudioLocked(
 func (j *siteBackfillJob) stepDrainMatchedLocked(ctx context.Context, env *queueStepEnv) stepOutcome {
 	m := env.m
 	siteID := env.siteID
-	entry := env.entry
-
-	match := j.state.matched[0]
-	j.state.matched = j.state.matched[1:]
-	commitCursor := len(j.state.matched) == 0
-	title := trimQueueSummaryTitle(firstNonEmpty(match.meta.Title, match.meta.Text, match.meta.RawID))
-	entry.rec.BackfillPhase = backfillPhaseSubscribedTimeline
-	entry.rec.ActiveItemKey = sanitizeItemKey(match.itemKey)
-	entry.rec.ActiveTitle = sanitizeQueueText(title)
-	entry.rec.UpdatedAt = m.nowRFC3339()
-
 	var (
 		enq         queueEnqueued
 		postInspect func()
 		conflictRec *cacheConflictRecord
-		stepErr     error
 	)
-	aborted := env.runUnlockedCancellable(ctx, false, nil, func(stepCtx context.Context) {
-		enq, postInspect, conflictRec, stepErr = m.b.executeMatchedSiteBackfillItem(stepCtx, siteID, match)
-		if postInspect != nil {
-			postInspect()
-		}
-	})
-	if aborted {
-		if stepErr != nil && ctx.Err() == nil {
-			j.state.matched = append([]siteBackfillMatchedItem{match}, j.state.matched...)
-		}
-		return stepOutcome{kind: stepAborted}
-	}
-
-	if commitCursor {
-		if j.state.pendingUIDDone {
-			entry.rec.BackfillSubIndex++
-			entry.rec.BackfillSubCursor = ""
-			j.resetSubCounters()
-		} else if j.state.pendingCursor != "" {
-			entry.rec.BackfillSubCursor = sanitizeQueueCursorForSite(siteID, j.state.pendingCursor)
-		}
-		j.state.pendingCursor = ""
-		j.state.pendingUIDDone = false
-	}
-
-	return j.finalizeSiteBackfillItemLocked(
-		ctx, env, match.itemKey, title, enq, postInspect, conflictRec, stepErr,
-		false, true, false,
-	)
+	return (timelineDrainStep[siteBackfillMatchedItem]{
+		buf: &j.state.timelineMatchBuffer,
+		itemMeta: func(match siteBackfillMatchedItem) (string, string) {
+			return match.itemKey, trimQueueSummaryTitle(firstNonEmpty(match.meta.Title, match.meta.Text, match.meta.RawID))
+		},
+		execute: func(stepCtx context.Context, match siteBackfillMatchedItem) error {
+			var stepErr error
+			enq, postInspect, conflictRec, stepErr = m.b.executeMatchedSiteBackfillItem(stepCtx, siteID, match)
+			if postInspect != nil {
+				postInspect()
+			}
+			return stepErr
+		},
+		finalize: func(match siteBackfillMatchedItem, itemKey, title string, stepErr error) stepOutcome {
+			return j.finalizeSiteBackfillItemLocked(
+				ctx, env, itemKey, title, enq, postInspect, conflictRec, stepErr,
+				false, true, false,
+			)
+		},
+	}).runLocked(ctx, env)
 }
 
 func (j *siteBackfillJob) finalizeSiteBackfillItemLocked(
@@ -2497,180 +2386,91 @@ func (j *siteBackfillJob) stepSubscribedTimelineLocked(
 ) stepOutcome {
 	m := env.m
 	siteID := env.siteID
-	entry := env.entry
-
-	isProbe, blockedOut, blocked := env.acquireProbeOrBackoffLocked()
-	if blocked {
-		return blockedOut
-	}
-
-	cur := entry.rec.BackfillSubCursor
-	totalFetched := j.state.subTotal
-	pendingForUID := make(map[string]library.ItemMetadata, len(uidCands))
-	for _, it := range uidCands {
-		if rawID := strings.TrimSpace(it.RawID); rawID != "" {
-			pendingForUID[rawID] = it
-		}
-	}
-
-	entry.rec.BackfillPhase = backfillPhaseSubscribedTimeline
-	entry.rec.ActiveItemKey = ""
-	entry.rec.ActiveTitle = sanitizeQueueText("按已订阅列表批量匹配历史条目 · " + uid)
-	entry.rec.UpdatedAt = m.nowRFC3339()
-
-	var (
-		matched               []siteBackfillMatchedItem
-		nextCur               string
-		hasMore               bool
-		uncertainEmpty        bool
-		fetchedCount          int
-		pageMaxNonPinnedPubTs int64
-		fetchErr              error
-	)
-	aborted := env.runUnlockedCancellable(ctx, isProbe, nil, func(stepCtx context.Context) {
-		switch siteID {
-		case site.Douyin:
-			res, details, err := m.b.douyinUserWorks(stepCtx, uid, cur, nil)
-			fetchErr = err
-			if err == nil {
-				uncertainEmpty = res.UncertainEmpty
-				hasMore = res.HasMore && res.NextCursor != ""
-				nextCur = res.NextCursor
-				fetchedCount = len(details)
-				for i := range details {
-					if !details[i].IsTop && details[i].CreateTime > pageMaxNonPinnedPubTs {
-						pageMaxNonPinnedPubTs = details[i].CreateTime
+	return (timelineMatchStep[siteBackfillMatchedItem]{
+		strat:               j,
+		buf:                 &j.state.timelineMatchBuffer,
+		uid:                 uid,
+		uidCands:            uidCands,
+		activeTitlePrefix:   "按已订阅列表批量匹配历史条目 · ",
+		matchedSaveOp:       "site_backfill_sub_matched",
+		maxPages:            siteBackfillSubMaxPages,
+		maxZeroMatchPages:   siteBackfillSubMaxZeroMatchPages,
+		timeCutoffSlack:     siteBackfillSubTimeCutoffSlack,
+		resetConsecRiskStop: true,
+		waitOutcome: func(reason string) stepOutcome {
+			return stepOutcome{
+				kind:                stepWait,
+				useSkippedPageDelay: true,
+				waitReason:          reason,
+			}
+		},
+		skipErrReason:      "跳过异常博主，等待下一次列表匹配",
+		uncertainEmptyMsg:  "该博主列表暂为空，等待下一次列表匹配",
+		continueWaitReason: "正在按已订阅博主列表匹配历史条目",
+		fetchPage: func(stepCtx context.Context, uid, cur string, totalFetched int, pending map[string]library.ItemMetadata) timelinePageFetchResult[siteBackfillMatchedItem] {
+			var out timelinePageFetchResult[siteBackfillMatchedItem]
+			switch siteID {
+			case site.Douyin:
+				res, details, err := m.b.douyinUserWorks(stepCtx, uid, cur, nil)
+				out.err = err
+				if err == nil {
+					out.uncertainEmpty = res.UncertainEmpty
+					out.hasMore = res.HasMore && res.NextCursor != ""
+					out.nextCursor = res.NextCursor
+					out.fetchedCount = len(details)
+					for i := range details {
+						if !details[i].IsTop && details[i].CreateTime > out.pageMaxNonPinnedPubTs {
+							out.pageMaxNonPinnedPubTs = details[i].CreateTime
+						}
+						id := strings.TrimSpace(details[i].ID)
+						meta, ok := pending[id]
+						if !ok {
+							continue
+						}
+						delete(pending, id)
+						cp := cloneDouyinWorkDetail(&details[i])
+						out.matched = append(out.matched, siteBackfillMatchedItem{
+							itemKey: meta.ItemKey,
+							meta:    meta,
+							douyin:  &cp,
+						})
 					}
-					id := strings.TrimSpace(details[i].ID)
-					meta, ok := pendingForUID[id]
-					if !ok {
-						continue
+				}
+			case site.X:
+				pg, err := m.b.x.GetUserTweets(stepCtx, x.UserTweetsRequest{
+					RestID:            uid,
+					Cursor:            strings.TrimSpace(cur),
+					CrossCheckProfile: strings.TrimSpace(cur) == "",
+					TotalFetched:      totalFetched,
+				})
+				out.err = err
+				if err == nil && pg != nil {
+					out.uncertainEmpty = pg.UncertainEmpty
+					out.hasMore = pg.HasMore && !pg.ReachedVisibleLimit && !pg.BottomTipsVisible && strings.TrimSpace(pg.NextCursor) != ""
+					out.nextCursor = strings.TrimSpace(pg.NextCursor)
+					out.fetchedCount = len(pg.Posts)
+					for i := range pg.Posts {
+						if !pg.Posts[i].Pinned && pg.Posts[i].CreatedAt > out.pageMaxNonPinnedPubTs {
+							out.pageMaxNonPinnedPubTs = pg.Posts[i].CreatedAt
+						}
+						id := strings.TrimSpace(pg.Posts[i].ID)
+						meta, ok := pending[id]
+						if !ok {
+							continue
+						}
+						delete(pending, id)
+						cp := pg.Posts[i]
+						out.matched = append(out.matched, siteBackfillMatchedItem{
+							itemKey: meta.ItemKey,
+							meta:    meta,
+							xPost:   &cp,
+						})
 					}
-					delete(pendingForUID, id)
-					cp := cloneDouyinWorkDetail(&details[i])
-					matched = append(matched, siteBackfillMatchedItem{
-						itemKey: meta.ItemKey,
-						meta:    meta,
-						douyin:  &cp,
-					})
 				}
 			}
-		case site.X:
-			pg, err := m.b.x.GetUserTweets(stepCtx, x.UserTweetsRequest{
-				RestID:            uid,
-				Cursor:            strings.TrimSpace(cur),
-				CrossCheckProfile: strings.TrimSpace(cur) == "",
-				TotalFetched:      totalFetched,
-			})
-			fetchErr = err
-			if err == nil && pg != nil {
-				uncertainEmpty = pg.UncertainEmpty
-				hasMore = pg.HasMore && !pg.ReachedVisibleLimit && !pg.BottomTipsVisible && strings.TrimSpace(pg.NextCursor) != ""
-				nextCur = strings.TrimSpace(pg.NextCursor)
-				fetchedCount = len(pg.Posts)
-				for i := range pg.Posts {
-					if !pg.Posts[i].Pinned && pg.Posts[i].CreatedAt > pageMaxNonPinnedPubTs {
-						pageMaxNonPinnedPubTs = pg.Posts[i].CreatedAt
-					}
-					id := strings.TrimSpace(pg.Posts[i].ID)
-					meta, ok := pendingForUID[id]
-					if !ok {
-						continue
-					}
-					delete(pendingForUID, id)
-					cp := pg.Posts[i]
-					matched = append(matched, siteBackfillMatchedItem{
-						itemKey: meta.ItemKey,
-						meta:    meta,
-						xPost:   &cp,
-					})
-				}
-			}
-		}
-		if fetchErr == nil && !uncertainEmpty {
-			env.recordAPISuccess(isProbe)
-		}
-	})
-	if aborted {
-		return stepOutcome{kind: stepAborted}
-	}
-
-	if fetchErr != nil {
-		if out, handled := env.errorOutcomeLocked(j, fetchErr, isProbe, true, nil); handled {
 			return out
-		}
-		// Non-fatal account error on timeline: move on to next subscribed UID so
-		// unmatched items fall back cleanly to Tier C2 detail lookup.
-		entry.rec.BackfillSubIndex++
-		entry.rec.BackfillSubCursor = ""
-		j.resetSubCounters()
-		return stepOutcome{
-			kind:                stepWait,
-			useSkippedPageDelay: true,
-			waitReason:          "跳过异常博主，等待下一次列表匹配",
-		}
-	}
-	if uncertainEmpty {
-		entry.rec.BackfillSubIndex++
-		entry.rec.BackfillSubCursor = ""
-		j.resetSubCounters()
-		return stepOutcome{
-			kind:                stepWait,
-			useSkippedPageDelay: true,
-			waitReason:          "该博主列表暂为空，等待下一次列表匹配",
-		}
-	}
-
-	entry.rec.BackfillConsecRiskStops = 0
-	j.state.subTotal += fetchedCount
-	j.state.subPages++
-	if len(matched) > 0 {
-		j.state.subZeroPages = 0
-	} else {
-		j.state.subZeroPages++
-	}
-	var minPendingPubTs int64
-	allPendingHavePubTs := len(pendingForUID) > 0
-	for _, pm := range pendingForUID {
-		if pm.PubTs <= 0 {
-			allPendingHavePubTs = false
-			break
-		}
-		if minPendingPubTs == 0 || pm.PubTs < minPendingPubTs {
-			minPendingPubTs = pm.PubTs
-		}
-	}
-	olderThanCutoff := allPendingHavePubTs && minPendingPubTs > 0 &&
-		pageMaxNonPinnedPubTs > 0 &&
-		pageMaxNonPinnedPubTs < minPendingPubTs-int64(siteBackfillSubTimeCutoffSlack/time.Second)
-	hitPageCap := j.state.subPages >= siteBackfillSubMaxPages ||
-		j.state.subZeroPages >= siteBackfillSubMaxZeroMatchPages
-	cleanNext := sanitizeQueueCursorForSite(siteID, nextCur)
-	uidDone := !hasMore || cleanNext == "" || cleanNext == cur || len(pendingForUID) == 0 || olderThanCutoff || hitPageCap
-
-	if len(matched) > 0 {
-		j.state.matched = matched
-		j.state.pendingCursor = cleanNext
-		j.state.pendingUIDDone = uidDone
-		return stepOutcome{
-			kind:   stepContinue,
-			saveOp: "site_backfill_sub_matched",
-			notify: true,
-		}
-	}
-
-	if uidDone {
-		entry.rec.BackfillSubIndex++
-		entry.rec.BackfillSubCursor = ""
-		j.resetSubCounters()
-	} else {
-		entry.rec.BackfillSubCursor = cleanNext
-	}
-	return stepOutcome{
-		kind:                stepWait,
-		useSkippedPageDelay: true,
-		waitReason:          "正在按已订阅博主列表匹配历史条目",
-	}
+		},
+	}).runLocked(ctx, env)
 }
 
 func (j *siteBackfillJob) stepDetailFallbackLocked(
