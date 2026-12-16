@@ -2035,67 +2035,20 @@ func (c *Client) buildImageAsset(index int, picID string, pi *rawPicInfo, rewrit
 }
 
 func isGIFImageURL(rawURL string) bool {
-	u, err := url.Parse(strings.TrimSpace(rawURL))
-	if err != nil {
-		s := strings.ToLower(strings.TrimSpace(rawURL))
-		if q := strings.IndexByte(s, '?'); q >= 0 {
-			s = s[:q]
-		}
-		if f := strings.IndexByte(s, '#'); f >= 0 {
-			s = s[:f]
-		}
-		return strings.HasSuffix(s, ".gif")
-	}
-	return strings.HasSuffix(strings.ToLower(strings.TrimSpace(u.Path)), ".gif")
+	return site.IsWeiboGIFImageURL(rawURL)
 }
 
-// isRewritableSinaimgPhotoHost reports whether host is an explicit Weibo photo CDN
-// host (wx[1-4], ww[1-4], ws[1-4], wt[1-4] under .sinaimg.cn) whose paths follow the
-// standard Weibo size-tier layout and therefore safely support /large/ promotion,
-// /oslarge/ watermark-free companion rewriting, and same-family 1..4 edge-host swaps.
-// Non-Weibo-photo sinaimg.cn subdomains — such as Sina Blog (s1..s16.sinaimg.cn),
-// Sina portal/news hosts (n/k/p/r*.sinaimg.cn), access-controlled zzx.sinaimg.cn,
-// video/LivePhoto *.us.sinaimg.cn, and avatar tva*/tvax*/eva* hosts — return false.
 func isRewritableSinaimgPhotoHost(host string) bool {
-	h := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
-	const suffix = ".sinaimg.cn"
-	if !strings.HasSuffix(h, suffix) {
-		return false
-	}
-	sub := strings.TrimSuffix(h, suffix)
-	if len(sub) != 3 || sub[0] != 'w' {
-		return false
-	}
-	switch sub[1] {
-	case 'x', 'w', 's', 't':
-	default:
-		return false
-	}
-	return sub[2] >= '1' && sub[2] <= '4'
+	return site.IsRewritableWeiboSinaimgPhotoHost(host)
 }
 
 func hasQueryOrSignedMarker(rawURL string, u *url.URL) bool {
-	if HasSignedQueryMarker(rawURL) {
-		return true
-	}
-	if u != nil && (strings.TrimSpace(u.RawQuery) != "" || u.ForceQuery) {
-		return true
-	}
-	return false
+	return site.HasWeiboQueryOrSignedMarker(rawURL, u)
 }
 
 // isOSLargeSinaimgURL reports whether rawURL points at a sinaimg.cn /oslarge/ path.
 func isOSLargeSinaimgURL(rawURL string) bool {
-	u, err := url.Parse(strings.TrimSpace(rawURL))
-	if err != nil {
-		return false
-	}
-	host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
-	if !site.MatchDomainSuffix(host, []string{"sinaimg.cn"}) {
-		return false
-	}
-	segs := site.SplitCleanPath(u.Path)
-	return len(segs) >= 2 && strings.EqualFold(segs[0], "oslarge")
+	return site.IsWeiboOSLargeSinaimgURL(rawURL)
 }
 
 // RewriteWatermarkFreeImageURL rewrites a public, unsigned static Weibo photo CDN URL
@@ -2105,32 +2058,11 @@ func isOSLargeSinaimgURL(rawURL string) bool {
 // and all non-photo sinaimg.cn hosts (e.g. Sina Blog s1..s16, portal n/k/p/r*, zzx,
 // *.us, avatar hosts) are left untouched.
 func RewriteWatermarkFreeImageURL(rawURL string) (string, bool) {
-	if isGIFImageURL(rawURL) {
-		return "", false
-	}
-	return RewriteSinaimgPath(rawURL, "oslarge")
+	return site.RewriteWeiboWatermarkFreeImageURL(rawURL)
 }
 
 func fallbackFromOSLargeURL(rawURL string) (string, bool) {
-	u, err := url.Parse(strings.TrimSpace(rawURL))
-	if err != nil {
-		return "", false
-	}
-	host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
-	if !isRewritableSinaimgPhotoHost(host) || hasQueryOrSignedMarker(rawURL, u) {
-		return "", false
-	}
-	if port := u.Port(); port != "" && port != "443" {
-		return "", false
-	}
-	segs := site.SplitCleanPath(u.Path)
-	if len(segs) < 2 || !strings.EqualFold(segs[0], "oslarge") {
-		return "", false
-	}
-	segs[0] = "large"
-	cloned := *u
-	cloned.Path = "/" + strings.Join(segs, "/")
-	return cloned.String(), true
+	return site.FallbackWeiboOSLargeToLargeURL(rawURL)
 }
 
 // RewriteSinaimgPath rewrites a public, unsigned Weibo photo CDN size segment
@@ -2141,34 +2073,7 @@ func fallbackFromOSLargeURL(rawURL string) (string, bool) {
 // avatar hosts) are never rewritten because path mutation breaks HMAC signatures or
 // returns HTTP 403 / non-media errors.
 func RewriteSinaimgPath(rawURL, targetSize string) (string, bool) {
-	targetSize = strings.Trim(strings.TrimSpace(targetSize), "/")
-	if targetSize == "" {
-		return "", false
-	}
-	u, err := url.Parse(strings.TrimSpace(rawURL))
-	if err != nil {
-		return "", false
-	}
-	host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
-	if !isRewritableSinaimgPhotoHost(host) || hasQueryOrSignedMarker(rawURL, u) {
-		return "", false
-	}
-	if port := u.Port(); port != "" && port != "443" {
-		return "", false
-	}
-	segs := site.SplitCleanPath(u.Path)
-	if len(segs) < 2 {
-		return "", false
-	}
-	switch strings.ToLower(segs[0]) {
-	case "mw690", "mw1024", "mw2000", "large", "bmiddle", "orj360", "orj480", "orj960", "orj1080", "woriginal":
-		segs[0] = targetSize
-		cloned := *u
-		cloned.Path = "/" + strings.Join(segs, "/")
-		return cloned.String(), true
-	default:
-		return "", false
-	}
+	return site.RewriteWeiboSinaimgPath(rawURL, targetSize)
 }
 
 func (c *Client) parsePageInfo(pi *rawPageInfo, opts StreamSelectOptions) (*VideoAsset, *RichCard) {
@@ -3499,11 +3404,7 @@ func safeCardWebURL(raw string) string {
 // HasSignedQueryMarker reports whether raw contains Weibo ephemeral media signature parameters
 // (ssig / Expires / KID) in plain or percent-encoded form.
 func HasSignedQueryMarker(raw string) bool {
-	lower := strings.ToLower(strings.TrimSpace(raw))
-	if lower == "" {
-		return false
-	}
-	return containsAny(lower, "ssig=", "expires=", "kid=", "ssig%3d", "expires%3d", "kid%3d")
+	return site.HasWeiboSignedQueryMarker(raw)
 }
 
 // SafePublicWebURL returns rawURL only when it is an http(s) URL without userinfo and without

@@ -1386,32 +1386,7 @@ func (c *Client) fetchSingleWeiboImage(ctx context.Context, transportSpec site.M
 }
 
 func alternateWeiboEdgeURLs(rawURL string) []string {
-	u, err := url.Parse(strings.TrimSpace(rawURL))
-	if err != nil || !strings.EqualFold(u.Scheme, "https") || u.Host == "" {
-		return nil
-	}
-	if hasQueryOrSignedMarker(rawURL, u) {
-		return nil
-	}
-	host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
-	if !isRewritableSinaimgPhotoHost(host) {
-		return nil
-	}
-	if port := u.Port(); port != "" && port != "443" {
-		return nil
-	}
-	prefix := host[:2]
-	out := make([]string, 0, 3)
-	for d := byte('1'); d <= '4'; d++ {
-		h := prefix + string(d) + ".sinaimg.cn"
-		if h == host {
-			continue
-		}
-		cp := *u
-		cp.Host = h
-		out = append(out, cp.String())
-	}
-	return out
+	return site.WeiboAlternateEdgeImageURLs(rawURL)
 }
 
 func looksLikeHTMLOrJSONPayload(data []byte) bool {

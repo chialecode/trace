@@ -2090,32 +2090,7 @@ func weiboHasPlaceholderGIFOnDiskWithDir(meta library.ItemMetadata, dirCache *ve
 }
 
 func weiboURLPathLooksCompressed(rawURL string) bool {
-	u, err := url.Parse(strings.TrimSpace(rawURL))
-	if err != nil {
-		return false
-	}
-	host := strings.ToLower(u.Hostname())
-	if !site.MatchDomainSuffix(host, []string{"sinaimg.cn"}) && !site.IsLoopbackHost(host) {
-		return false
-	}
-	segs := site.SplitCleanPath(u.Path)
-	if len(segs) < 2 {
-		return false
-	}
-	seg := strings.ToLower(segs[0])
-	if strings.HasPrefix(seg, "crop.") {
-		return true
-	}
-	switch seg {
-	case "thumbnail", "thumb150", "thumb180", "thumb300",
-		"wap180", "wap360", "wap720",
-		"bmiddle", "orj360", "orj480", "orj960", "orj1080",
-		"mw600", "mw690", "mw1024",
-		"small", "square":
-		return true
-	default:
-		return false
-	}
+	return site.WeiboImageURLLooksCompressed(rawURL)
 }
 
 func weiboRemoteCardCoverURL(post weibo.Post) string {

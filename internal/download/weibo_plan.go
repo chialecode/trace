@@ -2006,7 +2006,7 @@ func (m *Manager) cacheWeiboStillImageOpts(
 
 	spec := m.transportRangeSpec(transport, role, false)
 	tried := make(map[string]bool)
-	fallbackURLPool := appendWeiboFallbackCandidates(nil, urls)
+	fallbackURLPool := site.AppendWeiboFallbackImageCandidates(nil, urls)
 	sawPlaceholder := false
 	var lastErr error
 	var blockedErr error
@@ -2055,7 +2055,7 @@ func (m *Manager) cacheWeiboStillImageOpts(
 				lastErr = &site.Error{Site: transport.Site, Kind: site.ErrKindSchemaChanged, Message: sErr.Error()}
 				continue
 			}
-			if isWeiboOSLargeURL(cand) {
+			if site.IsWeiboOSLargeSinaimgURL(cand) {
 				if vErr := validateWeiboOSLargeImageFile(tempFull, ext); vErr != nil {
 					_ = os.Remove(tempFull)
 					m.resetFileProgress(t, tempRel)
@@ -2089,7 +2089,7 @@ func (m *Manager) cacheWeiboStillImageOpts(
 				return nil, rErr
 			}
 		} else if len(freshURLs) > 0 {
-			fallbackURLPool = appendWeiboFallbackCandidates(fallbackURLPool, freshURLs)
+			fallbackURLPool = site.AppendWeiboFallbackImageCandidates(fallbackURLPool, freshURLs)
 			// Try any exact refreshed URLs first, then newly derived fallbacks not yet attempted.
 			n, sha, ext, usedURL, ok, fatalErr = tryCandidates(freshURLs, true)
 			if fatalErr != nil {
@@ -2190,157 +2190,8 @@ func (m *Manager) cacheWeiboStillImageOpts(
 	}, nil
 }
 
-// appendWeiboFallbackCandidates collects canonical origin URLs (and at most
-// same-host /large/ tier upgrades for non-/large/ unsigned Weibo photo CDN URLs)
-// without expanding mirror hosts (wx/ww/ws/wt[1-4].sinaimg.cn), so public CDN
-// fallback queries each distinct image path once instead of multiplying by 4 mirrors.
-func appendWeiboFallbackCandidates(dst []string, urls []string) []string {
-	knownTiers := []string{"/oslarge/", "/large/", "/mw2000/", "/orj1080/", "/orj960/", "/bmiddle/", "/mw690/", "/mw1024/", "/orj360/", "/orj480/"}
-	for _, raw := range urls {
-		trimmed := strings.TrimSpace(raw)
-		if trimmed != "" {
-			dst = append(dst, trimmed)
-		}
-	}
-	for _, raw := range urls {
-		u, err := url.Parse(strings.TrimSpace(raw))
-		if err != nil || !strings.EqualFold(u.Scheme, "https") || u.Host == "" {
-			continue
-		}
-		if strings.TrimSpace(u.RawQuery) != "" || u.ForceQuery || hasWeiboSignedQueryMarker(raw) {
-			continue
-		}
-		host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
-		if !isRewritableWeiboSinaimgPhotoHost(host) {
-			continue
-		}
-		if port := u.Port(); port != "" && port != "443" {
-			continue
-		}
-		for _, tier := range knownTiers {
-			if strings.HasPrefix(u.Path, tier) {
-				if tier != "/large/" {
-					cp := *u
-					cp.Path = "/large/" + strings.TrimPrefix(u.Path, tier)
-					dst = append(dst, cp.String())
-				}
-				break
-			}
-		}
-	}
-	return dst
-}
-
-// expandWeiboImageCandidates preserves the caller's ordered URLs first and appends
-// deduplicated same-family edge hosts (wx/ww/ws/wt[1-4].sinaimg.cn) and /large/
-// size-tier upgrades ONLY for unsigned URLs on explicit Weibo photo CDN hosts, so
-// non-photo sinaimg.cn hosts (e.g. Sina Blog s1..s16.sinaimg.cn, portal hosts
-// n/k/p/r*.sinaimg.cn, zzx.sinaimg.cn, *.us.sinaimg.cn, avatar hosts) and signed
-// URLs are never path- or host-rewritten.
 func expandWeiboImageCandidates(urls []string) []string {
-	var out []string
-	seen := make(map[string]bool, len(urls)*4)
-	add := func(u string) {
-		u = strings.TrimSpace(u)
-		if u != "" && !seen[u] {
-			seen[u] = true
-			out = append(out, u)
-		}
-	}
-	for _, raw := range urls {
-		add(raw)
-	}
-	// Only upgrade to the original-size /large/ tier; never downgrade to
-	// recompressed /mw2000/, /orj1080/, /orj960/ or /bmiddle/ copies (originals only,
-	// user request 2026-11-24).
-	knownTiers := []string{"/oslarge/", "/large/", "/mw2000/", "/orj1080/", "/orj960/", "/bmiddle/", "/mw690/", "/mw1024/", "/orj360/", "/orj480/"}
-	for _, raw := range urls {
-		u, err := url.Parse(strings.TrimSpace(raw))
-		if err != nil || !strings.EqualFold(u.Scheme, "https") || u.Host == "" {
-			continue
-		}
-		if strings.TrimSpace(u.RawQuery) != "" || u.ForceQuery || hasWeiboSignedQueryMarker(raw) {
-			// Never rewrite path segments or CDN hosts on query-signed/parameterized
-			// sinaimg URLs (e.g. KID/Expires/ssig), because Sina's HMAC signature
-			// binds the original path and rewriting causes guaranteed HTTP 403.
-			continue
-		}
-		host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
-		if !isRewritableWeiboSinaimgPhotoHost(host) {
-			continue
-		}
-		if port := u.Port(); port != "" && port != "443" {
-			continue
-		}
-		prefix := host[:2]
-		for d := byte('1'); d <= '4'; d++ {
-			h := prefix + string(d) + ".sinaimg.cn"
-			if h == host {
-				continue
-			}
-			cp := *u
-			cp.Host = h
-			add(cp.String())
-		}
-		for _, tier := range knownTiers {
-			if strings.HasPrefix(u.Path, tier) {
-				if tier != "/large/" {
-					cp := *u
-					cp.Path = "/large/" + strings.TrimPrefix(u.Path, tier)
-					add(cp.String())
-				}
-				break
-			}
-		}
-	}
-	return out
-}
-
-func hasWeiboSignedQueryMarker(raw string) bool {
-	lower := strings.ToLower(strings.TrimSpace(raw))
-	if lower == "" {
-		return false
-	}
-	for _, marker := range []string{
-		"ssig=", "expires=", "kid=",
-		"ssig%3d", "expires%3d", "kid%3d",
-	} {
-		if strings.Contains(lower, marker) {
-			return true
-		}
-	}
-	return false
-}
-
-// isRewritableWeiboSinaimgPhotoHost reports whether host is an explicit Weibo photo
-// CDN host (wx[1-4], ww[1-4], ws[1-4], wt[1-4] under .sinaimg.cn). Non-photo
-// sinaimg.cn subdomains (Sina Blog s1..s16, portal n/k/p/r*, zzx, *.us, avatar
-// tva*/tvax*/eva*) return false and must never be path- or host-rewritten.
-func isRewritableWeiboSinaimgPhotoHost(host string) bool {
-	h := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
-	const suffix = ".sinaimg.cn"
-	if !strings.HasSuffix(h, suffix) {
-		return false
-	}
-	sub := strings.TrimSuffix(h, suffix)
-	if len(sub) != 3 || sub[0] != 'w' {
-		return false
-	}
-	switch sub[1] {
-	case 'x', 'w', 's', 't':
-	default:
-		return false
-	}
-	return sub[2] >= '1' && sub[2] <= '4'
-}
-
-func isWeiboOSLargeURL(rawURL string) bool {
-	u, err := url.Parse(strings.TrimSpace(rawURL))
-	if err != nil || !site.MatchDomainSuffix(strings.ToLower(u.Hostname()), []string{"sinaimg.cn"}) {
-		return false
-	}
-	segs := site.SplitCleanPath(u.Path)
-	return len(segs) >= 2 && strings.EqualFold(segs[0], "oslarge")
+	return site.ExpandWeiboImageCandidates(urls)
 }
 
 func hasWeiboGIFCandidateURL(urls []string) bool {
@@ -2354,32 +2205,7 @@ func hasWeiboGIFCandidateURL(urls []string) bool {
 }
 
 func weiboImageSourceLooksCompressed(rawURL string) bool {
-	u, err := url.Parse(strings.TrimSpace(rawURL))
-	if err != nil {
-		return false
-	}
-	host := strings.ToLower(u.Hostname())
-	if !site.MatchDomainSuffix(host, []string{"sinaimg.cn"}) && !site.IsLoopbackHost(host) {
-		return false
-	}
-	segs := site.SplitCleanPath(u.Path)
-	if len(segs) < 2 {
-		return false
-	}
-	seg := strings.ToLower(segs[0])
-	if strings.HasPrefix(seg, "crop.") {
-		return true
-	}
-	switch seg {
-	case "thumbnail", "thumb150", "thumb180", "thumb300",
-		"wap180", "wap360", "wap720",
-		"bmiddle", "orj360", "orj480", "orj960", "orj1080",
-		"mw600", "mw690", "mw1024",
-		"small", "square":
-		return true
-	default:
-		return false
-	}
+	return site.WeiboImageURLLooksCompressed(rawURL)
 }
 
 func weiboSamePrimaryImageURL(localSource string, candidateURLs []string) bool {
@@ -2947,7 +2773,7 @@ func (m *Manager) materializeWeiboEditHistory(
 		pid := library.SanitizeMediaToken(pp.MediaID)
 		if pid != "" && currentByPicID[pid] != "" {
 			for _, u := range pp.ImageURLs {
-				if k := weiboCanonicalImageDedupKey(u); k != "" {
+				if k := site.WeiboCanonicalImageDedupKey(u); k != "" {
 					succeededByURL[k] = true
 				}
 			}
@@ -2974,7 +2800,7 @@ func (m *Manager) materializeWeiboEditHistory(
 			for _, pp := range plan.Pages {
 				if library.SanitizeMediaToken(pp.MediaID) == pid {
 					for _, u := range pp.ImageURLs {
-						if k := weiboCanonicalImageDedupKey(u); k != "" && !succeededByURL[k] {
+						if k := site.WeiboCanonicalImageDedupKey(u); k != "" && !succeededByURL[k] {
 							failedByURL[k] = true
 						}
 					}
@@ -2984,7 +2810,7 @@ func (m *Manager) materializeWeiboEditHistory(
 		}
 		if pp, ok := findPlannedPage(plan.Pages, np.Index, i); ok && library.SanitizeMediaToken(pp.MediaID) == "" {
 			for _, u := range pp.ImageURLs {
-				if k := weiboCanonicalImageDedupKey(u); k != "" && !succeededByURL[k] {
+				if k := site.WeiboCanonicalImageDedupKey(u); k != "" && !succeededByURL[k] {
 					failedByURL[k] = true
 				}
 			}
@@ -3073,7 +2899,7 @@ func (m *Manager) materializeWeiboEditHistory(
 					if u == "" {
 						continue
 					}
-					if k := weiboCanonicalImageDedupKey(u); k != "" && failedByURL[k] {
+					if k := site.WeiboCanonicalImageDedupKey(u); k != "" && failedByURL[k] {
 						continue
 					}
 					attemptURLs = append(attemptURLs, u)
@@ -3094,7 +2920,7 @@ func (m *Manager) materializeWeiboEditHistory(
 						failedByPicID[cleanPicID] = true
 					}
 					for _, u := range attemptURLs {
-						if k := weiboCanonicalImageDedupKey(u); k != "" {
+						if k := site.WeiboCanonicalImageDedupKey(u); k != "" {
 							failedByURL[k] = true
 						}
 					}

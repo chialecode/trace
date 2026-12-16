@@ -111,13 +111,13 @@ func promoteSinaimgPreviewToLarge(rawURL string, allowLocalhost bool) string {
 	if err != nil || u.Host == "" {
 		return norm
 	}
-	if hasQueryOrSignedMarker(norm, u) {
+	if site.HasWeiboQueryOrSignedMarker(norm, u) {
 		// Never rewrite path segments on query-signed sinaimg URLs (e.g. KID/Expires/ssig),
 		// because Sina's HMAC signature binds the original path and rewriting causes HTTP 403.
 		return norm
 	}
 	host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
-	isWeiboPhoto := isRewritableSinaimgPhotoHost(host)
+	isWeiboPhoto := site.IsRewritableWeiboSinaimgPhotoHost(host)
 	isLoopback := allowLocalhost && site.IsLoopbackHost(host)
 	if !isWeiboPhoto && !isLoopback {
 		// Only explicit Weibo photo CDN hosts (wx[1-4], ww[1-4], ws[1-4], wt[1-4].sinaimg.cn)
@@ -136,30 +136,13 @@ func promoteSinaimgPreviewToLarge(rawURL string, allowLocalhost bool) string {
 	if len(segs) < 2 {
 		return norm
 	}
-	seg0 := strings.ToLower(segs[0])
-	if isCompressedSinaimgSegment(seg0) {
+	if site.IsWeiboCompressedSinaimgSegment(segs[0]) {
 		segs[0] = "large"
 		cloned := *u
 		cloned.Path = "/" + strings.Join(segs, "/")
 		return cloned.String()
 	}
 	return norm
-}
-
-func isCompressedSinaimgSegment(seg string) bool {
-	if strings.HasPrefix(seg, "crop.") {
-		return true
-	}
-	switch seg {
-	case "thumbnail", "thumb150", "thumb180", "thumb300",
-		"wap180", "wap360", "wap720",
-		"bmiddle", "orj360", "orj480", "orj960", "orj1080",
-		"mw600", "mw690", "mw1024",
-		"small", "square":
-		return true
-	default:
-		return false
-	}
 }
 
 func extractPicIDAndExtFromURL(rawURL string) (picID, ext string) {
@@ -347,7 +330,7 @@ func (c *Client) buildPicIDFallbackAssets(rp *rawPost, rewriter func(picID, rawU
 			if u, err := url.Parse(promoted); err == nil && u.Host != "" {
 				host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
 				isLoopback := c.allowLocalhost && site.IsLoopbackHost(host)
-				if isLoopback || (isRewritableSinaimgPhotoHost(host) && (u.Port() == "" || u.Port() == "443")) {
+				if isLoopback || (site.IsRewritableWeiboSinaimgPhotoHost(host) && (u.Port() == "" || u.Port() == "443")) {
 					defaultBase = u.Scheme + "://" + u.Host
 				}
 			}

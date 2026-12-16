@@ -9,7 +9,6 @@ import (
 	_ "image/jpeg"
 	_ "image/png"
 	"io"
-	"net/url"
 	"os"
 	"path"
 	"path/filepath"
@@ -81,32 +80,6 @@ func sanitizeFallbackProviderLogName(provider string) string {
 	return b.String()
 }
 
-func weiboCanonicalImageDedupKey(rawURL string) string {
-	trimmed := strings.TrimSpace(rawURL)
-	if trimmed == "" {
-		return ""
-	}
-	u, err := url.Parse(trimmed)
-	if err != nil || u.Host == "" {
-		return trimmed
-	}
-	return publicImageCDNFallbackDedupKey(u, trimmed)
-}
-
-func publicImageCDNFallbackDedupKey(parsed *url.URL, cleanOrigin string) string {
-	if parsed != nil && parsed.RawQuery == "" && (parsed.Port() == "" || parsed.Port() == "443") {
-		host := strings.ToLower(strings.TrimSuffix(parsed.Hostname(), "."))
-		if isRewritableWeiboSinaimgPhotoHost(host) {
-			scheme := strings.ToLower(strings.TrimSpace(parsed.Scheme))
-			if scheme == "" {
-				scheme = "https"
-			}
-			return scheme + "://w*.sinaimg.cn" + parsed.EscapedPath()
-		}
-	}
-	return cleanOrigin
-}
-
 func preparePublicImageCDNFallbackCandidates(candidateURLs []string, allowLocalhost bool) []string {
 	out := make([]string, 0, maxPublicImageCDNFallbackURLs)
 	seen := make(map[string]bool, len(candidateURLs))
@@ -119,7 +92,7 @@ func preparePublicImageCDNFallbackCandidates(candidateURLs []string, allowLocalh
 		if !eligible {
 			continue
 		}
-		key := publicImageCDNFallbackDedupKey(parsed, cleanOrigin)
+		key := site.WeiboPublicImageCDNFallbackDedupKey(parsed, cleanOrigin)
 		if seen[key] {
 			continue
 		}
