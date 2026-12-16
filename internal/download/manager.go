@@ -197,6 +197,11 @@ type cachedBiliPlayPlan struct {
 	storedAt time.Time
 }
 
+type prunedTaskCleanup struct {
+	before Task
+	kept   []TaskFileProgress
+}
+
 // Manager coordinates queued and active download tasks with concurrency limits and circuit breaking.
 type Manager struct {
 	mu                 sync.Mutex
@@ -237,20 +242,22 @@ type Manager struct {
 	taskWaitCh          chan struct{}
 	taskOutcomes        map[string]error
 
-	ctx                 context.Context
-	cancel              context.CancelFunc
-	wakeCh              chan struct{}
-	activeRun           map[string]context.CancelFunc
-	activeSite          map[string]string
-	siteBackoffFn       func(siteID site.ID) (bool, time.Time)
-	onManualProbeResult func(siteID site.ID, err error)
-	manualProbeTasks    map[string]bool
-	activeProbeSite     map[site.ID]string
-	queueOrder          []string
-	activeStageMu       sync.Mutex
-	activeStageDirs     map[string]int
-	migrationBlocked    bool
-	wg                  sync.WaitGroup
+	ctx                      context.Context
+	cancel                   context.CancelFunc
+	wakeCh                   chan struct{}
+	activeRun                map[string]context.CancelFunc
+	activeSite               map[string]string
+	pendingPrunedCleanups    map[string][]prunedTaskCleanup
+	testBeforeWorkerTeardown func(taskID string)
+	siteBackoffFn            func(siteID site.ID) (bool, time.Time)
+	onManualProbeResult      func(siteID site.ID, err error)
+	manualProbeTasks         map[string]bool
+	activeProbeSite          map[site.ID]string
+	queueOrder               []string
+	activeStageMu            sync.Mutex
+	activeStageDirs          map[string]int
+	migrationBlocked         bool
+	wg                       sync.WaitGroup
 }
 
 var errCacheMigrationBlocked = &site.Error{
@@ -292,33 +299,34 @@ func NewManager(
 		dlSettings.MaxConcurrentTasks = 2
 	}
 	m := &Manager{
-		itemLocks:           make(map[string]*keyedLock),
-		db:                  db,
-		lib:                 lib,
-		client:              client,
-		dlSettings:          dlSettings,
-		onTaskUpdate:        onUpdate,
-		lastNotify:          make(map[string]taskNotification),
-		chunkSize:           DefaultRangeChunkSize,
-		backoffScale:        time.Second,
-		transports:          make(map[mediaTransportKey]*http.Transport),
-		hostCooldowns:       make(map[mediaHostCooldownKey]mediaHostCooldownEntry),
-		planners:            make(map[site.ID]WorkPlanner),
-		initialPlans:        make(map[string]WorkDownloadPlan),
-		taskVideoDetails:    make(map[string]cachedBiliVideoDetail),
-		taskDynamicItems:    make(map[string]cachedBiliDynamicItem),
-		biliPlayPlans:       make(map[biliPlayPlanKey]cachedBiliPlayPlan),
-		conflictResolutions: make(map[string]string),
-		conflictPages:       make(map[string][]int),
-		forceOverwrites:     make(map[string]bool),
-		taskWaitCh:          make(chan struct{}),
-		taskOutcomes:        make(map[string]error),
-		wakeCh:              make(chan struct{}, 1),
-		activeRun:           make(map[string]context.CancelFunc),
-		activeSite:          make(map[string]string),
-		manualProbeTasks:    make(map[string]bool),
-		activeProbeSite:     make(map[site.ID]string),
-		activeStageDirs:     make(map[string]int),
+		itemLocks:             make(map[string]*keyedLock),
+		db:                    db,
+		lib:                   lib,
+		client:                client,
+		dlSettings:            dlSettings,
+		onTaskUpdate:          onUpdate,
+		lastNotify:            make(map[string]taskNotification),
+		chunkSize:             DefaultRangeChunkSize,
+		backoffScale:          time.Second,
+		transports:            make(map[mediaTransportKey]*http.Transport),
+		hostCooldowns:         make(map[mediaHostCooldownKey]mediaHostCooldownEntry),
+		planners:              make(map[site.ID]WorkPlanner),
+		initialPlans:          make(map[string]WorkDownloadPlan),
+		taskVideoDetails:      make(map[string]cachedBiliVideoDetail),
+		taskDynamicItems:      make(map[string]cachedBiliDynamicItem),
+		biliPlayPlans:         make(map[biliPlayPlanKey]cachedBiliPlayPlan),
+		conflictResolutions:   make(map[string]string),
+		conflictPages:         make(map[string][]int),
+		forceOverwrites:       make(map[string]bool),
+		taskWaitCh:            make(chan struct{}),
+		taskOutcomes:          make(map[string]error),
+		wakeCh:                make(chan struct{}, 1),
+		activeRun:             make(map[string]context.CancelFunc),
+		activeSite:            make(map[string]string),
+		pendingPrunedCleanups: make(map[string][]prunedTaskCleanup),
+		manualProbeTasks:      make(map[string]bool),
+		activeProbeSite:       make(map[site.ID]string),
+		activeStageDirs:       make(map[string]int),
 	}
 	if err := m.initSchema(); err != nil {
 		return nil, err
@@ -1845,6 +1853,8 @@ func (m *Manager) resumeInternal(taskID string, manualProbe bool) (Task, error) 
 		if n > 0 && hasCurrentRow && filesChanged {
 			if _, running := m.activeRun[taskID]; !running {
 				cleanPrunedTaskPartFiles(prevTask, prunedFiles)
+			} else {
+				m.enqueuePendingPrunedCleanupLocked(taskID, prevTask, prunedFiles)
 			}
 		}
 		if manualProbe && (n > 0 || currentStatus == "queued") {
@@ -2144,6 +2154,8 @@ func (m *Manager) RetryActionable(allowedSites map[string]bool) (BatchRetryResul
 		for _, item := range toClean {
 			if _, running := m.activeRun[item.taskID]; !running {
 				cleanPrunedTaskPartFiles(item.before, item.kept)
+			} else {
+				m.enqueuePendingPrunedCleanupLocked(item.taskID, item.before, item.kept)
 			}
 		}
 		res.Retried = len(retriedIDs)
@@ -2173,23 +2185,30 @@ func (m *Manager) Cancel(taskID string) (Task, error) {
 		SET status = 'canceled', updated_at = ?
 		WHERE task_id = ? AND status NOT IN ('completed', 'canceled')
 	`, now, taskID)
-	m.mu.Unlock()
 	if err != nil {
+		m.mu.Unlock()
 		return Task{}, err
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
+		m.mu.Unlock()
 		t, _, _ := m.GetTask(taskID)
 		return t, fmt.Errorf("任务已结束，无需取消")
 	}
 	m.taskFaults.Delete(taskID)
-	t, _, err := m.GetTask(taskID)
+	t, ok, readErr := m.getTaskRowLocked(taskID)
 	if !stillRunning {
-		cleanTaskPartFiles(t)
+		m.drainPendingPrunedCleanupsLocked(taskID)
+		if readErr == nil && ok {
+			cleanTaskPartFiles(t)
+		}
 	}
-	m.emitUpdate(t)
+	m.mu.Unlock()
+	if readErr == nil {
+		m.emitUpdate(t)
+	}
 	m.notifyTaskWaiters()
 	m.notifyWake()
-	return t, err
+	return t, readErr
 }
 
 // Remove deletes a finished task record (completed, canceled, failed or
@@ -2214,6 +2233,7 @@ func (m *Manager) Remove(taskID string) error {
 		return fmt.Errorf("只有已结束的任务可以移除")
 	}
 	if t.Status == "failed" || t.Status == "partial" {
+		m.drainPendingPrunedCleanupsLocked(taskID)
 		cleanTaskPartFiles(t)
 	}
 	tx, err := m.db.Begin()
@@ -2233,6 +2253,7 @@ func (m *Manager) Remove(taskID string) error {
 	delete(m.initialPlans, taskID)
 	m.clearTaskCachedMetadataLocked(taskID)
 	delete(m.manualProbeTasks, taskID)
+	delete(m.pendingPrunedCleanups, taskID)
 	m.clearTaskResolutionStateLocked(taskID)
 	m.taskFaults.Delete(taskID)
 	m.clearTaskOutcome(taskID)
@@ -2347,6 +2368,7 @@ func (m *Manager) deleteMatchedTasksLocked(matched []Task, statusWhereClause str
 	}
 	for _, t := range matched {
 		if t.Status == "failed" || t.Status == "partial" {
+			m.drainPendingPrunedCleanupsLocked(t.TaskID)
 			cleanTaskPartFiles(t)
 		}
 	}
@@ -2371,6 +2393,7 @@ func (m *Manager) deleteMatchedTasksLocked(matched []Task, statusWhereClause str
 		delete(m.initialPlans, t.TaskID)
 		m.clearTaskCachedMetadataLocked(t.TaskID)
 		delete(m.manualProbeTasks, t.TaskID)
+		delete(m.pendingPrunedCleanups, t.TaskID)
 		m.clearTaskResolutionStateLocked(t.TaskID)
 		m.taskFaults.Delete(t.TaskID)
 		m.clearTaskOutcome(t.TaskID)
@@ -2594,24 +2617,72 @@ func (m *Manager) launchAvailableWorkers() time.Time {
 			defer m.wg.Done()
 			defer cancel()
 			m.runTask(ctx, t, probe)
-			if latest, ok, err := m.GetTask(t.TaskID); err == nil && ok && latest.Status == "canceled" {
-				cleanTaskPartFiles(latest)
+			if hook := m.workerTeardownHook(); hook != nil {
+				hook(t.TaskID)
 			}
-			sid := normalizeDownloadSite(t.Site)
-			m.mu.Lock()
-			delete(m.activeRun, t.TaskID)
-			delete(m.activeSite, t.TaskID)
-			delete(m.initialPlans, t.TaskID)
-			m.clearTaskCachedMetadataLocked(t.TaskID)
-			if m.activeProbeSite[sid] == t.TaskID {
-				delete(m.activeProbeSite, sid)
-			}
-			m.clearTaskResolutionStateLocked(t.TaskID)
-			m.mu.Unlock()
-			m.notifyTaskWaiters()
-			m.notifyWake()
+			m.finishActiveWorker(t)
 		}(nextTask, isManualProbe, taskCtx, taskCancel)
 	}
+}
+
+func (m *Manager) workerTeardownHook() func(taskID string) {
+	m.mu.Lock()
+	hook := m.testBeforeWorkerTeardown
+	m.mu.Unlock()
+	return hook
+}
+
+func (m *Manager) enqueuePendingPrunedCleanupLocked(taskID string, before Task, kept []TaskFileProgress) {
+	if taskID == "" {
+		return
+	}
+	if m.pendingPrunedCleanups == nil {
+		m.pendingPrunedCleanups = make(map[string][]prunedTaskCleanup)
+	}
+	beforeCopy := before
+	if len(before.Files) > 0 {
+		beforeCopy.Files = append([]TaskFileProgress(nil), before.Files...)
+	}
+	keptCopy := append([]TaskFileProgress(nil), kept...)
+	m.pendingPrunedCleanups[taskID] = append(m.pendingPrunedCleanups[taskID], prunedTaskCleanup{
+		before: beforeCopy,
+		kept:   keptCopy,
+	})
+}
+
+func (m *Manager) drainPendingPrunedCleanupsLocked(taskID string) {
+	if taskID == "" || len(m.pendingPrunedCleanups) == 0 {
+		return
+	}
+	pending := m.pendingPrunedCleanups[taskID]
+	delete(m.pendingPrunedCleanups, taskID)
+	for _, item := range pending {
+		cleanPrunedTaskPartFiles(item.before, item.kept)
+	}
+}
+
+// finishActiveWorker runs deferred temp-file cleanup and removes t from
+// activeRun atomically under m.mu so Cancel/Resume/RetryActionable cannot hit
+// a check-then-act window where both the caller and the exiting worker skip
+// cleanup (issue #488).
+func (m *Manager) finishActiveWorker(t Task) {
+	sid := normalizeDownloadSite(t.Site)
+	m.mu.Lock()
+	m.drainPendingPrunedCleanupsLocked(t.TaskID)
+	if latest, ok, err := m.getTaskRowLocked(t.TaskID); err == nil && ok && latest.Status == "canceled" {
+		cleanTaskPartFiles(latest)
+	}
+	delete(m.activeRun, t.TaskID)
+	delete(m.activeSite, t.TaskID)
+	delete(m.initialPlans, t.TaskID)
+	m.clearTaskCachedMetadataLocked(t.TaskID)
+	if m.activeProbeSite[sid] == t.TaskID {
+		delete(m.activeProbeSite, sid)
+	}
+	m.clearTaskResolutionStateLocked(t.TaskID)
+	m.mu.Unlock()
+	m.notifyTaskWaiters()
+	m.notifyWake()
 }
 
 func (m *Manager) notifyManualProbeResult(siteID site.ID, err error) {

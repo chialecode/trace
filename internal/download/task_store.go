@@ -250,6 +250,7 @@ func (m *Manager) enqueueSingleTaskWithPlan(in Task, initialPlan *WorkDownloadPl
 			delete(m.initialPlans, old.TaskID)
 			m.clearTaskCachedMetadataLocked(old.TaskID)
 			delete(m.manualProbeTasks, old.TaskID)
+			delete(m.pendingPrunedCleanups, old.TaskID)
 			m.clearTaskResolutionStateLocked(old.TaskID)
 			m.taskFaults.Delete(old.TaskID)
 			m.clearTaskOutcome(old.TaskID)
@@ -564,6 +565,7 @@ func (m *Manager) RequeueSelfHealTask(taskID string) (bool, error) {
 		delete(m.initialPlans, t.TaskID)
 		m.clearTaskCachedMetadataLocked(t.TaskID)
 		delete(m.manualProbeTasks, t.TaskID)
+		delete(m.pendingPrunedCleanups, t.TaskID)
 		m.clearTaskResolutionStateLocked(t.TaskID)
 		m.taskFaults.Delete(t.TaskID)
 		m.clearTaskOutcome(t.TaskID)
@@ -663,6 +665,7 @@ func (m *Manager) ResolveHealedPartialTask(taskID string, clearCoverURL bool) (b
 		delete(m.initialPlans, t.TaskID)
 		m.clearTaskCachedMetadataLocked(t.TaskID)
 		delete(m.manualProbeTasks, t.TaskID)
+		delete(m.pendingPrunedCleanups, t.TaskID)
 		m.clearTaskResolutionStateLocked(t.TaskID)
 		m.taskFaults.Delete(t.TaskID)
 		m.clearTaskOutcome(t.TaskID)
@@ -729,6 +732,24 @@ func (m *Manager) listTasksSummaryByIDs(ids []string) ([]Task, error) {
 		}
 	}
 	return out, nil
+}
+
+// getTaskRowLocked reads a task row directly from SQLite without invoking
+// fillPartialReason (which queries library.Store) or overlaying taskFaults.
+// Caller must hold m.mu.
+func (m *Manager) getTaskRowLocked(taskID string) (Task, bool, error) {
+	row := m.db.QueryRow(`SELECT`+taskSelectColumns+`
+		FROM download_tasks
+		WHERE task_id = ?
+	`, taskID)
+	t, err := scanTask(row)
+	if err != nil {
+		if err == sql.ErrNoRows {
+			return Task{}, false, nil
+		}
+		return Task{}, false, err
+	}
+	return t, true, nil
 }
 
 // GetTask retrieves a single task by taskID.

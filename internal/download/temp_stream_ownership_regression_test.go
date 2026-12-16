@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -1190,5 +1191,465 @@ func TestProtectedUpgradePauseThenResumeTerminalFailureCleansOwnedM4SAndAllowsSu
 	})
 	t.Run("ResumeVideoHitsPreClaimURLRejection", func(t *testing.T) {
 		runCase(t, true, "BV1resTerm02", 934102)
+	})
+}
+
+func TestCancelAndResumeWorkerTeardownCleanupHandOff(t *testing.T) {
+	t.Parallel()
+	vBytes, err := BuildSyntheticVideoM4S(60, 30)
+	if err != nil {
+		t.Fatal(err)
+	}
+	aBytes, err := BuildSyntheticAudioM4S(94)
+	if err != nil {
+		t.Fatal(err)
+	}
+	chunkSize := int64(len(aBytes) / 3)
+	if chunkSize <= 0 {
+		t.Fatalf("synthetic audio too small: %d", len(aBytes))
+	}
+
+	setupProtectedUpgradeEnv := func(t *testing.T, bvid string, cid int64, failSecondAudio *atomic.Bool, failAudio404 *atomic.Bool, seedProtectedLocal bool) (*Manager, *library.Store, string, string, []byte) {
+		t.Helper()
+		var apiURL string
+		mux := http.NewServeMux()
+		mux.HandleFunc("/x/web-interface/wbi/view", func(w http.ResponseWriter, r *http.Request) {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"code": 0,
+				"data": map[string]any{
+					"bvid": bvid, "aid": cid, "title": "TeardownHandOff", "duration": 2,
+					"owner": map[string]any{"mid": 93501, "name": "SynthTeardown"},
+					"pages": []map[string]any{{"cid": cid, "page": 1, "part": "P1", "duration": 2}},
+				},
+			})
+		})
+		mux.HandleFunc("/x/player/wbi/playurl", func(w http.ResponseWriter, r *http.Request) {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"code": 0,
+				"data": map[string]any{
+					"quality": 120, "timelength": 2000, "accept_format": "dash", "accept_quality": []int{120},
+					"dash": map[string]any{
+						"duration": 2,
+						"video":    []map[string]any{{"id": 120, "codecid": 7, "codecs": "avc1", "width": 3840, "height": 2160, "baseUrl": apiURL + "/media/video.m4s"}},
+						"audio":    []map[string]any{{"id": 30280, "codecs": "mp4a.40.2", "bandwidth": 192000, "baseUrl": apiURL + "/media/audio.m4s"}},
+					},
+				},
+			})
+		})
+		mux.HandleFunc("/media/video.m4s", func(w http.ResponseWriter, r *http.Request) {
+			serveRangeBytes(w, r, vBytes, "video/mp4", 0, nil)
+		})
+		mux.HandleFunc("/media/audio.m4s", func(w http.ResponseWriter, r *http.Request) {
+			rng := strings.TrimSpace(r.Header.Get("Range"))
+			if strings.HasPrefix(rng, "bytes=") {
+				spec := strings.TrimPrefix(rng, "bytes=")
+				if dash := strings.IndexByte(spec, '-'); dash > 0 {
+					if start, pErr := strconv.ParseInt(spec[:dash], 10, 64); pErr == nil && start >= chunkSize {
+						if failAudio404 != nil && failAudio404.Load() {
+							w.WriteHeader(http.StatusNotFound)
+							return
+						}
+						if failSecondAudio != nil && failSecondAudio.Load() {
+							w.WriteHeader(http.StatusServiceUnavailable)
+							return
+						}
+					}
+				}
+			}
+			serveRangeBytes(w, r, aBytes, "audio/mp4", 0, nil)
+		})
+
+		mgr, libStore, srv := setupDownloadEnv(t, mux, 1)
+		apiURL = srv.URL
+		mgr.chunkSize = chunkSize
+		mgr.SetBackoffScale(time.Millisecond)
+		cfg := mgr.dlSettings
+		cfg.VideoQuality = "4K"
+		cfg.SaveCover, cfg.SaveDanmaku, cfg.SaveSubtitles = false, false, false
+		mgr.UpdateSettings(cfg)
+
+		itemDir := filepath.Join(libStore.CacheDir(), "bilibili", "93501", "videos", bvid)
+		origMP4 := filepath.Join(itemDir, "P01.mp4")
+		origBody := []byte("original-720p-protected-teardown")
+		if seedProtectedLocal {
+			if err := os.MkdirAll(itemDir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(origMP4, origBody, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := libStore.SaveItem(itemDir, library.ItemMetadata{
+				Version: 1, ID: "video:" + bvid, Site: "bilibili", Kind: "video", Status: "complete",
+				Title: "TeardownHandOff", Author: library.ItemAuthor{Mid: 93501, Name: "SynthTeardown"},
+				ExpectedPages: []int{1},
+				Parts: []library.VideoPartRecord{{
+					CID: cid, Page: 1, Title: "P1", Duration: 2, File: "P01.mp4",
+					Video: library.PartVideoInfo{Quality: 64, QualityName: "720P", CodecID: 7, Width: 1280, Height: 720},
+					Audio: library.PartAudioInfo{Quality: 30280, Name: "192K AAC", SavedAs: "P01.mp4"},
+				}},
+				Media: []library.MediaFile{{Role: "video", Path: "P01.mp4", Bytes: int64(len(origBody))}},
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return mgr, libStore, itemDir, origMP4, origBody
+	}
+
+	// Deterministic regression for issue #488: Cancel arrives after runTask has
+	// persisted status="paused" and returned, while the worker is still registered
+	// in activeRun right before finishActiveWorker acquires m.mu.
+	t.Run("CancelBeforeWorkerExitsActiveRun", func(t *testing.T) {
+		var failSecondAudio atomic.Bool
+		failSecondAudio.Store(true)
+		mgr, _, itemDir, origMP4, origBody := setupProtectedUpgradeEnv(t, "BV1tdCan01", 935101, &failSecondAudio, nil, true)
+
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+
+		enteredTeardown := make(chan string, 1)
+		releaseTeardown := make(chan struct{})
+		var releaseOnce sync.Once
+		release := func() { releaseOnce.Do(func() { close(releaseTeardown) }) }
+		mgr.mu.Lock()
+		mgr.testBeforeWorkerTeardown = func(taskID string) {
+			select {
+			case enteredTeardown <- taskID:
+			default:
+			}
+			select {
+			case <-releaseTeardown:
+			case <-ctx.Done():
+			}
+		}
+		mgr.mu.Unlock()
+
+		if err := mgr.Start(ctx); err != nil {
+			t.Fatal(err)
+		}
+		defer mgr.Stop()
+		defer release()
+
+		upg, err := mgr.Upgrade(ctx, "BV1tdCan01")
+		if err != nil {
+			t.Fatalf("Upgrade: %v", err)
+		}
+
+		select {
+		case gotID := <-enteredTeardown:
+			if gotID != upg.TaskID {
+				t.Fatalf("teardown hook taskID = %q, want %q", gotID, upg.TaskID)
+			}
+		case <-ctx.Done():
+			t.Fatalf("timed out waiting for worker to enter teardown: %v", ctx.Err())
+		}
+
+		paused, ok, err := mgr.GetTask(upg.TaskID)
+		if err != nil || !ok || paused.Status != "paused" || paused.PauseReason != "network" {
+			t.Fatalf("expected paused/network task before teardown, got ok=%v err=%v task=%+v", ok, err, paused)
+		}
+		if !mgr.isTaskRunning(upg.TaskID) {
+			t.Fatal("expected worker to remain in activeRun while paused before finishActiveWorker")
+		}
+		vidTemp := filepath.Join(itemDir, ".trace-P01.video-120-7.m4s")
+		audPart := filepath.Join(itemDir, ".trace-P01.audio-30280.m4s.part")
+		for _, p := range []string{vidTemp, audPart} {
+			if _, statErr := os.Stat(p); statErr != nil {
+				t.Fatalf("expected %s present before Cancel: %v", p, statErr)
+			}
+		}
+
+		// Cancel while activeRun still contains the exiting worker: Cancel marks
+		// the task canceled without touching disk while the worker is live.
+		canceledTask, err := mgr.Cancel(upg.TaskID)
+		if err != nil {
+			t.Fatalf("Cancel: %v", err)
+		}
+		if canceledTask.Status != "canceled" {
+			t.Fatalf("Cancel status = %q, want canceled", canceledTask.Status)
+		}
+		for _, p := range []string{vidTemp, audPart} {
+			if _, statErr := os.Stat(p); statErr != nil {
+				t.Fatalf("Cancel must defer disk deletion to active worker teardown; %s stat err=%v", p, statErr)
+			}
+		}
+		if err := mgr.Remove(upg.TaskID); err == nil {
+			t.Fatal("Remove must fail while worker still owns activeRun")
+		}
+
+		// Allow finishActiveWorker to proceed: it must observe status="canceled"
+		// under m.mu and delete both temp streams BEFORE deleting activeRun.
+		release()
+		term := waitForTaskTerminal(t, mgr, upg.TaskID, 10*time.Second)
+		if term.Status != "canceled" {
+			t.Fatalf("terminal status = %q, want canceled", term.Status)
+		}
+		for _, p := range []string{vidTemp, audPart} {
+			if _, statErr := os.Stat(p); !os.IsNotExist(statErr) {
+				t.Fatalf("expected %s cleaned synchronously before activeRun removal, stat err=%v", p, statErr)
+			}
+		}
+		if raw, err := os.ReadFile(origMP4); err != nil || !bytes.Equal(raw, origBody) {
+			t.Fatalf("original P01.mp4 modified after Cancel: err=%v", err)
+		}
+		if err := mgr.Remove(upg.TaskID); err != nil {
+			t.Fatalf("Remove after worker teardown failed: %v", err)
+		}
+	})
+
+	// When Cancel arrives after the worker has already exited activeRun, Cancel
+	// must read and clean owned temp streams synchronously under m.mu before returning.
+	t.Run("CancelAfterWorkerExitsActiveRunCleansSynchronously", func(t *testing.T) {
+		var failSecondAudio atomic.Bool
+		failSecondAudio.Store(true)
+		mgr, _, itemDir, origMP4, origBody := setupProtectedUpgradeEnv(t, "BV1tdCan02", 935102, &failSecondAudio, nil, true)
+
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		if err := mgr.Start(ctx); err != nil {
+			t.Fatal(err)
+		}
+		defer mgr.Stop()
+
+		upg, err := mgr.Upgrade(ctx, "BV1tdCan02")
+		if err != nil {
+			t.Fatalf("Upgrade: %v", err)
+		}
+		paused := waitForTaskTerminal(t, mgr, upg.TaskID, 10*time.Second)
+		if paused.Status != "paused" || paused.PauseReason != "network" {
+			t.Fatalf("expected paused/network after worker exit, got %+v", paused)
+		}
+		vidTemp := filepath.Join(itemDir, ".trace-P01.video-120-7.m4s")
+		audPart := filepath.Join(itemDir, ".trace-P01.audio-30280.m4s.part")
+		for _, p := range []string{vidTemp, audPart} {
+			if _, statErr := os.Stat(p); statErr != nil {
+				t.Fatalf("expected %s preserved on network pause: %v", p, statErr)
+			}
+		}
+
+		if _, err := mgr.Cancel(upg.TaskID); err != nil {
+			t.Fatalf("Cancel: %v", err)
+		}
+		// Zero polling: cleanup must already be complete when Cancel returns for an idle task.
+		for _, p := range []string{vidTemp, audPart} {
+			if _, statErr := os.Stat(p); !os.IsNotExist(statErr) {
+				t.Fatalf("expected %s cleaned synchronously before Cancel returned, stat err=%v", p, statErr)
+			}
+		}
+		if raw, err := os.ReadFile(origMP4); err != nil || !bytes.Equal(raw, origBody) {
+			t.Fatalf("original P01.mp4 modified after Cancel: err=%v", err)
+		}
+		if err := mgr.Remove(upg.TaskID); err != nil {
+			t.Fatalf("Remove after Cancel failed: %v", err)
+		}
+	})
+
+	// Same activeRun hand-off for Resume & RetryActionable: if a failed/partial
+	// task drops a failed temp stream row while the exiting worker is still in
+	// activeRun, cleanup is deferred to finishActiveWorker and completes before
+	// the re-queued task is dispatched (preventing ErrKindStorage on retry).
+	for _, viaBatch := range []bool{false, true} {
+		name := "ResumeBeforeWorkerExitsActiveRunDefersPrunedCleanup"
+		bvid := "BV1tdRes01"
+		cid := int64(935103)
+		if viaBatch {
+			name = "RetryActionableBeforeWorkerExitsActiveRunDefersPrunedCleanup"
+			bvid = "BV1tdRes02"
+			cid = 935104
+		}
+		t.Run(name, func(t *testing.T) {
+			var failAudio404 atomic.Bool
+			failAudio404.Store(true)
+			mgr, libStore, itemDir, _, _ := setupProtectedUpgradeEnv(t, bvid, cid, nil, &failAudio404, false)
+
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			defer cancel()
+
+			enteredTeardown := make(chan string, 1)
+			releaseTeardown := make(chan struct{})
+			var releaseOnce sync.Once
+			release := func() { releaseOnce.Do(func() { close(releaseTeardown) }) }
+			var hookHits atomic.Int32
+			mgr.mu.Lock()
+			mgr.testBeforeWorkerTeardown = func(taskID string) {
+				if hookHits.Add(1) != 1 {
+					return
+				}
+				select {
+				case enteredTeardown <- taskID:
+				default:
+				}
+				select {
+				case <-releaseTeardown:
+				case <-ctx.Done():
+				}
+			}
+			mgr.mu.Unlock()
+
+			if err := mgr.Start(ctx); err != nil {
+				t.Fatal(err)
+			}
+			defer mgr.Stop()
+			defer release()
+
+			tasks, err := mgr.EnqueueVideo(ctx, VideoEnqueueRequest{BVID: bvid, Source: "manual"})
+			if err != nil || len(tasks) != 1 {
+				t.Fatalf("EnqueueVideo: tasks=%+v err=%v", tasks, err)
+			}
+			taskID := tasks[0].TaskID
+
+			select {
+			case <-enteredTeardown:
+			case <-ctx.Done():
+				t.Fatalf("timed out waiting for first worker teardown: %v", ctx.Err())
+			}
+
+			first, ok, err := mgr.GetTask(taskID)
+			if err != nil || !ok || (first.Status != "partial" && first.Status != "failed") {
+				t.Fatalf("expected partial/failed task before teardown, got ok=%v err=%v task=%+v", ok, err, first)
+			}
+			audPart := filepath.Join(itemDir, ".trace-P01.audio-30280.m4s.part")
+			if _, statErr := os.Stat(audPart); statErr != nil {
+				t.Fatalf("expected failed audio .part present before retry: %v", statErr)
+			}
+
+			// Lift the 404 and re-queue while worker 1 still holds activeRun.
+			failAudio404.Store(false)
+			if viaBatch {
+				res, bErr := mgr.RetryActionable(map[string]bool{"bilibili": true})
+				if bErr != nil || res.Retried != 1 {
+					t.Fatalf("RetryActionable = %+v, err=%v; want Retried=1", res, bErr)
+				}
+			} else {
+				if _, rErr := mgr.Resume(taskID); rErr != nil {
+					t.Fatalf("Resume: %v", rErr)
+				}
+			}
+			// Must NOT touch disk while worker 1 is still active, and DB row must
+			// already have dropped the failed audio_stream entry so worker 2 relies
+			// on finishActiveWorker draining pendingPrunedCleanups.
+			if _, statErr := os.Stat(audPart); statErr != nil {
+				t.Fatalf("retry must defer pruned temp cleanup while worker is active: %v", statErr)
+			}
+			queued, ok, gErr := mgr.GetTask(taskID)
+			if gErr != nil || !ok || queued.Status != "queued" {
+				t.Fatalf("expected queued task after retry, got ok=%v err=%v task=%+v", ok, gErr, queued)
+			}
+			for _, f := range queued.Files {
+				if taskFileIdentity(f.Path) == ".trace-P01.audio-30280.m4s" {
+					t.Fatalf("expected failed audio temp pruned from queued task files before worker exit, got %+v", queued.Files)
+				}
+			}
+
+			// Release worker 1: finishActiveWorker cleans the pruned audio .part
+			// before releasing activeRun and waking worker 2, so retry completes
+			// cleanly without ErrKindStorage.
+			release()
+			done := waitForTaskTerminal(t, mgr, taskID, 10*time.Second)
+			if done.Status != "completed" || done.ErrorKind != "" {
+				t.Fatalf("retried task failed: status=%q kind=%q msg=%q", done.Status, done.ErrorKind, done.ErrorMessage)
+			}
+			meta, ok, err := libStore.GetItem("bilibili:video:" + bvid)
+			if err != nil || !ok || meta.Status != "complete" || len(meta.Parts) != 1 {
+				t.Fatalf("unexpected library item after deferred-cleanup retry: ok=%v err=%v meta=%+v", ok, err, meta)
+			}
+		})
+	}
+
+	// Barrier-synchronized race stress directly exercising the #488 interleaving:
+	// finishActiveWorker and Cancel race concurrently after runTask persisted
+	// status="paused". Regardless of which goroutine acquires m.mu first, both
+	// owned temp streams must be deleted by the time both calls return.
+	t.Run("CancelConcurrentWithWorkerTeardownNeverLeaksTempFiles", func(t *testing.T) {
+		mgr, _, _ := setupDownloadEnv(t, http.NotFoundHandler(), 1)
+		root := t.TempDir()
+		now := time.Now().UTC().Format(time.RFC3339)
+
+		for i := 0; i < 40; i++ {
+			taskID := "dl-race-teardown-" + strconv.Itoa(i)
+			itemDir := filepath.Join(root, "item-"+strconv.Itoa(i))
+			if err := os.MkdirAll(itemDir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			vidRel := ".trace-P01.video-120-7.m4s"
+			audRel := ".trace-P01.audio-30280.m4s"
+			vidTemp := filepath.Join(itemDir, vidRel)
+			audPart := filepath.Join(itemDir, audRel+".part")
+			origMP4 := filepath.Join(itemDir, "P01.mp4")
+			if err := os.WriteFile(vidTemp, []byte("vid-temp"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(audPart, []byte("aud-part"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(origMP4, []byte("keep-mp4"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			filesJSON, _ := json.Marshal([]TaskFileProgress{
+				{Owned: true, Role: "video_stream", Path: vidRel, Status: "completed", DownloadedBytes: 8, TotalBytes: 8},
+				{Owned: true, Role: "audio_stream", Path: audRel, Status: "downloading", DownloadedBytes: 8, TotalBytes: 24},
+			})
+			if _, err := mgr.db.Exec(`
+				INSERT INTO download_tasks (
+					task_id, site, kind, source, target_id, cid, page, title, part_title,
+					mid, author_uid, author_name, author_face, cover_url, cache_linked_videos,
+					status, pause_reason, error_kind, error_message, quality_hint,
+					bytes_downloaded, total_bytes, progress, item_key, item_dir,
+					files_json, attempts_json, created_at, updated_at, via_json
+				) VALUES (?, 'bilibili', 'upgrade', 'manual', ?, ?, 1, 'RaceTeardown', '',
+					93501, '93501', 'SynthRace', '', '', 0,
+					'paused', 'network', 'network', 'paused', '',
+					8, 32, 0.25, ?, ?,
+					?, '[]', ?, ?, '')
+			`, taskID, "BV1rc"+strconv.Itoa(i), int64(935200+i), "bilibili:video:BV1rc"+strconv.Itoa(i), itemDir, string(filesJSON), now, now); err != nil {
+				t.Fatal(err)
+			}
+
+			mgr.mu.Lock()
+			mgr.activeRun[taskID] = func() {}
+			mgr.activeSite[taskID] = "bilibili"
+			mgr.mu.Unlock()
+			// Seed a stale storage fault on even iterations to verify Cancel +
+			// finishActiveWorker never let taskFaults mask DB status="canceled".
+			if i%2 == 0 {
+				mgr.taskFaults.Store(taskID, Task{TaskID: taskID, Status: "failed", ErrorKind: "storage"})
+			}
+
+			task := Task{TaskID: taskID, Site: "bilibili"}
+			start := make(chan struct{})
+			var wg sync.WaitGroup
+			var cancelErr error
+			wg.Add(2)
+			go func() {
+				defer wg.Done()
+				<-start
+				mgr.finishActiveWorker(task)
+			}()
+			go func() {
+				defer wg.Done()
+				<-start
+				_, cancelErr = mgr.Cancel(taskID)
+			}()
+			close(start)
+			wg.Wait()
+
+			if cancelErr != nil {
+				t.Fatalf("iter %d: Cancel err = %v", i, cancelErr)
+			}
+			if mgr.isTaskRunning(taskID) {
+				t.Fatalf("iter %d: task still in activeRun after teardown", i)
+			}
+			for _, p := range []string{vidTemp, audPart} {
+				if _, statErr := os.Stat(p); !os.IsNotExist(statErr) {
+					t.Fatalf("iter %d: expected %s deleted after concurrent Cancel + finishActiveWorker, stat err=%v", i, p, statErr)
+				}
+			}
+			if raw, err := os.ReadFile(origMP4); err != nil || string(raw) != "keep-mp4" {
+				t.Fatalf("iter %d: original P01.mp4 damaged: err=%v body=%q", i, err, string(raw))
+			}
+			if err := mgr.Remove(taskID); err != nil {
+				t.Fatalf("iter %d: Remove failed: %v", i, err)
+			}
+		}
 	})
 }
