@@ -35,7 +35,7 @@ func serveFLV(body []byte) http.HandlerFunc {
 	}
 }
 
-func TestChooseRealOriginRespectsResolutionThenCodecOrder(t *testing.T) {
+func TestChooseRealOriginPrefersUnlessSmallerOrCodecDisabled(t *testing.T) {
 	t.Parallel()
 	avcFirst := []string{"avc", "av1", "hevc"}
 	hevcFirst := []string{"hevc", "avc"}
@@ -48,20 +48,26 @@ func TestChooseRealOriginRespectsResolutionThenCodecOrder(t *testing.T) {
 		want       bool
 		reason     string
 	}{
-		{"strictly larger picture wins over codec preference", "hevc", 1088, 1920,
-			site.LiveStreamPlan{Codec: "avc", NominalWidth: 720, NominalHeight: 1280}, avcFirst, true, "higher_resolution"},
+		{"larger picture is chosen", "hevc", 1088, 1920,
+			site.LiveStreamPlan{Codec: "avc", NominalWidth: 720, NominalHeight: 1280}, avcFirst, true, "real_origin_preferred"},
 		{"smaller picture is never chosen", "hevc", 720, 1280,
 			site.LiveStreamPlan{Codec: "hevc", NominalWidth: 1080, NominalHeight: 1920}, hevcFirst, false, "lower_resolution"},
+		{"same picture HEVC beats AVC even when AVC is listed first", "hevc", 1080, 1920,
+			site.LiveStreamPlan{Codec: "avc", NominalWidth: 1080, NominalHeight: 1920}, avcFirst, true, "real_origin_preferred"},
 		{"same picture and codec prefers untranscoded source", "hevc", 1088, 1920,
-			site.LiveStreamPlan{Codec: "hevc", NominalWidth: 1080, NominalHeight: 1920}, avcFirst, true, "same_codec"},
-		{"same picture, codec order prefers fallback AVC", "hevc", 1080, 1920,
-			site.LiveStreamPlan{Codec: "avc", NominalWidth: 1080, NominalHeight: 1920}, avcFirst, false, "codec_preference"},
-		{"same picture, codec order prefers HEVC", "hevc", 1080, 1920,
-			site.LiveStreamPlan{Codec: "avc", NominalWidth: 1080, NominalHeight: 1920}, hevcFirst, true, "codec_preference"},
-		{"unknown nominal size falls back to codec order", "hevc", 1080, 1920,
-			site.LiveStreamPlan{Codec: "avc"}, avcFirst, false, "codec_preference"},
-		{"unknown fallback codec accepts", "avc", 1080, 1920,
-			site.LiveStreamPlan{}, avcFirst, true, "same_codec"},
+			site.LiveStreamPlan{Codec: "hevc", NominalWidth: 1080, NominalHeight: 1920}, avcFirst, true, "real_origin_preferred"},
+		{"unknown nominal size still prefers real origin", "hevc", 1080, 1920,
+			site.LiveStreamPlan{Codec: "avc"}, avcFirst, true, "real_origin_preferred"},
+		{"codec removed from codecOrder is rejected", "hevc", 1080, 1920,
+			site.LiveStreamPlan{Codec: "avc", NominalWidth: 1080, NominalHeight: 1920}, []string{"avc", "av1"}, false, "codec_disabled"},
+		{"empty codecOrder accepts", "hevc", 1080, 1920,
+			site.LiveStreamPlan{Codec: "avc"}, nil, true, "real_origin_preferred"},
+		{"about 1% smaller stays within tolerance", "hevc", 1080, 1901,
+			site.LiveStreamPlan{Codec: "avc", NominalWidth: 1080, NominalHeight: 1920}, avcFirst, true, "real_origin_preferred"},
+		{"about 3% smaller is rejected", "hevc", 1080, 1862,
+			site.LiveStreamPlan{Codec: "avc", NominalWidth: 1080, NominalHeight: 1920}, avcFirst, false, "lower_resolution"},
+		{"padding difference compares area not width", "hevc", 1080, 1912,
+			site.LiveStreamPlan{Codec: "avc", NominalWidth: 1088, NominalHeight: 1920}, avcFirst, true, "real_origin_preferred"},
 		{"missing probe size rejects", "avc", 0, 0,
 			site.LiveStreamPlan{Codec: "avc"}, avcFirst, false, "no_resolution"},
 	} {

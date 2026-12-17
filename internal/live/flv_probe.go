@@ -227,9 +227,10 @@ func codecPreferenceRank(codec string, order []string) int {
 }
 
 // chooseRealOrigin decides whether a successfully probed real_origin stream
-// replaces the fallback plan. Picture size wins first (never trade down to a
-// smaller picture, always take a strictly larger one); at equal or unknown
-// nominal size the user's codecOrder decides, as with every other live choice.
+// replaces the fallback plan. The untranscoded source is preferred whenever it
+// is available (user decision 2026-12-18): it is only rejected when its picture
+// is smaller than the fallback's nominal size, or when its codec is absent from
+// a non-empty codecOrder (the user disabled that codec entirely).
 func chooseRealOrigin(probeCodec string, probeW, probeH int, fallback site.LiveStreamPlan, codecOrder []string) (bool, string) {
 	if probeW <= 0 || probeH <= 0 {
 		return false, "no_resolution"
@@ -237,21 +238,14 @@ func chooseRealOrigin(probeCodec string, probeW, probeH int, fallback site.LiveS
 	if fallback.NominalWidth > 0 && fallback.NominalHeight > 0 {
 		probePx := float64(probeW) * float64(probeH)
 		nominalPx := float64(fallback.NominalWidth) * float64(fallback.NominalHeight)
-		switch {
-		case probePx < nominalPx*(1-realOriginResolutionTolerance):
+		if probePx < nominalPx*(1-realOriginResolutionTolerance) {
 			return false, "lower_resolution"
-		case probePx > nominalPx*(1+realOriginResolutionTolerance):
-			return true, "higher_resolution"
 		}
 	}
-	fbCodec := normalizeCodecName(fallback.Codec)
-	if fbCodec == "" || fbCodec == normalizeCodecName(probeCodec) {
-		return true, "same_codec"
+	if len(codecOrder) > 0 && codecPreferenceRank(probeCodec, codecOrder) >= len(codecOrder) {
+		return false, "codec_disabled"
 	}
-	if codecPreferenceRank(probeCodec, codecOrder) <= codecPreferenceRank(fbCodec, codecOrder) {
-		return true, "codec_preference"
-	}
-	return false, "codec_preference"
+	return true, "real_origin_preferred"
 }
 
 func normalizeCodecName(c string) string {
