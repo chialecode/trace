@@ -113,7 +113,7 @@ type Page struct {
 	loadedOnce   bool
 	errMsg       string
 	noticeMsg    string
-	listState    ui.ListState
+	listState    *ui.ListState
 	refreshState ui.RefreshState
 
 	// Read-only detail route state (/library/item/{key}).
@@ -132,10 +132,18 @@ type Page struct {
 // New returns the 媒体库 tab page.
 func New() *Page {
 	return &Page{
-		loader: mediaview.NewImageLoader(120),
-		filter: filterState{Type: "all", Site: "all"},
-		nowFn:  time.Now,
+		loader:    mediaview.NewImageLoader(120),
+		filter:    filterState{Type: "all", Site: "all"},
+		listState: &ui.ListState{},
+		nowFn:     time.Now,
 	}
+}
+
+func (p *Page) currentListStateLocked() *ui.ListState {
+	if p.listState == nil {
+		p.listState = &ui.ListState{}
+	}
+	return p.listState
 }
 
 func (p *Page) ID() pagekit.TabID { return pagekit.TabLibrary }
@@ -170,6 +178,7 @@ func (p *Page) OnDisconnected() {
 	p.loadedOnce = false
 	p.errMsg = ""
 	p.noticeMsg = ""
+	p.listState = &ui.ListState{}
 	p.detailKey = ""
 	p.detail = nil
 	p.detailLoading = false
@@ -295,7 +304,10 @@ func (p *Page) applyFilter(h pagekit.Host, next filterState) {
 	p.nextOffset = 0
 	p.hasMore = false
 	p.loadedOnce = false
-	p.listState = ui.ListState{}
+	// Replace listState by pointer rather than zeroing in place: renderFilterSheet
+	// invokes applyFilter after renderVirtualizedGrid built ui.List and before
+	// mygo/ui.layoutList finishes using the current pass's listFrame.
+	p.listState = &ui.ListState{}
 	gen := p.gen
 	p.mu.Unlock()
 	p.loadPage(h, gen, true)
@@ -491,6 +503,7 @@ func (p *Page) renderGridRoute(c *ui.Context, h pagekit.Host, r *ui.Router, rout
 	loadedOnce := p.loadedOnce
 	errMsg := p.errMsg
 	noticeMsg := p.noticeMsg
+	listState := p.currentListStateLocked()
 	gen := p.gen
 	p.mu.Unlock()
 
@@ -573,7 +586,7 @@ func (p *Page) renderGridRoute(c *ui.Context, h pagekit.Host, r *ui.Router, rout
 					})
 				})
 			default:
-				p.renderVirtualizedGrid(c, h, items, cols, total, hasMore, loadingMore, errMsg, gen)
+				p.renderVirtualizedGrid(c, h, listState, items, cols, total, hasMore, loadingMore, errMsg, gen)
 			}
 		})
 
@@ -604,6 +617,7 @@ func (p *Page) renderFilterButton(c *ui.Context, activeCount int) {
 func (p *Page) renderVirtualizedGrid(
 	c *ui.Context,
 	h pagekit.Host,
+	listState *ui.ListState,
 	items []companionapi.LibraryItemSummary,
 	cols int,
 	total int,
@@ -615,7 +629,7 @@ func (p *Page) renderVirtualizedGrid(
 	gridRows := (len(items) + cols - 1) / cols
 	totalRows := gridRows + 1 // +1 footer row
 
-	p.listState.Key = func(row int) any {
+	listState.Key = func(row int) any {
 		if row < gridRows {
 			firstIdx := row * cols
 			if firstIdx < len(items) {
@@ -624,12 +638,12 @@ func (p *Page) renderVirtualizedGrid(
 		}
 		return "lib-footer"
 	}
-	p.listState.NearEnd = 3
-	p.listState.EndReached = func(int) {
+	listState.NearEnd = 3
+	listState.EndReached = func(int) {
 		p.loadPage(h, gen, false)
 	}
 
-	listEl := ui.List(c, &p.listState, totalRows, func(row int) {
+	listEl := ui.List(c, listState, totalRows, func(row int) {
 		if row < gridRows {
 			start := row * cols
 			ui.Row(c).FillWidth().Padding(6, 10).Gap(10).AlignItems(ui.Start).Children(func() {

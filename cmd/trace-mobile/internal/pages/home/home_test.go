@@ -1456,3 +1456,61 @@ func TestHomeNestedOriginMediaAttributionAndFallback(t *testing.T) {
 	}
 	p.OnDisconnected()
 }
+
+func TestHomeSubFeedResetMidFrameDoesNotPanicLayoutList(t *testing.T) {
+	_, host, cleanup := newSyntheticFeedServer(t, 12)
+	defer cleanup()
+
+	p := New()
+	notify := make(chan struct{}, 16)
+	host.onUpdate = func() {
+		select {
+		case notify <- struct{}{}:
+		default:
+		}
+	}
+
+	triggerPostListReset := false
+	view := func(c *ui.Context) {
+		c.SetTheme(theme.TraceTheme())
+		p.View(c, host)
+		if triggerPostListReset {
+			// Reproduce resetting subFeed (e.g. openSubscription / OnDisconnected)
+			// after renderSubRoute built ui.List and before layoutList runs.
+			triggerPostListReset = false
+			p.OnDisconnected()
+		}
+	}
+
+	p.OnConnected(host)
+	p.openSubscription(host, "sub-0", "订阅 0", "", 0)
+	tt := newMobileTester(view, 412, 915)
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		tt.Frame()
+		if tt.HasText("订阅 0") && tt.HasText("缓存内容标题 #0") {
+			break
+		}
+		select {
+		case <-notify:
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	if !tt.HasText("缓存内容标题 #0") {
+		t.Fatalf("expected subFeed items loaded; texts=%v", tt.Texts())
+	}
+
+	p.mu.Lock()
+	prevSubFeed := p.subFeed
+	p.mu.Unlock()
+
+	triggerPostListReset = true
+	tt.Frame()
+
+	p.mu.Lock()
+	afterSubFeed := p.subFeed
+	p.mu.Unlock()
+	if afterSubFeed == nil || afterSubFeed == prevSubFeed {
+		t.Fatalf("expected OnDisconnected to replace subFeed with a fresh pointer")
+	}
+}

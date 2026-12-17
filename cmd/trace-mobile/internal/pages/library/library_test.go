@@ -1783,3 +1783,117 @@ func TestLibraryOpenItemMediaDoubleTapAndDisconnectSuppression(t *testing.T) {
 		t.Fatalf("expected 0 video opens after OnDisconnected, got %d", afterDisc)
 	}
 }
+
+func TestLibraryApplyFilterMidFrameDoesNotPanicLayoutList(t *testing.T) {
+	srv, host, cleanup := newSyntheticLibServer(t, 24)
+	defer cleanup()
+
+	p := New()
+	notify := make(chan struct{}, 16)
+	host.onUpdate = func() {
+		select {
+		case notify <- struct{}{}:
+		default:
+		}
+	}
+
+	triggerPostListFilter := false
+	view := func(c *ui.Context) {
+		c.SetTheme(theme.TraceTheme())
+		p.View(c, host)
+		if triggerPostListFilter {
+			// Reproduce applyFilter running after renderVirtualizedGrid built
+			// ui.List in the final build pass and before mygo/ui.layoutList
+			// runs (the exact window hit by renderFilterSheet on a final pass).
+			triggerPostListFilter = false
+			p.applyFilter(host, filterState{Type: "video", Site: "all"})
+		}
+	}
+
+	p.OnConnected(host)
+	tt := newMobileTester(view, 412, 915)
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		tt.Frame()
+		if tt.HasText("媒体库条目 #0") {
+			break
+		}
+		select {
+		case <-notify:
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	if !tt.HasText("媒体库条目 #0") {
+		t.Fatalf("expected library items loaded before filter test")
+	}
+
+	// 1. Trigger applyFilter right after ui.List built in the same frame before layoutList.
+	p.mu.Lock()
+	prevListState := p.listState
+	p.mu.Unlock()
+	triggerPostListFilter = true
+	tt.Frame()
+	p.mu.Lock()
+	afterPostListState := p.listState
+	p.mu.Unlock()
+	if afterPostListState == nil || afterPostListState == prevListState {
+		t.Fatalf("expected applyFilter to swap listState to a fresh pointer")
+	}
+
+	// Wait for filtered video results to arrive and render cleanly.
+	deadline = time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		tt.Frame()
+		p.mu.Lock()
+		loaded := p.loadedOnce && !p.loading && p.filter.Type == "video"
+		p.mu.Unlock()
+		if loaded {
+			break
+		}
+		select {
+		case <-notify:
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+
+	// 2. Open the real filter sheet and exercise interactive site/reset clicks.
+	if err := tt.Click("打开筛选"); err != nil {
+		t.Fatalf("open filter sheet: %v", err)
+	}
+	settleAnim(tt)
+	tt.Frame()
+
+	if err := tt.Click("站点 B 站"); err != nil {
+		t.Fatalf("select site filter in sheet: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("重置筛选"); err != nil {
+		t.Fatalf("reset filter in sheet: %v", err)
+	}
+	tt.Frame()
+
+	srv.mu.Lock()
+	sawVideoQuery := false
+	for _, q := range srv.queries {
+		if q.Get("type") == "video" {
+			sawVideoQuery = true
+			break
+		}
+	}
+	srv.mu.Unlock()
+	if !sawVideoQuery {
+		t.Fatalf("expected type=video query after mid-frame applyFilter")
+	}
+
+	// 3. Nil listState initializes lazily without panic.
+	p.mu.Lock()
+	p.listState = nil
+	p.mu.Unlock()
+	tt.Frame()
+	p.mu.Lock()
+	reinitListState := p.listState
+	p.mu.Unlock()
+	if reinitListState == nil {
+		t.Fatalf("expected nil listState to initialize lazily")
+	}
+}

@@ -73,7 +73,7 @@ type Page struct {
 	// Single-subscription view state.
 	activeSubID   string
 	activeSubRow  companionapi.FeedSubscriptionRow
-	subFeed       feedSliceState
+	subFeed       *feedSliceState
 	expandedPosts map[string]bool
 
 	// Optional test hooks.
@@ -90,11 +90,18 @@ func New() *Page {
 		feeds:          make(map[string]*feedSliceState),
 		savedPositions: make(map[string]companionapi.HomePosition),
 		expandedPosts:  make(map[string]bool),
+		subFeed:        &feedSliceState{pendingScrollTo: -1},
 		posSaveDelay:   900 * time.Millisecond,
 		nowFn:          time.Now,
 	}
-	p.subFeed.pendingScrollTo = -1
 	return p
+}
+
+func (p *Page) subFeedLocked() *feedSliceState {
+	if p.subFeed == nil {
+		p.subFeed = &feedSliceState{pendingScrollTo: -1}
+	}
+	return p.subFeed
 }
 
 func (p *Page) ID() pagekit.TabID { return pagekit.TabHome }
@@ -154,7 +161,8 @@ func (p *Page) OnDisconnected() {
 	p.positionsReady = false
 	p.activeSubID = ""
 	p.activeSubRow = companionapi.FeedSubscriptionRow{}
-	p.subFeed = feedSliceState{pendingScrollTo: -1}
+	// Replace subFeed by pointer so any active ui.List frame keeps its ListState intact.
+	p.subFeed = &feedSliceState{pendingScrollTo: -1}
 	clear(p.expandedPosts)
 	p.mu.Unlock()
 }
@@ -434,7 +442,7 @@ func (p *Page) openSubscription(h pagekit.Host, subID, name, avatarPath string, 
 	p.activeSubID = subID
 	p.activeSubRow = row
 	p.seenErr = ""
-	p.subFeed = feedSliceState{pendingScrollTo: -1, loading: true}
+	p.subFeed = &feedSliceState{pendingScrollTo: -1, loading: true}
 	p.mu.Unlock()
 
 	h.PushRoute("/sub/" + url.PathEscape(subID))
@@ -477,18 +485,19 @@ func (p *Page) loadSubFeedPage(h pagekit.Host, subID, site string, gen uint64, r
 		p.mu.Unlock()
 		return
 	}
+	sf := p.subFeedLocked()
 	var cursor *companionapi.FeedCursor
 	if reset {
-		p.subFeed.loading = true
-		p.subFeed.errMsg = ""
+		sf.loading = true
+		sf.errMsg = ""
 	} else {
-		if p.subFeed.loadingMore || !p.subFeed.hasMore || p.subFeed.nextCursor == nil {
+		if sf.loadingMore || !sf.hasMore || sf.nextCursor == nil {
 			p.mu.Unlock()
 			return
 		}
-		p.subFeed.loadingMore = true
-		p.subFeed.errMsg = ""
-		cCopy := *p.subFeed.nextCursor
+		sf.loadingMore = true
+		sf.errMsg = ""
+		cCopy := *sf.nextCursor
 		cursor = &cCopy
 	}
 	p.mu.Unlock()
@@ -499,25 +508,25 @@ func (p *Page) loadSubFeedPage(h pagekit.Host, subID, site string, gen uint64, r
 		defer cancel()
 		resp, err := fetchFeed(ctx, cli, site, subID, cursor, "older", 30)
 		p.mu.Lock()
-		if p.gen != gen || p.activeSubID != subID {
+		if p.gen != gen || p.activeSubID != subID || p.subFeed != sf {
 			p.mu.Unlock()
 			return
 		}
-		p.subFeed.loading = false
-		p.subFeed.loadingMore = false
-		p.subFeed.loadedOnce = true
-		p.subFeed.refreshState.Refreshing = false
+		sf.loading = false
+		sf.loadingMore = false
+		sf.loadedOnce = true
+		sf.refreshState.Refreshing = false
 		if err != nil {
-			p.subFeed.errMsg = formatClientError(err, "读取订阅内容失败")
+			sf.errMsg = formatClientError(err, "读取订阅内容失败")
 		} else {
-			p.subFeed.errMsg = ""
+			sf.errMsg = ""
 			if reset {
-				p.subFeed.items = resp.Items
+				sf.items = resp.Items
 			} else {
-				p.subFeed.items = appendUniqueFeedItems(p.subFeed.items, resp.Items)
+				sf.items = appendUniqueFeedItems(sf.items, resp.Items)
 			}
-			p.subFeed.nextCursor = resp.NextCursor
-			p.subFeed.hasMore = resp.HasMore
+			sf.nextCursor = resp.NextCursor
+			sf.hasMore = resp.HasMore
 		}
 		p.mu.Unlock()
 		h.Update(nil)
@@ -697,7 +706,7 @@ func (p *Page) renderSubRoute(c *ui.Context, h pagekit.Host, r *ui.Router, route
 		gen := p.gen
 		site := p.activeSite
 		p.activeSubID = subID
-		p.subFeed = feedSliceState{pendingScrollTo: -1}
+		p.subFeed = &feedSliceState{pendingScrollTo: -1}
 		for _, row := range p.subs {
 			if row.SubID == subID {
 				p.activeSubRow = row
@@ -711,6 +720,7 @@ func (p *Page) renderSubRoute(c *ui.Context, h pagekit.Host, r *ui.Router, route
 	row := p.activeSubRow
 	site := p.activeSite
 	seenErr := p.seenErr
+	subFeed := p.subFeedLocked()
 	p.mu.Unlock()
 
 	title := row.Name
@@ -733,7 +743,7 @@ func (p *Page) renderSubRoute(c *ui.Context, h pagekit.Host, r *ui.Router, route
 			p.renderInlineNotice(c, seenErr, true)
 		}
 
-		p.renderFeedList(c, h, site, &p.subFeed, true)
+		p.renderFeedList(c, h, site, subFeed, true)
 	})
 }
 
