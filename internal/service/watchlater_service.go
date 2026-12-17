@@ -664,6 +664,98 @@ func (b *Backend) CancelWatchLaterTask(ctx context.Context, taskID string) error
 	return nil
 }
 
+// ResumeAllPausedWatchLater re-queues every paused Watch-Later download task
+// (status "paused", including user pauses) matching siteID
+// (empty or "all" means every site). It uses the normal Resume path — not the
+// one-shot manual probe — so tasks of a site still in risk-control backoff stay
+// queued until the backoff clears instead of firing a request per task.
+// Sites that are not logged in are skipped. Returns the number resumed.
+func (b *Backend) ResumeAllPausedWatchLater(ctx context.Context, siteID string) (int, error) {
+	rt, err := b.requireWatchLater()
+	if err != nil {
+		return 0, err
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	if rt.dl == nil {
+		return 0, errWatchLaterUnavailable
+	}
+	siteFilter := strings.ToLower(strings.TrimSpace(siteID))
+	if siteFilter == "all" {
+		siteFilter = ""
+	}
+	if siteFilter != "" {
+		if _, ok := site.ParseID(siteFilter); !ok {
+			return 0, &site.Error{Kind: site.ErrKindBadRequest, Message: "不支持的站点筛选：" + siteID}
+		}
+	}
+	tasks, err := rt.dl.ListNonTerminalTasks()
+	if err != nil {
+		return 0, err
+	}
+	resumed := 0
+	var firstErr error
+	touchedSites := make(map[string]bool)
+	for _, t := range tasks {
+		if err := ctx.Err(); err != nil {
+			break
+		}
+		// Download tasks only ever persist "paused" (sync-level paused_* states
+		// are not download task statuses).
+		if t.Status != "paused" {
+			continue
+		}
+		taskSite := strings.ToLower(strings.TrimSpace(t.Site))
+		if siteFilter != "" && taskSite != siteFilter {
+			continue
+		}
+		// Mirror the progress snapshot: tasks hidden there (dismissed, promoted,
+		// library_ref, never_cached_dead) are not counted in the button and must
+		// not be resumed into a request that is bound to fail.
+		if itemKey := watchLaterTaskItemKey(t); itemKey != "" {
+			if it, ok, gErr := rt.store.GetItem(itemKey); gErr == nil && ok {
+				if it.InboxState == WatchLaterInboxDismissed ||
+					it.InboxState == WatchLaterInboxPromoted ||
+					it.CacheState == WatchLaterCacheLibraryRef ||
+					it.CacheState == WatchLaterCacheNeverCachedDead {
+					continue
+				}
+			}
+		}
+		if sid, ok := site.ParseID(taskSite); ok {
+			if b.requireSiteLogin(sid) != nil {
+				continue
+			}
+		}
+		resumedTask, err := rt.dl.Resume(t.TaskID)
+		if err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		if resumedTask.Status != "queued" {
+			// Started or canceled between listing and resuming: not ours to count.
+			continue
+		}
+		resumed++
+		touchedSites[taskSite] = true
+	}
+	if b.events != nil {
+		for s := range touchedSites {
+			b.events.PublishSite(EventWatchLaterTasksUpdated, s, "resume-all-paused")
+		}
+	}
+	if resumed == 0 && firstErr != nil {
+		return 0, firstErr
+	}
+	return resumed, nil
+}
+
 // RetryAllFailedWatchLater re-enqueues failed and partial Watch-Later items
 // matching siteID (empty or "all" means all logged-in sites), reusing existing
 // download_tasks rows via ResumeManualProbe when present to avoid synchronous

@@ -432,6 +432,7 @@ type WatchLaterService interface {
 	CancelWatchLaterTask(ctx context.Context, taskID string) error
 	RetryAllFailedWatchLater(ctx context.Context, siteID string) (int, error)
 	SetWatchLaterForceContinue(on bool) error
+	ResumeAllPausedWatchLater(ctx context.Context, siteID string) (int, error)
 	SyncWatchLaterNow(ctx context.Context, siteID string, full bool) (WatchLaterSyncResult, error)
 	StartWatchLaterVerify(ctx context.Context, siteID string, itemKeys []string) (WatchLaterVerifyStatusDTO, error)
 	PauseWatchLaterVerify() (WatchLaterVerifyStatusDTO, error)

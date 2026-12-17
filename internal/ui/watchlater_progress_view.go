@@ -190,6 +190,16 @@ func (a *App) renderWatchLaterProgressView(c *ui.Context, width float32) {
 					})
 
 					ui.Row(c).AlignItems(ui.Center).Gap(6).Wrap().Shrink(0).Children(func() {
+						if pausedN > 0 {
+							resuming := a.isPending("wl-resume-all-paused")
+							btnTxt := fmt.Sprintf("全部继续 (%d)", pausedN)
+							if resuming {
+								btnTxt = "继续中…"
+							}
+							if AccentPillButton(c, btnTxt, "全部继续已暂停的稍后再看").Padding(5, 12).Disabled(resuming).Clicked() && !resuming {
+								a.resumeAllPausedWatchLater()
+							}
+						}
 						if failedN > 0 {
 							retrying := a.isPending("wl-retry-all-failed")
 							btnTxt := fmt.Sprintf("全部重试失败 (%d)", failedN)

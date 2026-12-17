@@ -2617,3 +2617,57 @@ func TestWatchLaterYieldsOnlyForSameSitePrimaryWorkAndForceContinue(t *testing.T
 		t.Fatal("turning force-continue off must restore same-site yielding")
 	}
 }
+
+func TestResumeAllPausedWatchLaterResumesEveryPausedTaskInScope(t *testing.T) {
+	t.Parallel()
+	b, err := NewBackend(Options{
+		Locations:        testLocations(t),
+		Desktop:          NewMockDesktop(),
+		DisableBgWorkers: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.Close()
+	seedBiliLogin(t, b)
+
+	for _, tc := range []struct{ id, site, status, reason string }{
+		{"dl-rap-1", "bilibili", "paused", "user"},
+		{"dl-rap-2", "bilibili", "paused", "storage"},
+		{"dl-rap-3", "bilibili", "failed", ""},
+		{"dl-rap-4", "weibo", "paused", "user"},    // weibo not logged in -> skipped
+		{"dl-rap-5", "bilibili", "paused", "user"}, // item never_cached_dead -> hidden & skipped
+	} {
+		insertWLTestDownloadTask(t, b, download.Task{
+			TaskID: tc.id, Site: tc.site, Kind: "video", Source: "auto",
+			TargetID: tc.id, ItemKey: tc.site + ":video:" + tc.id,
+			Title: tc.id, Status: tc.status, PauseReason: tc.reason,
+		})
+	}
+
+	if _, _, err := b.wl.store.UpsertDiscovered(WatchLaterItemDTO{
+		ItemKey: "bilibili:video:dl-rap-5", Site: "bilibili", Kind: "video", RawID: "dl-rap-5",
+		Title: "源站已删未缓存", InboxState: WatchLaterInboxUnread, CacheState: WatchLaterCacheNeverCachedDead,
+		RemoteState: WatchLaterRemoteUpstreamDeleted,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := b.ResumeAllPausedWatchLater(context.Background(), "douyin"); err != nil {
+		t.Fatalf("site-scoped resume: %v", err)
+	}
+	if det, _ := b.GetWatchLaterTaskDetail(context.Background(), "dl-rap-1"); det == nil || det.Status != "paused" {
+		t.Fatalf("douyin-scoped resume must not touch bilibili tasks: %+v", det)
+	}
+
+	n, err := b.ResumeAllPausedWatchLater(context.Background(), "all")
+	if err != nil || n != 2 {
+		t.Fatalf("ResumeAllPausedWatchLater(all) = (%d, %v), want (2, nil)", n, err)
+	}
+	for id, want := range map[string]string{"dl-rap-1": "queued", "dl-rap-2": "queued", "dl-rap-3": "failed", "dl-rap-4": "paused", "dl-rap-5": "paused"} {
+		det, err := b.GetWatchLaterTaskDetail(context.Background(), id)
+		if err != nil || det == nil || det.Status != want {
+			t.Fatalf("%s after resume-all: det=%+v err=%v, want status %s", id, det, err, want)
+		}
+	}
+}

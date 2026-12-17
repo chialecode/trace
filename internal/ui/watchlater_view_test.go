@@ -53,15 +53,16 @@ type watchLaterTestStub struct {
 	}
 	cleanCalls []service.WatchLaterCleanBatchOptions
 
-	tasksSnapshot       service.WatchLaterTasksSnapshot
-	taskDetails         map[string]*download.Task
-	listTasksCalls      int
-	detailCalls         []string
-	pauseTaskCalls      []string
-	resumeTaskCalls     []string
-	cancelTaskCalls     []string
-	retryAllFailedSites []string
-	forceContinueCalls  []bool
+	tasksSnapshot        service.WatchLaterTasksSnapshot
+	taskDetails          map[string]*download.Task
+	listTasksCalls       int
+	detailCalls          []string
+	pauseTaskCalls       []string
+	resumeTaskCalls      []string
+	cancelTaskCalls      []string
+	retryAllFailedSites  []string
+	forceContinueCalls   []bool
+	resumeAllPausedSites []string
 }
 
 func newWatchLaterTestStub(t *testing.T, base service.BackendAPI) *watchLaterTestStub {
@@ -678,6 +679,21 @@ func (s *watchLaterTestStub) CancelWatchLaterTask(_ context.Context, taskID stri
 		}
 	}
 	return nil
+}
+
+func (s *watchLaterTestStub) ResumeAllPausedWatchLater(_ context.Context, siteID string) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.resumeAllPausedSites = append(s.resumeAllPausedSites, siteID)
+	n := 0
+	for i := range s.tasksSnapshot.Active {
+		e := &s.tasksSnapshot.Active[i]
+		if e.Status == "paused" && (siteID == "" || e.Site == siteID) {
+			e.Status = "queued"
+			n++
+		}
+	}
+	return n, nil
 }
 
 func (s *watchLaterTestStub) SetWatchLaterForceContinue(on bool) error {
@@ -1953,6 +1969,32 @@ func TestWatchLaterCachingProgressViewAndActions(t *testing.T) {
 	}
 	app.setWatchLaterSiteFilter("all")
 	tt.Frame()
+
+	// "全部继续 (N)" resumes every paused task in one click (no per-task clicking).
+	if !tt.HasText("全部继续 (1)") {
+		t.Fatal("expected 全部继续 (1) button while one task is paused")
+	}
+	if err := tt.Click("全部继续已暂停的稍后再看"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	app.refreshWatchLaterTasksSync()
+	tt.Frame()
+	stub.mu.Lock()
+	resumeSites := append([]string(nil), stub.resumeAllPausedSites...)
+	stillPaused := 0
+	for _, e := range stub.tasksSnapshot.Active {
+		if e.Status == "paused" {
+			stillPaused++
+		}
+	}
+	stub.mu.Unlock()
+	if len(resumeSites) != 1 || resumeSites[0] != "" || stillPaused != 0 {
+		t.Fatalf("resumeAllPaused sites=%v stillPaused=%d, want one all-site call and none paused", resumeSites, stillPaused)
+	}
+	if tt.HasText("全部继续 (1)") {
+		t.Fatal("全部继续 button should disappear once nothing is paused")
+	}
 
 	// "全部继续缓存" asks for confirmation first, then turns on the force-continue
 	// override; the button flips to "恢复自动让步" which turns it back off.

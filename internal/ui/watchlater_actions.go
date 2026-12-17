@@ -874,6 +874,27 @@ func (a *App) retryAllFailedWatchLater() {
 	})
 }
 
+func (a *App) resumeAllPausedWatchLater() {
+	if a.backend == nil || a.isPending("wl-resume-all-paused") {
+		return
+	}
+	siteParam := watchLaterSiteParam(a.WatchLater.SiteFilter)
+	backend := a.backend
+	requestGuarded(a, "wl-resume-all-paused", nil, func(ctx context.Context) (int, error) {
+		return backend.ResumeAllPausedWatchLater(ctx, siteParam)
+	}, func(n int) {
+		a.scheduleWatchLaterTasksRefresh()
+		if n > 0 {
+			a.notifyInfo(fmt.Sprintf("已继续 %d 个暂停的稍后再看任务", n))
+		} else {
+			a.notifyInfo("当前没有可继续的暂停任务（未登录站点的任务不会继续）")
+		}
+	}, func(err error) {
+		a.showError(err)
+		a.scheduleWatchLaterTasksRefresh()
+	})
+}
+
 func (a *App) setWatchLaterForceContinue(on bool) {
 	if a.backend == nil || a.isPending("wl-force-continue") {
 		return
