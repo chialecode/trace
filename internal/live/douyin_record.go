@@ -13,6 +13,68 @@ import (
 	"trace.invalid/trace/internal/site"
 )
 
+// douyinHLSPreferWindow is how long a session keeps recording the HLS backup
+// line directly after it had to fall back from FLV, before trying FLV again.
+const douyinHLSPreferWindow = 10 * time.Minute
+
+func douyinPlanTransport(plan site.LiveStreamPlan) string {
+	if plan.Transport == site.LiveTransportHLSTS {
+		return string(site.LiveTransportHLSTS)
+	}
+	return string(site.LiveTransportHTTPFLV)
+}
+
+// douyinPlanRecordable reports whether the recorder can record plan: an
+// HTTP-FLV plan (optionally with an HLS backup line) or an HLS-only plan.
+func douyinPlanRecordable(plan site.LiveStreamPlan) bool {
+	if len(plan.URLs) == 0 {
+		return false
+	}
+	switch plan.Transport {
+	case site.LiveTransportHLSTS:
+		return true
+	case "", site.LiveTransportHTTPFLV:
+		return !strings.EqualFold(plan.Format, "ts")
+	}
+	return false
+}
+
+// douyinShouldFallBackToHLS reports whether a failed FLV attempt that wrote
+// nothing should be retried on the plan's HLS backup line within the same
+// part. Session stop errors (risk control, rate limits, login, storage,
+// unsupported or malformed streams) never fall back.
+func douyinShouldFallBackToHLS(ctx context.Context, n int64, err error, plan site.LiveStreamPlan, partPath string) bool {
+	if err == nil || n > 0 || len(plan.HLSURLs) == 0 || ctx.Err() != nil {
+		return false
+	}
+	if errors.Is(err, errSegmentRollover) || site.IsRoundStop(err) || liveStopReason(err) != "" {
+		return false
+	}
+	if _, statErr := os.Lstat(partPath); !os.IsNotExist(statErr) {
+		return false
+	}
+	return true
+}
+
+// douyinHLSFallbackResult picks the error reported for a part whose FLV
+// attempt failed transiently and was retried on the HLS backup line. When the
+// HLS attempt wrote nothing, only session-wide stop conditions (risk control,
+// rate limits, login expiry, storage) are surfaced; any other HLS failure
+// (broken playlist, unparsable TS, missing video, unsupported codec) reports the
+// original transient FLV error so the session reconnects instead of stopping.
+func douyinHLSFallbackResult(hlsWritten int64, hlsErr, flvErr error) error {
+	if hlsErr == nil || hlsWritten > 0 {
+		return hlsErr
+	}
+	if site.IsRoundStop(hlsErr) || liveStopReason(hlsErr) == "storage" || site.KindOf(hlsErr) == site.ErrKindStorage {
+		return hlsErr
+	}
+	if errors.Is(hlsErr, context.Canceled) || errors.Is(hlsErr, context.DeadlineExceeded) {
+		return hlsErr
+	}
+	return flvErr
+}
+
 // douyinLiveStatusStreamProvider is an optional extension on site.LiveProvider
 // implemented by internal/site/douyin.Adapter so live status checks, recording
 // starts, and FLV reconnects obtain both room metadata and stream URLs in a
@@ -133,12 +195,12 @@ func (m *Manager) startDouyinRecordingWithPlan(
 			Message: "主播当前未开播，仅在直播中时支持录制",
 		}
 	}
-	if len(plan.URLs) == 0 || (plan.Transport != "" && plan.Transport != site.LiveTransportHTTPFLV) || strings.EqualFold(plan.Format, "ts") {
+	if !douyinPlanRecordable(plan) {
 		return RoomState{}, &site.Error{
 			Site:        site.Douyin,
 			Kind:        site.ErrKindUnavailable,
 			Unsupported: true,
-			Message:     "这个直播间仅提供 HLS 流或缺少可录制的 HTTP-FLV 流，当前版本暂不支持录制",
+			Message:     "这个直播间缺少可录制的 HTTP-FLV 或 HLS 流，当前版本暂不支持录制",
 		}
 	}
 
@@ -334,7 +396,7 @@ func (m *Manager) startDouyinRecordingWithPlan(
 		quality:         plan.Quality,
 		qualityName:     plan.QualityName,
 		codec:           plan.Codec,
-		streamTransport: string(site.LiveTransportHTTPFLV),
+		streamTransport: douyinPlanTransport(plan),
 		downgradeHint:   plan.DowngradeHint,
 		previewSupport:  true,
 		previewReason:   previewReasonWaitingFirstFragment,
@@ -366,7 +428,7 @@ func (m *Manager) startDouyinRecordingWithPlan(
 		Quality:           plan.Quality,
 		QualityName:       plan.QualityName,
 		Codec:             plan.Codec,
-		Transport:         string(site.LiveTransportHTTPFLV),
+		Transport:         douyinPlanTransport(plan),
 		DowngradeHint:     plan.DowngradeHint,
 		Recording:         true,
 		RecordSession:     roomID,
@@ -478,6 +540,9 @@ func (m *Manager) runDouyinRecordingSession(ctx context.Context, sess *recordSes
 	// already handled; it is reset whenever reconnect installs a fresh plan.
 	realOriginTried := false
 	var realOriginRetryAt time.Time
+	// hlsPreferredUntil is set after the HLS backup line recorded media because
+	// no FLV node could be opened.
+	var hlsPreferredUntil time.Time
 
 	m.runSessionLoop(ctx, sess, sessionDriver{
 		siteID: site.Douyin,
@@ -547,9 +612,38 @@ func (m *Manager) runDouyinRecordingSession(ctx context.Context, sess *recordSes
 			}
 		},
 		recordPart: func(ctx context.Context, flvConn **activeFLVConn, partPath string, beforeCreatePart func() error) (int64, error) {
+			recordHLS := func(urls []string) (int64, error) {
+				m.beginSessionPart(sess, sess.nextPart, partPath, string(site.LiveTransportHLSTS))
+				return m.recordTransportHLSPart(ctx, sess, plan.Media, m.orderSessionURLs(sess, urls), partPath, beforeCreatePart)
+			}
+			if plan.Transport == site.LiveTransportHLSTS {
+				return recordHLS(plan.URLs)
+			}
+			if *flvConn == nil && len(plan.HLSURLs) > 0 && m.now().Before(hlsPreferredUntil) {
+				return recordHLS(plan.HLSURLs)
+			}
 			m.beginSessionPart(sess, sess.nextPart, partPath, string(site.LiveTransportHTTPFLV))
 			orderedURLs := m.orderSessionURLs(sess, plan.URLs)
-			return m.recordFLVPartWithCallback(ctx, sess, plan.Media, orderedURLs, flvConn, partPath, beforeCreatePart)
+			n, err := m.recordFLVPartWithCallback(ctx, sess, plan.Media, orderedURLs, flvConn, partPath, beforeCreatePart)
+			if !douyinShouldFallBackToHLS(ctx, n, err, plan, partPath) {
+				return n, err
+			}
+			if *flvConn != nil {
+				_ = (*flvConn).Close()
+				*flvConn = nil
+			}
+			m.logEvent("WARN", "live hls_ts fallback: site=%s room=%s kind=%s err=%s",
+				liveLogSite(sess), liveLogRoom(sess), firstNonEmpty(site.KindOf(err), "network"), sanitizeLiveError(err))
+			hn, hErr := recordHLS(plan.HLSURLs)
+			m.mu.Lock()
+			hlsWorked := sess.wroteMedia
+			m.mu.Unlock()
+			if hlsWorked {
+				// Keep using the HLS line for a while instead of paying the FLV
+				// connect timeouts again on every reconnect.
+				hlsPreferredUntil = m.now().Add(douyinHLSPreferWindow)
+			}
+			return hn, douyinHLSFallbackResult(hn, hErr, err)
 		},
 		reportStopError: func(ctx context.Context, err error, reason string) {
 			if rep, ok := provider.(LiveErrorReporter); ok {
@@ -640,7 +734,7 @@ func (m *Manager) runDouyinRecordingSession(ctx context.Context, sess *recordSes
 					return reconnectRetry, selErr
 				}
 			}
-			if freshPlan.Status == site.LiveStateAudioOnly || (freshPlan.Transport != "" && freshPlan.Transport != site.LiveTransportHTTPFLV) || strings.EqualFold(freshPlan.Format, "ts") {
+			if freshPlan.Status == site.LiveStateAudioOnly || (len(freshPlan.URLs) > 0 && !douyinPlanRecordable(freshPlan)) {
 				return reconnectStop, &site.Error{
 					Site:    site.Douyin,
 					Kind:    site.ErrKindBlocked,

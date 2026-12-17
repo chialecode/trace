@@ -392,6 +392,32 @@ func (m *Manager) recordHLSSegmentWithCallback(ctx context.Context, sess *record
 	return rec.run()
 }
 
+// recordTransportHLSPart records one live part from an HLS playlist fetched
+// through a site-specific transport (Douyin). Both fMP4 playlists (EXT-X-MAP)
+// and MPEG-TS playlists are accepted; TS segments are remuxed to fMP4 with
+// internal/hlsremux before they reach the shared part writer.
+func (m *Manager) recordTransportHLSPart(ctx context.Context, sess *recordSession, transport site.MediaTransportSpec, urls []string, partPath string, beforeCreatePart func() error) (written int64, result error) {
+	if len(urls) == 0 {
+		return 0, &site.Error{Site: transport.Site, Kind: site.ErrKindUnavailable, Message: "没有可录制的 HLS 直播流"}
+	}
+	rec := m.newHLSSegmentRecorder(ctx, sess, urls, partPath, beforeCreatePart)
+	rec.siteID = transport.Site
+	spec := transport
+	rec.transport = &spec
+	rec.allowTS = true
+	defer rec.closeTransport()
+	defer func() {
+		wBytes, ioErr := rec.finishPartIO(true)
+		if wBytes > written {
+			written = wBytes
+		}
+		if result == nil && ioErr != nil {
+			result = ioErr
+		}
+	}()
+	return rec.run()
+}
+
 type hlsSegmentAction uint8
 
 const (
@@ -429,8 +455,18 @@ const (
 )
 
 type hlsSegmentRecorder struct {
-	ctx              context.Context
-	m                *Manager
+	ctx context.Context
+	m   *Manager
+	// siteID labels errors and checkpoints; transport (non-nil for non-Bilibili
+	// sites) switches fetches to that site's media transport, and allowTS
+	// enables MPEG-TS playlists remuxed through tsConv.
+	siteID           site.ID
+	transport        *site.MediaTransportSpec
+	allowTS          bool
+	mediaClient      *http.Client
+	mediaTr          *http.Transport
+	tsConv           *liveTSConverter
+	tsBufferedSq     int
 	sess             *recordSession
 	urls             []string
 	partPath         string
@@ -487,6 +523,7 @@ func (m *Manager) newHLSSegmentRecorder(
 	rec := &hlsSegmentRecorder{
 		ctx:                 ctx,
 		m:                   m,
+		siteID:              site.Bilibili,
 		sess:                sess,
 		urls:                urls,
 		partPath:            partPath,
@@ -530,7 +567,7 @@ func (r *hlsSegmentRecorder) ensureWriter() error {
 		return err
 	}
 	cpInterval, stagedCPInterval, stagedBusyCPInterval := r.m.stagedCheckpointIntervals()
-	r.writer = newHLSPartWriter(r.m, r.sess, f, r.partBase, site.Bilibili, r.partIsStaged, cpInterval, stagedCPInterval, stagedBusyCPInterval, r.diskCheckInterval, r.queueMaxBytes, r.syncFn)
+	r.writer = newHLSPartWriter(r.m, r.sess, f, r.partBase, r.siteID, r.partIsStaged, cpInterval, stagedCPInterval, stagedBusyCPInterval, r.diskCheckInterval, r.queueMaxBytes, r.syncFn)
 	return nil
 }
 
@@ -611,6 +648,8 @@ func (r *hlsSegmentRecorder) tryNextCandidate(failedURL, reason string) bool {
 	r.initBytes = nil
 	r.initTrackHandlers = nil
 	r.clearPendingPreVideo(true)
+	r.tsConv = nil
+	r.tsBufferedSq = 0
 	r.resetLastNew(r.m.now())
 	r.polled.consecutive404 = 0
 	r.polled.skipped404Seq = -1
@@ -689,7 +728,7 @@ func (r *hlsSegmentRecorder) checkStagingRollover() (int64, error, bool) {
 
 func (r *hlsSegmentRecorder) fetchSegmentWithRetry(fetchCtx context.Context, seg m3u8Segment) ([]byte, time.Time, time.Time, error) {
 	fetchStart := r.m.now()
-	fragment, err := r.m.fetchLiveBytes(fetchCtx, seg.uri, true)
+	fragment, err := r.fetchBytes(fetchCtx, seg.uri)
 	if err != nil && fetchCtx.Err() == nil && isTransientHLSSegmentNetErr(err) {
 		retryTimer := time.NewTimer(200 * time.Millisecond)
 		select {
@@ -699,7 +738,7 @@ func (r *hlsSegmentRecorder) fetchSegmentWithRetry(fetchCtx context.Context, seg
 		case <-retryTimer.C:
 		}
 		fetchStart = r.m.now()
-		fragment, err = r.m.fetchLiveBytes(fetchCtx, seg.uri, true)
+		fragment, err = r.fetchBytes(fetchCtx, seg.uri)
 	}
 	return fragment, fetchStart, r.m.now(), err
 }
@@ -869,7 +908,7 @@ func (r *hlsSegmentRecorder) evaluateSegmentOutcome(
 			action:     hlsSegmentFail,
 			failReason: "invalid_fragment",
 			err: &transientHLSSchemaError{
-				err: &site.Error{Site: site.Bilibili, Kind: site.ErrKindSchemaChanged, Message: "直播媒体分片不完整"},
+				err: &site.Error{Site: r.siteID, Kind: site.ErrKindSchemaChanged, Message: "直播媒体分片不完整"},
 			},
 		}
 	}
@@ -888,6 +927,22 @@ func (r *hlsSegmentRecorder) startSteadyPipeline(startSeq int64, startSeqAt time
 	}
 	consumedSeqAt := startSeqAt
 	r.pipe = newHLSSegPipeline(r.ctx, r.maxInFlight, r.writer.ErrCh(), r.writer.Err, r.fetchSegmentWithRetry, func(pipeCtx context.Context, notifyPoll func(), job *hlsFetchJob) error {
+		if r.tsConv != nil && job.err == nil {
+			frag, convErr := r.convertSteadyTS(pipeCtx, job.seg, job.fragment)
+			if convErr != nil {
+				if !errors.Is(convErr, errSegmentRollover) {
+					r.noteFailedHostURLs(job.seg.uri, activeCandidateURL, "")
+				}
+				return convErr
+			}
+			if len(frag) == 0 {
+				// Segment fully buffered inside the remuxer; nothing to write yet.
+				steady.seq, steady.hasSeq = job.seg.seq, true
+				notifyPoll()
+				return nil
+			}
+			job.fragment = frag
+		}
 		outcome := r.evaluateSegmentOutcome(&steady, job.seg, job.fragment, job.err, true, nil)
 		switch outcome.action {
 		case hlsSegmentSkip:
@@ -987,19 +1042,19 @@ func (r *hlsSegmentRecorder) handleMultivariant(playlist m3u8Playlist) (handled 
 	// second level of indirection is treated as a schema change.
 	variant, ok := playlist.bestVariantInfo()
 	if r.followedVariant || !ok {
-		schemaErr := &site.Error{Site: site.Bilibili, Kind: site.ErrKindSchemaChanged, Message: "直播播放列表结构不完整（多级索引）"}
+		schemaErr := &site.Error{Site: r.siteID, Kind: site.ErrKindSchemaChanged, Message: "直播播放列表结构不完整（多级索引）"}
 		switched, wBytes, retErr := r.handleCandidateFailure(r.playlistURL, "nested_multivariant", schemaErr, false)
 		if switched {
 			return true, 0, nil
 		}
 		return true, wBytes, retErr
 	}
-	if r.m.client == nil {
+	if r.transport == nil && r.m.client == nil {
 		wBytes, _ := r.finishPartIO(true)
 		return true, wBytes, r.m.requireBiliAuth("live:media")
 	}
-	if vErr := r.m.client.ValidateLiveMediaURL(variant.uri, true); vErr != nil {
-		retErr := error(&site.Error{Site: site.Bilibili, Kind: site.ErrKindSchemaChanged, Message: "直播播放列表指向不受支持的节点"})
+	if vErr := r.validateMediaURL(variant.uri); vErr != nil {
+		retErr := error(&site.Error{Site: r.siteID, Kind: site.ErrKindSchemaChanged, Message: "直播播放列表指向不受支持的节点"})
 		if site.IsKind(vErr, site.ErrKindBlocked) {
 			retErr = wrapLiveEdgeBlockedError(vErr)
 		}
@@ -1037,7 +1092,7 @@ func (r *hlsSegmentRecorder) handleInvalidPlaylist(playlist m3u8Playlist, effect
 		}
 	}
 	schemaErr := &transientHLSSchemaError{
-		err: &site.Error{Site: site.Bilibili, Kind: site.ErrKindSchemaChanged, Message: "直播播放列表结构不完整：" + playlist.invalidReason},
+		err: &site.Error{Site: r.siteID, Kind: site.ErrKindSchemaChanged, Message: "直播播放列表结构不完整：" + playlist.invalidReason},
 	}
 	switched, wBytes, retErr := r.handleCandidateFailure(r.playlistURL, "invalid_playlist", schemaErr, false)
 	if switched {
@@ -1094,6 +1149,9 @@ func (r *hlsSegmentRecorder) handleBootstrapSegment(
 	playlist m3u8Playlist,
 	effectivePlaylistURL string,
 ) (step hlsBootstrapStep, written int64, err error) {
+	if r.allowTS && segment.mapURI == "" {
+		return r.handleBootstrapTSSegment(segment, idx, playlist, effectivePlaylistURL)
+	}
 	if err := r.ensureWriter(); err != nil {
 		return hlsBootstrapAbort, 0, err
 	}
@@ -1107,7 +1165,7 @@ func (r *hlsSegmentRecorder) handleBootstrapSegment(
 		r.clearPendingPreVideo(false)
 	}
 	if r.initURI == "" {
-		fetchedInit, initErr := r.m.fetchLiveBytes(r.ctx, segment.mapURI, true)
+		fetchedInit, initErr := r.fetchBytes(r.ctx, segment.mapURI)
 		if initErr != nil {
 			switched, wBytes, retErr := r.handleCandidateFailure(segment.mapURI, "init_fetch", initErr, true)
 			if switched {
@@ -1118,7 +1176,7 @@ func (r *hlsSegmentRecorder) handleBootstrapSegment(
 		trackHandlers, hasVideoTrack := liveInitTrackHandlers(fetchedInit)
 		if !hasVideoTrack {
 			schemaErr := &transientHLSSchemaError{
-				err: &site.Error{Site: site.Bilibili, Kind: site.ErrKindSchemaChanged, Message: "直播初始化分片缺少有效视频轨"},
+				err: &site.Error{Site: r.siteID, Kind: site.ErrKindSchemaChanged, Message: "直播初始化分片缺少有效视频轨"},
 			}
 			switched, wBytes, retErr := r.handleCandidateFailure(segment.mapURI, "invalid_init", schemaErr, false)
 			if switched {
@@ -1164,7 +1222,7 @@ func (r *hlsSegmentRecorder) handleBootstrapSegment(
 		}
 		r.clearPendingPreVideo(false)
 		schemaErr := &transientHLSSchemaError{
-			err: &site.Error{Site: site.Bilibili, Kind: site.ErrKindSchemaChanged, Message: "直播媒体分片缺少视频样本"},
+			err: &site.Error{Site: r.siteID, Kind: site.ErrKindSchemaChanged, Message: "直播媒体分片缺少视频样本"},
 		}
 		switched, wBytes, retErr := r.handleCandidateFailure(segment.uri, "no_video_samples", schemaErr, false)
 		if switched {
@@ -1242,7 +1300,7 @@ func (r *hlsSegmentRecorder) run() (int64, error) {
 		if r.pipe != nil {
 			pollCtx = r.pipe.ctx
 		}
-		raw, effectivePlaylistURL, err := r.m.fetchLivePlaylistBytesWithTimeout(pollCtx, r.playlistURL, maxM3U8PlaylistBytes, reqTimeout, r.followedVariant)
+		raw, effectivePlaylistURL, err := r.fetchPlaylist(pollCtx, r.playlistURL, reqTimeout)
 		if err != nil {
 			if r.ctx.Err() == nil {
 				if wBytes, ioErr, failed := r.checkAsyncIOErr(true); failed {
@@ -1257,7 +1315,7 @@ func (r *hlsSegmentRecorder) run() (int64, error) {
 		}
 		r.lastEffectivePlaylistURL = effectivePlaylistURL
 		r.m.setSessionPartSourceURL(r.sess, effectivePlaylistURL)
-		playlist := parseM3U8PlaylistDetails(string(raw), effectivePlaylistURL)
+		playlist := parseM3U8PlaylistDetailsTS(string(raw), effectivePlaylistURL, r.allowTS)
 		if handled, wBytes, mvErr := r.handleMultivariant(playlist); handled {
 			if mvErr != nil {
 				return wBytes, mvErr
@@ -1266,7 +1324,7 @@ func (r *hlsSegmentRecorder) run() (int64, error) {
 		}
 		if playlist.encrypted {
 			wBytes, _ := r.finishPartIO(true)
-			return wBytes, &site.Error{Site: site.Bilibili, Kind: site.ErrKindBlocked, Message: "不支持加密的直播分片"}
+			return wBytes, &site.Error{Site: r.siteID, Kind: site.ErrKindBlocked, Message: "不支持加密的直播分片"}
 		}
 		if !playlist.valid {
 			retry, wBytes, invErr := r.handleInvalidPlaylist(playlist, effectivePlaylistURL, pollCtx, pollWallStart)
@@ -1372,7 +1430,7 @@ func (r *hlsSegmentRecorder) run() (int64, error) {
 		} else if noSegTimeout > 0 && now.Sub(r.getLastNew()) >= noSegTimeout {
 			r.noteCandidateFailed(r.playlistURL)
 			wBytes, _ := r.finishPartIO(true)
-			return wBytes, &site.Error{Site: site.Bilibili, Kind: site.ErrKindNetwork, Message: "超过 10 秒未收到新直播分片"}
+			return wBytes, &site.Error{Site: r.siteID, Kind: site.ErrKindNetwork, Message: "超过 10 秒未收到新直播分片"}
 		}
 		if playlist.endList {
 			return r.finishPartIO(false)

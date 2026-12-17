@@ -94,7 +94,7 @@ func (m *Manager) beginSessionPart(sess *recordSession, partIndex int, partPath 
 	sess.activePartBytes = 0
 	sess.activePartDur = 0
 	sess.activePartReady = false
-	sess.previewSupport = transport == string(site.LiveTransportHLSFMP4) || transport == string(site.LiveTransportHTTPFLV)
+	sess.previewSupport = transport == string(site.LiveTransportHLSFMP4) || transport == string(site.LiveTransportHTTPFLV) || transport == string(site.LiveTransportHLSTS)
 	if sess.previewSupport {
 		sess.previewReason = previewReasonWaitingFirstFragment
 	} else {

@@ -861,9 +861,11 @@ func TestLiveResolutionFallbackCheckAliveAndFLVSelection(t *testing.T) {
 				"user": {"id_str": "1001", "sec_uid": "` + anchorSecUID + `", "nickname": "合成主播"}
 			}
 		}`
-		_, err = client.SelectLiveStream(ctx, anchorSecUID, "22334456", nil)
-		if !site.IsUnsupported(err) || !strings.Contains(err.Error(), "仅提供 HLS 流") {
-			t.Fatalf("SelectLiveStream(HLS-only) err = %v, want Unsupported with 仅提供 HLS 流 message", err)
+		// HLS-only rooms now record the HLS (MPEG-TS) line (LOOP-008).
+		hlsPlan, err := client.SelectLiveStream(ctx, anchorSecUID, "22334456", nil)
+		if err != nil || hlsPlan.Transport != site.LiveTransportHLSTS || hlsPlan.QualityName != "蓝光" ||
+			len(hlsPlan.URLs) != 1 || hlsPlan.URLs[0] != "https://pull-hls-f1.douyincdn.com/stage/only_hls.m3u8" {
+			t.Fatalf("SelectLiveStream(HLS-only) = %+v, err = %v; want HLS-TS plan for FULL_HD1", hlsPlan, err)
 		}
 	})
 

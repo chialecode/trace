@@ -713,7 +713,7 @@ type LiveAccountState struct {
 	StatusText        string                 `json:"statusText"` // "未开通直播间", "未开播", "直播中", "轮播中"
 	QualityName       string                 `json:"qualityName,omitempty"`
 	Codec             string                 `json:"codec,omitempty"`
-	Transport         string                 `json:"transport,omitempty"` // "hls_fmp4" or "http_flv"
+	Transport         string                 `json:"transport,omitempty"` // "hls_fmp4", "http_flv" or "hls_ts"
 	AudioOnly         bool                   `json:"audioOnly,omitempty"`
 	Recording         bool                   `json:"recording"`
 	RecordSession     string                 `json:"recordSession,omitempty"`
@@ -746,7 +746,7 @@ type LiveRecordingPreviewInfo struct {
 	Codec            string                 `json:"codec,omitempty"`
 	Quality          int                    `json:"quality,omitempty"`
 	QualityName      string                 `json:"qualityName,omitempty"`
-	Transport        string                 `json:"transport,omitempty"` // "hls_fmp4" or "http_flv"
+	Transport        string                 `json:"transport,omitempty"` // "hls_fmp4", "http_flv" or "hls_ts"
 	AudioOnly        bool                   `json:"audioOnly,omitempty"`
 	Recording        bool                   `json:"recording"`
 	PartPath         string                 `json:"partPath,omitempty"`

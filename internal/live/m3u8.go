@@ -52,6 +52,12 @@ func parseM3U8Attributes(raw string) [][2]string {
 }
 
 func parseM3U8PlaylistDetails(content string, baseURL string) m3u8Playlist {
+	return parseM3U8PlaylistDetailsTS(content, baseURL, false)
+}
+
+// parseM3U8PlaylistDetailsTS parses a live media playlist; allowTS accepts
+// MPEG-TS segments without EXT-X-MAP (remuxed by liveTSConverter).
+func parseM3U8PlaylistDetailsTS(content string, baseURL string, allowTS bool) m3u8Playlist {
 	parsed := hlsremux.ParseM3U8(content, baseURL)
 	out := m3u8Playlist{
 		mapURI:           parsed.MapURI,
@@ -95,7 +101,7 @@ func parseM3U8PlaylistDetails(content string, baseURL string) m3u8Playlist {
 				duration:      s.Duration,
 				zeroDuration:  s.ZeroDuration,
 			}
-			if s.MapURI == "" {
+			if s.MapURI == "" && !allowTS {
 				invalidate("分片缺少 fMP4 初始化分片（EXT-X-MAP）")
 			}
 		}

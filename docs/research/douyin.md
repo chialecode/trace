@@ -493,6 +493,8 @@ TRACE 登录确认判定式（缺一不可；精确未登录错误码在 [ACT-01
 
 来源：`源码阅读（本机参考索引中的抖音直播录制实现、多平台无界面录制实现，2026-11-12）`、`社区资料（2026-11-12）`。
 
+> 2026-12-18 实现状态：TRACE 已把同档位 `main.hls` / `backup.hls` / `hls_pull_url_map` 地址作为 FLV 的 HLS 备用线路，没有 FLV 时直接录最高档 HLS；TS 分片经 `internal/hlsremux` 重封装为 fMP4（[直播设计 §5](../design/live.md#douyin)）。以下第 2 条的分片格式结论仍来自源码阅读，真实直播间的 HLS 线路与 TS 分片可播放性为 `not-run`。
+
 1. **FLV 与 HLS 档位可得性**：
    - 在新版 `stream_data.data.<sdk_key>.main` 中，多数常规直播间在 `origin`、`uhd`、`hd`、`sd`、`ld` 下同时给出非空 `flv` 与 `hls` 地址；但社区与多平台录制实现均记录到**部分高码率/PK/特殊推流直播间的 `origin` 原画仅提供 `main.flv`（`main.hls` 为空字符串），或旧版 `stream_url` 中 `flv_pull_url` 档位比 `hls_pull_url_map` 更全**（具体比例将在 [ACT-010](#act-010) 实测核实）。因此按 DEC-043 与[抖音技术选型 §2](2026-11-12-douyin.md#live-route)，TRACE 以 **HTTP-FLV 为首选录制路线**、**HLS 为无 FLV 或传输受阻时的后备路线**。
 2. **抖音直播 HLS 分片格式是 MPEG-TS（`.ts`）还是 fMP4（`.m4s`）**：

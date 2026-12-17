@@ -1083,6 +1083,31 @@ func selectFLVFromStreamURL(s *rawLiveStreamURL, codecOrder []string, mediaSpec 
 		return a.qualityID != 0 && a.qualityID == b.qualityID && a.rank == b.rank
 	}
 
+	// hlsTiers collects valid HLS pull URLs per tier: the backup line for the
+	// chosen FLV tier, or the recording plan itself for HLS-only rooms.
+	type hlsTierCandidate struct {
+		tier  liveQualityTierSpec
+		codec string
+		urls  []string
+	}
+	var hlsTiers []hlsTierCandidate
+	addHLSForTier := func(spec liveQualityTierSpec, raw, codec string) {
+		uStr := upgradeDouyinHTTPS(raw, allowLocalhost)
+		if uStr == "" || isAudioOnlyStreamURL(uStr) || mediaSpec.ValidateURL(uStr) != nil {
+			return
+		}
+		for i := range hlsTiers {
+			if sameLiveTier(hlsTiers[i].tier, spec) {
+				hlsTiers[i].urls = dedupStrings(append(hlsTiers[i].urls, uStr))
+				if hlsTiers[i].codec == "" {
+					hlsTiers[i].codec = codec
+				}
+				return
+			}
+		}
+		hlsTiers = append(hlsTiers, hlsTierCandidate{tier: spec, codec: codec, urls: []string{uStr}})
+	}
+
 	mergeBackupURLsForTier := func(spec liveQualityTierSpec, explicitCodec string, extraURLs []string) int {
 		if len(extraURLs) == 0 {
 			return 0
@@ -1164,6 +1189,10 @@ func selectFLVFromStreamURL(s *rawLiveStreamURL, codecOrder []string, mediaSpec 
 				if !appendOnlyToExisting && strings.TrimSpace(line.HLS) != "" && !isAudioOnlyStreamURL(line.HLS) {
 					sawHLSURL = true
 					tierHasHLS = true
+				}
+				if strings.TrimSpace(line.HLS) != "" {
+					hlsCodec, _ := parseSDKParamsCodecAndBitrate(line.SDKParams)
+					addHLSForTier(spec, line.HLS, hlsCodec)
 				}
 				if uStr, valid := checkURL(line.FLV); valid {
 					urls = append(urls, uStr)
@@ -1324,6 +1353,7 @@ func selectFLVFromStreamURL(s *rawLiveStreamURL, codecOrder []string, mediaSpec 
 			}
 			if ok {
 				recordHLSOnlyTier(spec, true)
+				addHLSForTier(spec, u, inferLiveURLCodec(u))
 			}
 		}
 		if strings.TrimSpace(s.HLSPullURL) != "" && !isAudioOnlyStreamURL(s.HLSPullURL) {
@@ -1341,11 +1371,34 @@ func selectFLVFromStreamURL(s *rawLiveStreamURL, codecOrder []string, mediaSpec 
 			}
 		}
 		if sawHLSURL {
+			// HLS-only room: record the best HLS (MPEG-TS) tier instead (LOOP-008).
+			if len(hlsTiers) == 0 && strings.TrimSpace(s.HLSPullURL) != "" {
+				addHLSForTier(liveQualityTierSpec{label: "直播流", rank: 1}, s.HLSPullURL, inferLiveURLCodec(s.HLSPullURL))
+			}
+			if len(hlsTiers) > 0 {
+				bestHLS := hlsTiers[0]
+				for _, h := range hlsTiers[1:] {
+					if h.tier.rank > bestHLS.tier.rank {
+						bestHLS = h
+					}
+				}
+				return site.LiveStreamPlan{
+					Site:        site.Douyin,
+					Transport:   site.LiveTransportHLSTS,
+					Protocol:    "http_hls",
+					Format:      "m3u8",
+					Codec:       bestHLS.codec,
+					Quality:     bestHLS.tier.qualityID,
+					QualityName: bestHLS.tier.label,
+					URLs:        bestHLS.urls,
+					Media:       mediaSpec,
+				}, nil
+			}
 			return site.LiveStreamPlan{}, &site.Error{
 				Site:        site.Douyin,
 				Kind:        site.ErrKindUnavailable,
 				Unsupported: true,
-				Message:     "该直播间仅提供 HLS 流，当前版本暂不支持录制（仅支持 HTTP-FLV）",
+				Message:     "该直播间的 HLS 流地址不可用，暂不支持录制",
 			}
 		}
 		return site.LiveStreamPlan{}, &site.Error{
@@ -1391,6 +1444,13 @@ func selectFLVFromStreamURL(s *rawLiveStreamURL, codecOrder []string, mediaSpec 
 	if bestHLSOnlyTier != nil && bestHLSOnlyTier.rank > best.tier.rank {
 		downgradeHint = fmt.Sprintf("该直播间最高档位（%s）仅提供 HLS 流，当前已降级录制 HTTP-FLV（%s）", bestHLSOnlyTier.label, best.tier.label)
 	}
+	var hlsBackup []string
+	for _, h := range hlsTiers {
+		if sameLiveTier(h.tier, best.tier) {
+			hlsBackup = append([]string(nil), h.urls...)
+			break
+		}
+	}
 	var realOrigin *site.LiveStreamCandidate
 	if roURLs := excludeStrings(dedupStrings(realOriginURLs), best.urls); len(roURLs) > 0 {
 		realOrigin = &site.LiveStreamCandidate{
@@ -1414,6 +1474,7 @@ func selectFLVFromStreamURL(s *rawLiveStreamURL, codecOrder []string, mediaSpec 
 		NominalWidth:  best.width,
 		NominalHeight: best.height,
 		RealOrigin:    realOrigin,
+		HLSURLs:       hlsBackup,
 	}, nil
 }
 

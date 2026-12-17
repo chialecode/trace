@@ -425,6 +425,8 @@ type LiveTransport string
 const (
 	LiveTransportHLSFMP4 LiveTransport = "hls_fmp4"
 	LiveTransportHTTPFLV LiveTransport = "http_flv"
+	// LiveTransportHLSTS is an HLS playlist of MPEG-TS segments remuxed to fMP4 parts.
+	LiveTransportHLSTS LiveTransport = "hls_ts"
 )
 
 // Normalized live broadcast states shared across sites.
@@ -481,6 +483,9 @@ type LiveStreamPlan struct {
 	// probe succeeds; on any probe failure the plan's own URLs and metadata are
 	// used unchanged. Stream URLs stay in memory only.
 	RealOrigin *LiveStreamCandidate `json:"-"`
+	// HLSURLs is an optional same-tier HLS (MPEG-TS) backup line for an
+	// HTTP-FLV plan, used when no FLV node can be opened. Memory only.
+	HLSURLs []string `json:"-"`
 }
 
 // LiveStreamCandidate describes an alternative live stream that must be probed
