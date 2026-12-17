@@ -187,6 +187,8 @@ func (s *Store) moveRegisteredCacheContext(ctx context.Context, newDir string, o
 		files   []plannedFile
 	}
 
+	manifestName := s.ManifestFileName()
+	skipWatchLater := strings.EqualFold(manifestName, DefaultManifestFileName)
 	var plan []plannedItem
 	var totalFiles int
 	var totalBytes int64
@@ -204,6 +206,13 @@ func (s *Store) moveRegisteredCacheContext(ctx context.Context, newDir string, o
 		if err != nil || relDir == "." {
 			return RebuildReport{}, fmt.Errorf("library: 条目目录无效")
 		}
+		if skipWatchLater {
+			relSlash := filepath.ToSlash(relDir)
+			firstSeg := strings.SplitN(relSlash, "/", 2)[0]
+			if strings.EqualFold(firstSeg, WatchLaterRootDirName) {
+				continue
+			}
+		}
 		destDir := filepath.Join(newDir, relDir)
 		if err := rejectDirectoryLinks(destDir); err != nil {
 			return RebuildReport{}, err
@@ -216,7 +225,7 @@ func (s *Store) moveRegisteredCacheContext(ctx context.Context, newDir string, o
 			}
 		}
 
-		registered, _ := collectRegisteredAndUserFiles(item)
+		registered, _ := collectRegisteredAndUserFilesWithManifest(item, manifestName)
 		var files []plannedFile
 		for _, source := range registered {
 			if err := ctx.Err(); err != nil {

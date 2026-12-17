@@ -24,6 +24,10 @@ const (
 	EventQuarantineNoticesChanged EventType = "quarantine:changed"
 	// EventCacheMigrationUpdated notifies the UI that cache root migration state or progress changed.
 	EventCacheMigrationUpdated EventType = "cache_migration.updated"
+	// EventWatchLaterUpdated notifies the UI that Watch-Later items, sync state, or verify progress changed.
+	EventWatchLaterUpdated EventType = "watchlater.updated"
+	// EventWatchLaterTasksUpdated notifies the UI that live Watch-Later download task progress or state changed.
+	EventWatchLaterTasksUpdated EventType = "watchlater.tasks.updated"
 )
 
 // Event carries a backend state change notification.

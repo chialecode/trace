@@ -30,7 +30,7 @@ func ItemTargetsVideo(meta ItemMetadata, taskKind string) bool {
 
 func nonTempRelPath(rel string) string {
 	rel = strings.TrimSpace(filepath.ToSlash(rel))
-	if rel == "" || strings.EqualFold(rel, "item.json") || strings.ContainsAny(rel, "\\:\x00") {
+	if rel == "" || isAnyManifestFileName(rel) || strings.ContainsAny(rel, "\\:\x00") {
 		return ""
 	}
 	clean := cleanManifestRel(rel)

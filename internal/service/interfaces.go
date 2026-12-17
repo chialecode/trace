@@ -35,6 +35,7 @@ type Options struct {
 	CacheQueueClock             CacheQueueClock
 	CacheQueueRand              CacheQueueRand
 	CacheQueuePacing            *CacheQueuePacing
+	WatchLaterVerifyPacing      *WatchLaterVerifyPacing
 	InstalledDevVersion         func() string
 	// AutostartRegistry abstracts Windows Run startup entries; nil keeps
 	// autostart isolated from the host registry in tests and non-Windows runs.
@@ -431,6 +432,7 @@ type BackendAPI interface {
 	TransferService
 	ConflictService
 	QuarantineNoticeService
+	WatchLaterService
 }
 
 var _ BackendAPI = (*Backend)(nil)

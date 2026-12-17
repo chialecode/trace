@@ -21,6 +21,15 @@ type bgRefreshSpec struct {
 	accountWorksDirtyGen uint64
 	wantTasks            bool
 	tasksDirtyGen        uint64
+	wantWatchLater       bool
+	wlDirtyGen           uint64
+	wlFilter             service.WatchLaterListFilter
+	wlSiteFilter         string
+	wlViewMode           string
+	wlStatsOnly          bool
+	wantWatchLaterTasks  bool
+	wlTasksDirtyGen      uint64
+	wlExpandedTaskID     string
 	wantLibraryItems     bool
 	libraryItemsGen      uint64
 	libraryFilter        library.FeedFilter
@@ -44,6 +53,27 @@ type bgRefreshResult struct {
 	tasksDirtyGen        uint64
 	tasks                []download.Task
 	tasksErr             error
+	hasWatchLater        bool
+	wlDirtyGen           uint64
+	wlStatsOnly          bool
+	wlViewMode           string
+	wlFilter             service.WatchLaterListFilter
+	wlSiteFilter         string
+	wlStats              service.WatchLaterStatsDTO
+	wlStatsErr           error
+	wlSyncStates         []service.WatchLaterSyncSiteState
+	wlVerify             service.WatchLaterVerifyStatusDTO
+	wlItems              service.WatchLaterListResult
+	wlItemsErr           error
+	wlAuthors            []service.WatchLaterAuthorDTO
+	wlAuthorsErr         error
+	hasWatchLaterTasks   bool
+	wlTasksDirtyGen      uint64
+	wlTasks              service.WatchLaterTasksSnapshot
+	wlTasksErr           error
+	wlExpandedTaskID     string
+	wlTaskDetail         *download.Task
+	wlTaskDetailErr      error
 	hasLibraryItems      bool
 	libraryItemsGen      uint64
 	libraryFilter        library.FeedFilter
@@ -87,6 +117,10 @@ func backendEventCoalesceKey(ev service.Event) string {
 		return "quarantine_notices"
 	case service.EventCacheMigrationUpdated:
 		return "cache_migration"
+	case service.EventWatchLaterUpdated:
+		return "watchlater"
+	case service.EventWatchLaterTasksUpdated:
+		return "watchlater:tasks"
 	case service.EventLiveUpdated:
 		return "live"
 	case service.EventSettingsChanged:
@@ -117,6 +151,8 @@ func (a *App) clearPendingEventLoopState() {
 	a.backfillSummaryRequestedGen = 0
 	a.accountWorksRequestedGen = 0
 	a.tasksRequestedGen = 0
+	a.watchLaterRequestedGen = 0
+	a.watchLaterTasksRequestedGen = 0
 	a.libraryItemsLoading = false
 }
 
@@ -223,6 +259,13 @@ func (a *App) isAccountWorksVisible() bool {
 		(a.SubAccountsOpen || (a.SubDetailOpen && normalizeSubDetailTab(a.SubDetailTab) == "accounts"))
 }
 
+func (a *App) isWatchLaterVisible() bool {
+	if a.CurrentRoute == RouteWatchLater {
+		return true
+	}
+	return a.CurrentRoute == RouteSettings && (a.SettingsCategory == "watchlater" || a.SettingsCategory == "storage")
+}
+
 func (a *App) markLibraryStatsDirty() {
 	a.libraryStatsDirty = true
 	a.libraryStatsDirtyGen++
@@ -241,6 +284,98 @@ func (a *App) markAccountWorksDirty() {
 func (a *App) markTasksDirty() {
 	a.tasksDirty = true
 	a.tasksDirtyGen++
+}
+
+func (a *App) markWatchLaterDirty() {
+	a.watchLaterDirty = true
+	a.watchLaterDirtyGen++
+}
+
+func (a *App) markWatchLaterTasksDirty() {
+	a.watchLaterTasksDirty = true
+	a.watchLaterTasksDirtyGen++
+}
+
+func (a *App) invalidateWatchLaterCache() {
+	a.watchLaterRev++
+	a.wlAuthorCountCache = nil
+	a.WatchLater.AuthorPreviews = nil
+}
+
+func (a *App) currentWatchLaterBgSpec(gen uint64) bgRefreshSpec {
+	statsOnly := a.CurrentRoute != RouteWatchLater
+	spec := bgRefreshSpec{
+		wantWatchLater: true,
+		wlDirtyGen:     gen,
+		wlFilter:       a.currentWatchLaterFilter(a.watchLaterInPlaceLimit(), 0),
+		wlSiteFilter:   normalizeSiteFilter(a.WatchLater.SiteFilter),
+		wlViewMode:     normalizeWatchLaterViewMode(a.WatchLater.ViewMode),
+		wlStatsOnly:    statsOnly,
+	}
+	if !statsOnly && a.isWatchLaterCachingView() {
+		a.markWatchLaterTasksDirty()
+		a.watchLaterTasksRequestedGen = a.watchLaterTasksDirtyGen
+		spec.wantWatchLaterTasks = true
+		spec.wlTasksDirtyGen = a.watchLaterTasksDirtyGen
+		spec.wlExpandedTaskID = a.WatchLater.ExpandedTaskID
+	}
+	return spec
+}
+
+func (a *App) scheduleWatchLaterRefresh() {
+	a.markWatchLaterDirty()
+	a.ensureWatchLaterFresh()
+}
+
+func (a *App) scheduleWatchLaterTasksRefresh() {
+	a.markWatchLaterTasksDirty()
+	a.ensureWatchLaterTasksFresh()
+}
+
+func (a *App) ensureWatchLaterTasksFresh() {
+	if a.deferInitialRefresh || !a.watchLaterTasksDirty || a.backend == nil || a.CurrentRoute != RouteWatchLater || !a.isWatchLaterCachingView() {
+		return
+	}
+	if !a.hasAsyncRefreshLoop() {
+		a.refreshWatchLaterTasksSync()
+		return
+	}
+	if a.watchLaterTasksRequestedGen == a.watchLaterTasksDirtyGen {
+		return
+	}
+	a.watchLaterTasksRequestedGen = a.watchLaterTasksDirtyGen
+	if len(a.WatchLater.TasksSnapshot.Active) == 0 && len(a.WatchLater.TasksSnapshot.Failed) == 0 {
+		a.WatchLater.TasksLoading = true
+	}
+	a.scheduleAsyncRefresh(bgRefreshSpec{
+		wantWatchLaterTasks: true,
+		wlTasksDirtyGen:     a.watchLaterTasksDirtyGen,
+		wlExpandedTaskID:    a.WatchLater.ExpandedTaskID,
+	})
+}
+
+func (a *App) ensureWatchLaterFresh() {
+	if a.deferInitialRefresh || !a.watchLaterDirty || a.backend == nil || !a.isWatchLaterVisible() {
+		return
+	}
+	if !a.hasAsyncRefreshLoop() {
+		a.refreshWatchLaterSync()
+		return
+	}
+	if a.watchLaterRequestedGen == a.watchLaterDirtyGen {
+		return
+	}
+	a.watchLaterRequestedGen = a.watchLaterDirtyGen
+	if a.CurrentRoute == RouteWatchLater {
+		if a.isWatchLaterCachingView() {
+			if len(a.WatchLater.TasksSnapshot.Active) == 0 && len(a.WatchLater.TasksSnapshot.Failed) == 0 {
+				a.WatchLater.TasksLoading = true
+			}
+		} else {
+			a.WatchLater.Loading = true
+		}
+	}
+	a.scheduleAsyncRefresh(a.currentWatchLaterBgSpec(a.watchLaterDirtyGen))
 }
 
 // scheduleTasksRefresh updates in-memory CacheQueue immediately and reloads
@@ -321,6 +456,8 @@ func (a *App) ensureVisibleDerivedDataFresh() {
 	a.ensureLibraryStatisticsFresh()
 	a.ensureBackfillSummaryFresh()
 	a.ensureAccountWorksFresh()
+	a.ensureWatchLaterFresh()
+	a.ensureWatchLaterTasksFresh()
 }
 
 // StartInitialAsyncRefresh exits deferred-bootstrap mode and schedules one
@@ -339,8 +476,9 @@ func (a *App) StartInitialAsyncRefresh() {
 	needBackfill := a.backfillSummaryDirty && a.isBackfillSummaryVisible()
 	needWorks := a.accountWorksDirty && a.isAccountWorksVisible()
 	needTasks := a.tasksDirty
+	needWatchLater := a.watchLaterDirty && a.isWatchLaterVisible()
 	needLibItems := a.libraryItemsDirty && (a.CurrentRoute == RouteLibrary || a.CurrentRoute == RouteLibraryItem)
-	if !needStats && !needBackfill && !needWorks && !needTasks && !needLibItems {
+	if !needStats && !needBackfill && !needWorks && !needTasks && !needLibItems && !needWatchLater {
 		return
 	}
 	if a.hasDispatcher() {
@@ -364,6 +502,11 @@ func (a *App) StartInitialAsyncRefresh() {
 			a.tasksRequestedGen = a.tasksDirtyGen
 			spec.wantTasks = true
 			spec.tasksDirtyGen = a.tasksDirtyGen
+		}
+		if needWatchLater {
+			a.watchLaterRequestedGen = a.watchLaterDirtyGen
+			wlSpec := a.currentWatchLaterBgSpec(a.watchLaterDirtyGen)
+			mergeBgRefreshSpec(&spec, wlSpec)
 		}
 		if needLibItems {
 			a.libraryItemsLoading = true
@@ -392,6 +535,9 @@ func (a *App) StartInitialAsyncRefresh() {
 	if needLibItems {
 		a.libraryItemsDirty = false
 		a.reloadLibraryItems()
+	}
+	if needWatchLater {
+		a.refreshWatchLaterSync()
 	}
 }
 
@@ -551,7 +697,7 @@ func (a *App) libraryInPlaceLimit() int {
 }
 
 func (a *App) scheduleAsyncRefresh(spec bgRefreshSpec) {
-	if !spec.wantStats && !spec.wantBackfill && !spec.wantAccountWorks && !spec.wantTasks && !spec.wantLibraryItems && spec.libraryDetailKey == "" {
+	if !spec.wantStats && !spec.wantBackfill && !spec.wantAccountWorks && !spec.wantTasks && !spec.wantWatchLater && !spec.wantWatchLaterTasks && !spec.wantLibraryItems && spec.libraryDetailKey == "" {
 		return
 	}
 	if a.bgRefreshDefer {
@@ -616,6 +762,23 @@ func mergeBgRefreshSpec(dst *bgRefreshSpec, src bgRefreshSpec) {
 			dst.tasksDirtyGen = src.tasksDirtyGen
 		}
 	}
+	if src.wantWatchLater {
+		dst.wantWatchLater = true
+		if src.wlDirtyGen >= dst.wlDirtyGen {
+			dst.wlDirtyGen = src.wlDirtyGen
+			dst.wlFilter = src.wlFilter
+			dst.wlSiteFilter = src.wlSiteFilter
+			dst.wlViewMode = src.wlViewMode
+			dst.wlStatsOnly = src.wlStatsOnly
+		}
+	}
+	if src.wantWatchLaterTasks {
+		dst.wantWatchLaterTasks = true
+		if src.wlTasksDirtyGen >= dst.wlTasksDirtyGen {
+			dst.wlTasksDirtyGen = src.wlTasksDirtyGen
+			dst.wlExpandedTaskID = src.wlExpandedTaskID
+		}
+	}
 	if src.wantLibraryItems {
 		dst.wantLibraryItems = true
 		dst.libraryItemsGen = src.libraryItemsGen
@@ -653,6 +816,31 @@ func mergeBgRefreshResult(dst *bgRefreshResult, src bgRefreshResult) {
 		dst.tasksDirtyGen = src.tasksDirtyGen
 		dst.tasks = src.tasks
 		dst.tasksErr = src.tasksErr
+	}
+	if src.hasWatchLater {
+		dst.hasWatchLater = true
+		dst.wlDirtyGen = src.wlDirtyGen
+		dst.wlStatsOnly = src.wlStatsOnly
+		dst.wlViewMode = src.wlViewMode
+		dst.wlFilter = src.wlFilter
+		dst.wlSiteFilter = src.wlSiteFilter
+		dst.wlStats = src.wlStats
+		dst.wlStatsErr = src.wlStatsErr
+		dst.wlSyncStates = src.wlSyncStates
+		dst.wlVerify = src.wlVerify
+		dst.wlItems = src.wlItems
+		dst.wlItemsErr = src.wlItemsErr
+		dst.wlAuthors = src.wlAuthors
+		dst.wlAuthorsErr = src.wlAuthorsErr
+	}
+	if src.hasWatchLaterTasks {
+		dst.hasWatchLaterTasks = true
+		dst.wlTasksDirtyGen = src.wlTasksDirtyGen
+		dst.wlTasks = src.wlTasks
+		dst.wlTasksErr = src.wlTasksErr
+		dst.wlExpandedTaskID = src.wlExpandedTaskID
+		dst.wlTaskDetail = src.wlTaskDetail
+		dst.wlTaskDetailErr = src.wlTaskDetailErr
 	}
 	if src.hasLibraryItems {
 		dst.hasLibraryItems = true
@@ -759,6 +947,35 @@ func executeBgRefresh(ctx context.Context, spec bgRefreshSpec) bgRefreshResult {
 		res.tasks = tasks
 		res.tasksErr = err
 	}
+	if spec.wantWatchLater && ctx.Err() == nil {
+		res.hasWatchLater = true
+		res.wlDirtyGen = spec.wlDirtyGen
+		res.wlStatsOnly = spec.wlStatsOnly
+		res.wlViewMode = spec.wlViewMode
+		res.wlFilter = spec.wlFilter
+		res.wlSiteFilter = spec.wlSiteFilter
+		res.wlStats, res.wlStatsErr = spec.backend.WatchLaterStats()
+		if states, err := spec.backend.WatchLaterSyncStates(); err == nil {
+			res.wlSyncStates = states
+		}
+		res.wlVerify = spec.backend.WatchLaterVerifyStatus()
+		if !spec.wlStatsOnly {
+			if spec.wlViewMode == WatchLaterViewAuthors {
+				res.wlAuthors, res.wlAuthorsErr = spec.backend.ListWatchLaterAuthors(watchLaterSiteParam(spec.wlSiteFilter))
+			} else if spec.wlFilter.Group != service.WatchLaterGroupCaching || spec.wlFilter.AuthorUID != "" {
+				res.wlItems, res.wlItemsErr = spec.backend.ListWatchLater(spec.wlFilter)
+			}
+		}
+	}
+	if spec.wantWatchLaterTasks && ctx.Err() == nil {
+		res.hasWatchLaterTasks = true
+		res.wlTasksDirtyGen = spec.wlTasksDirtyGen
+		res.wlExpandedTaskID = spec.wlExpandedTaskID
+		res.wlTasks, res.wlTasksErr = spec.backend.ListWatchLaterTasks(ctx)
+		if spec.wlExpandedTaskID != "" && ctx.Err() == nil {
+			res.wlTaskDetail, res.wlTaskDetailErr = spec.backend.GetWatchLaterTaskDetail(ctx, spec.wlExpandedTaskID)
+		}
+	}
 	return res
 }
 
@@ -833,6 +1050,12 @@ func (a *App) applyPendingBgRefreshResult() {
 				a.tasksDirty = false
 			}
 		}
+	}
+	if res.hasWatchLater {
+		a.applyWatchLaterBgRefreshResult(*res)
+	}
+	if res.hasWatchLaterTasks {
+		a.applyWatchLaterTasksBgRefreshResult(*res)
 	}
 	if res.hasLibraryItems && res.libraryItemsGen == a.libraryItemsGen {
 		a.libraryItemsLoading = false

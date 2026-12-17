@@ -74,7 +74,7 @@ func (m *Manager) enqueueWorkPlan(ctx context.Context, spec workEnqueueSpec) (Ta
 	if source == "manual" {
 		ctx = site.WithManualProbe(ctx)
 	} else if (source == "auto" || source == "queue") && !site.IsManualProbe(ctx) && site.AutomaticRequestSource(ctx) == "" {
-		ctx = site.WithAutomaticRequests(ctx, "download")
+		ctx = site.WithAutomaticRequests(ctx, m.autoRequestSource())
 	}
 
 	var reqPlanMode string

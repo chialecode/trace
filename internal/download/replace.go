@@ -211,7 +211,10 @@ func localHasProtectedContent(meta library.ItemMetadata) bool {
 		return true
 	}
 	if meta.Status == "complete" && strings.TrimSpace(meta.ItemDir) != "" {
-		if _, err := os.Stat(filepath.Join(meta.ItemDir, "item.json")); err == nil {
+		if _, err := os.Stat(filepath.Join(meta.ItemDir, library.DefaultManifestFileName)); err == nil {
+			return true
+		}
+		if _, err := os.Stat(filepath.Join(meta.ItemDir, library.WatchLaterManifestName)); err == nil {
 			return true
 		}
 	}

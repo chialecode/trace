@@ -154,6 +154,7 @@ func (a *App) renderDouyinUserHeader(c *ui.Context, u *service.DouyinUserView) {
 			Gap(10).
 			ClipX().
 			Children(func() {
+				ownerSub, owned := a.ownerOfAccountInMemory("douyin", u.SecUID, 0)
 				ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(12).ClipX().Children(func() {
 					a.renderAccountAvatar(c, "douyin", u.Nickname, u.SecUID, 0, 56, liveState != nil, "抖音作者头像", nil, u.AvatarURL)
 					ui.Column(c).Grow(1).Gap(4).ClipX().Children(func() {
@@ -166,7 +167,6 @@ func (a *App) renderDouyinUserHeader(c *ui.Context, u *service.DouyinUserView) {
 						}
 					})
 					ui.Row(c).Shrink(0).Gap(6).AlignItems(ui.Center).Children(func() {
-						ownerSub, owned := a.ownerOfAccountInMemory("douyin", u.SecUID, 0)
 						if owned {
 							if OutlinePillButton(c, "已订阅", "进入所属订阅").Clicked() {
 								a.OpenSubscriptionDetail(ownerSub)
@@ -208,6 +208,9 @@ func (a *App) renderDouyinUserHeader(c *ui.Context, u *service.DouyinUserView) {
 						FormatCount(int64(u.AwemeCount)))).
 						FontSize(13).FontWeight(600).TextColor(ColorTextMain).SingleLine()
 				})
+				if !owned {
+					a.renderUserWatchLaterHintPill(c, "douyin", u.SecUID, firstNonEmptyStrUI(u.Nickname, u.SecUID), firstNonEmptyStrUI(u.UniqueID, u.ShortID), u.AvatarURL)
+				}
 
 				if strings.TrimSpace(u.Signature) != "" {
 					a.renderRichText(c, strings.TrimSpace(u.Signature), nil, richTextOptions{

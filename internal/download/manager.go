@@ -252,6 +252,8 @@ type Manager struct {
 	pendingPrunedCleanups    map[string][]prunedTaskCleanup
 	testBeforeWorkerTeardown func(taskID string)
 	siteBackoffFn            func(siteID site.ID) (bool, time.Time)
+	dispatchYieldFn          func(t Task) (bool, time.Duration)
+	autoReqSource            string
 	onManualProbeResult      func(siteID site.ID, err error)
 	manualProbeTasks         map[string]bool
 	activeProbeSite          map[site.ID]string
@@ -624,6 +626,57 @@ func (m *Manager) SetChunkSize(bytes int64) {
 		m.chunkSize = bytes
 	}
 	m.mu.Unlock()
+}
+
+func (m *Manager) manifestFileName() string {
+	if m != nil && m.lib != nil {
+		return m.lib.ManifestFileName()
+	}
+	return library.DefaultManifestFileName
+}
+
+// HasActiveTasks reports whether any download worker is currently running.
+func (m *Manager) HasActiveTasks() bool {
+	if m == nil {
+		return false
+	}
+	m.mu.Lock()
+	busy := len(m.activeRun) > 0
+	m.mu.Unlock()
+	return busy
+}
+
+// SetDispatchYieldChecker registers an optional predicate called before
+// claiming a queued task so low-priority isolated managers (e.g. Watch-Later)
+// can yield when primary downloads or live recordings are active.
+func (m *Manager) SetDispatchYieldChecker(fn func(t Task) (yield bool, retryAfter time.Duration)) {
+	m.mu.Lock()
+	m.dispatchYieldFn = fn
+	m.mu.Unlock()
+	m.notifyWake()
+}
+
+// SetAutomaticRequestSource overrides the automatic request source label tagged
+// onto site.WithAutomaticRequests contexts for auto/queue tasks (default "download").
+// Isolated low-priority managers (e.g. Watch-Later) set "watchlater" so every
+// site API request obeys their dedicated quota sub-budget and subscription reserve.
+func (m *Manager) SetAutomaticRequestSource(source string) {
+	m.mu.Lock()
+	m.autoReqSource = strings.TrimSpace(source)
+	m.mu.Unlock()
+}
+
+func (m *Manager) autoRequestSource() string {
+	if m == nil {
+		return "download"
+	}
+	m.mu.Lock()
+	src := m.autoReqSource
+	m.mu.Unlock()
+	if src == "" {
+		return "download"
+	}
+	return src
 }
 
 // SetSiteBackoffChecker registers a per-site backoff probe so claimNextQueuedLocked
@@ -1050,7 +1103,7 @@ func (m *Manager) EnqueueVideo(ctx context.Context, req VideoEnqueueRequest) ([]
 	if source == "manual" {
 		ctx = site.WithManualProbe(ctx)
 	} else if (source == "auto" || source == "queue") && !site.IsManualProbe(ctx) && site.AutomaticRequestSource(ctx) == "" {
-		ctx = site.WithAutomaticRequests(ctx, "download")
+		ctx = site.WithAutomaticRequests(ctx, m.autoRequestSource())
 	}
 	mode := normalizeConflictResolution(ConflictResolutionFromContext(ctx))
 	forceOverwrite := effectiveForceOverwrite(ctx, source)
@@ -1198,7 +1251,7 @@ func (m *Manager) EnqueueDynamic(ctx context.Context, req DynamicEnqueueRequest)
 	if source == "manual" {
 		ctx = site.WithManualProbe(ctx)
 	} else if (source == "auto" || source == "queue") && !site.IsManualProbe(ctx) && site.AutomaticRequestSource(ctx) == "" {
-		ctx = site.WithAutomaticRequests(ctx, "download")
+		ctx = site.WithAutomaticRequests(ctx, m.autoRequestSource())
 	}
 	mode := normalizeConflictResolution(ConflictResolutionFromContext(ctx))
 	forceOverwrite := effectiveForceOverwrite(ctx, source)
@@ -2714,7 +2767,7 @@ func (m *Manager) runTask(ctx context.Context, t Task, isManualProbe bool) {
 	if isManualProbe || t.Source == "manual" {
 		ctx = site.WithManualProbe(ctx)
 	} else if t.Source == "auto" || t.Source == "queue" {
-		ctx = site.WithAutomaticRequests(ctx, "download")
+		ctx = site.WithAutomaticRequests(ctx, m.autoRequestSource())
 	}
 	storedMode, _ := m.taskResolutionAndPages(t.TaskID)
 	if mode := effectiveConflictResolution(ctx, t.ConflictResolution, storedMode); mode != "" {

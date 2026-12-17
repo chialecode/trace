@@ -250,6 +250,13 @@ func (b *Backend) pruneAccountAvatars() {
 			}
 		}
 	}
+	if b.wl != nil {
+		for _, au := range b.wl.distinctAuthorRefs() {
+			if name := avatarFileName(au.Site, au.UID); name != "" {
+				keep[name] = true
+			}
+		}
+	}
 	for _, e := range entries {
 		if e.Type().IsRegular() && avatarFileRe.MatchString(e.Name()) && !keep[e.Name()] {
 			removedPath := filepath.Join(dir, e.Name())

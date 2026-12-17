@@ -204,12 +204,20 @@ func hasPendingDeleteUnderRoot(root string, pending []pendingDeleteRecord) bool 
 	return false
 }
 
-// dirHasAnyManifestNonLink reports whether any item.json exists anywhere under
-// root without following symlinks or Windows directory junctions (INV-08).
+// dirHasAnyManifestNonLink reports whether any manifest file (manifestName,
+// default "item.json") exists anywhere under root without following symlinks
+// or Windows directory junctions (INV-08), skipping root-level "watchlater".
 // If root does not exist it returns (false, nil). If root or any ancestor is a
 // link/non-directory or any walk error occurs, it returns a non-nil error so
 // callers conservatively retain root.
 func dirHasAnyManifestNonLink(root string) (bool, error) {
+	return dirHasAnyManifestNonLinkWithName(root, DefaultManifestFileName)
+}
+
+func dirHasAnyManifestNonLinkWithName(root, manifestName string) (bool, error) {
+	if strings.TrimSpace(manifestName) == "" {
+		manifestName = DefaultManifestFileName
+	}
 	info, err := os.Lstat(root)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -230,7 +238,10 @@ func dirHasAnyManifestNonLink(root string) (bool, error) {
 		if samePath(path, root) {
 			return nil
 		}
-		if strings.EqualFold(d.Name(), "item.json") {
+		if d.IsDir() && isWatchLaterRootSubdir(root, path, d.Name()) {
+			return filepath.SkipDir
+		}
+		if !d.IsDir() && strings.EqualFold(d.Name(), manifestName) {
 			return errManifestFound
 		}
 		if isLinkLike(d.Type()) {
@@ -417,7 +428,7 @@ func (s *Store) cleanupMigratedOldRoot(oldDir, newDir string) {
 		return
 	}
 
-	hasManifest, err := dirHasAnyManifestNonLink(oldDir)
+	hasManifest, err := dirHasAnyManifestNonLinkWithName(oldDir, s.ManifestFileName())
 	if err != nil || hasManifest {
 		return
 	}
@@ -437,7 +448,7 @@ func (s *Store) cleanupMigratedOldRoot(oldDir, newDir string) {
 		if err != nil || hasPendingDeleteUnderRoot(oldDir, pending) {
 			return
 		}
-		hasManifest, err := dirHasAnyManifestNonLink(oldDir)
+		hasManifest, err := dirHasAnyManifestNonLinkWithName(oldDir, s.ManifestFileName())
 		if err != nil || hasManifest {
 			return
 		}

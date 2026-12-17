@@ -112,6 +112,23 @@ func (a *App) pickCacheDir() {
 	}, nil)
 }
 
+func (a *App) pickWatchLaterDir() {
+	opts := FileDialogOptions{
+		Kind:        FileDialogPickDirectory,
+		Title:       "选择稍后再看独立缓存目录",
+		DefaultPath: firstNonEmptyStrUI(a.WatchLater.DirInput, a.WatchLater.Stats.Dir),
+	}
+	current := func() bool {
+		return a.CurrentRoute == RouteSettings && a.SettingsCategory == "watchlater"
+	}
+	a.pickFilePath(opts, current, func(picked string) {
+		a.WatchLater.DirInput = picked
+		a.WatchLater.DirError = ""
+	}, func(err error) {
+		a.WatchLater.DirError = userErrorText(err)
+	})
+}
+
 func (a *App) pickAddLibraryRoot() {
 	opts := FileDialogOptions{
 		Kind:        FileDialogPickDirectory,

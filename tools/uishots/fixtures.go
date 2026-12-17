@@ -54,6 +54,8 @@ type screenshotBackend struct {
 	mineMediaPaths map[string]string
 	// 远程 / 导入导出 fixtures (remote_fixture.go).
 	remote remoteFixture
+	// 稍后再看 fixtures (watchlater_fixture.go).
+	watchLater watchLaterFixture
 	// In-memory UI state avoids ~800 atomic fsync/rename cycles to ui-state.json
 	// across scene navigations while preserving exact uistate.Normalize semantics.
 	uiStateMu sync.Mutex

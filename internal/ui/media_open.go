@@ -185,6 +185,7 @@ func (a *App) openConflictStageVideoPreview(conflictID, relPath, title string, l
 	a.PlayerOverlay.osdText = ""
 	a.PlayerOverlay.osdUntil = time.Time{}
 	a.PlayerOverlay.ItemKey = ""
+	a.resetWatchLaterPlayerState()
 	a.PlayerOverlay.Title = firstNonEmptyStrUI(title, "预缓存新版视频预览")
 	a.PlayerOverlay.Segments = nil
 	a.PlayerOverlay.SegmentItems = nil
@@ -1120,6 +1121,7 @@ func (a *App) onImageViewerPageChanged(nextIdx int) {
 	if a.ImageViewer.ShowNoWatermark && a.viewerHasNoWatermark(nextIdx) {
 		a.ensureViewerNoWatermarkLoaded(nextIdx, false)
 	}
+	a.persistWatchLaterImagePage(nextIdx)
 }
 
 func (a *App) prefetchViewerNeighbors(center int) {
@@ -1807,6 +1809,7 @@ func (a *App) openPlayerSegmentAt(item library.ItemMetadata, index int, seekSec 
 	a.PlayerOverlay.osdText = ""
 	a.PlayerOverlay.osdUntil = time.Time{}
 	a.PlayerOverlay.ItemKey = item.ItemKey
+	a.resetWatchLaterPlayerState()
 	a.PlayerOverlay.Title = item.Title
 	a.PlayerOverlay.Segment = index
 	a.PlayerOverlay.Chapters = nil
@@ -2001,6 +2004,7 @@ func (a *App) openRemoteVideoPreviewWithCache(siteID, title, rawURL string, loop
 	a.PlayerOverlay.osdText = ""
 	a.PlayerOverlay.osdUntil = time.Time{}
 	a.PlayerOverlay.ItemKey = ""
+	a.resetWatchLaterPlayerState()
 	a.PlayerOverlay.Title = firstNonEmptyStrUI(title, "在线视频预览")
 	a.PlayerOverlay.Segments = nil
 	a.PlayerOverlay.SegmentItems = nil

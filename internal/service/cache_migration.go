@@ -162,6 +162,9 @@ func (b *Backend) StartCacheRootMigration(newDir string, moveExisting bool) (Cac
 			abortReservation()
 			return b.CacheRootMigrationStatus(), err
 		}
+		if b.wl != nil {
+			b.wl.handleMainCacheRootChanged(cleanDir)
+		}
 		now := time.Now().UTC().Format(time.RFC3339)
 		b.cacheMigMu.Lock()
 		runID := prevStatus.RunID + 1
@@ -223,6 +226,10 @@ func (b *Backend) StartCacheRootMigration(newDir string, moveExisting bool) (Cac
 	if b.queue != nil && b.queue.hasRunningStep() {
 		abortReservation()
 		return b.CacheRootMigrationStatus(), &site.Error{Kind: site.ErrKindBadRequest, Message: "有缓存队列正在执行，请先暂停后再迁移缓存目录"}
+	}
+	if b.wl != nil && b.wl.isPromoting() {
+		abortReservation()
+		return b.CacheRootMigrationStatus(), &site.Error{Kind: site.ErrKindBadRequest, Message: "正在将稍后再看条目转入媒体库，请等待完成后再迁移缓存目录"}
 	}
 
 	curSettings := b.settings.Get()
@@ -449,6 +456,9 @@ func (b *Backend) runCacheRootMigration(
 	}
 
 	if settingsCommitted {
+		if b.wl != nil {
+			b.wl.handleMainCacheRootChanged(cleanDir)
+		}
 		b.events.Publish(EventSettingsChanged, "updated")
 		b.events.Publish(EventLibraryChanged, "migrated")
 	}

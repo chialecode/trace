@@ -209,7 +209,7 @@ func DrawIcon(c *ui.Context, name string, size float32, col ui.Color, strokeWidt
 				LineTo(x(15.5), y(12))
 			p.StrokePath(path, strokeWidth, col)
 
-		case "clock":
+		case "clock", "watchlater":
 			circ := (&ui.Path{}).Circle(x(12), y(12), s(8.5))
 			p.StrokePath(circ, strokeWidth, col)
 			hands := (&ui.Path{}).
@@ -217,6 +217,83 @@ func DrawIcon(c *ui.Context, name string, size float32, col ui.Color, strokeWidt
 				LineTo(x(12), y(12)).
 				LineTo(x(15.2), y(14))
 			p.StrokePath(hands, strokeWidth, col)
+
+		case "inbox":
+			tray := (&ui.Path{}).
+				MoveTo(x(4), y(12)).
+				LineTo(x(6), y(5.5)).
+				LineTo(x(18), y(5.5)).
+				LineTo(x(20), y(12)).
+				LineTo(x(20), y(18.5)).
+				LineTo(x(4), y(18.5)).
+				Close()
+			slot := (&ui.Path{}).
+				MoveTo(x(4), y(12.5)).
+				LineTo(x(8.5), y(12.5)).
+				LineTo(x(10), y(15)).
+				LineTo(x(14), y(15)).
+				LineTo(x(15.5), y(12.5)).
+				LineTo(x(20), y(12.5))
+			p.StrokePath(tray, strokeWidth, col)
+			p.StrokePath(slot, strokeWidth, col)
+
+		case "shield":
+			sh := (&ui.Path{}).
+				MoveTo(x(12), y(3.5)).
+				LineTo(x(19), y(6.5)).
+				LineTo(x(19), y(12)).
+				QuadTo(x(19), y(17.5), x(12), y(20.5)).
+				QuadTo(x(5), y(17.5), x(5), y(12)).
+				LineTo(x(5), y(6.5)).
+				Close()
+			p.StrokePath(sh, strokeWidth, col)
+
+		case "pin":
+			pin := (&ui.Path{}).
+				MoveTo(x(9), y(4.5)).
+				LineTo(x(15), y(4.5)).
+				LineTo(x(14), y(10.5)).
+				LineTo(x(17.5), y(13.5)).
+				LineTo(x(6.5), y(13.5)).
+				LineTo(x(10), y(10.5)).
+				Close().
+				MoveTo(x(12), y(13.5)).
+				LineTo(x(12), y(20))
+			p.StrokePath(pin, strokeWidth, col)
+
+		case "plus":
+			plus := (&ui.Path{}).
+				MoveTo(x(12), y(5)).LineTo(x(12), y(19)).
+				MoveTo(x(5), y(12)).LineTo(x(19), y(12))
+			p.StrokePath(plus, strokeWidth, col)
+
+		case "archive":
+			lid := (&ui.Path{}).
+				MoveTo(x(3.5), y(5)).LineTo(x(20.5), y(5)).
+				LineTo(x(20.5), y(8.5)).LineTo(x(3.5), y(8.5)).Close()
+			box := (&ui.Path{}).
+				MoveTo(x(5), y(8.5)).LineTo(x(5), y(19)).
+				LineTo(x(19), y(19)).LineTo(x(19), y(8.5))
+			handle := (&ui.Path{}).
+				MoveTo(x(9.5), y(12.5)).LineTo(x(14.5), y(12.5))
+			p.StrokePath(lid, strokeWidth, col)
+			p.StrokePath(box, strokeWidth, col)
+			p.StrokePath(handle, strokeWidth, col)
+
+		case "users":
+			h1 := (&ui.Path{}).Circle(x(9.5), y(8.5), s(3.2))
+			b1 := (&ui.Path{}).
+				MoveTo(x(3.5), y(19.5)).
+				QuadTo(x(3.5), y(14.5), x(9.5), y(14.5)).
+				QuadTo(x(15.5), y(14.5), x(15.5), y(19.5))
+			h2 := (&ui.Path{}).Circle(x(16), y(9), s(2.4))
+			b2 := (&ui.Path{}).
+				MoveTo(x(16), y(14.8)).
+				QuadTo(x(20.5), y(15), x(20.5), y(19.5))
+			p.StrokePath(h1, strokeWidth, col)
+			p.StrokePath(b1, strokeWidth, col)
+			p.StrokePath(h2, strokeWidth, col)
+			p.StrokePath(b2, strokeWidth, col)
 
 		case "history":
 			arc := buildArcPath(x(12), y(12), s(8.5), math.Pi+0.6, 3*math.Pi-0.15)

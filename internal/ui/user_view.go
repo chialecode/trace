@@ -229,6 +229,7 @@ func (a *App) renderUserHeader(c *ui.Context, u *bilibili.UserSpace) {
 			})
 
 		ui.Column(c).FillWidth().Padding(10, 16).Gap(8).ClipX().Children(func() {
+			ownerSub, owned := a.ownerOfAccountInMemory("bilibili", strconv.FormatInt(u.Mid, 10), u.Mid)
 			ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(8).ClipX().Children(func() {
 				ui.Row(c).AlignItems(ui.Center).Gap(10).Grow(1).ClipX().Children(func() {
 					renderSiteSmallBadge(c, "bilibili", "用户页站点标记")
@@ -238,7 +239,6 @@ func (a *App) renderUserHeader(c *ui.Context, u *bilibili.UserSpace) {
 					ui.Text(c, fmt.Sprintf("投稿 %s", FormatCount(int64(u.ArchiveCount)))).FontSize(13).FontWeight(600).TextColor(ColorTextMain).SingleLine()
 				})
 				ui.Row(c).Shrink(0).Gap(6).AlignItems(ui.Center).Children(func() {
-					ownerSub, owned := a.ownerOfAccountInMemory("bilibili", strconv.FormatInt(u.Mid, 10), u.Mid)
 					if owned {
 						if OutlinePillButton(c, "已订阅", "进入所属订阅").Clicked() {
 							a.OpenSubscriptionDetail(ownerSub)
@@ -266,6 +266,9 @@ func (a *App) renderUserHeader(c *ui.Context, u *bilibili.UserSpace) {
 					})
 				})
 			})
+			if !owned {
+				a.renderUserWatchLaterHintPill(c, "bilibili", strconv.FormatInt(u.Mid, 10), u.Name, "", u.Face)
+			}
 
 			if strings.TrimSpace(u.Sign) != "" {
 				a.renderRichText(c, u.Sign, nil, richTextOptions{

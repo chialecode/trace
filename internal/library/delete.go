@@ -103,8 +103,11 @@ func manifestOwnedRelSet(meta ItemMetadata) map[string]bool {
 	return owned
 }
 
-func isRelOwnedByManifest(owned map[string]bool, cleanRel string) bool {
-	if strings.EqualFold(cleanRel, "item.json") {
+func isRelOwnedByManifestWithName(owned map[string]bool, cleanRel, manifestName string) bool {
+	if strings.TrimSpace(manifestName) == "" {
+		manifestName = DefaultManifestFileName
+	}
+	if strings.EqualFold(cleanRel, manifestName) {
 		return true
 	}
 	key := relLookupKey(cleanRel)
@@ -157,7 +160,10 @@ func removeRegisteredFileSafe(absPath string) bool {
 	return true
 }
 
-func hasValidManifestOnDisk(dir, expectedCanonKey string) bool {
+func hasValidManifestOnDiskWithName(dir, expectedCanonKey, manifestName string) bool {
+	if strings.TrimSpace(manifestName) == "" {
+		manifestName = DefaultManifestFileName
+	}
 	cleanDir := filepath.Clean(strings.TrimSpace(dir))
 	if cleanDir == "" || cleanDir == "." {
 		return false
@@ -165,7 +171,7 @@ func hasValidManifestOnDisk(dir, expectedCanonKey string) bool {
 	if err := rejectDirectoryLinks(cleanDir); err != nil {
 		return false
 	}
-	itemJSONPath := filepath.Join(cleanDir, "item.json")
+	itemJSONPath := filepath.Join(cleanDir, manifestName)
 	info, err := os.Lstat(itemJSONPath)
 	if err != nil || isLinkLike(info.Mode()) || !info.Mode().IsRegular() {
 		return false
@@ -252,6 +258,7 @@ func (s *Store) cleanupPendingDeletesLocked() error {
 	if len(pending) == 0 {
 		return nil
 	}
+	manifestName := s.ManifestFileName()
 	roots := s.allRootsLocked()
 	var remaining []pendingDeleteRecord
 	for _, rec := range pending {
@@ -307,9 +314,9 @@ func (s *Store) cleanupPendingDeletesLocked() error {
 		recCanonKey := canonicalPendingItemKey(rec.ItemKey)
 		isMigrated := strings.HasSuffix(recCanonKey, ":migrated")
 
-		// Judge re-cached status by on-disk item.json truth first so an empty or
-		// recovered library.db never causes re-cached files to be deleted (#296).
-		itemJSONPath := filepath.Join(cleanDir, "item.json")
+		// Judge re-cached status by on-disk manifest truth first so an empty or
+		// recovered SQLite DB never causes re-cached files to be deleted (#296).
+		itemJSONPath := filepath.Join(cleanDir, manifestName)
 		manifestInfo, statErr := os.Lstat(itemJSONPath)
 		switch {
 		case statErr == nil:
@@ -337,7 +344,7 @@ func (s *Store) cleanupPendingDeletesLocked() error {
 				if dbErr != nil {
 					return dbErr
 				}
-				if !ok || diskMeta.ItemKey != baseKey || !hasValidManifestOnDisk(otherDir, baseKey) {
+				if !ok || diskMeta.ItemKey != baseKey || !hasValidManifestOnDiskWithName(otherDir, baseKey, manifestName) {
 					remaining = append(remaining, rec)
 					continue
 				}
@@ -360,8 +367,8 @@ func (s *Store) cleanupPendingDeletesLocked() error {
 						continue
 					}
 					cleanRel := cleanManifestRel(relSlash)
-					if isRelOwnedByManifest(owned, cleanRel) {
-						// File is registered in the re-cached manifest (or is item.json itself):
+					if isRelOwnedByManifestWithName(owned, cleanRel, manifestName) {
+						// File is registered in the re-cached manifest (or is the manifest itself):
 						// never delete it and drop it from the pending-delete list.
 						continue
 					}
@@ -526,10 +533,11 @@ func (s *Store) planDeleteBatchLocked(itemKeys []string) (DeletePlan, []ItemMeta
 		}
 	}
 
+	manifestName := s.ManifestFileName()
 	seenFiles := make(map[string]bool)
 	seenUserFiles := make(map[string]bool)
 	for _, it := range itemsToDelete {
-		regFiles, userFiles := collectRegisteredAndUserFiles(it)
+		regFiles, userFiles := collectRegisteredAndUserFilesWithManifest(it, manifestName)
 		for _, f := range regFiles {
 			fk := pathKey(f)
 			if !seenFiles[fk] {
@@ -567,6 +575,14 @@ func (s *Store) hasRefOutsideBatchLocked(toKey string, selectedSet map[string]bo
 }
 
 func collectRegisteredAndUserFiles(meta ItemMetadata) (registeredAbs []string, userRel []string) {
+	return collectRegisteredAndUserFilesWithManifest(meta, DefaultManifestFileName)
+}
+
+func collectRegisteredAndUserFilesWithManifest(meta ItemMetadata, manifestName string) (registeredAbs []string, userRel []string) {
+	if strings.TrimSpace(manifestName) == "" {
+		manifestName = DefaultManifestFileName
+	}
+	manifestLower := strings.ToLower(manifestName)
 	if meta.ItemDir == "" {
 		return nil, nil
 	}
@@ -586,7 +602,7 @@ func collectRegisteredAndUserFiles(meta ItemMetadata) (registeredAbs []string, u
 		}
 		cleanRel := filepath.ToSlash(filepath.Clean(filepath.FromSlash(rel)))
 		norm := strings.ToLower(cleanRel)
-		if deferItemJSON && norm == "item.json" {
+		if deferItemJSON && norm == manifestLower {
 			return
 		}
 		knownRel[norm] = true
@@ -637,7 +653,7 @@ func collectRegisteredAndUserFiles(meta ItemMetadata) (registeredAbs []string, u
 			}
 			relSlash := filepath.ToSlash(rel)
 			norm := strings.ToLower(relSlash)
-			if norm == "item.json" {
+			if norm == manifestLower {
 				return nil
 			}
 			if strings.HasSuffix(norm, ".part") && knownRel[strings.TrimSuffix(norm, ".part")] {
@@ -651,8 +667,8 @@ func collectRegisteredAndUserFiles(meta ItemMetadata) (registeredAbs []string, u
 		})
 	}
 
-	// item.json is always deleted last among registered files.
-	addExistingRel("item.json", false)
+	// Manifest file is always deleted last among registered files.
+	addExistingRel(manifestName, false)
 	return registeredAbs, userRel
 }
 
@@ -804,8 +820,9 @@ func (s *Store) executeDeleteBatchLocked(plan DeletePlan, itemsToDelete []ItemMe
 		if err != nil {
 			return DeletePlan{}, false, err
 		}
+		manifestName := s.ManifestFileName()
 		for _, m := range itemsToDelete {
-			regFiles, _ := collectRegisteredAndUserFiles(m)
+			regFiles, _ := collectRegisteredAndUserFilesWithManifest(m, manifestName)
 			pending = append(pending, pendingDeleteRecord{
 				ItemKey:         m.ItemKey,
 				ItemDir:         m.ItemDir,

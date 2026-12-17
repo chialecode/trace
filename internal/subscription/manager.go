@@ -184,6 +184,7 @@ type Manager struct {
 	fetchers               map[site.ID]site.SubscriptionFetcher
 	siteAuthCheck          func(site.ID) bool
 	autoCacheEnqueuers     map[site.ID]AutoCacheEnqueueFunc
+	preAutoCacheAdopt      func(ctx context.Context, siteID, kind, rawID string) bool
 	autoCacheGate          func() error
 	onLiveHint             func(acc AccountRef, roomID, webRID string)
 	onAuthorAvatar         func(siteID, uid, rawFace string)

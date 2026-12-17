@@ -118,6 +118,13 @@ func indexedItemMatches(prev indexedItem, meta ItemMetadata, jsonData string) bo
 // unlocked filesystem walk and before it acquires s.mu.Lock() for the final phase.
 var rebuildAfterWalkHook func()
 
+// isWatchLaterRootSubdir reports whether path is the reserved root-level
+// "<root>/watchlater" directory that must be skipped by library scans so
+// Watch-Later caches can never pollute the main Media Library.
+func isWatchLaterRootSubdir(root, path, name string) bool {
+	return strings.EqualFold(name, WatchLaterRootDirName) && samePath(filepath.Dir(path), root)
+}
+
 func (s *Store) rebuildIndex(checkHash bool) (RebuildReport, error) {
 	// Serialize overlapping scans without holding s.mu across disk I/O so UI
 	// reads (GetItem, FeedPage, Statistics, CountCachedWorks) never block.
@@ -173,6 +180,7 @@ func (s *Store) rebuildIndex(checkHash bool) (RebuildReport, error) {
 		missingFiles    bool
 		newlyMissing    *ChangedItem
 	}
+	manifestName := s.ManifestFileName()
 	seenKeys := make(map[string]bool, len(previous))
 	var discovered []scannedItem
 	for _, root := range roots {
@@ -194,12 +202,12 @@ func (s *Store) rebuildIndex(checkHash bool) (RebuildReport, error) {
 				return nil
 			}
 			if d.IsDir() {
-				if storage.IsTempName(d.Name()) {
+				if storage.IsTempName(d.Name()) || isWatchLaterRootSubdir(root, path, d.Name()) {
 					return filepath.SkipDir
 				}
 				return nil
 			}
-			if !strings.EqualFold(d.Name(), "item.json") {
+			if !strings.EqualFold(d.Name(), manifestName) {
 				return nil
 			}
 			if report.Scanned >= 100000 {
@@ -610,6 +618,7 @@ func (s *Store) AddLibraryRoot(selectedDir string) (AddRootReport, error) {
 		return report, err
 	}
 
+	manifestName := s.ManifestFileName()
 	var toInsert []ItemMetadata
 	seenNew := make(map[string]bool)
 	err = filepath.WalkDir(scanRoot, func(path string, d fs.DirEntry, walkErr error) error {
@@ -624,12 +633,12 @@ func (s *Store) AddLibraryRoot(selectedDir string) (AddRootReport, error) {
 			return nil
 		}
 		if d.IsDir() {
-			if storage.IsTempName(d.Name()) {
+			if storage.IsTempName(d.Name()) || isWatchLaterRootSubdir(scanRoot, path, d.Name()) {
 				return filepath.SkipDir
 			}
 			return nil
 		}
-		if !strings.EqualFold(d.Name(), "item.json") {
+		if !strings.EqualFold(d.Name(), manifestName) {
 			return nil
 		}
 		if report.Scanned >= 100000 {

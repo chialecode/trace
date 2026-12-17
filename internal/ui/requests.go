@@ -38,7 +38,10 @@ func isBackgroundPendingKey(key string) bool {
 		strings.HasPrefix(key, "conflict-precache:") ||
 		strings.HasPrefix(key, "visible-live:") ||
 		strings.HasPrefix(key, "user-live-") ||
-		strings.HasPrefix(key, "companion-")
+		strings.HasPrefix(key, "companion-") ||
+		strings.HasPrefix(key, "wl-author-count:") ||
+		strings.HasPrefix(key, "wl-author-preview:") ||
+		strings.HasPrefix(key, "wl-progress:")
 }
 
 func (a *App) hasForegroundPending() bool {

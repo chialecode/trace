@@ -50,6 +50,7 @@ func (m *Manager) evaluateAutoCacheCandidates(
 	m.mu.Lock()
 	subs, err := m.listSubsOnlyLocked()
 	hasEnqueuers := len(m.autoCacheEnqueuers) > 0
+	preAdopt := m.preAutoCacheAdopt
 	dl := m.dl
 	globalAutoCacheScope := m.subSettings.AutoCacheScope
 	gate := m.autoCacheGate
@@ -280,6 +281,9 @@ func (m *Manager) evaluateAutoCacheCandidates(
 
 		if c.site == string(site.Bilibili) && dl != nil {
 			if strings.HasPrefix(strings.ToUpper(c.dynID), "BV1") {
+				if preAdopt != nil && preAdopt(ctx, c.site, "video", c.dynID) {
+					continue
+				}
 				tasks, err := dl.EnqueueVideo(ctx, download.VideoEnqueueRequest{BVID: c.dynID, Source: "auto", ForMid: parseBiliMid(c.uid)})
 				if err != nil {
 					if hErr := handleEnqueueErr(c, err); hErr != nil {
@@ -304,6 +308,9 @@ func (m *Manager) evaluateAutoCacheCandidates(
 					if err := m.setUpdateItemTaskID(c.site, c.uid, c.dynID, "forbidden"); err != nil {
 						return createdTasks, backlogBySub, totalBacklog, siteHalts, err
 					}
+					continue
+				}
+				if preAdopt != nil && preAdopt(ctx, c.site, "dynamic", c.dynID) {
 					continue
 				}
 				task, err := dl.EnqueueDynamic(ctx, download.DynamicEnqueueRequest{

@@ -41,46 +41,49 @@ const (
 	RouteLibrary       = "/library"
 	RouteLibraryItem   = "/library/item"
 	RouteTasks         = "/tasks"
+	RouteWatchLater    = "/watchlater"
 	RouteSettings      = "/settings"
 	RouteLogin         = "/login"
 )
 
 // ImageViewerState holds state for the in-app image and mixed-page viewer overlay.
 type ImageViewerState struct {
-	Open               bool
-	URLs               []string
-	FallbackURLs       [][]string
-	LocalPaths         []string
-	ItemKey            string
-	RelPaths           []string
-	InlineSite         string   // site whose CDN serves InlineMediaURLs ("bilibili" or "douyin")
-	InlinePageKinds    []string // per page: "image" | "live_photo" | "video" | "unknown"
-	InlineMediaPaths   []string // per page: resolved local motion/video file path
-	InlineMediaURLs    []string // per page: online motion/video URL for uncached preview
-	InlineDurations    []int    // per page: duration in seconds when known
-	InlineLoopMuted    []bool   // per page: true for looping muted GIF MP4s (e.g. X animated_gif)
-	InlineActive       bool
-	InlinePageIndex    int
-	InlineLoading      bool
-	InlineError        string
-	InlineMediaPath    string
-	InlineLoopPaused   bool
-	Index              int
-	Zoom               float32
-	PanX               float32
-	PanY               float32
-	Fit                bool
-	Dragging           bool
-	PointerX           float32
-	PointerY           float32
-	Bitmaps            []*ui.Bitmap
-	Errors             []string
-	NoWatermarkPaths   []string     // per page: resolved local companion watermark-free image path
-	NoWatermarkBitmaps []*ui.Bitmap // decoded companion watermark-free bitmaps (parallel to Bitmaps)
-	NoWatermarkErrors  []string     // per page: companion load error (never blocks original)
-	ShowNoWatermark    bool         // false = original (default), true = watermark-free companion when available
-	LastActiveAt       time.Time
-	ControlsHidden     bool
+	Open                 bool
+	URLs                 []string
+	FallbackURLs         [][]string
+	LocalPaths           []string
+	ItemKey              string
+	RelPaths             []string
+	InlineSite           string   // site whose CDN serves InlineMediaURLs ("bilibili" or "douyin")
+	InlinePageKinds      []string // per page: "image" | "live_photo" | "video" | "unknown"
+	InlineMediaPaths     []string // per page: resolved local motion/video file path
+	InlineMediaURLs      []string // per page: online motion/video URL for uncached preview
+	InlineDurations      []int    // per page: duration in seconds when known
+	InlineLoopMuted      []bool   // per page: true for looping muted GIF MP4s (e.g. X animated_gif)
+	InlineActive         bool
+	InlinePageIndex      int
+	InlineLoading        bool
+	InlineError          string
+	InlineMediaPath      string
+	InlineLoopPaused     bool
+	Index                int
+	Zoom                 float32
+	PanX                 float32
+	PanY                 float32
+	Fit                  bool
+	Dragging             bool
+	PointerX             float32
+	PointerY             float32
+	Bitmaps              []*ui.Bitmap
+	Errors               []string
+	NoWatermarkPaths     []string     // per page: resolved local companion watermark-free image path
+	NoWatermarkBitmaps   []*ui.Bitmap // decoded companion watermark-free bitmaps (parallel to Bitmaps)
+	NoWatermarkErrors    []string     // per page: companion load error (never blocks original)
+	ShowNoWatermark      bool         // false = original (default), true = watermark-free companion when available
+	WatchLaterKey        string       // non-empty when viewing an offline Watch-Later item
+	WatchLaterTotalPages int
+	LastActiveAt         time.Time
+	ControlsHidden       bool
 }
 
 // PlayerSegmentItem describes one playable multi-P part or live recording
@@ -154,6 +157,11 @@ type PlayerOverlayState struct {
 	osdText                 string
 	osdUntil                time.Time
 	focusCanvas             bool
+	WatchLaterKey           string // non-empty when playing an offline Watch-Later item
+	WatchLaterDurationSec   int
+	watchLaterLastSavedAt   time.Time
+	watchLaterLastSavedPart int
+	watchLaterLastSavedSec  float64
 }
 
 // DeleteConfirmState holds state for the library item deletion confirmation modal.
@@ -287,6 +295,15 @@ type App struct {
 	tasksDirty                  bool
 	tasksDirtyGen               uint64
 	tasksRequestedGen           uint64
+	watchLaterDirty             bool
+	watchLaterDirtyGen          uint64
+	watchLaterRequestedGen      uint64
+	watchLaterTasksDirty        bool
+	watchLaterTasksDirtyGen     uint64
+	watchLaterTasksRequestedGen uint64
+	watchLaterRev               uint64
+	wlAuthorCountCache          map[string]service.WatchLaterAuthorCountDTO
+	wlAuthorCountCacheRev       uint64
 	libraryItemsGen             uint64
 	deferInitialRefresh         bool
 	libraryItemsLoading         bool
@@ -785,6 +802,9 @@ type App struct {
 	RestartConfirmOpen bool
 	RestartConfirmText string
 
+	// Watch Later ("稍后再看", DEC-109)
+	WatchLater WatchLaterUIState
+
 	// Overlays
 	ImageViewer   ImageViewerState
 	PlayerOverlay PlayerOverlayState
@@ -896,6 +916,7 @@ func newApp(backend service.BackendAPI, audioSink player.AudioSink, deferred boo
 		CacheDirInput:            s.CacheDir,
 		MoveExistingFiles:        true,
 		CacheMigration:           backend.CacheRootMigrationStatus(),
+		WatchLater:               defaultWatchLaterUIState(s.WatchLater.Dir),
 		PlayerOverlay: PlayerOverlayState{
 			DanmakuEnabled:  uiSt.Player.DanmakuVisible,
 			DanmakuOpacity:  uiSt.Player.DanmakuOpacity,
@@ -926,6 +947,7 @@ func newApp(backend service.BackendAPI, audioSink player.AudioSink, deferred boo
 			app.markLibraryStatsDirty()
 			app.markBackfillSummaryDirty()
 			app.markAccountWorksDirty()
+			app.markWatchLaterDirty()
 			app.libraryItemsDirty = true
 		}
 		app.applyInitialSubscriptionRoute(uiSt.LastRoute)
@@ -1085,10 +1107,23 @@ func (a *App) handleBackendEvent(ev service.Event) {
 		a.cachedAutostartAt = time.Time{}
 		a.markBackfillSummaryDirty()
 		a.ensureBackfillSummaryFresh()
+		a.markWatchLaterDirty()
+		a.ensureWatchLaterFresh()
+	case service.EventWatchLaterUpdated:
+		a.invalidateWatchLaterCache()
+		a.purgeMissingImages()
+		a.scheduleWatchLaterRefresh()
+	case service.EventWatchLaterTasksUpdated:
+		if a.CurrentRoute == RouteWatchLater && a.isWatchLaterCachingView() {
+			a.scheduleWatchLaterTasksRefresh()
+		}
 	case service.EventAccountChanged:
 		a.cacheStateRev++ // dots read "登录后查看" while signed out
 		a.cachedDiagAt = time.Time{}
 		a.purgeMissingImages()
+		a.invalidateWatchLaterCache()
+		a.markWatchLaterDirty()
+		a.ensureWatchLaterFresh()
 		evSite := strings.ToLower(strings.TrimSpace(ev.Site))
 		// 我的 keeps nothing across a sign-out, an expiry or another account.
 		a.mineOnAccountChanged(evSite)
@@ -1135,6 +1170,9 @@ func (a *App) handleBackendEvent(ev service.Event) {
 			a.libraryRev++
 			a.purgeMissingImages()
 			a.subFeedDirty = true
+			a.invalidateWatchLaterCache()
+			a.markWatchLaterDirty()
+			a.ensureWatchLaterFresh()
 			if ev.Message == "refreshed" && (a.HomeRefreshRunning || a.LibraryRefresh.Running) {
 				a.markPausedAutoRecheckDirty()
 				a.libraryItemsDirty = a.CurrentRoute != RouteLibrary && a.CurrentRoute != RouteLibraryItem
@@ -1154,11 +1192,18 @@ func (a *App) handleBackendEvent(ev service.Event) {
 			a.refreshSubscriptionsListOnly()
 			a.markAccountWorksDirty()
 			a.ensureAccountWorksFresh()
+			a.invalidateWatchLaterCache()
+			a.markWatchLaterDirty()
+			a.ensureWatchLaterFresh()
 		}
 		if ev.Type == service.EventLiveUpdated {
 			a.LiveRooms = bilibiliLiveRooms(a.backend.ListLiveRooms())
 			a.syncLiveAccountsFromBackend()
 			a.syncLivePreviewState()
+		}
+		if (ev.Type == service.EventTaskUpdated || ev.Type == service.EventLiveUpdated) &&
+			a.CurrentRoute == RouteWatchLater && a.isWatchLaterCachingView() {
+			a.scheduleWatchLaterTasksRefresh()
 		}
 	}
 }
@@ -1206,6 +1251,8 @@ func (a *App) refreshLightweightData() {
 	a.refreshCacheConflicts()
 	a.refreshQuarantineNotices()
 	a.refreshTransferJobs()
+	a.invalidateWatchLaterCache()
+	a.markWatchLaterDirty()
 }
 
 // RefreshData reloads lists from local SQLite / stores without making network requests.
@@ -1233,6 +1280,8 @@ func (a *App) RefreshData() {
 		}()
 		a.refreshLightweightData()
 		a.scheduleLibraryChangedRefresh()
+		a.markWatchLaterDirty()
+		a.ensureWatchLaterFresh()
 		return
 	}
 	a.postCards = nil
@@ -1263,6 +1312,12 @@ func (a *App) RefreshData() {
 	a.refreshCacheConflicts()
 	a.refreshQuarantineNotices()
 	a.refreshTransferJobs()
+	a.invalidateWatchLaterCache()
+	if a.isWatchLaterVisible() {
+		a.refreshWatchLaterSync()
+	} else {
+		a.markWatchLaterDirty()
+	}
 }
 
 // PopulateSyntheticFeed populates n synthetic feed entries for virtualized list performance testing and screenshots.
@@ -1342,8 +1397,10 @@ func (a *App) View(c *ui.Context) {
 		a.player.Advance(0)
 		snap := a.player.Snapshot(1, 1)
 		if snap.Playing {
+			a.maybePersistWatchLaterPlayerProgress(snap, false)
 			c.Invalidate()
 		} else if !a.PlayerOverlay.LoopPaused && snap.Open && snap.DurationSec > 0 && snap.PositionSec >= snap.DurationSec-0.05 {
+			a.maybePersistWatchLaterPlayerProgress(snap, true)
 			switch {
 			case a.PlayerOverlay.LoopMuted:
 				a.player.SetMuted(true)
@@ -1533,6 +1590,9 @@ func (a *App) View(c *ui.Context) {
 	if a.XUserLists.Open {
 		a.renderXUserListsOverlay(c, w, h)
 	}
+	if a.WatchLater.hasOpenModal() {
+		a.renderWatchLaterModals(c, w, h)
+	}
 	if a.ImageViewer.Open {
 		a.renderImageViewerOverlay(c, w, h)
 	}
@@ -1572,6 +1632,7 @@ func (a *App) hasOpenModalOverlay() bool {
 		a.SubFile.ImportOpen ||
 		a.ConflictDiff.Open ||
 		a.XUserLists.Open ||
+		a.WatchLater.hasOpenModal() ||
 		a.ImageViewer.Open ||
 		a.PlayerOverlay.Open
 }

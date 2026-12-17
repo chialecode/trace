@@ -193,6 +193,19 @@ func (a *App) switchPlayerSegmentByIndex(index int) bool {
 	if index < 0 || index >= len(a.PlayerOverlay.Segments) || a.PlayerOverlay.ItemKey == "" || a.backend == nil {
 		return false
 	}
+	if wlKey := a.PlayerOverlay.WatchLaterKey; wlKey != "" {
+		a.flushWatchLaterPlayerProgress()
+		wlItem, ok, err := a.backend.GetWatchLaterItem(wlKey)
+		if err != nil {
+			a.showError(err)
+			return false
+		}
+		if !ok || wlItem.CachedItem == nil {
+			return false
+		}
+		a.openWatchLaterPlayerSegmentAt(wlItem, *wlItem.CachedItem, index, 0)
+		return true
+	}
 	item, ok, err := a.backend.GetLibraryItem(a.PlayerOverlay.ItemKey)
 	if err != nil {
 		a.showError(err)
@@ -250,12 +263,14 @@ func (a *App) cancelPlayerPreview() {
 }
 
 func (a *App) closePlayerOverlay() {
+	a.flushWatchLaterPlayerProgress()
 	a.cancelPlayerPreview()
 	a.playerOpenSeq++
 	a.clearPlayerSpeedBoost()
 	a.closePlayerPopovers()
 	a.setPlayerFullscreen(false)
 	a.PlayerOverlay.Open = false
+	a.resetWatchLaterPlayerState()
 	a.PlayerOverlay.Loading = false
 	a.PlayerOverlay.LoadError = ""
 	a.PlayerOverlay.DecoderMissing = false
@@ -283,6 +298,7 @@ func (a *App) closePlayerOverlay() {
 }
 
 func (a *App) closeImageViewer() {
+	a.flushWatchLaterImageProgress()
 	a.stopViewerInlinePlayback()
 	a.imageViewerRevision++
 	if a.imageViewerCancel != nil {
@@ -291,6 +307,8 @@ func (a *App) closeImageViewer() {
 	}
 	a.clearImageViewerSession()
 	a.ImageViewer.Open = false
+	a.ImageViewer.WatchLaterKey = ""
+	a.ImageViewer.WatchLaterTotalPages = 0
 	a.ImageViewer.Bitmaps = nil
 	a.ImageViewer.Errors = nil
 	a.ImageViewer.NoWatermarkPaths = nil

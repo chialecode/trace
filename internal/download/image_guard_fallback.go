@@ -147,10 +147,23 @@ func isOwnedImageCandidate(t *Task, itemDir string, previous library.ItemMetadat
 	if t.fileLedger().ownsRel(itemDir, rel) {
 		return true
 	}
-	// Lazily inspect on-disk item.json inside itemDir at most once per slot check.
+	// Lazily inspect on-disk manifest inside itemDir at most once per slot check.
 	if !*diskLoaded {
 		*diskLoaded = true
-		if manifestPath, err := library.ResolveItemPath(itemDir, "item.json"); err == nil {
+		manifestPath, err := library.ResolveItemPath(itemDir, library.DefaultManifestFileName)
+		if err != nil {
+			manifestPath = ""
+		}
+		if manifestPath == "" {
+			if alt, aErr := library.ResolveItemPath(itemDir, library.WatchLaterManifestName); aErr == nil {
+				manifestPath = alt
+			}
+		} else if _, stErr := os.Lstat(manifestPath); os.IsNotExist(stErr) {
+			if alt, aErr := library.ResolveItemPath(itemDir, library.WatchLaterManifestName); aErr == nil {
+				manifestPath = alt
+			}
+		}
+		if manifestPath != "" {
 			if raw, rErr := os.ReadFile(manifestPath); rErr == nil {
 				var diskMeta library.ItemMetadata
 				if json.Unmarshal(raw, &diskMeta) == nil {

@@ -129,6 +129,7 @@ func (a *App) renderWeiboUserHeader(c *ui.Context, u *service.WeiboUserView) {
 			})
 
 		ui.Column(c).FillWidth().Padding(10, 16).Gap(8).ClipX().Children(func() {
+			ownerSub, owned := a.ownerOfAccountInMemory("weibo", u.UID, 0)
 			ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(8).ClipX().Children(func() {
 				ui.Row(c).AlignItems(ui.Center).Gap(10).Grow(1).ClipX().Children(func() {
 					renderSiteSmallBadge(c, "weibo", "用户页站点标记")
@@ -140,7 +141,6 @@ func (a *App) renderWeiboUserHeader(c *ui.Context, u *service.WeiboUserView) {
 					})
 				})
 				ui.Row(c).Shrink(0).Gap(6).AlignItems(ui.Center).Children(func() {
-					ownerSub, owned := a.ownerOfAccountInMemory("weibo", u.UID, 0)
 					if owned {
 						if OutlinePillButton(c, "已订阅", "进入所属订阅").Clicked() {
 							a.OpenSubscriptionDetail(ownerSub)
@@ -164,6 +164,9 @@ func (a *App) renderWeiboUserHeader(c *ui.Context, u *service.WeiboUserView) {
 					a.WeiboUserSubMenuOpen = open
 				})
 			})
+			if !owned {
+				a.renderUserWatchLaterHintPill(c, "weibo", u.UID, name, u.Domain, u.AvatarURL)
+			}
 
 			if strings.TrimSpace(u.Description) != "" {
 				a.renderRichText(c, u.Description, nil, richTextOptions{

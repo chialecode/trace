@@ -119,6 +119,15 @@ func (m *Manager) RegisterAutoCacheEnqueuer(siteID site.ID, fn AutoCacheEnqueueF
 	m.mu.Unlock()
 }
 
+// SetPreAutoCacheAdopt registers an optional hook called before enqueuing a
+// Bilibili automatic download task so already-cached Watch-Later items can be
+// adopted atomically with zero re-downloading (DEC-109).
+func (m *Manager) SetPreAutoCacheAdopt(fn func(ctx context.Context, siteID, kind, rawID string) bool) {
+	m.mu.Lock()
+	m.preAutoCacheAdopt = fn
+	m.mu.Unlock()
+}
+
 // SetOnAuthorAvatar registers a callback with the avatar URL a check saw for
 // an account, before it is sanitized: Douyin avatar URLs carry query strings
 // and are never stored, so the caller can keep a local copy of the image.

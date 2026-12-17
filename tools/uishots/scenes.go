@@ -60,6 +60,7 @@ func resetWorkerAppState(env *fixtureEnv, app *ui.App) {
 	fb.mineDouyinOut = false
 	fb.mineErr = nil
 	fb.remote = remoteFixture{}
+	fb.watchLater = watchLaterFixture{}
 
 	// Navigating away from /tasks also closes any active live preview decoder
 	// and clears task inline confirms via App.Navigate.
@@ -114,6 +115,12 @@ func resetWorkerAppState(env *fixtureEnv, app *ui.App) {
 	app.ImageViewer = ui.ImageViewerState{}
 	app.PlayerOverlay = ui.PlayerOverlayState{}
 	app.Mine = ui.MineState{}
+	app.WatchLater = ui.WatchLaterUIState{
+		ViewMode:   ui.WatchLaterViewTime,
+		Group:      service.WatchLaterGroupTodo,
+		SiteFilter: "all",
+		Sort:       "bookmarked_desc",
+	}
 
 	app.Opening = nil
 	app.CurrentLibraryDetail = nil
@@ -170,6 +177,7 @@ func buildAllScenes(env *fixtureEnv, app *ui.App, clickAt1280 func(labels ...str
 	scenes = append(scenes, mineShotScenes(app, env.backend)...)
 	scenes = append(scenes, remoteShotScenes(app, env.backend)...)
 	scenes = append(scenes, mobileShotScenes(app)...)
+	scenes = append(scenes, watchLaterShotScenes(env, app)...)
 	scenes = append(scenes, last)
 	return scenes
 }

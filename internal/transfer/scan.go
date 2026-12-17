@@ -198,6 +198,12 @@ func findItems(ctx context.Context, root string) (manifests, loose []string, err
 			return nil
 		}
 		if d.IsDir() {
+			if storage.IsTempName(d.Name()) {
+				return filepath.SkipDir
+			}
+			if strings.EqualFold(d.Name(), library.WatchLaterRootDirName) && isRootLevelWatchLaterDir(root, p) {
+				return filepath.SkipDir
+			}
 			return nil
 		}
 		name := d.Name()
@@ -241,6 +247,24 @@ func findItems(ctx context.Context, root string) (manifests, loose []string, err
 	sort.Strings(manifests)
 	sort.Strings(loose)
 	return manifests, loose, nil
+}
+
+func isRootLevelWatchLaterDir(root, dirPath string) bool {
+	parent := filepath.Clean(filepath.Dir(dirPath))
+	cleanRoot := filepath.Clean(root)
+	if strings.EqualFold(parent, cleanRoot) {
+		return true
+	}
+	grandParent := filepath.Clean(filepath.Dir(parent))
+	if strings.EqualFold(grandParent, cleanRoot) {
+		switch strings.ToLower(filepath.Base(parent)) {
+		case "bilibili", "douyin", "weibo", "x":
+			return false
+		default:
+			return true
+		}
+	}
+	return false
 }
 
 func relOrBase(root, dir string) string {

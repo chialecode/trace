@@ -224,11 +224,11 @@ func sanitizeQuarantineRelPath(relPath, fallbackBase string) string {
 			return ""
 		}
 	}
-	if strings.EqualFold(clean, "item.json") {
-		return "item.json.bak"
+	if isAnyManifestFileName(clean) {
+		return clean + ".bak"
 	}
-	if strings.EqualFold(segs[len(segs)-1], "item.json") {
-		segs[len(segs)-1] = "item.json.bak"
+	if isAnyManifestFileName(segs[len(segs)-1]) {
+		segs[len(segs)-1] = segs[len(segs)-1] + ".bak"
 		return strings.Join(segs, "/")
 	}
 	return clean

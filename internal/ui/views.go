@@ -12,7 +12,8 @@ type navItem struct {
 	Label string
 }
 
-// Main navigation has 6 items; Settings is pinned in the bottom-left rail.
+// Main navigation has 7 items (DEC-109 adds Watch Later as the 7th item, with
+// zero unread badge per DEC-072); Settings is pinned in the bottom-left rail.
 var mainNavItems = []navItem{
 	{Route: RouteHome, Icon: "home", Label: "主页"},
 	{Route: RouteSubscriptions, Icon: "subscriptions", Label: "订阅"},
@@ -20,6 +21,7 @@ var mainNavItems = []navItem{
 	{Route: RouteParse, Icon: "parse", Label: "解析"},
 	{Route: RouteLibrary, Icon: "library", Label: "媒体库"},
 	{Route: RouteTasks, Icon: "tasks", Label: "任务"},
+	{Route: RouteWatchLater, Icon: "watchlater", Label: "稍后再看"},
 }
 
 func (a *App) activeWorkCount() int {
@@ -174,6 +176,8 @@ func (a *App) renderCenterColumn(c *ui.Context, width float32) {
 		a.renderLibraryItemRoute(c, winH)
 	case RouteTasks:
 		a.renderTasksRoute(c)
+	case RouteWatchLater:
+		a.renderWatchLaterRoute(c, width)
 	case RouteSettings:
 		a.renderSettingsRoute(c)
 	case RouteLogin:
@@ -321,6 +325,8 @@ func (a *App) routeTitle() string {
 		return "视频"
 	case RouteTasks:
 		return "任务"
+	case RouteWatchLater:
+		return "稍后再看"
 	case RouteSettings:
 		return settingsCategoryLabel(a.SettingsCategory)
 	case RouteLogin:
@@ -445,6 +451,8 @@ func (a *App) renderRouteHeaderActions(c *ui.Context) {
 				}
 			}
 		})
+	case RouteWatchLater:
+		a.renderWatchLaterHeaderActions(c)
 	}
 }
 

@@ -965,7 +965,7 @@ func sanitizeArticleRelPath(raw string) string {
 		}
 	}
 	clean := cleanManifestRel(trimmed)
-	if clean == "" || strings.EqualFold(clean, "item.json") || strings.HasPrefix(clean, "/") || strings.HasPrefix(clean, "../") || clean == ".." {
+	if clean == "" || isAnyManifestFileName(clean) || strings.HasPrefix(clean, "/") || strings.HasPrefix(clean, "../") || clean == ".." {
 		return ""
 	}
 	return clean

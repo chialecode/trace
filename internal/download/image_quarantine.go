@@ -228,8 +228,8 @@ func (q *quarantinedImageSlot) Restore() (*library.MediaFile, bool) {
 
 func cleanQuarantineRelPath(rel string) string {
 	clean := strings.TrimLeft(path.Clean("/"+filepath.ToSlash(strings.TrimSpace(rel))), "/")
-	if strings.EqualFold(clean, "item.json") {
-		return "item.json.bak"
+	if strings.EqualFold(clean, library.DefaultManifestFileName) || strings.EqualFold(clean, library.WatchLaterManifestName) {
+		return clean + ".bak"
 	}
 	return clean
 }

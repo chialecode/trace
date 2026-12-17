@@ -1,10 +1,12 @@
 package ui
 
 import (
+	"context"
 	"fmt"
 	"strconv"
 	"strings"
 
+	"trace.invalid/trace/internal/service"
 	"trace.invalid/trace/internal/subscription"
 	"github.com/egoist/mygo/ui"
 )
@@ -18,16 +20,19 @@ import (
 // When FromSubID is non-empty, it runs in move mode (订阅详情 › 账号 and
 // 订阅 › 全部账号).
 type SubscribePickerState struct {
-	Open            bool
-	Account         subscription.AccountRef
-	FromSubID       string
-	FromSubName     string
-	Preset          TrackingPresetPickerState
-	SearchInput     string
-	CommittedQuery  string
-	SearchComposing bool
-	ListState       ui.ListState
-	Error           string
+	Open                  bool
+	Account               subscription.AccountRef
+	FromSubID             string
+	FromSubName           string
+	Preset                TrackingPresetPickerState
+	SearchInput           string
+	CommittedQuery        string
+	SearchComposing       bool
+	ListState             ui.ListState
+	Error                 string
+	WatchLaterCount       service.WatchLaterAuthorCountDTO
+	WatchLaterCountLoaded bool
+	WatchLaterPromote     bool
 }
 
 func (s SubscribePickerState) isMoveMode() bool {
@@ -35,17 +40,57 @@ func (s SubscribePickerState) isMoveMode() bool {
 }
 
 // OpenSubscribePicker opens the dialog for an account not in any
-// subscription yet.
+// subscription yet, automatically checking cached Watch-Later items by this
+// author (0 network requests, <1ms indexed lookup) to offer zero-re-download import.
 func (a *App) OpenSubscribePicker(acct subscription.AccountRef) {
+	a.OpenSubscribePickerWithWatchLater(acct, nil)
+}
+
+// OpenSubscribePickerWithWatchLater opens the subscribe dialog with an optional
+// pre-populated Watch-Later author count (e.g. from the Watch-Later author card).
+func (a *App) OpenSubscribePickerWithWatchLater(acct subscription.AccountRef, preset *service.WatchLaterAuthorCountDTO) {
 	if subs, err := a.backend.ListSubscriptions(); err == nil {
 		a.Subscriptions = subs
 		a.subsRev++
 	}
 	acct.Site = normalizeSiteIDUI(acct.Site)
 	acct.Name = firstNonEmptyStrUI(acct.Name, acct.UniqueID, acct.UID)
-	st := SubscribePickerState{Open: true, Account: acct}
+	st := SubscribePickerState{
+		Open:              true,
+		Account:           acct,
+		WatchLaterPromote: true, // checked by default when cached Watch-Later items exist (DEC-109)
+	}
+	if preset != nil {
+		st.WatchLaterCount = *preset
+		st.WatchLaterCountLoaded = true
+	}
 	st.Preset.ResetDefault()
 	a.SubscribePicker = st
+
+	// Always refresh exact indexed count (off UI thread when BindEventLoop is
+	// active on desktop; inline in headless unit tests).
+	if a.backend != nil && acct.Site != "" && acct.UID != "" {
+		siteID, uid := acct.Site, acct.UID
+		if !a.hasAsyncRefreshLoop() {
+			if cnt, err := a.backend.CountWatchLaterByAuthor(siteID, uid); err == nil {
+				a.SubscribePicker.WatchLaterCount = cnt
+			}
+			a.SubscribePicker.WatchLaterCountLoaded = true
+			return
+		}
+		backend := a.backend
+		requestGuarded(a, "wl-author-count:picker:"+siteID+":"+uid, func() bool {
+			return a.SubscribePicker.Open && !a.SubscribePicker.isMoveMode() &&
+				a.SubscribePicker.Account.Site == siteID && a.SubscribePicker.Account.UID == uid
+		}, func(context.Context) (service.WatchLaterAuthorCountDTO, error) {
+			return backend.CountWatchLaterByAuthor(siteID, uid)
+		}, func(cnt service.WatchLaterAuthorCountDTO) {
+			a.SubscribePicker.WatchLaterCount = cnt
+			a.SubscribePicker.WatchLaterCountLoaded = true
+		}, func(error) {
+			a.SubscribePicker.WatchLaterCountLoaded = true
+		})
+	}
 }
 
 // OpenMoveAccountPicker opens the dialog in move mode to reassign an
@@ -94,11 +139,44 @@ func (a *App) refreshSelectedSubscriptionFeed() {
 	}
 }
 
+func (a *App) promoteWatchLaterAfterSubscribe(acct subscription.AccountRef, baseMsg string) {
+	if a.backend == nil || acct.Site == "" || acct.UID == "" {
+		a.notifyInfo(baseMsg)
+		a.RefreshData()
+		return
+	}
+	siteID, uid := acct.Site, acct.UID
+	backend := a.backend
+	requestGuarded(a, "wl-promote-sub:"+siteID+":"+uid, nil, func(ctx context.Context) (service.WatchLaterPromoteResult, error) {
+		return backend.PromoteWatchLaterByAuthor(ctx, siteID, uid, service.WatchLaterPromoteOptions{})
+	}, func(res service.WatchLaterPromoteResult) {
+		a.invalidateWatchLaterCache()
+		a.RefreshData()
+		a.scheduleWatchLaterRefresh()
+		moved := res.Promoted + res.Merged
+		archived := moved + res.AlreadyInLibrary
+		switch {
+		case res.Failed > 0 && archived == 0:
+			a.notifyError(fmt.Sprintf("%s，但 %d 条稍后再看缓存转入失败：%s", baseMsg, res.Failed, firstWatchLaterPromoteError(res)), "")
+		case res.Failed > 0:
+			a.notifyError(fmt.Sprintf("%s，已转入 %d 条缓存，但 %d 条失败：%s", baseMsg, archived, res.Failed, firstWatchLaterPromoteError(res)), "")
+		case moved > 0:
+			a.notifyInfo(fmt.Sprintf("%s，并免重下转入 %d 条稍后再看缓存（%s）", baseMsg, moved, FormatBytes(res.TotalBytes)))
+		default:
+			a.notifyInfo(baseMsg)
+		}
+	}, func(err error) {
+		a.RefreshData()
+		a.notifyError(fmt.Sprintf("%s，但转入稍后再看缓存失败：%s", baseMsg, userErrorText(err)), "")
+	})
+}
+
 // subscribeAsNew starts a subscription named after the account (or atomically
 // moves the account into a newly created subscription in move mode).
 func (a *App) subscribeAsNew() {
 	st := &a.SubscribePicker
 	acct := st.Account
+	shouldPromote := !st.isMoveMode() && st.WatchLaterPromote && st.WatchLaterCount.CachedCount > 0
 	subName := clampRunes(firstNonEmptyStrUI(acct.Name, acct.UniqueID, acct.UID), 64)
 	rules := st.Preset.SelectedRules()
 	if st.isMoveMode() {
@@ -117,6 +195,10 @@ func (a *App) subscribeAsNew() {
 		return
 	}
 	a.closeSubscribePicker()
+	if shouldPromote {
+		a.promoteWatchLaterAfterSubscribe(acct, "已新建订阅："+subName)
+		return
+	}
 	a.notifyInfo("已新建订阅：" + subName)
 	a.RefreshData()
 }
@@ -126,6 +208,7 @@ func (a *App) subscribeAsNew() {
 func (a *App) subscribeInto(sub subscription.Subscription) {
 	st := &a.SubscribePicker
 	acct := st.Account
+	shouldPromote := !st.isMoveMode() && st.WatchLaterPromote && st.WatchLaterCount.CachedCount > 0
 	targetName := firstNonEmptyStrUI(sub.Name, sub.Uname, sub.ID)
 	if st.isMoveMode() {
 		if _, err := a.backend.MoveSubscriptionAccount(acct.Site, acct.UID, sub.ID); err != nil {
@@ -143,7 +226,12 @@ func (a *App) subscribeInto(sub subscription.Subscription) {
 		return
 	}
 	a.closeSubscribePicker()
-	a.notifyInfo(fmt.Sprintf("已把 %s 加入订阅“%s”", acct.Name, targetName))
+	baseMsg := fmt.Sprintf("已把 %s 加入订阅“%s”", acct.Name, targetName)
+	if shouldPromote {
+		a.promoteWatchLaterAfterSubscribe(acct, baseMsg)
+		return
+	}
+	a.notifyInfo(baseMsg)
 	a.RefreshData()
 }
 
@@ -246,6 +334,29 @@ func (a *App) renderSubscribePickerBody(c *ui.Context) {
 	})
 
 	renderTrackingPresetPicker(c, &st.Preset, "加入订阅", "新建订阅追踪模式", true)
+
+	// DEC-109: zero-re-download offline adoption of cached Watch-Later items for this author.
+	if !moveMode && st.WatchLaterCount.CachedCount > 0 {
+		cnt := st.WatchLaterCount
+		checkText := fmt.Sprintf("同时导入稍后再看中该作者的 %d 条已缓存内容（免重下，约 %s）",
+			cnt.CachedCount, FormatBytes(cnt.TotalBytes))
+		ui.Column(c).
+			Label("加入订阅稍后再看转入区").
+			FillWidth().
+			Padding(10, 12).
+			Radius(10).
+			Background(ColorAccentBg).
+			Border(1, ColorAccent.Alpha(0.28)).
+			Gap(4).
+			ClipX().
+			Children(func() {
+				ui.Checkbox(c, &st.WatchLaterPromote, checkText).Label("加入订阅同时导入稍后再看复选框")
+				if cnt.RescuedCount > 0 {
+					ui.Text(c, fmt.Sprintf("含 %d 条源站已失效的本机孤本，将 100%% 离线保全转入媒体库", cnt.RescuedCount)).
+						FontSize(11).FontWeight(500).TextColor(ColorWarnText).MaxLines(2)
+				}
+			})
+	}
 
 	if AccentPillButton(c, newLabel, newBtnLabel).Clicked() {
 		a.subscribeAsNew()

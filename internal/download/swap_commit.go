@@ -466,15 +466,16 @@ func (m *Manager) commitStagedItemSwap(
 		movedV1ByLive[canonicalStageDirKey(liveFull)] = mb
 	}
 
+	manifestName := m.manifestFileName()
 	if kindFlipped {
-		liveManifest := filepath.Join(itemDir, "item.json")
+		liveManifest := filepath.Join(itemDir, manifestName)
 		if _, statErr := os.Lstat(liveManifest); statErr == nil {
-			prevManifest := filepath.Join(prevDir, "item.json"+storage.TempSuffix)
+			prevManifest := filepath.Join(prevDir, manifestName+storage.TempSuffix)
 			if err := os.Rename(liveManifest, prevManifest); err != nil {
 				rollback()
 				return library.ItemMetadata{}, err
 			}
-			mb := movedBackup{rel: "item.json", liveFull: liveManifest, prevFull: prevManifest}
+			mb := movedBackup{rel: manifestName, liveFull: liveManifest, prevFull: prevManifest}
 			movedV1 = append(movedV1, mb)
 			movedV1ByLive[canonicalStageDirKey(liveManifest)] = mb
 		}
@@ -512,7 +513,7 @@ func (m *Manager) commitStagedItemSwap(
 		var restoredAny bool
 		for i := range movedV1 {
 			mb := &movedV1[i]
-			if strings.EqualFold(mb.rel, "item.json") {
+			if strings.EqualFold(mb.rel, manifestName) {
 				continue
 			}
 			lowerRel := strings.ToLower(filepath.ToSlash(mb.rel))
@@ -677,7 +678,7 @@ func (m *Manager) commitStagedItemSwap(
 		v2Meta.CacheStandardVersion = swapTargetStd
 	}
 	if hook := testSwapHook; hook != nil {
-		if hErr := hook("save_manifest", itemDir, filepath.Join(itemDir, "item.json")); hErr != nil {
+		if hErr := hook("save_manifest", itemDir, filepath.Join(itemDir, manifestName)); hErr != nil {
 			rollback()
 			return library.ItemMetadata{}, hErr
 		}
@@ -1403,7 +1404,7 @@ func swapVerifiedFileInPlaceInternal(
 
 	if commitManifest != nil {
 		if hook := testSwapHook; hook != nil {
-			if hErr := hook("save_manifest", itemDir, filepath.Join(itemDir, "item.json")); hErr != nil {
+			if hErr := hook("save_manifest", itemDir, filepath.Join(itemDir, library.DefaultManifestFileName)); hErr != nil {
 				restoreOld()
 				return hErr
 			}

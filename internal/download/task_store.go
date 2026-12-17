@@ -958,6 +958,18 @@ func (m *Manager) claimNextQueuedLocked() (Task, bool, bool, time.Time) {
 				continue
 			}
 		}
+		if m.dispatchYieldFn != nil {
+			if yield, retryAfter := m.dispatchYieldFn(c); yield {
+				if retryAfter <= 0 {
+					retryAfter = 5 * time.Second
+				}
+				wakeAt := now.Add(retryAfter)
+				if earliestSkipped.IsZero() || wakeAt.Before(earliestSkipped) {
+					earliestSkipped = wakeAt
+				}
+				continue
+			}
+		}
 		eligible = append(eligible, c)
 	}
 	if len(eligible) == 0 {

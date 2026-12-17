@@ -458,6 +458,18 @@ func (m *Manager) isMigrationBlocked() bool {
 	return blocked
 }
 
+// HasActiveRecordings reports whether any live recording session is currently
+// running, starting, or finalizing/recovering.
+func (m *Manager) HasActiveRecordings() bool {
+	if m == nil {
+		return false
+	}
+	m.mu.Lock()
+	busy := len(m.sessions) > 0 || len(m.starting) > 0 || m.hasBusyDirCoordLocked()
+	m.mu.Unlock()
+	return busy
+}
+
 // AcquireIdleBarrier atomically verifies that no live recording is active,
 // starting, or recovering, then blocks new recording starts and recovery until
 // the returned release function is invoked. Read queries and shutdown remain

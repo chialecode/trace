@@ -249,6 +249,7 @@ func (a *App) renderXUserHeader(c *ui.Context, u *service.XUserDTO, activeTab st
 			})
 
 		ui.Column(c).FillWidth().Padding(10, 16, 6, 16).Gap(8).ClipX().Children(func() {
+			ownerSub, owned := a.ownerOfAccountInMemory("x", u.RestID, 0)
 			ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(8).ClipX().Children(func() {
 				ui.Row(c).AlignItems(ui.Center).Gap(10).Grow(1).ClipX().Children(func() {
 					renderSiteSmallBadge(c, "x", "用户页站点标记")
@@ -260,7 +261,6 @@ func (a *App) renderXUserHeader(c *ui.Context, u *service.XUserDTO, activeTab st
 					})
 				})
 				ui.Row(c).Shrink(0).Gap(6).AlignItems(ui.Center).Children(func() {
-					ownerSub, owned := a.ownerOfAccountInMemory("x", u.RestID, 0)
 					if owned {
 						if OutlinePillButton(c, "已订阅", "进入所属订阅").Clicked() {
 							a.OpenSubscriptionDetail(ownerSub)
@@ -300,6 +300,9 @@ func (a *App) renderXUserHeader(c *ui.Context, u *service.XUserDTO, activeTab st
 					a.XUserSubMenuOpen = open
 				})
 			})
+			if !owned {
+				a.renderUserWatchLaterHintPill(c, "x", u.RestID, name, handle, u.AvatarURL)
+			}
 
 			if strings.TrimSpace(u.Description) != "" {
 				a.renderRichText(c, u.Description, nil, richTextOptions{

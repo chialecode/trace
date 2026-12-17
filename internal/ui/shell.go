@@ -26,7 +26,7 @@ func (a *App) contextPanelWidth(w float32) float32 {
 			return 232
 		}
 		return 72
-	case RouteHome, RouteSubscriptions, RouteMine, RouteLibrary, RouteLibraryItem, RouteTasks, RouteParse, RouteVideo, RouteUser, RouteDouyinWork, RouteDouyinUser, RouteWeiboPost, RouteWeiboUser, RouteXPost, RouteXUser, RouteXList:
+	case RouteHome, RouteSubscriptions, RouteMine, RouteLibrary, RouteLibraryItem, RouteTasks, RouteWatchLater, RouteParse, RouteVideo, RouteUser, RouteDouyinWork, RouteDouyinUser, RouteWeiboPost, RouteWeiboUser, RouteXPost, RouteXUser, RouteXList:
 		if w >= 1280 {
 			return 272
 		}
@@ -243,6 +243,8 @@ func (a *App) renderContextPanel(c *ui.Context, width float32) {
 		a.renderLibraryPanel(c)
 	case RouteTasks:
 		a.renderTasksPanel(c)
+	case RouteWatchLater:
+		a.renderWatchLaterPanel(c)
 	case RouteMine:
 		a.renderMinePanel(c)
 	case RouteParse, RouteVideo, RouteUser, RouteDouyinWork, RouteDouyinUser, RouteWeiboPost, RouteWeiboUser, RouteXPost, RouteXUser, RouteXList:

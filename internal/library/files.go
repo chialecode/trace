@@ -132,7 +132,7 @@ func RegisteredFiles(meta ItemMetadata) []ManifestFile {
 	var out []ManifestFile
 	visitManifestFiles(meta, func(f ManifestFile) {
 		rel := strings.TrimSpace(filepath.ToSlash(f.Path))
-		if rel == "" || strings.EqualFold(rel, "item.json") || strings.ContainsAny(rel, "\\:\x00") {
+		if rel == "" || isAnyManifestFileName(rel) || strings.ContainsAny(rel, "\\:\x00") {
 			return
 		}
 		clean := cleanManifestRel(rel)
@@ -466,7 +466,7 @@ func (s *Store) RemoveItemFile(itemKey, rel string) error {
 			return fmt.Errorf("library: item %s is not indexed", itemKey)
 		}
 		clean := cleanManifestRel(filepath.ToSlash(rel))
-		if !strings.EqualFold(clean, "item.json") && !isRegisteredInManifest(meta, clean) {
+		if !strings.EqualFold(clean, s.ManifestFileName()) && !isRegisteredInManifest(meta, clean) {
 			return fmt.Errorf("library: %s is not registered by %s", clean, itemKey)
 		}
 		if !safeRegisteredPathStrict(meta.ItemDir, clean) {

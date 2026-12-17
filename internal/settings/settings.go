@@ -61,6 +61,49 @@ type Settings struct {
 	// strategy, and background cache queue rhythm (DEC-099). Optional; missing
 	// entries inherit each site's default balanced policy without bumping schema v1.
 	SitePolicies map[string]SiteRequestPolicy `json:"sitePolicies,omitempty"`
+	// WatchLater configures the isolated Watch-Later inbox (sync interval, custom
+	// media directory override, soft disk budget, and per-site enable flags).
+	// Optional v1 field; omitted fields inherit safe defaults without bumping schema v1.
+	WatchLater WatchLaterSettings `json:"watchLater,omitempty"`
+}
+
+// WatchLaterSiteSettings enables/disables background incremental Watch-Later sync per site.
+type WatchLaterSiteSettings struct {
+	Bilibili bool `json:"bilibili"`
+	Douyin   bool `json:"douyin"`
+	Weibo    bool `json:"weibo"`
+	X        bool `json:"x"`
+}
+
+// WatchLaterSettings configures the desktop Watch-Later ("稍后再看") inbox.
+// Schema remains settings.json v1 (backward-compatible optional fields).
+type WatchLaterSettings struct {
+	Enabled              bool   `json:"enabled"`
+	Dir                  string `json:"dir,omitempty"`
+	AutoSyncIntervalMin  int    `json:"autoSyncIntervalMin,omitempty"`
+	XAutoSyncIntervalMin int    `json:"xAutoSyncIntervalMin,omitempty"`
+	SoftLimitGB          int    `json:"softLimitGb,omitempty"`
+	// AutoMarkDoneAt90 is a deprecated legacy field retained as optional for
+	// settings.json v1 backward compatibility; Watch Later no longer auto-marks
+	// items as done.
+	AutoMarkDoneAt90 bool                   `json:"autoMarkDoneAt90,omitempty"`
+	Sites            WatchLaterSiteSettings `json:"sites"`
+}
+
+// SiteEnabled reports whether Watch-Later sync is enabled for siteID.
+func (w WatchLaterSettings) SiteEnabled(siteID string) bool {
+	switch strings.ToLower(strings.TrimSpace(siteID)) {
+	case string(site.Bilibili):
+		return w.Sites.Bilibili
+	case string(site.Douyin):
+		return w.Sites.Douyin
+	case string(site.Weibo):
+		return w.Sites.Weibo
+	case string(site.X):
+		return w.Sites.X
+	default:
+		return false
+	}
 }
 
 // CompanionSettings configures the desktop mobile companion service (FR-MOB-001, FR-MOB-030).
@@ -231,6 +274,20 @@ func Default(defaultCacheDir string) Settings {
 		Updates:      UpdateSettings{AutoCheck: true, AutoDownload: true},
 		Network:      NetworkSettings{ProxyMode: "system"},
 		SitePolicies: DefaultSitePolicies(),
+		WatchLater: WatchLaterSettings{
+			Enabled:              false,
+			Dir:                  "",
+			AutoSyncIntervalMin:  60,
+			XAutoSyncIntervalMin: 360,
+			SoftLimitGB:          20,
+			AutoMarkDoneAt90:     false,
+			Sites: WatchLaterSiteSettings{
+				Bilibili: true,
+				Douyin:   true,
+				Weibo:    true,
+				X:        false,
+			},
+		},
 	}
 }
 
@@ -527,6 +584,30 @@ func Normalize(s Settings, defaultCacheDir string) (Settings, error) {
 		return s, err
 	}
 	s.SitePolicies = normPolicies
+
+	if dir := strings.TrimSpace(s.WatchLater.Dir); dir != "" {
+		if !filepath.IsAbs(dir) {
+			return s, fmt.Errorf("settings: watchLater.dir must be an absolute path")
+		}
+		s.WatchLater.Dir = filepath.Clean(dir)
+	}
+	if s.WatchLater.AutoSyncIntervalMin == 0 {
+		s.WatchLater.AutoSyncIntervalMin = def.WatchLater.AutoSyncIntervalMin
+	}
+	if s.WatchLater.AutoSyncIntervalMin < 15 || s.WatchLater.AutoSyncIntervalMin > 1440 {
+		return s, fmt.Errorf("settings: watchLater.autoSyncIntervalMin must be between 15 and 1440, got %d", s.WatchLater.AutoSyncIntervalMin)
+	}
+	if s.WatchLater.XAutoSyncIntervalMin == 0 {
+		s.WatchLater.XAutoSyncIntervalMin = def.WatchLater.XAutoSyncIntervalMin
+	}
+	if s.WatchLater.XAutoSyncIntervalMin < 60 || s.WatchLater.XAutoSyncIntervalMin > 1440 {
+		return s, fmt.Errorf("settings: watchLater.xAutoSyncIntervalMin must be between 60 and 1440, got %d", s.WatchLater.XAutoSyncIntervalMin)
+	}
+	if s.WatchLater.SoftLimitGB < 0 || s.WatchLater.SoftLimitGB > 10000 {
+		return s, fmt.Errorf("settings: watchLater.softLimitGb must be between 0 and 10000, got %d", s.WatchLater.SoftLimitGB)
+	}
+	// Deprecated: Watch Later no longer auto-marks items as done; clear so fresh saves omit it.
+	s.WatchLater.AutoMarkDoneAt90 = false
 
 	s.Download.VideoQuality = s.VideoQuality
 	s.Download.CodecOrder = append([]string(nil), s.CodecOrder...)

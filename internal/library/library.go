@@ -45,6 +45,26 @@ type ChangedItem struct {
 
 // OpenOptions configures startup behavior when opening a library Store.
 type OpenOptions struct {
+	// ManifestFileName overrides the per-item manifest basename (default "item.json").
+	// Watch-Later uses "wl-item.json" so RebuildIndex, transfer.Scan, and older TRACE
+	// versions can never mistake Watch-Later items for Media Library items.
+	ManifestFileName string
+	// RootsFileName overrides the library-roots ledger basename in dataDir
+	// (default "library-roots.json"). Watch-Later uses "watchlater-roots.json".
+	RootsFileName string
+	// PendingDeletesFileName overrides the pending-deletes ledger basename in dataDir
+	// (default "pending-deletes.json"). Watch-Later uses "watchlater-pending-deletes.json".
+	PendingDeletesFileName string
+	// SchemaDBName overrides the database name reported in CheckSQLiteSchema errors
+	// (default "library.db").
+	SchemaDBName string
+	// SchemaVersion overrides the maximum supported PRAGMA user_version checked on
+	// open (0 uses CurrentSchemaVersion = 2).
+	SchemaVersion int
+	// SkipSchemaVersionStamp creates all Store tables/indexes without running
+	// library.db's v1->v2 migration or stamping PRAGMA user_version (used when a
+	// caller such as watchlater.db manages its own PRAGMA user_version).
+	SkipSchemaVersionStamp bool
 	// DeferPendingDeletes delays executing pending-deletes.json cleanup until
 	// after index rebuild completes (e.g. when library.db was newly created or
 	// recovered empty from corruption). The ledger is still validated on open so
@@ -59,6 +79,30 @@ type OpenOptions struct {
 	// removed by swap recovery (used for standalone startup recovery before
 	// download.Manager attaches via SetStageDirProtector).
 	StageDirProtector func(itemDir, stageDir string) bool
+}
+
+const (
+	DefaultManifestFileName = "item.json"
+	WatchLaterManifestName  = "wl-item.json"
+	WatchLaterRootDirName   = "watchlater"
+)
+
+func normalizeSafeBasename(raw, fallback string) (string, error) {
+	name := strings.TrimSpace(raw)
+	if name == "" {
+		return fallback, nil
+	}
+	if name == "." || name == ".." || strings.ContainsAny(name, `/\:\x00`) || filepath.Base(name) != name {
+		return "", fmt.Errorf("library: invalid basename %q", raw)
+	}
+	if storage.IsTempName(name) {
+		return "", fmt.Errorf("library: temporary basename %q is not allowed", raw)
+	}
+	return name, nil
+}
+
+func isAnyManifestFileName(rel string) bool {
+	return strings.EqualFold(rel, DefaultManifestFileName) || strings.EqualFold(rel, WatchLaterManifestName)
 }
 
 type dirLockEntry struct {
@@ -383,6 +427,10 @@ type Store struct {
 	extraRoots             []string
 	rootsFilePath          string
 	pendingDeletesPath     string
+	manifestFile           string
+	schemaDBName           string
+	schemaVersion          int
+	skipSchemaVersionStamp bool
 	pendingDeletesDeferred bool
 	node                   *ItemNode
 	onSaved                []func(ItemMetadata)
@@ -407,6 +455,26 @@ func OpenWithDataDir(db *sql.DB, cacheDir, dataDir string) (*Store, error) {
 
 // OpenWithOptions initializes the library Store with an explicit dataDir and startup options.
 func OpenWithOptions(db *sql.DB, cacheDir, dataDir string, opts OpenOptions) (*Store, error) {
+	manifestName, err := normalizeSafeBasename(opts.ManifestFileName, DefaultManifestFileName)
+	if err != nil {
+		return nil, err
+	}
+	rootsName, err := normalizeSafeBasename(opts.RootsFileName, "library-roots.json")
+	if err != nil {
+		return nil, err
+	}
+	pendingName, err := normalizeSafeBasename(opts.PendingDeletesFileName, "pending-deletes.json")
+	if err != nil {
+		return nil, err
+	}
+	schemaDBName := strings.TrimSpace(opts.SchemaDBName)
+	if schemaDBName == "" {
+		schemaDBName = "library.db"
+	}
+	schemaVer := opts.SchemaVersion
+	if schemaVer <= 0 {
+		schemaVer = CurrentSchemaVersion
+	}
 	cleanCache := filepath.Clean(cacheDir)
 	cleanData := filepath.Clean(dataDir)
 	if dataDir == "" {
@@ -416,8 +484,12 @@ func OpenWithOptions(db *sql.DB, cacheDir, dataDir string, opts OpenOptions) (*S
 		db:                     db,
 		cacheDir:               cleanCache,
 		dataDir:                cleanData,
-		rootsFilePath:          filepath.Join(cleanData, "library-roots.json"),
-		pendingDeletesPath:     filepath.Join(cleanData, "pending-deletes.json"),
+		rootsFilePath:          filepath.Join(cleanData, rootsName),
+		pendingDeletesPath:     filepath.Join(cleanData, pendingName),
+		manifestFile:           manifestName,
+		schemaDBName:           schemaDBName,
+		schemaVersion:          schemaVer,
+		skipSchemaVersionStamp: opts.SkipSchemaVersionStamp,
 		pendingDeletesDeferred: opts.DeferPendingDeletes,
 		deferSwapRecovery:      opts.DeferSwapRecovery,
 		stageDirProtector:      opts.StageDirProtector,
@@ -446,6 +518,15 @@ func OpenWithOptions(db *sql.DB, cacheDir, dataDir string, opts OpenOptions) (*S
 		}
 	}
 	return s, nil
+}
+
+// ManifestFileName returns the per-item manifest filename used by this Store
+// ("item.json" by default, or "wl-item.json" for Watch-Later).
+func (s *Store) ManifestFileName() string {
+	if s == nil || strings.TrimSpace(s.manifestFile) == "" {
+		return DefaultManifestFileName
+	}
+	return s.manifestFile
 }
 
 // SetDeferSwapRecovery controls whether RebuildIndex defers interrupted swap
@@ -950,7 +1031,7 @@ func (s *Store) mutateItemManifest(
 			ItemDir: itemDir,
 		}
 		if opts.LoadDiskManifest {
-			itemJSONPath := filepath.Join(itemDir, "item.json")
+			itemJSONPath := filepath.Join(itemDir, s.ManifestFileName())
 			raw, rErr := os.ReadFile(itemJSONPath)
 			if rErr == nil {
 				if diskMeta, pErr := ParseItemMetadata(raw); pErr == nil {
@@ -984,14 +1065,15 @@ func (s *Store) mutateItemManifest(
 		}
 
 		if action == manifestCommitDiskAndIndex {
+			manifestName := s.ManifestFileName()
 			if opts.LoadDiskManifest {
 				if !state.DiskMissing && (!state.HasDisk || state.Disk.ItemKey != updated.ItemKey) {
 					return ItemMetadata{}, false, fmt.Errorf("library: 目标清单无法确认归属，原文件已保留")
 				}
-				if err := writeItemManifestAtomic(updated); err != nil {
+				if err := writeItemManifestAtomicWithName(updated, manifestName); err != nil {
 					return ItemMetadata{}, false, err
 				}
-			} else if err := writeItemManifestToDisk(updated); err != nil {
+			} else if err := writeItemManifestToDiskWithName(updated, manifestName); err != nil {
 				return ItemMetadata{}, false, err
 			}
 		}
@@ -1193,7 +1275,14 @@ func (s *Store) saveItem(itemDir string, meta ItemMetadata, checkHash bool) (Ite
 }
 
 func writeItemManifestToDisk(meta ItemMetadata) error {
-	itemJSONPath := filepath.Join(meta.ItemDir, "item.json")
+	return writeItemManifestToDiskWithName(meta, DefaultManifestFileName)
+}
+
+func writeItemManifestToDiskWithName(meta ItemMetadata, manifestName string) error {
+	if strings.TrimSpace(manifestName) == "" {
+		manifestName = DefaultManifestFileName
+	}
+	itemJSONPath := filepath.Join(meta.ItemDir, manifestName)
 	if raw, err := os.ReadFile(itemJSONPath); err == nil {
 		previous, err := ParseItemMetadata(raw)
 		if err != nil || previous.ItemKey != meta.ItemKey {
@@ -1202,11 +1291,18 @@ func writeItemManifestToDisk(meta ItemMetadata) error {
 	} else if !os.IsNotExist(err) {
 		return err
 	}
-	return writeItemManifestAtomic(meta)
+	return writeItemManifestAtomicWithName(meta, manifestName)
 }
 
 func writeItemManifestAtomic(meta ItemMetadata) error {
-	itemJSONPath := filepath.Join(meta.ItemDir, "item.json")
+	return writeItemManifestAtomicWithName(meta, DefaultManifestFileName)
+}
+
+func writeItemManifestAtomicWithName(meta ItemMetadata, manifestName string) error {
+	if strings.TrimSpace(manifestName) == "" {
+		manifestName = DefaultManifestFileName
+	}
+	itemJSONPath := filepath.Join(meta.ItemDir, manifestName)
 	// The folder may have been emptied and removed by an upload (rclone
 	// move); the manifest is written into a new one (remote.md §6.1).
 	if err := os.MkdirAll(meta.ItemDir, 0o700); err != nil {

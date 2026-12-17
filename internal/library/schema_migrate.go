@@ -29,11 +29,19 @@ func SetMigrateV2HookForTest(fn func(tx *sql.Tx) error) func() {
 }
 
 func (s *Store) initSchema() error {
-	v, err := storage.CheckSQLiteSchema(s.db, "library.db", CurrentSchemaVersion)
+	dbName := strings.TrimSpace(s.schemaDBName)
+	if dbName == "" {
+		dbName = "library.db"
+	}
+	targetVer := s.schemaVersion
+	if targetVer <= 0 {
+		targetVer = CurrentSchemaVersion
+	}
+	v, err := storage.CheckSQLiteSchema(s.db, dbName, targetVer)
 	if err != nil {
 		return err
 	}
-	if v < CurrentSchemaVersion {
+	if !s.skipSchemaVersionStamp && v < CurrentSchemaVersion {
 		return s.migrateSchemaToV2()
 	}
 	for _, q := range schemaV2Statements() {

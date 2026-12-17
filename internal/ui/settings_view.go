@@ -27,6 +27,7 @@ var settingsCategories = []struct {
 	{"quality", "play", "画质与音质"},
 	{"rules", "grid", "缓存标签"},
 	{"subscription", "refresh", "订阅与直播"},
+	{"watchlater", "watchlater", "稍后再看"},
 	{"storage", "folder", "存储"},
 	{"general", "sliders", "常规"},
 	{"network", "link", "网络"},
@@ -198,6 +199,12 @@ func (a *App) renderSettingsSidebar(c *ui.Context, compact bool) {
 					a.GeneralAutostartError = ""
 				}
 				a.SettingsCategory = ct.Key
+				if ct.Key == "watchlater" || ct.Key == "storage" {
+					a.WatchLater.DirInput = strings.TrimSpace(a.DraftSettings.WatchLater.Dir)
+					a.WatchLater.DirError = ""
+					a.markWatchLaterDirty()
+					a.ensureWatchLaterFresh()
+				}
 			}
 		}
 	})
@@ -215,6 +222,8 @@ func (a *App) renderSettingsCategoryContent(c *ui.Context) {
 		a.renderQualitySettings(c)
 	case "subscription":
 		a.renderSubscriptionSettings(c)
+	case "watchlater":
+		a.renderWatchLaterSettings(c)
 	case "storage":
 		a.renderStorageSettings(c)
 	case "general":
@@ -923,6 +932,7 @@ func (a *App) probeSiteBackoff(siteID string) {
 func (a *App) renderStorageSettings(c *ui.Context) {
 	a.ensureLibraryStatisticsFresh()
 	a.ensureBackfillSummaryFresh()
+	a.ensureWatchLaterFresh()
 	diag := a.diagnosticsSnapshotCached()
 	loc := a.backend.Locations()
 	stats := a.libraryStatistics
@@ -1001,6 +1011,27 @@ func (a *App) renderStorageSettings(c *ui.Context) {
 						})
 					}
 				})
+			})
+			// Independent Watch-Later cache directory & disk usage summary (DEC-109, docs/ui.md §3.13)
+			wlStats := a.WatchLater.Stats
+			wlUsage := fmt.Sprintf("稍后再看独立存储（%d 条 · %s", wlStats.TotalActive, FormatBytes(wlStats.TotalBytes))
+			if wlStats.SoftLimitGB > 0 {
+				wlUsage += fmt.Sprintf(" / 软上限 %d GB", wlStats.SoftLimitGB)
+			}
+			wlUsage += "）"
+			wlDirText := firstNonEmptyStrUI(wlStats.Dir, "默认：<缓存目录>/watchlater")
+			ui.Row(c).Label("存储稍后再看独立空间行").FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(8).ClipX().Children(func() {
+				ui.Column(c).Grow(1).Gap(2).ClipX().Children(func() {
+					ui.Text(c, wlUsage).FontSize(13).FontWeight(600).TextColor(ColorTextMain).SingleLine()
+					ui.Text(c, wlDirText).FontSize(12).Font(MonoFont).TextColor(ColorTextMuted).SingleLine()
+				})
+				if OutlinePillButton(c, "稍后再看设置…", "存储跳转稍后再看设置").Shrink(0).Clicked() {
+					a.WatchLater.DirInput = strings.TrimSpace(a.DraftSettings.WatchLater.Dir)
+					a.WatchLater.DirError = ""
+					a.SettingsCategory = "watchlater"
+					a.markWatchLaterDirty()
+					a.ensureWatchLaterFresh()
+				}
 			})
 			// Historical cache standard backfill row (DEC-079, DEC-096)
 			activeBackfills := a.activeBackfillQueues()

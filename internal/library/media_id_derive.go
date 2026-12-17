@@ -809,11 +809,20 @@ func DeriveMissingMediaIDsFromDiskIfMissing(meta *ItemMetadata) (changed bool, c
 	if complete || strings.TrimSpace(meta.ItemDir) == "" || !IsMediaIDProtectedSite(meta.Site) {
 		return changed, complete
 	}
-	itemJSONPath, err := ResolveItemPathRead(meta.ItemDir, "item.json")
+	itemJSONPath, err := ResolveItemPathRead(meta.ItemDir, DefaultManifestFileName)
 	if err != nil {
 		return changed, complete
 	}
 	info, err := os.Stat(itemJSONPath)
+	if err != nil || info.IsDir() || info.Size() <= 0 || info.Size() > maxRawItemJSONBytesForDerive {
+		if altPath, altErr := ResolveItemPathRead(meta.ItemDir, WatchLaterManifestName); altErr == nil {
+			if altInfo, sErr := os.Stat(altPath); sErr == nil && !altInfo.IsDir() && altInfo.Size() > 0 && altInfo.Size() <= maxRawItemJSONBytesForDerive {
+				itemJSONPath = altPath
+				info = altInfo
+				err = nil
+			}
+		}
+	}
 	if err != nil || info.IsDir() || info.Size() <= 0 || info.Size() > maxRawItemJSONBytesForDerive {
 		return changed, complete
 	}

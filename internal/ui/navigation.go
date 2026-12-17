@@ -172,6 +172,8 @@ func (a *App) closeAllModalsAndOverlays() {
 	a.SubFile.ImportOpen = false
 	a.ConflictDiff.Open = false
 	a.XUserLists.Open = false
+	a.WatchLater.closeAllModals()
+	a.WatchLater.closeMenus()
 	a.clearTaskInlineConfirms()
 	a.subImportGen++
 	a.exitLibrarySelectMode()
@@ -416,6 +418,9 @@ func (a *App) navigate(rawRoute string, fromBack bool) {
 	if prevRoute == RouteLibrary && route != RouteLibrary {
 		a.exitLibrarySelectMode()
 	}
+	if prevRoute == RouteWatchLater && route != RouteWatchLater {
+		a.WatchLater.closeMenus()
+	}
 	if route == RouteHome && a.CurrentRoute == RouteHome && a.HomeActorFilter != nil {
 		a.closeHomeActorFeed()
 	}
@@ -454,6 +459,9 @@ func (a *App) navigate(rawRoute string, fromBack bool) {
 	}
 	a.CurrentRoute = route
 	if !a.deferInitialRefresh {
+		if route == RouteWatchLater && a.backend.HasAnyLogin() {
+			a.markWatchLaterDirty()
+		}
 		if (route == RouteLibrary || route == RouteLibraryItem) && a.libraryItemsDirty && a.backend.HasAnyLogin() {
 			if a.hasAsyncRefreshLoop() {
 				a.scheduleLibraryItemsAsyncRefresh()

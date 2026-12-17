@@ -133,6 +133,7 @@ type Backend struct {
 	cacheMig                    cacheMigrationState
 	conflictPrefetch            *conflictPrefetchCache
 	conflictStager              *conflictStageScheduler
+	wl                          *watchLaterRuntime
 }
 
 // NewBackend initializes all storage, credential, site, library, download, subscription, and live components.
@@ -184,6 +185,11 @@ func NewBackend(opts Options) (*Backend, error) {
 			Name:    "companion.json",
 			Kind:    storage.SchemaJSON,
 			Current: 1,
+		},
+		storage.SchemaFile{
+			Name:    watchLaterDBFileName,
+			Kind:    storage.SchemaSQLite,
+			Current: watchLaterDBSchemaVersion,
 		},
 	)
 	if _, err := storage.GuardDataSchemas(loc.DataDir, allSchemas); err != nil {
@@ -256,6 +262,7 @@ func NewBackend(opts Options) (*Backend, error) {
 	var (
 		db        *sql.DB
 		updatesDB *sql.DB
+		wlRT      *watchLaterRuntime
 		bgCancel  context.CancelFunc
 		initOK    bool
 	)
@@ -265,6 +272,9 @@ func NewBackend(opts Options) (*Backend, error) {
 		}
 		if bgCancel != nil {
 			bgCancel()
+		}
+		if wlRT != nil {
+			_ = wlRT.Stop()
 		}
 		if updatesDB != nil {
 			_ = updatesDB.Close()
@@ -503,6 +513,9 @@ func NewBackend(opts Options) (*Backend, error) {
 		if b.queue != nil {
 			b.queue.onDownloadUpdated(t.Site)
 		}
+		if b.wl != nil && b.wl.dl != nil && (t.Status == "completed" || t.Status == "failed" || t.Status == "canceled" || t.Status == "partial" || t.Status == "paused") {
+			b.wl.dl.Wake()
+		}
 	})
 	if err != nil {
 		return nil, err
@@ -648,6 +661,9 @@ func NewBackend(opts Options) (*Backend, error) {
 		if b.conflictStager != nil {
 			b.conflictStager.NotifySite(siteID)
 		}
+		if b.wl != nil {
+			b.wl.onBackoffCleared(siteID)
+		}
 		if b.events != nil {
 			b.events.PublishSite(EventSubscriptionChecked, string(siteID), "backoff_cleared")
 		}
@@ -688,12 +704,24 @@ func NewBackend(opts Options) (*Backend, error) {
 	}
 	b.live = liveMgr
 
+	if opts.Profile != ProfileRemote {
+		var wlCorrupt []string
+		wlRT, wlCorrupt, err = newWatchLaterRuntime(b, opts)
+		if err != nil {
+			return nil, err
+		}
+		if len(wlCorrupt) > 0 {
+			b.corruptFiles = append(b.corruptFiles, wlCorrupt...)
+		}
+		b.wl = wlRT
+	}
+
 	biliClient.SetAccountReplacingHandler(func() {
 		b.pauseSiteActiveWorkAsync(site.Bilibili, "auth_required", "哔哩哔哩登录账号已变更，任务已暂停")
 	})
 	biliClient.SetAutomaticRequestHandlersFor(
 		func(source string) error {
-			return subMgr.SiteAutomaticRequestAllowedFor(string(site.Bilibili), source)
+			return b.siteAutomaticRequestAllowedFor(site.Bilibili, source)
 		},
 		func(source, kind string) {
 			if source == "cache_queue" && kind == site.ErrKindRiskControl && b.queue != nil && b.queue.isRunningSiteBackfill(site.Bilibili) {
@@ -704,7 +732,7 @@ func NewBackend(opts Options) (*Backend, error) {
 	)
 	dyClient.SetAutomaticRequestHandlers(
 		func(_ context.Context, source string, _ string) error {
-			return subMgr.SiteAutomaticRequestAllowedFor(string(site.Douyin), source)
+			return b.siteAutomaticRequestAllowedFor(site.Douyin, source)
 		},
 		func(source string, err error) {
 			kind := site.KindOf(err)
@@ -716,7 +744,7 @@ func NewBackend(opts Options) (*Backend, error) {
 	)
 	wbClient.SetAutomaticRequestHandlers(
 		func(_ context.Context, source string, _ string) error {
-			return subMgr.SiteAutomaticRequestAllowedFor(string(site.Weibo), source)
+			return b.siteAutomaticRequestAllowedFor(site.Weibo, source)
 		},
 		func(source string, err error) {
 			kind := site.KindOf(err)
@@ -728,7 +756,7 @@ func NewBackend(opts Options) (*Backend, error) {
 	)
 	xClient.SetAutomaticRequestHandlers(
 		func(_ context.Context, source string, _ string) error {
-			return subMgr.SiteAutomaticRequestAllowedFor(string(site.X), source)
+			return b.siteAutomaticRequestAllowedFor(site.X, source)
 		},
 		func(_ string, err error) {
 			b.recordXAutomaticStop(err)
@@ -747,7 +775,14 @@ func NewBackend(opts Options) (*Backend, error) {
 	subMgr.SetSiteAuthCheck(func(siteID site.ID) bool {
 		return b.credMgr.HasActiveCredential(string(siteID))
 	})
+	subMgr.SetPreAutoCacheAdopt(func(ctx context.Context, siteID, kind, rawID string) bool {
+		return b.TryAdoptWatchLaterForMain(ctx, library.CanonicalItemKey(siteID, kind, rawID), nil)
+	})
 	subMgr.RegisterAutoCacheEnqueuer(site.Douyin, func(ctx context.Context, item subscription.UpdateItem) (string, error) {
+		if b.TryAdoptWatchLaterForMain(ctx, library.CanonicalItemKey(string(site.Douyin), "video", item.DynID), nil) ||
+			b.TryAdoptWatchLaterForMain(ctx, library.CanonicalItemKey(string(site.Douyin), "dynamic", item.DynID), nil) {
+			return "", nil
+		}
 		// The update came from the subscribed account's works list: a
 		// co-creation by someone else goes to that account's folder.
 		t, err := b.enqueueDouyinWorkWithSource(ctx, item.DynID, "auto", item.UID, b.subscribedAccountName(site.Douyin, item.UID))
@@ -764,6 +799,9 @@ func NewBackend(opts Options) (*Backend, error) {
 				DynamicID: strings.TrimSpace(item.DynID),
 			}
 		}
+		if b.TryAdoptWatchLaterForMain(ctx, library.CanonicalItemKey(string(site.Weibo), "dynamic", item.DynID), via) {
+			return "", nil
+		}
 		t, err := b.enqueueWeiboPostWithSource(ctx, item.DynID, "auto", via, nil)
 		return t.TaskID, err
 	})
@@ -777,6 +815,9 @@ func NewBackend(opts Options) (*Backend, error) {
 				Name:      b.subscribedAccountName(site.X, item.UID),
 				DynamicID: strings.TrimSpace(item.DynID),
 			}
+		}
+		if b.TryAdoptWatchLaterForMain(ctx, library.CanonicalItemKey(string(site.X), "dynamic", item.DynID), via) {
+			return "", nil
 		}
 		t, err := b.enqueueXPostWithSource(ctx, item.DynID, "auto", via, nil)
 		return t.TaskID, err
@@ -854,6 +895,11 @@ func NewBackend(opts Options) (*Backend, error) {
 			if b.conflictStager != nil {
 				b.conflictStager.StartWithGate(bgCtx, swapRecoveryReady)
 			}
+			if b.wl != nil {
+				if err := b.wl.Start(bgCtx); err != nil {
+					return nil, err
+				}
+			}
 			b.pruneAccountAvatars()
 			b.bgWg.Add(1)
 			go b.runRenewalLoop(bgCtx)
@@ -919,6 +965,9 @@ func (b *Backend) pauseSiteActiveWork(targetSite site.ID, reasonCode, reasonMsg 
 	if b.live != nil {
 		b.live.StopForSite(targetSite, reasonCode)
 	}
+	if b.wl != nil {
+		b.wl.pauseForSite(targetSite, reasonCode, reasonMsg)
+	}
 }
 
 // pauseSiteActiveWorkAsync pauses downloads and cache queues synchronously, and
@@ -932,6 +981,9 @@ func (b *Backend) pauseSiteActiveWorkAsync(targetSite site.ID, reasonCode, reaso
 	}
 	if b.queue != nil {
 		b.queue.pauseForSite(targetSite, reasonCode, reasonMsg)
+	}
+	if b.wl != nil {
+		b.wl.pauseForSite(targetSite, reasonCode, reasonMsg)
 	}
 	if b.live != nil {
 		liveMgr := b.live
@@ -976,6 +1028,11 @@ func (b *Backend) Close() error {
 		_ = os.RemoveAll(b.previewDir)
 	}
 	var errs []error
+	if b.wl != nil {
+		if err := b.wl.Stop(); err != nil {
+			errs = append(errs, err)
+		}
+	}
 	if b.updatesDB != nil {
 		if err := b.updatesDB.Close(); err != nil {
 			errs = append(errs, err)
@@ -1471,6 +1528,18 @@ func (b *Backend) UpdateSettings(next settings.Settings) (settings.Settings, err
 			return prev, &site.Error{Kind: site.ErrKindBadRequest, Message: err.Error()}
 		}
 	}
+	if strings.TrimSpace(preview.WatchLater.Dir) != "" {
+		cleanWLDir, wlErr := library.ValidateCacheDirPath(preview.WatchLater.Dir)
+		if wlErr != nil {
+			b.settingsMu.Unlock()
+			return prev, &site.Error{Kind: site.ErrKindBadRequest, Message: wlErr.Error(), Err: wlErr}
+		}
+		if samePath(cleanWLDir, preview.CacheDir) {
+			b.settingsMu.Unlock()
+			return prev, &site.Error{Kind: site.ErrKindBadRequest, Message: "稍后再看目录不能与主媒体库缓存根目录相同"}
+		}
+		preview.WatchLater.Dir = cleanWLDir
+	}
 	var rollbackAutostart func()
 	if b.profile != ProfileRemote && preview.Window.AutoStart != prev.Window.AutoStart {
 		rollbackAutostart, err = b.applyAutostartToggle(preview.Window.AutoStart)
@@ -1528,6 +1597,9 @@ func (b *Backend) UpdateSettings(next settings.Settings) (settings.Settings, err
 		for _, sid := range wakeQuotaSites {
 			b.conflictStager.NotifySite(sid)
 		}
+	}
+	if b.wl != nil {
+		b.wl.onSettingsUpdated(prev, updated)
 	}
 	b.events.Publish(EventSettingsChanged, "updated")
 	return updated, nil
