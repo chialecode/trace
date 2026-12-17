@@ -96,9 +96,13 @@ const (
 )
 
 type sessionDriver struct {
-	siteID          site.ID
-	saveCover       func(ctx context.Context) error
-	currentMeta     func() partStreamMeta
+	siteID      site.ID
+	saveCover   func(ctx context.Context) error
+	currentMeta func() partStreamMeta
+	// prepareStream (optional) runs before currentMeta whenever no stream
+	// connection is open; it may open one (e.g. a probed real_origin stream) and
+	// switch the stream metadata. A returned error is a session stop error.
+	prepareStream   func(ctx context.Context, flvConn **activeFLVConn) error
 	updateStateMeta func(meta partStreamMeta) // called under m.mu
 	recordPart      func(ctx context.Context, flvConn **activeFLVConn, partPath string, beforeCreatePart func() error) (int64, error)
 	reportStopError func(ctx context.Context, err error, reason string)
@@ -519,6 +523,18 @@ sessionLoop:
 			}
 			m.setSessionStop(sess, "storage", err)
 			break
+		}
+
+		if driver.prepareStream != nil && flvConn == nil {
+			if prepErr := driver.prepareStream(ctx, &flvConn); prepErr != nil {
+				if ctx.Err() != nil {
+					break
+				}
+				reason := firstNonEmpty(liveStopReason(prepErr), site.ErrKindNetwork)
+				driver.reportStopError(ctx, prepErr, reason)
+				m.setSessionStop(sess, reason, prepErr)
+				break
+			}
 		}
 
 		partRel := fmt.Sprintf("part-%03d.mp4", sess.nextPart)

@@ -6,7 +6,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/url"
+	"slices"
 	"sort"
+	"strconv"
 	"strings"
 
 	"trace.invalid/trace/internal/site"
@@ -72,12 +74,13 @@ func (r *LiveRoomDetail) LiveDedupeKey() string {
 }
 
 type rawLiveQualityOption struct {
-	Name     string      `json:"name"`
-	SDKKey   string      `json:"sdk_key"`
-	Level    int         `json:"level"`
-	VBitRate json.Number `json:"v_bit_rate"`
-	Disable  int         `json:"disable"`
-	FPS      int         `json:"fps"`
+	Name       string      `json:"name"`
+	SDKKey     string      `json:"sdk_key"`
+	Level      int         `json:"level"`
+	VBitRate   json.Number `json:"v_bit_rate"`
+	Disable    int         `json:"disable"`
+	FPS        int         `json:"fps"`
+	Resolution string      `json:"resolution"`
 }
 
 type rawLivePullData struct {
@@ -914,12 +917,101 @@ type flvTierCandidate struct {
 	codec         string
 	optBitrateBps int64
 	bitrateBps    int64
+	width         int
+	height        int
 	urls          []string
+}
+
+// Douyin "真原画" (real_origin) is not an official tier: community recorders
+// observed that the audio-only `ao` pull URL with its only_audio=1 query pair
+// removed serves the untranscoded source stream. It is only offered as a probed
+// candidate next to a normal FLV choice, never as the sole plan.
+const (
+	douyinRealOriginQualityID = 10001
+	douyinRealOriginLabel     = "真原画"
+)
+
+// stripOnlyAudioParam removes every only_audio=1 pair from raw's query while
+// keeping the remaining pairs byte-for-byte in their original order, so signed
+// CDN parameters are never re-encoded. It returns "" when raw has no such pair.
+func stripOnlyAudioParam(raw string) string {
+	raw = strings.TrimSpace(raw)
+	qIdx := strings.IndexByte(raw, '?')
+	if qIdx < 0 {
+		return ""
+	}
+	base, rest := raw[:qIdx], raw[qIdx+1:]
+	frag := ""
+	if h := strings.IndexByte(rest, '#'); h >= 0 {
+		rest, frag = rest[:h], rest[h:]
+	}
+	pairs := strings.Split(rest, "&")
+	kept := make([]string, 0, len(pairs))
+	removed := false
+	for _, p := range pairs {
+		k, v, _ := strings.Cut(p, "=")
+		if strings.EqualFold(k, "only_audio") && strings.TrimSpace(v) == "1" {
+			removed = true
+			continue
+		}
+		if p != "" {
+			kept = append(kept, p)
+		}
+	}
+	if !removed {
+		return ""
+	}
+	out := base
+	if len(kept) > 0 {
+		out += "?" + strings.Join(kept, "&")
+	}
+	return out + frag
+}
+
+// parseLiveResolution parses "1920x1080" / "1080*1920" style nominal resolutions.
+func parseLiveResolution(raw string) (int, int) {
+	raw = strings.ToLower(strings.TrimSpace(raw))
+	sep := strings.IndexAny(raw, "x*")
+	if sep <= 0 {
+		return 0, 0
+	}
+	w, errW := strconv.Atoi(strings.TrimSpace(raw[:sep]))
+	h, errH := strconv.Atoi(strings.TrimSpace(raw[sep+1:]))
+	if errW != nil || errH != nil || w <= 0 || h <= 0 || w > 16384 || h > 16384 {
+		return 0, 0
+	}
+	return w, h
+}
+
+// parseSDKParamsResolution reads the nominal "resolution" field of sdk_params.
+func parseSDKParamsResolution(raw string) (int, int) {
+	if strings.TrimSpace(raw) == "" {
+		return 0, 0
+	}
+	var sp struct {
+		Resolution string `json:"resolution"`
+	}
+	if json.Unmarshal([]byte(raw), &sp) != nil {
+		return 0, 0
+	}
+	return parseLiveResolution(sp.Resolution)
+}
+
+// excludeStrings returns in without any value present in drop, keeping order.
+func excludeStrings(in, drop []string) []string {
+	out := make([]string, 0, len(in))
+	for _, v := range in {
+		if !slices.Contains(drop, v) {
+			out = append(out, v)
+		}
+	}
+	return out
 }
 
 func selectFLVFromStreamURL(s *rawLiveStreamURL, codecOrder []string, mediaSpec site.MediaTransportSpec, allowLocalhost bool) (site.LiveStreamPlan, error) {
 	prefCodec := preferredCodecFromOrder(codecOrder)
 	var candidates []flvTierCandidate
+	var realOriginURLs []string
 	sawAudioOnlyURL := false
 	sawHLSURL := false
 	collectedQualOpts := make(map[string]rawLiveQualityOption)
@@ -965,6 +1057,20 @@ func selectFLVFromStreamURL(s *rawLiveStreamURL, codecOrder []string, mediaSpec 
 			return "", false
 		}
 		return uStr, true
+	}
+
+	// addRealOriginURL derives a real_origin candidate URL from an audio-only
+	// pull URL; it never changes how the regular tiers are chosen.
+	addRealOriginURL := func(raw string) {
+		uStr := upgradeDouyinHTTPS(raw, allowLocalhost)
+		if uStr == "" || !isAudioOnlyStreamURL(uStr) {
+			return
+		}
+		stripped := stripOnlyAudioParam(uStr)
+		if stripped == "" || isAudioOnlyStreamURL(stripped) || mediaSpec.ValidateURL(stripped) != nil {
+			return
+		}
+		realOriginURLs = append(realOriginURLs, stripped)
 	}
 
 	sameLiveTier := func(a, b liveQualityTierSpec) bool {
@@ -1022,6 +1128,11 @@ func selectFLVFromStreamURL(s *rawLiveStreamURL, codecOrder []string, mediaSpec 
 				if !appendOnlyToExisting {
 					sawAudioOnlyURL = true
 				}
+				for _, lineName := range []string{"main", "backup"} {
+					if line, exists := lineMap[lineName]; exists {
+						addRealOriginURL(line.FLV)
+					}
+				}
 				continue
 			}
 			spec, optBitrateBps, ok := resolveLiveTierSpec(lowerTier, qualOpts)
@@ -1043,6 +1154,7 @@ func selectFLVFromStreamURL(s *rawLiveStreamURL, codecOrder []string, mediaSpec 
 			var urls []string
 			codec := ""
 			var bitrateBps int64
+			var width, height int
 			tierHasHLS := false
 			for _, lineName := range lineOrder {
 				line, exists := lineMap[lineName]
@@ -1055,13 +1167,16 @@ func selectFLVFromStreamURL(s *rawLiveStreamURL, codecOrder []string, mediaSpec 
 				}
 				if uStr, valid := checkURL(line.FLV); valid {
 					urls = append(urls, uStr)
-					if codec == "" || bitrateBps == 0 {
+					if codec == "" || bitrateBps == 0 || width == 0 {
 						cName, br := parseSDKParamsCodecAndBitrate(line.SDKParams)
 						if codec == "" {
 							codec = cName
 						}
 						if bitrateBps == 0 {
 							bitrateBps = br
+						}
+						if width == 0 {
+							width, height = parseSDKParamsResolution(line.SDKParams)
 						}
 					}
 				}
@@ -1082,11 +1197,18 @@ func selectFLVFromStreamURL(s *rawLiveStreamURL, codecOrder []string, mediaSpec 
 				if bitrateBps == 0 && optBitrateBps > 0 {
 					bitrateBps = optBitrateBps
 				}
+				if width == 0 {
+					if opt, hasOpt := qualOpts[lowerTier]; hasOpt {
+						width, height = parseLiveResolution(opt.Resolution)
+					}
+				}
 				candidates = append(candidates, flvTierCandidate{
 					tier:          spec,
 					codec:         codec,
 					optBitrateBps: optBitrateBps,
 					bitrateBps:    bitrateBps,
+					width:         width,
+					height:        height,
 					urls:          urls,
 				})
 				recordFLVCovered(spec)
@@ -1141,6 +1263,7 @@ func selectFLVFromStreamURL(s *rawLiveStreamURL, codecOrder []string, mediaSpec 
 				if !hasPrimaryCandidates {
 					sawAudioOnlyURL = true
 				}
+				addRealOriginURL(rawURL)
 				continue
 			}
 			spec, ok := matchLiveTierByLegacyKey(upperKey)
@@ -1268,6 +1391,14 @@ func selectFLVFromStreamURL(s *rawLiveStreamURL, codecOrder []string, mediaSpec 
 	if bestHLSOnlyTier != nil && bestHLSOnlyTier.rank > best.tier.rank {
 		downgradeHint = fmt.Sprintf("该直播间最高档位（%s）仅提供 HLS 流，当前已降级录制 HTTP-FLV（%s）", bestHLSOnlyTier.label, best.tier.label)
 	}
+	var realOrigin *site.LiveStreamCandidate
+	if roURLs := excludeStrings(dedupStrings(realOriginURLs), best.urls); len(roURLs) > 0 {
+		realOrigin = &site.LiveStreamCandidate{
+			Quality:     douyinRealOriginQualityID,
+			QualityName: douyinRealOriginLabel,
+			URLs:        roURLs,
+		}
+	}
 	return site.LiveStreamPlan{
 		Site:          site.Douyin,
 		Transport:     site.LiveTransportHTTPFLV,
@@ -1280,6 +1411,9 @@ func selectFLVFromStreamURL(s *rawLiveStreamURL, codecOrder []string, mediaSpec 
 		DowngradeHint: downgradeHint,
 		URLs:          best.urls,
 		Media:         mediaSpec,
+		NominalWidth:  best.width,
+		NominalHeight: best.height,
+		RealOrigin:    realOrigin,
 	}, nil
 }
 

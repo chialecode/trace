@@ -48,6 +48,10 @@ type activeFLVConn struct {
 	body      io.ReadCloser
 	remuxer   *FLVRemuxer
 	sourceURL string
+	// needsReconnMark is set on connections opened outside recordFLVPart (the
+	// real_origin probe) so the first part using them still closes a pending
+	// reconnect incident like a freshly opened stream would.
+	needsReconnMark bool
 }
 
 func (c *activeFLVConn) Close() error {
@@ -159,6 +163,9 @@ func (m *Manager) recordFLVPartWithCallback(
 			remuxer:   remuxer,
 			sourceURL: openedURL,
 		}
+	} else if (*connPtr).needsReconnMark {
+		(*connPtr).needsReconnMark = false
+		m.markSessionReconnected(sess, m.now(), true, partBase)
 	}
 
 	if beforeCreatePart != nil {

@@ -472,6 +472,25 @@ type LiveStreamPlan struct {
 	DowngradeHint string             `json:"downgradeHint,omitempty"`
 	URLs          []string           `json:"-"`
 	Media         MediaTransportSpec `json:"-"`
+	// NominalWidth/NominalHeight are the upstream-declared resolution of the
+	// selected stream (0 when unknown); actual values come from the stream itself.
+	NominalWidth  int `json:"-"`
+	NominalHeight int `json:"-"`
+	// RealOrigin is an optional unofficial higher-fidelity candidate (Douyin
+	// "真原画") that the recorder may use only after a bounded first-video-frame
+	// probe succeeds; on any probe failure the plan's own URLs and metadata are
+	// used unchanged. Stream URLs stay in memory only.
+	RealOrigin *LiveStreamCandidate `json:"-"`
+}
+
+// LiveStreamCandidate describes an alternative live stream that must be probed
+// before use. URLs are never persisted or logged.
+type LiveStreamCandidate struct {
+	Quality     int
+	QualityName string
+	Codec       string
+	BitrateBps  int64
+	URLs        []string
 }
 
 // FormatLiveQualitySpec formats quality label and codec into "原画 · AVC" style display text.

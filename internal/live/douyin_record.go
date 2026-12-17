@@ -474,11 +474,64 @@ func (m *Manager) runDouyinRecordingSession(ctx context.Context, sess *recordSes
 		plan.Media = sess.transport
 	}
 	provider, _ := m.getSiteProvider(site.Douyin)
+	// realOriginTried marks that the current plan's real_origin candidate was
+	// already handled; it is reset whenever reconnect installs a fresh plan.
+	realOriginTried := false
+	var realOriginRetryAt time.Time
 
 	m.runSessionLoop(ctx, sess, sessionDriver{
 		siteID: site.Douyin,
 		saveCover: func(ctx context.Context) error {
 			return m.saveDouyinLiveCover(ctx, sess, plan.Media)
+		},
+		prepareStream: func(ctx context.Context, flvConn **activeFLVConn) error {
+			ro := plan.RealOrigin
+			if realOriginTried || ro == nil || len(ro.URLs) == 0 {
+				return nil
+			}
+			realOriginTried = true
+			now := m.now()
+			if now.Before(realOriginRetryAt) {
+				return nil
+			}
+			urls := m.orderSessionURLs(sess, ro.URLs)
+			leave := sess.enterExternal()
+			res := m.probeFLVFirstVideoFrame(ctx, plan.Media, urls[0], realOriginProbeTimeout, realOriginProbeMaxBytes)
+			leave()
+			if res.err != nil {
+				return res.err
+			}
+			if ctx.Err() != nil {
+				if res.conn != nil {
+					_ = res.conn.Close()
+				}
+				return nil
+			}
+			if res.conn == nil {
+				realOriginRetryAt = m.now().Add(realOriginRetryCooldown)
+				m.logEvent("INFO", "live real_origin fallback: site=%s room=%s host=%s reason=%s",
+					liveLogSite(sess), liveLogRoom(sess), liveLogHost(urls[0]), res.reason)
+				return nil
+			}
+			ok, why := chooseRealOrigin(res.codec, res.width, res.height, plan, codecOrder)
+			if !ok {
+				_ = res.conn.Close()
+				realOriginRetryAt = m.now().Add(realOriginRetryCooldown)
+				m.logEvent("INFO", "live real_origin skipped: site=%s room=%s codec=%s size=%dx%d fallback_codec=%s reason=%s",
+					liveLogSite(sess), liveLogRoom(sess), res.codec, res.width, res.height, firstNonEmpty(plan.Codec, "-"), why)
+				return nil
+			}
+			m.logEvent("INFO", "live real_origin selected: site=%s room=%s host=%s codec=%s size=%dx%d reason=%s",
+				liveLogSite(sess), liveLogRoom(sess), liveLogHost(res.conn.sourceURL), res.codec, res.width, res.height, why)
+			plan.Quality = ro.Quality
+			plan.QualityName = ro.QualityName
+			plan.Codec = firstNonEmpty(res.codec, ro.Codec)
+			plan.BitrateBps = ro.BitrateBps
+			plan.NominalWidth, plan.NominalHeight = res.width, res.height
+			plan.URLs = append([]string(nil), ro.URLs...)
+			plan.RealOrigin = nil
+			*flvConn = res.conn
+			return nil
 		},
 		currentMeta: func() partStreamMeta {
 			return partStreamMeta{
@@ -611,6 +664,7 @@ func (m *Manager) runDouyinRecordingSession(ctx context.Context, sess *recordSes
 			}
 			m.mu.Unlock()
 			plan = freshPlan
+			realOriginTried = false
 			return reconnectOK, nil
 		},
 		finalizeState: func(reason string, now time.Time) RoomState {
