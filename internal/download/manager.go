@@ -646,6 +646,26 @@ func (m *Manager) HasActiveTasks() bool {
 	return busy
 }
 
+// HasActiveTasksForSite reports whether any download worker of siteID is
+// currently running.
+func (m *Manager) HasActiveTasksForSite(siteID site.ID) bool {
+	if m == nil {
+		return false
+	}
+	want := strings.TrimSpace(string(siteID))
+	if want == "" {
+		return m.HasActiveTasks()
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for id := range m.activeRun {
+		if strings.EqualFold(strings.TrimSpace(m.activeSite[id]), want) {
+			return true
+		}
+	}
+	return false
+}
+
 // SetDispatchYieldChecker registers an optional predicate called before
 // claiming a queued task so low-priority isolated managers (e.g. Watch-Later)
 // can yield when primary downloads or live recordings are active.

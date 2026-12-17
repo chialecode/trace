@@ -422,7 +422,7 @@ func buildWatchLaterShotFixture(env *fixtureEnv) watchLaterFixture {
 					ErrorMessage: "源站返回 HTTP 429 限流，已停止重试以避免触发风控，可稍后手动重试",
 				},
 			},
-			SchedulerHint: "当前有直播正在录制，稍后再看自动缓存已让步，录制结束后自动继续",
+			SchedulerHint: "抖音正在录制直播，这些站点的稍后再看自动缓存已让步，结束后自动继续；其他站点照常缓存",
 		},
 		taskDetails: map[string]*download.Task{
 			"dl-wl-shot-1": {
@@ -643,7 +643,7 @@ func watchLaterShotScenes(env *fixtureEnv, app *ui.App) []sceneSpec {
 			},
 			RequiredTexts: []string{
 				"下载中 1 · 排队中 0 · 已暂停 1 · 失败/部分完成 1",
-				"当前有直播正在录制，稍后再看自动缓存已让步",
+				"抖音正在录制直播，这些站点的稍后再看自动缓存已让步",
 				"42% · 128 MB / 304 MB · 4.2 MB/s · 分片 120/616",
 				"已暂停",
 				"源站返回 HTTP 429 限流",

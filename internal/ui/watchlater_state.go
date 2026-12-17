@@ -124,6 +124,9 @@ type WatchLaterUIState struct {
 	AuthorClean  WatchLaterAuthorCleanState
 	ReaderModal  WatchLaterReaderModalState
 
+	// ForceContinueConfirmOpen shows the "全部继续缓存" confirmation dialog.
+	ForceContinueConfirmOpen bool
+
 	LastSyncNote string
 	LastSyncAt   time.Time
 }
@@ -201,7 +204,8 @@ func (s *WatchLaterUIState) hasOpenModal() bool {
 		s.AddLinkModal.Open ||
 		s.NoteModal.Open ||
 		s.AuthorClean.Open ||
-		s.ReaderModal.Open
+		s.ReaderModal.Open ||
+		s.ForceContinueConfirmOpen
 }
 
 func (s *WatchLaterUIState) closeAllModals() {
@@ -218,6 +222,7 @@ func (s *WatchLaterUIState) closeAllModals() {
 	s.AuthorClean.Open = false
 	s.AuthorClean.Error = ""
 	s.ReaderModal.Open = false
+	s.ForceContinueConfirmOpen = false
 }
 
 func (s *WatchLaterUIState) hasOpenMenu() bool {

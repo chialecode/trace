@@ -61,6 +61,7 @@ type watchLaterTestStub struct {
 	resumeTaskCalls     []string
 	cancelTaskCalls     []string
 	retryAllFailedSites []string
+	forceContinueCalls  []bool
 }
 
 func newWatchLaterTestStub(t *testing.T, base service.BackendAPI) *watchLaterTestStub {
@@ -302,7 +303,7 @@ func newWatchLaterTestStub(t *testing.T, base service.BackendAPI) *watchLaterTes
 					ErrorMessage:   "第 3 张原图请求超时（已缓存前 2 张）",
 				},
 			},
-			SchedulerHint: "当前有直播正在录制，稍后再看自动缓存已让步，录制结束后自动继续",
+			SchedulerHint: "抖音正在录制直播，这些站点的稍后再看自动缓存已让步，结束后自动继续；其他站点照常缓存",
 		},
 		taskDetails: map[string]*download.Task{
 			"dl-wl-active-1": {
@@ -606,6 +607,7 @@ func (s *watchLaterTestStub) ListWatchLaterTasks(_ context.Context) (service.Wat
 		Active:        append([]service.WatchLaterTaskEntry(nil), s.tasksSnapshot.Active...),
 		Failed:        append([]service.WatchLaterTaskEntry(nil), s.tasksSnapshot.Failed...),
 		SchedulerHint: s.tasksSnapshot.SchedulerHint,
+		ForceContinue: s.tasksSnapshot.ForceContinue,
 	}
 	return out, nil
 }
@@ -675,6 +677,14 @@ func (s *watchLaterTestStub) CancelWatchLaterTask(_ context.Context, taskID stri
 			break
 		}
 	}
+	return nil
+}
+
+func (s *watchLaterTestStub) SetWatchLaterForceContinue(on bool) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.forceContinueCalls = append(s.forceContinueCalls, on)
+	s.tasksSnapshot.ForceContinue = on
 	return nil
 }
 
@@ -1815,7 +1825,7 @@ func TestWatchLaterCachingProgressViewAndActions(t *testing.T) {
 	// Verify live telemetry copy: summary counts, progress %, bytes, speed, phase hint, yield banner, error callout.
 	for _, wantText := range []string{
 		"下载中 1 · 排队中 1 · 已暂停 1 · 失败/部分完成 2",
-		"当前有直播正在录制，稍后再看自动缓存已让步",
+		"抖音正在录制直播，这些站点的稍后再看自动缓存已让步",
 		"42%",
 		"128 MB / 304 MB",
 		"4 MB/s",
@@ -1942,6 +1952,43 @@ func TestWatchLaterCachingProgressViewAndActions(t *testing.T) {
 		t.Fatal("single-site RetryAllFailedWatchLater(weibo) should keep other sites' failed entries untouched")
 	}
 	app.setWatchLaterSiteFilter("all")
+	tt.Frame()
+
+	// "全部继续缓存" asks for confirmation first, then turns on the force-continue
+	// override; the button flips to "恢复自动让步" which turns it back off.
+	if err := tt.Click("全部继续缓存稍后再看（包括正在直播的站点）"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if _, ok := tt.Find("全部继续缓存确认弹窗"); !ok {
+		t.Fatal("全部继续缓存 should open a confirmation dialog before changing anything")
+	}
+	stub.mu.Lock()
+	callsBeforeConfirm := len(stub.forceContinueCalls)
+	stub.mu.Unlock()
+	if callsBeforeConfirm != 0 {
+		t.Fatalf("force-continue called before confirmation: %d calls", callsBeforeConfirm)
+	}
+	if err := tt.Click("确认全部继续缓存"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	app.refreshWatchLaterTasksSync()
+	tt.Frame()
+	if !tt.HasText("恢复自动让步") {
+		t.Fatal("after confirming, the progress bar should offer 恢复自动让步")
+	}
+	if err := tt.Click("恢复稍后再看自动让步"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	stub.mu.Lock()
+	forceCalls := append([]bool(nil), stub.forceContinueCalls...)
+	stub.mu.Unlock()
+	if len(forceCalls) != 2 || !forceCalls[0] || forceCalls[1] {
+		t.Fatalf("forceContinueCalls = %v, want [true false]", forceCalls)
+	}
+	app.refreshWatchLaterTasksSync()
 	tt.Frame()
 
 	// Empty state when no tasks remain.

@@ -491,7 +491,25 @@ func (b *Backend) ListWatchLaterTasks(ctx context.Context) (WatchLaterTasksSnaps
 		Active:        active,
 		Failed:        failed,
 		SchedulerHint: rt.computeSchedulerHint(active),
+		ForceContinue: rt.forceContinue.Load(),
 	}, nil
+}
+
+// SetWatchLaterForceContinue toggles the session-only "全部继续缓存" override.
+// While on, Watch-Later automatic caching and sync no longer yield to same-site
+// live recordings or main-queue downloads (cache-root migration, the storage
+// soft limit, site backoff and quota budgets still apply). It resets to off on
+// every app start.
+func (b *Backend) SetWatchLaterForceContinue(on bool) error {
+	rt, err := b.requireWatchLater()
+	if err != nil {
+		return err
+	}
+	rt.setForceContinue(on)
+	if b.events != nil {
+		b.events.Publish(EventWatchLaterTasksUpdated, "force-continue")
+	}
+	return nil
 }
 
 // GetWatchLaterTaskDetail returns the full download.Task (including per-file progress

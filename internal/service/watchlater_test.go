@@ -2554,3 +2554,66 @@ func TestWatchLaterSchedulerHintAndThrottledProgressEvents(t *testing.T) {
 		t.Fatalf("live CacheProgress = %v, want 0.65", afterTick.CacheProgress)
 	}
 }
+
+func TestWatchLaterYieldsOnlyForSameSitePrimaryWorkAndForceContinue(t *testing.T) {
+	t.Parallel()
+	b, err := NewBackend(Options{
+		Locations:        testLocations(t),
+		Desktop:          NewMockDesktop(),
+		DisableBgWorkers: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.Close()
+	if b.wl == nil {
+		t.Fatal("watch-later runtime not initialized")
+	}
+	// Douyin is recording a live stream; Bilibili's main queue is running.
+	b.wl.primaryWorkFn = func(sid site.ID) string {
+		switch sid {
+		case site.Douyin:
+			return "live"
+		case site.Bilibili:
+			return "main"
+		}
+		return ""
+	}
+	yield := func(s string) bool {
+		y, _ := b.wl.shouldYieldDownloadTask(download.Task{TaskID: "t-" + s, Site: s, Source: "auto"})
+		return y
+	}
+	if !yield("douyin") || !yield("bilibili") {
+		t.Fatal("auto tasks of sites with same-site live/main work must yield")
+	}
+	if yield("weibo") || yield("x") {
+		t.Fatal("a Douyin live recording / Bilibili main queue must not pause Weibo or X Watch-Later caching")
+	}
+	hint := b.wl.computeSchedulerHint([]WatchLaterTaskEntry{
+		{Status: "queued", Site: "douyin", Source: "auto"},
+		{Status: "queued", Site: "weibo", Source: "auto"},
+	})
+	if !strings.Contains(hint, "抖音正在录制直播") || !strings.Contains(hint, "其他站点照常缓存") {
+		t.Fatalf("scheduler hint = %q, want per-site live wording", hint)
+	}
+
+	if err := b.SetWatchLaterForceContinue(true); err != nil {
+		t.Fatal(err)
+	}
+	if yield("douyin") || yield("bilibili") {
+		t.Fatal("force-continue must lift same-site live/main-queue yielding")
+	}
+	snap, err := b.ListWatchLaterTasks(context.Background())
+	if err != nil || !snap.ForceContinue {
+		t.Fatalf("ListWatchLaterTasks ForceContinue = %v (err %v), want true", snap.ForceContinue, err)
+	}
+	if hint := b.wl.computeSchedulerHint([]WatchLaterTaskEntry{{Status: "queued", Site: "douyin", Source: "auto"}}); strings.Contains(hint, "正在录制直播") {
+		t.Fatalf("scheduler hint under force-continue = %q, must not claim live yielding", hint)
+	}
+	if err := b.SetWatchLaterForceContinue(false); err != nil {
+		t.Fatal(err)
+	}
+	if !yield("douyin") {
+		t.Fatal("turning force-continue off must restore same-site yielding")
+	}
+}

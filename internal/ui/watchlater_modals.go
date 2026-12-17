@@ -27,6 +27,17 @@ func (a *App) renderWatchLaterModals(c *ui.Context, w, h float32) {
 	if a.WatchLater.ReaderModal.Open {
 		a.renderWatchLaterReaderModal(c, w, h)
 	}
+	if a.WatchLater.ForceContinueConfirmOpen {
+		renderConfirmDialog(c, &a.WatchLater.ForceContinueConfirmOpen,
+			"关闭全部继续缓存确认弹窗（点击空白处）",
+			"全部继续缓存确认弹窗",
+			"全部继续缓存？",
+			"稍后再看默认只在同一站点正在录制直播或主下载队列运行时让步，其他站点照常缓存。全部继续后，正在直播的站点也会同时缓存，可能与直播录制争抢带宽和磁盘，导致录制卡顿或丢片。限流退避、额度预留与存储上限仍然生效；本设置只在本次运行有效，重启后恢复自动让步。",
+			"取消", "取消全部继续缓存",
+			"全部继续", "确认全部继续缓存",
+			false,
+			func() { a.setWatchLaterForceContinue(true) })
+	}
 }
 
 func (a *App) renderWatchLaterOrphanDeleteModal(c *ui.Context, w, _ float32) {

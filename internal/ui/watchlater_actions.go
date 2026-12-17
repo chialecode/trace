@@ -874,6 +874,26 @@ func (a *App) retryAllFailedWatchLater() {
 	})
 }
 
+func (a *App) setWatchLaterForceContinue(on bool) {
+	if a.backend == nil || a.isPending("wl-force-continue") {
+		return
+	}
+	backend := a.backend
+	requestGuarded(a, "wl-force-continue", nil, func(_ context.Context) (struct{}, error) {
+		return struct{}{}, backend.SetWatchLaterForceContinue(on)
+	}, func(struct{}) {
+		a.scheduleWatchLaterTasksRefresh()
+		if on {
+			a.notifyInfo("稍后再看已全部继续缓存，包括正在直播的站点")
+		} else {
+			a.notifyInfo("稍后再看已恢复自动让步：同站点直播或主队列运行时暂缓")
+		}
+	}, func(err error) {
+		a.showError(err)
+		a.scheduleWatchLaterTasksRefresh()
+	})
+}
+
 func (a *App) refreshWatchLaterProgressNow() {
 	a.scheduleWatchLaterRefresh()
 }

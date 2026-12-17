@@ -537,12 +537,20 @@ func TestMigrationWaitsForPausedWorkerToExit(t *testing.T) {
 	// its final disk write and defer have returned.
 	mgr.mu.Lock()
 	mgr.activeRun[task.TaskID] = func() {}
+	mgr.activeSite[task.TaskID] = string(site.Bilibili)
 	mgr.mu.Unlock()
+	// Per-site activity lets Watch-Later keep caching other sites.
+	for _, sid := range site.All() {
+		if got, want := mgr.HasActiveTasksForSite(sid), sid == site.Bilibili; got != want {
+			t.Fatalf("HasActiveTasksForSite(%s) = %v, want %v", sid, got, want)
+		}
+	}
 	if err := mgr.WithIdleTasks(migrate); err == nil || ran {
 		t.Fatal("migration overlapped a paused worker that had not exited")
 	}
 	mgr.mu.Lock()
 	delete(mgr.activeRun, task.TaskID)
+	delete(mgr.activeSite, task.TaskID)
 	mgr.mu.Unlock()
 	if err := mgr.WithIdleTasks(migrate); err != nil || !ran {
 		t.Fatalf("idle migration did not run: %v", err)

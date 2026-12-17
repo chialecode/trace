@@ -200,6 +200,16 @@ func (a *App) renderWatchLaterProgressView(c *ui.Context, width float32) {
 								a.retryAllFailedWatchLater()
 							}
 						}
+						forcePending := a.isPending("wl-force-continue")
+						if snap.ForceContinue {
+							if OutlinePillButton(c, "恢复自动让步", "恢复稍后再看自动让步").Padding(5, 12).Disabled(forcePending).Clicked() && !forcePending {
+								a.setWatchLaterForceContinue(false)
+							}
+						} else if len(active) > 0 {
+							if OutlinePillButton(c, "全部继续缓存", "全部继续缓存稍后再看（包括正在直播的站点）").Padding(5, 12).Disabled(forcePending).Clicked() && !forcePending {
+								a.WatchLater.ForceContinueConfirmOpen = true
+							}
+						}
 						if OutlinePillButton(c, "刷新", "刷新稍后再看缓存进度").Padding(5, 12).Clicked() {
 							a.refreshWatchLaterProgressNow()
 						}

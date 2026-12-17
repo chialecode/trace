@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"trace.invalid/trace/internal/download"
@@ -51,6 +52,13 @@ type watchLaterRuntime struct {
 
 	promoteMu sync.Mutex
 	promoting int
+
+	// forceContinue is the user's session-only "全部继续缓存" override: while set,
+	// Watch-Later automatic work no longer yields to same-site live recordings or
+	// main-queue downloads. Migration, soft limit, backoff and quota guards still apply.
+	forceContinue atomic.Bool
+	// primaryWorkFn optionally overrides same-site primary-work detection (tests only).
+	primaryWorkFn func(site.ID) string
 
 	verifyMu     sync.Mutex
 	verifyStatus WatchLaterVerifyStatusDTO
@@ -309,20 +317,55 @@ func (rt *watchLaterRuntime) beginPromote() func() {
 	}
 }
 
-func (rt *watchLaterRuntime) isPrimaryWorkBusy() bool {
+// isPrimaryWorkBusyForSite reports whether Watch-Later automatic work for sid
+// must yield. Live recordings and main-queue downloads only block the SAME site
+// (a Douyin recording never pauses Bilibili / Weibo / X Watch-Later caching);
+// a cache-root migration blocks every site. The user's force-continue override
+// lifts the live / main-queue yielding but never the migration guard.
+func (rt *watchLaterRuntime) isPrimaryWorkBusyForSite(sid site.ID) bool {
 	if rt == nil || rt.b == nil {
 		return false
 	}
 	if rt.b.isCacheMigrationRunning() {
 		return true
 	}
-	if rt.b.live != nil && rt.b.live.HasActiveRecordings() {
-		return true
+	if rt.forceContinue.Load() {
+		return false
 	}
-	if rt.b.dl != nil && rt.b.dl.HasActiveTasks() {
-		return true
+	return rt.primaryWorkReasonForSite(sid) != ""
+}
+
+// primaryWorkReasonForSite returns "live" or "main" when same-site primary work
+// is active (ignoring the force-continue override), or "".
+func (rt *watchLaterRuntime) primaryWorkReasonForSite(sid site.ID) string {
+	if rt == nil || rt.b == nil {
+		return ""
 	}
-	return false
+	if rt.primaryWorkFn != nil {
+		return rt.primaryWorkFn(sid)
+	}
+	if rt.b.live != nil && rt.b.live.HasActiveRecordingsForSite(sid) {
+		return "live"
+	}
+	if rt.b.dl != nil && rt.b.dl.HasActiveTasksForSite(sid) {
+		return "main"
+	}
+	return ""
+}
+
+// setForceContinue toggles the session-only "全部继续缓存" override and wakes
+// the dispatcher and auto-sync loop so yielded work resumes immediately.
+func (rt *watchLaterRuntime) setForceContinue(on bool) {
+	if rt == nil {
+		return
+	}
+	if rt.forceContinue.Swap(on) == on {
+		return
+	}
+	if rt.dl != nil {
+		rt.dl.Wake()
+	}
+	rt.wakeAutoLoop()
 }
 
 func (rt *watchLaterRuntime) shouldYieldDownloadTask(t download.Task) (bool, time.Duration) {
@@ -333,7 +376,7 @@ func (rt *watchLaterRuntime) shouldYieldDownloadTask(t download.Task) (bool, tim
 		return true, 5 * time.Second
 	}
 	if strings.EqualFold(strings.TrimSpace(t.Source), "auto") {
-		if rt.isPrimaryWorkBusy() {
+		if rt.isPrimaryWorkBusyForSite(site.ID(strings.ToLower(strings.TrimSpace(t.Site)))) {
 			return true, 5 * time.Second
 		}
 		if rt.isSoftLimitReached() {
@@ -778,11 +821,30 @@ func (rt *watchLaterRuntime) computeSchedulerHint(active []WatchLaterTaskEntry) 
 	if !hasQueuedAuto {
 		return ""
 	}
-	if rt.b.live != nil && rt.b.live.HasActiveRecordings() {
-		return "当前有直播正在录制，稍后再看自动缓存已让步，录制结束后自动继续"
-	}
-	if rt.b.dl != nil && rt.b.dl.HasActiveTasks() {
-		return "主下载队列正在运行，稍后再看自动缓存已让步，主队列空闲后自动继续"
+	if !rt.forceContinue.Load() {
+		var liveSites, mainSites []string
+		for _, sid := range autoQueuedSites {
+			label := site.DisplayName(string(sid))
+			if label == "" {
+				label = string(sid)
+			}
+			switch rt.primaryWorkReasonForSite(sid) {
+			case "live":
+				liveSites = append(liveSites, label)
+			case "main":
+				mainSites = append(mainSites, label)
+			}
+		}
+		var parts []string
+		if len(liveSites) > 0 {
+			parts = append(parts, fmt.Sprintf("%s正在录制直播", strings.Join(liveSites, "、")))
+		}
+		if len(mainSites) > 0 {
+			parts = append(parts, fmt.Sprintf("%s主下载队列正在运行", strings.Join(mainSites, "、")))
+		}
+		if len(parts) > 0 {
+			return strings.Join(parts, "，") + "，这些站点的稍后再看自动缓存已让步，结束后自动继续；其他站点照常缓存"
+		}
 	}
 	if rt.b.subs != nil && len(autoQueuedSites) > 0 {
 		var backoffSites, reserveSites, budgetSites []string

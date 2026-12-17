@@ -79,9 +79,6 @@ func (rt *watchLaterRuntime) runAutoSyncTick(ctx context.Context) {
 	if !cfg.WatchLater.Enabled {
 		return
 	}
-	if rt.isPrimaryWorkBusy() {
-		return
-	}
 	now := rt.clock.Now().UTC()
 	for _, sid := range site.All() {
 		if ctx.Err() != nil {
@@ -89,6 +86,9 @@ func (rt *watchLaterRuntime) runAutoSyncTick(ctx context.Context) {
 		}
 		siteName := string(sid)
 		if !cfg.WatchLater.SiteEnabled(siteName) {
+			continue
+		}
+		if rt.isPrimaryWorkBusyForSite(sid) {
 			continue
 		}
 		if rt.b.requireSiteLogin(sid) != nil {
@@ -316,9 +316,9 @@ func (rt *watchLaterRuntime) syncSite(
 			break
 		}
 		if automatic {
-			if rt.isPrimaryWorkBusy() {
+			if rt.isPrimaryWorkBusyForSite(sid) {
 				hadError = true
-				res.Error = "主任务忙碌，已暂停自动同步"
+				res.Error = "本站点主任务忙碌，已暂停自动同步"
 				break
 			}
 			if allowed, reason := rt.canUseAutoQuotaSubBudget(sid); !allowed {

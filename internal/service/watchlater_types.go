@@ -414,6 +414,7 @@ type WatchLaterTasksSnapshot struct {
 	Active        []WatchLaterTaskEntry `json:"active"`
 	Failed        []WatchLaterTaskEntry `json:"failed"`
 	SchedulerHint string                `json:"schedulerHint,omitempty"`
+	ForceContinue bool                  `json:"forceContinue,omitempty"`
 }
 
 // WatchLaterService exposes the isolated desktop Watch-Later ("稍后再看") backend APIs.
@@ -430,6 +431,7 @@ type WatchLaterService interface {
 	ResumeWatchLaterTask(ctx context.Context, taskID string) error
 	CancelWatchLaterTask(ctx context.Context, taskID string) error
 	RetryAllFailedWatchLater(ctx context.Context, siteID string) (int, error)
+	SetWatchLaterForceContinue(on bool) error
 	SyncWatchLaterNow(ctx context.Context, siteID string, full bool) (WatchLaterSyncResult, error)
 	StartWatchLaterVerify(ctx context.Context, siteID string, itemKeys []string) (WatchLaterVerifyStatusDTO, error)
 	PauseWatchLaterVerify() (WatchLaterVerifyStatusDTO, error)

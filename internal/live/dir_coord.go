@@ -84,6 +84,9 @@ type liveDirCoord struct {
 	convertingCount int                         // active finalizeLivePart conversions targeting this itemDir (guarded by m.mu)
 	recovering      bool                        // exclusive orphan recovery / stale temp sweep active (guarded by m.mu)
 	stagedParts     map[string]*stagedPartTrack // cleanLiveDirKey(partPath) -> staged byte accounting (guarded by m.mu)
+	// siteID remembers the site of the last session bound to this itemDir so
+	// post-session conversions/staging stay attributed to that site (guarded by m.mu).
+	siteID site.ID
 }
 
 func canonicalDirCoordKey(dir string) string {
@@ -208,6 +211,9 @@ func (m *Manager) registerSessionLocked(sess *recordSession) {
 	}
 	if coord := m.getOrCreateDirCoordLocked(sess.itemDir); coord != nil {
 		coord.activeSession = sess
+		if key.site != "" {
+			coord.siteID = key.site
+		}
 	}
 }
 

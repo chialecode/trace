@@ -470,6 +470,54 @@ func (m *Manager) HasActiveRecordings() bool {
 	return busy
 }
 
+// HasActiveRecordingsForSite reports whether a live recording session of
+// siteID is running, starting, or finalizing/recovering. Busy directory
+// coordinators keep the site of their last session, so post-session MP4
+// conversion stays attributed; only coordinators never bound to a session
+// (startup orphan recovery) count as busy for every site.
+func (m *Manager) HasActiveRecordingsForSite(siteID site.ID) bool {
+	if m == nil {
+		return false
+	}
+	want := site.ID(strings.ToLower(strings.TrimSpace(string(siteID))))
+	if want == "" {
+		return m.HasActiveRecordings()
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for key := range m.sessions {
+		if key.site == want {
+			return true
+		}
+	}
+	prefix := string(want) + ":"
+	for key := range m.starting {
+		if strings.HasPrefix(key, prefix) {
+			return true
+		}
+	}
+	for _, coord := range m.dirCoords {
+		if coord == nil || coord.isIdleLocked() {
+			continue
+		}
+		if sess := coord.activeSession; sess != nil {
+			if sess.key().site == want {
+				return true
+			}
+			continue
+		}
+		if coord.siteID != "" {
+			// Post-session conversion / staging of a known site.
+			if coord.siteID == want {
+				return true
+			}
+			continue
+		}
+		return true
+	}
+	return false
+}
+
 // AcquireIdleBarrier atomically verifies that no live recording is active,
 // starting, or recovering, then blocks new recording starts and recovery until
 // the returned release function is invoked. Read queries and shutdown remain

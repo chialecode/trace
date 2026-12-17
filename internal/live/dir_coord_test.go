@@ -388,6 +388,41 @@ func TestUnifiedSessionsBilibiliAndDouyinLifecycleAndIsolation(t *testing.T) {
 		t.Fatalf("expected 2 coexisting unified sessions with same numeric room ID across sites, got %d", totalSessions)
 	}
 
+	// Per-site live activity lets Watch-Later keep caching other sites.
+	for _, tc := range []struct {
+		sid  site.ID
+		want bool
+	}{{site.Bilibili, true}, {site.Douyin, true}, {site.Weibo, false}, {site.X, false}} {
+		if got := mgr.HasActiveRecordingsForSite(tc.sid); got != tc.want {
+			t.Fatalf("HasActiveRecordingsForSite(%s) = %v, want %v", tc.sid, got, tc.want)
+		}
+	}
+
+	// Starting slots and post-session conversions stay attributed to their site;
+	// a coordinator never bound to a session (orphan recovery) blocks every site.
+	probe := NewManager(nil, nil, nil, settings.LiveSettings{}, nil, nil)
+	probe.mu.Lock()
+	probe.starting = map[string]chan struct{}{"douyin:room:1": make(chan struct{})}
+	probe.mu.Unlock()
+	if !probe.HasActiveRecordingsForSite(site.Douyin) || probe.HasActiveRecordingsForSite(site.Weibo) {
+		t.Fatal("douyin start slot must only mark douyin busy")
+	}
+	probe.mu.Lock()
+	probe.starting = nil
+	conv := probe.getOrCreateDirCoordLocked(filepath.Join(t.TempDir(), "conv"))
+	conv.siteID = site.Douyin
+	conv.convertingCount = 1
+	probe.mu.Unlock()
+	if !probe.HasActiveRecordingsForSite(site.Douyin) || probe.HasActiveRecordingsForSite(site.Bilibili) {
+		t.Fatal("post-session douyin conversion must only mark douyin busy")
+	}
+	probe.mu.Lock()
+	conv.siteID = ""
+	probe.mu.Unlock()
+	if !probe.HasActiveRecordingsForSite(site.Bilibili) {
+		t.Fatal("unattributed busy coordinator must stay conservative for every site")
+	}
+
 	// O(1) directory lookup via liveDirCoord resolves each site independently.
 	if got := mgr.activeSessionForDir(biliDir); got != biliSess {
 		t.Fatalf("activeSessionForDir(biliDir) = %v, want biliSess", got)
