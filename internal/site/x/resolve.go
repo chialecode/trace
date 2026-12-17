@@ -841,156 +841,12 @@ func (c *Client) expandShortLinkWithCount(ctx context.Context, startURL *url.URL
 	hops := 0
 
 	for hop := 0; hop < maxShortLinkHops; hop++ {
-		if err := c.checkAutomaticBudget(ctx, sanitizeEndpointLabel(cur)); err != nil {
-			return nil, localRouteMatch{}, hops, err
+		rawLoc, sent, hopErr := c.fetchShortLinkHop(ctx, cur)
+		if sent {
+			hops++
 		}
-		release, err := c.acquireSlotAndPace(ctx)
-		if err != nil {
-			return nil, localRouteMatch{}, hops, err
-		}
-
-		req, reqErr := http.NewRequestWithContext(ctx, http.MethodGet, cur.String(), nil)
-		if reqErr != nil {
-			release()
-			return nil, localRouteMatch{}, hops, &site.Error{
-				Site:    SiteID,
-				Kind:    site.ErrKindBadRequest,
-				Message: "构造 t.co 短链请求失败",
-				Err:     site.UnwrapURLError(reqErr),
-			}
-		}
-		req.Header.Set("User-Agent", c.profile.UserAgent)
-		req.Header.Set("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
-		req.Header.Set("Accept-Language", "en-US,en;q=0.9")
-		c.profile.ApplyClientHints(req.Header)
-		req.Header.Set("Sec-Fetch-Dest", "document")
-		req.Header.Set("Sec-Fetch-Mode", "navigate")
-		req.Header.Set("Sec-Fetch-Site", "none")
-		req.Header.Set("Sec-Fetch-User", "?1")
-		// Strictly NEVER send Cookie, Authorization, x-csrf-token, or x-twitter-auth-type on t.co hops!
-		req.Header.Del("Cookie")
-		req.Header.Del("Authorization")
-		req.Header.Del("X-Csrf-Token")
-		req.Header.Del("X-Twitter-Auth-Type")
-		req.Header.Del("X-Client-Transaction-Id")
-		req.Header.Del("Origin")
-		req.Header.Del("Referer")
-
-		resp, doErr := c.redirectClient.Do(req)
-		hops++
-		if doErr != nil {
-			release()
-			if site.IsKind(doErr, site.ErrKindBlocked) {
-				return nil, localRouteMatch{}, hops, doErr
-			}
-			netErr := &site.Error{
-				Site:     SiteID,
-				Kind:     site.ErrKindNetwork,
-				Endpoint: sanitizeEndpointLabel(cur),
-				Message:  "展开 t.co 短链失败",
-				Err:      site.UnwrapURLError(doErr),
-			}
-			c.ReportAutomaticError(ctx, netErr)
-			return nil, localRouteMatch{}, hops, netErr
-		}
-
-		var rawLoc string
-		switch {
-		case resp.StatusCode >= 300 && resp.StatusCode < 400:
-			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
-			resp.Body.Close()
-			release()
-			rawLoc = strings.TrimSpace(resp.Header.Get("Location"))
-			if rawLoc == "" {
-				return nil, localRouteMatch{}, hops, &site.Error{
-					Site:       SiteID,
-					Kind:       site.ErrKindUnavailable,
-					HTTPStatus: resp.StatusCode,
-					Endpoint:   sanitizeEndpointLabel(cur),
-					Message:    "t.co 短链响应缺少跳转地址",
-				}
-			}
-
-		case resp.StatusCode == http.StatusOK:
-			ct := strings.ToLower(strings.TrimSpace(resp.Header.Get("Content-Type")))
-			body, readErr := io.ReadAll(io.LimitReader(resp.Body, maxTcoHTMLBytes+1))
-			resp.Body.Close()
-			release()
-			if readErr != nil {
-				netErr := &site.Error{
-					Site:       SiteID,
-					Kind:       site.ErrKindNetwork,
-					HTTPStatus: resp.StatusCode,
-					Endpoint:   sanitizeEndpointLabel(cur),
-					Message:    "读取 t.co 短链页面失败",
-					Err:        readErr,
-				}
-				c.ReportAutomaticError(ctx, netErr)
-				return nil, localRouteMatch{}, hops, netErr
-			}
-			if int64(len(body)) > maxTcoHTMLBytes {
-				se := &site.Error{
-					Site:       SiteID,
-					Kind:       site.ErrKindUnavailable,
-					HTTPStatus: resp.StatusCode,
-					Endpoint:   sanitizeEndpointLabel(cur),
-					Message:    "t.co 短链页面体积超过 64 KiB 安全上限",
-				}
-				c.ReportAutomaticError(ctx, se)
-				return nil, localRouteMatch{}, hops, se
-			}
-			if ct != "" && !strings.Contains(ct, "text/html") && !strings.Contains(ct, "application/xhtml+xml") && !strings.Contains(ct, "text/plain") {
-				se := &site.Error{
-					Site:       SiteID,
-					Kind:       site.ErrKindUnavailable,
-					HTTPStatus: resp.StatusCode,
-					Endpoint:   sanitizeEndpointLabel(cur),
-					Message:    "t.co 短链未返回有效跳转（HTTP 200）",
-				}
-				c.ReportAutomaticError(ctx, se)
-				return nil, localRouteMatch{}, hops, se
-			}
-			rawLoc = extractTcoHTMLRedirectURL(body)
-			if rawLoc == "" {
-				se := &site.Error{
-					Site:       SiteID,
-					Kind:       site.ErrKindUnavailable,
-					HTTPStatus: resp.StatusCode,
-					Endpoint:   sanitizeEndpointLabel(cur),
-					Message:    "t.co 短链未返回有效跳转（HTTP 200）",
-				}
-				c.ReportAutomaticError(ctx, se)
-				return nil, localRouteMatch{}, hops, se
-			}
-
-		default:
-			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
-			resp.Body.Close()
-			release()
-			var kind, msg string
-			switch resp.StatusCode {
-			case http.StatusTooManyRequests:
-				kind = site.ErrKindRateLimited
-				msg = "X 短链请求过于频繁（HTTP 429），已停止请求"
-			case http.StatusForbidden:
-				kind = site.ErrKindRiskControl
-				msg = "X 短链触发风控拦截（HTTP 403），已停止请求"
-			case http.StatusUnauthorized:
-				kind = site.ErrKindAuthRequired
-				msg = "X 短链请求需要登录（HTTP 401）"
-			default:
-				kind = site.ErrKindUnavailable
-				msg = fmt.Sprintf("t.co 短链未返回有效跳转（HTTP %d）", resp.StatusCode)
-			}
-			se := &site.Error{
-				Site:       SiteID,
-				Kind:       kind,
-				HTTPStatus: resp.StatusCode,
-				Endpoint:   sanitizeEndpointLabel(cur),
-				Message:    msg,
-			}
-			c.ReportAutomaticError(ctx, se)
-			return nil, localRouteMatch{}, hops, se
+		if hopErr != nil {
+			return nil, localRouteMatch{}, hops, hopErr
 		}
 
 		nextURL, pErr := cur.Parse(rawLoc)
@@ -1035,6 +891,165 @@ func (c *Client) expandShortLinkWithCount(ctx context.Context, startURL *url.URL
 		Kind:    site.ErrKindBlocked,
 		Message: "t.co 短链跳转超过 5 跳安全上限",
 	}
+}
+
+// fetchShortLinkHop sends exactly one cookieless GET to a t.co URL through the
+// dedicated no-redirect client (GuardedMediaDialer, 10 s per hop) and returns the raw
+// redirect target from the 3xx Location header or a bounded (64 KiB) HTTP 200 HTML
+// meta-refresh / location.replace page. It charges the automatic budget and shares the
+// serial X pacing gate before sending; sent reports whether the request left the process.
+func (c *Client) fetchShortLinkHop(ctx context.Context, cur *url.URL) (rawLoc string, sent bool, err error) {
+	if err := c.checkAutomaticBudget(ctx, sanitizeEndpointLabel(cur)); err != nil {
+		return "", false, err
+	}
+	release, err := c.acquireSlotAndPace(ctx)
+	if err != nil {
+		return "", false, err
+	}
+
+	req, reqErr := http.NewRequestWithContext(ctx, http.MethodGet, cur.String(), nil)
+	if reqErr != nil {
+		release()
+		return "", sent, &site.Error{
+			Site:    SiteID,
+			Kind:    site.ErrKindBadRequest,
+			Message: "构造 t.co 短链请求失败",
+			Err:     site.UnwrapURLError(reqErr),
+		}
+	}
+	req.Header.Set("User-Agent", c.profile.UserAgent)
+	req.Header.Set("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+	req.Header.Set("Accept-Language", "en-US,en;q=0.9")
+	c.profile.ApplyClientHints(req.Header)
+	req.Header.Set("Sec-Fetch-Dest", "document")
+	req.Header.Set("Sec-Fetch-Mode", "navigate")
+	req.Header.Set("Sec-Fetch-Site", "none")
+	req.Header.Set("Sec-Fetch-User", "?1")
+	// Strictly NEVER send Cookie, Authorization, x-csrf-token, or x-twitter-auth-type on t.co hops!
+	req.Header.Del("Cookie")
+	req.Header.Del("Authorization")
+	req.Header.Del("X-Csrf-Token")
+	req.Header.Del("X-Twitter-Auth-Type")
+	req.Header.Del("X-Client-Transaction-Id")
+	req.Header.Del("Origin")
+	req.Header.Del("Referer")
+
+	resp, doErr := c.redirectClient.Do(req)
+	sent = true
+	if doErr != nil {
+		release()
+		if site.IsKind(doErr, site.ErrKindBlocked) {
+			return "", true, doErr
+		}
+		netErr := &site.Error{
+			Site:     SiteID,
+			Kind:     site.ErrKindNetwork,
+			Endpoint: sanitizeEndpointLabel(cur),
+			Message:  "展开 t.co 短链失败",
+			Err:      site.UnwrapURLError(doErr),
+		}
+		c.ReportAutomaticError(ctx, netErr)
+		return "", true, netErr
+	}
+
+	switch {
+	case resp.StatusCode >= 300 && resp.StatusCode < 400:
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		resp.Body.Close()
+		release()
+		rawLoc = strings.TrimSpace(resp.Header.Get("Location"))
+		if rawLoc == "" {
+			return "", sent, &site.Error{
+				Site:       SiteID,
+				Kind:       site.ErrKindUnavailable,
+				HTTPStatus: resp.StatusCode,
+				Endpoint:   sanitizeEndpointLabel(cur),
+				Message:    "t.co 短链响应缺少跳转地址",
+			}
+		}
+
+	case resp.StatusCode == http.StatusOK:
+		ct := strings.ToLower(strings.TrimSpace(resp.Header.Get("Content-Type")))
+		body, readErr := io.ReadAll(io.LimitReader(resp.Body, maxTcoHTMLBytes+1))
+		resp.Body.Close()
+		release()
+		if readErr != nil {
+			netErr := &site.Error{
+				Site:       SiteID,
+				Kind:       site.ErrKindNetwork,
+				HTTPStatus: resp.StatusCode,
+				Endpoint:   sanitizeEndpointLabel(cur),
+				Message:    "读取 t.co 短链页面失败",
+				Err:        readErr,
+			}
+			c.ReportAutomaticError(ctx, netErr)
+			return "", true, netErr
+		}
+		if int64(len(body)) > maxTcoHTMLBytes {
+			se := &site.Error{
+				Site:       SiteID,
+				Kind:       site.ErrKindUnavailable,
+				HTTPStatus: resp.StatusCode,
+				Endpoint:   sanitizeEndpointLabel(cur),
+				Message:    "t.co 短链页面体积超过 64 KiB 安全上限",
+			}
+			c.ReportAutomaticError(ctx, se)
+			return "", true, se
+		}
+		if ct != "" && !strings.Contains(ct, "text/html") && !strings.Contains(ct, "application/xhtml+xml") && !strings.Contains(ct, "text/plain") {
+			se := &site.Error{
+				Site:       SiteID,
+				Kind:       site.ErrKindUnavailable,
+				HTTPStatus: resp.StatusCode,
+				Endpoint:   sanitizeEndpointLabel(cur),
+				Message:    "t.co 短链未返回有效跳转（HTTP 200）",
+			}
+			c.ReportAutomaticError(ctx, se)
+			return "", true, se
+		}
+		rawLoc = extractTcoHTMLRedirectURL(body)
+		if rawLoc == "" {
+			se := &site.Error{
+				Site:       SiteID,
+				Kind:       site.ErrKindUnavailable,
+				HTTPStatus: resp.StatusCode,
+				Endpoint:   sanitizeEndpointLabel(cur),
+				Message:    "t.co 短链未返回有效跳转（HTTP 200）",
+			}
+			c.ReportAutomaticError(ctx, se)
+			return "", true, se
+		}
+
+	default:
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		resp.Body.Close()
+		release()
+		var kind, msg string
+		switch resp.StatusCode {
+		case http.StatusTooManyRequests:
+			kind = site.ErrKindRateLimited
+			msg = "X 短链请求过于频繁（HTTP 429），已停止请求"
+		case http.StatusForbidden:
+			kind = site.ErrKindRiskControl
+			msg = "X 短链触发风控拦截（HTTP 403），已停止请求"
+		case http.StatusUnauthorized:
+			kind = site.ErrKindAuthRequired
+			msg = "X 短链请求需要登录（HTTP 401）"
+		default:
+			kind = site.ErrKindUnavailable
+			msg = fmt.Sprintf("t.co 短链未返回有效跳转（HTTP %d）", resp.StatusCode)
+		}
+		se := &site.Error{
+			Site:       SiteID,
+			Kind:       kind,
+			HTTPStatus: resp.StatusCode,
+			Endpoint:   sanitizeEndpointLabel(cur),
+			Message:    msg,
+		}
+		c.ReportAutomaticError(ctx, se)
+		return "", true, se
+	}
+	return rawLoc, true, nil
 }
 
 func (c *Client) validateShortLinkHopTarget(u *url.URL) (*url.URL, error) {

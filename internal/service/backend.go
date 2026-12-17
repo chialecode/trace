@@ -50,6 +50,8 @@ type Backend struct {
 	douyin                      *douyin.Client
 	weibo                       *weibo.Client
 	x                           *x.Client
+	xLinkOnce                   sync.Once
+	xLinkExp                    *xLinkExpander
 	biliAdapter                 *bilibili.Adapter
 	douyinAdapter               *douyin.Adapter
 	weiboAdapter                *weibo.Adapter
@@ -758,7 +760,16 @@ func NewBackend(opts Options) (*Backend, error) {
 		func(_ context.Context, source string, _ string) error {
 			return b.siteAutomaticRequestAllowedFor(site.X, source)
 		},
-		func(_ string, err error) {
+		func(source string, err error) {
+			if source == x.AutomaticSourceLinkExpand {
+				// A t.co page without a redirect or a network blip says nothing
+				// about X's health; only site refusals stop X automatic work.
+				switch site.KindOf(err) {
+				case site.ErrKindRateLimited, site.ErrKindRiskControl, site.ErrKindAuthRequired:
+				default:
+					return
+				}
+			}
 			b.recordXAutomaticStop(err)
 		},
 	)

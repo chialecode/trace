@@ -18,6 +18,7 @@ import (
 	"trace.invalid/trace/internal/library"
 	"trace.invalid/trace/internal/settings"
 	"trace.invalid/trace/internal/site"
+	"trace.invalid/trace/internal/site/x"
 	"trace.invalid/trace/internal/storage"
 )
 
@@ -1104,6 +1105,11 @@ func (b *Backend) siteAutomaticRequestAllowedFor(sid site.ID, source string) err
 	}
 	if source == "watchlater" && b.wl != nil {
 		if err := b.wl.consumeAutoQuotaSubBudget(sid); err != nil {
+			return err
+		}
+	}
+	if source == x.AutomaticSourceLinkExpand {
+		if err := b.consumeXLinkSubBudget(sid); err != nil {
 			return err
 		}
 	}

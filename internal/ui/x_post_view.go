@@ -379,6 +379,14 @@ func (a *App) renderXRichCard(c *ui.Context, card *service.XRichCardDTO, fallbac
 	}
 	badge := xCardKindLabel(card)
 	targetURL := firstNonEmptyStrUI(card.URL, fallbackURL)
+	// Card URLs stay t.co when the payload has no matching entities.urls entry.
+	resolvedLabel := ""
+	if isTCoJumpURL(targetURL) {
+		if real, ok := a.xShortLinkTarget(targetURL); ok {
+			targetURL = real
+			resolvedLabel = FormatConciseLinkLabel(real)
+		}
+	}
 	ui.Column(c).
 		Label("X卡片："+card.Kind).
 		FillWidth().
@@ -404,6 +412,9 @@ func (a *App) renderXRichCard(c *ui.Context, card *service.XRichCardDTO, fallbac
 			}
 			if strings.TrimSpace(card.Desc) != "" {
 				ui.Text(c, card.Desc).FontSize(12).LineHeight(LineHeightCompact).TextColor(ColorTextMuted).MaxLines(3)
+			}
+			if resolvedLabel != "" {
+				ui.Text(c, resolvedLabel).FontSize(12).TextColor(ColorTextMuted).SingleLine()
 			}
 			if card.Kind == "live" {
 				ui.Text(c, "X 直播与 Spaces 暂不支持录制，可以在浏览器中打开。").FontSize(12).TextColor(ColorTextMuted).MaxLines(2)

@@ -24,6 +24,8 @@ type richSpan struct {
 	Text  string
 	URL   string
 	Label string
+	// ShortURL keeps the original t.co link when URL holds its expanded destination.
+	ShortURL string
 }
 
 type richParagraph struct {
@@ -2376,6 +2378,9 @@ func (a *App) renderRichText(c *ui.Context, text string, links []service.TextLin
 
 	siteID := resolveRichTextSite(opts.Site, opts.HighlightHashtags, opts.LinkifyXEntities)
 	paragraphs, hasRich := parseRichTextParagraphsForSite(siteID, text, links)
+	if hasRich && siteID == "x" {
+		a.resolveXShortLinkSpans(paragraphs)
+	}
 	if !hasRich {
 		return a.renderPlainFastPath(c, text, fontSize, lineHeight, textColor, opts)
 	}
@@ -2437,7 +2442,11 @@ func (a *App) renderRichText(c *ui.Context, text string, links []service.TextLin
 						if labelCounts[span.Label] > 1 {
 							accLabel = fmt.Sprintf("打开链接：%s (%d)", span.Label, labelCounts[span.Label])
 						}
-						if a.renderInlineHyperlink(c, accLabel, span.Label, span.URL, fontSize, opts.FontWeight) {
+						tooltip := span.URL
+						if span.ShortURL != "" {
+							tooltip = span.URL + "\n短链：" + span.ShortURL
+						}
+						if a.renderInlineHyperlink(c, accLabel, span.Label, span.URL, tooltip, fontSize, opts.FontWeight) {
 							linkClicked = true
 						}
 					default:
@@ -2534,14 +2543,14 @@ func (a *App) renderPlainFastPath(
 	return toggled
 }
 
-func (a *App) renderInlineHyperlink(c *ui.Context, accessLabel, displayText, targetURL string, fontSize float32, fontWeight int) bool {
+func (a *App) renderInlineHyperlink(c *ui.Context, accessLabel, displayText, targetURL, tooltip string, fontSize float32, fontWeight int) bool {
 	showIcon := shouldShowInlineLinkIcon(displayText)
 	if fontWeight <= 0 {
 		fontWeight = 500
 	}
 	btn := ui.ButtonBase(c).
 		Label(accessLabel).
-		Tooltip(targetURL).
+		Tooltip(tooltip).
 		Padding(1, 3).
 		Radius(5).
 		AlignItems(ui.Center).

@@ -271,6 +271,12 @@ type App struct {
 	livePreviewPlayer    *player.Controller
 	unsub                func()
 
+	// Body t.co expansion queue (x_short_links.go): one background request at a time.
+	xShortLinkMu          sync.Mutex
+	xShortLinkQueue       []string
+	xShortLinkRetryAt     map[string]time.Time
+	xShortLinkPausedUntil time.Time
+
 	// Coalesced backend event loop & single-flight async derived-data refresh.
 	eventMu                     sync.Mutex
 	pendingEvents               []service.Event

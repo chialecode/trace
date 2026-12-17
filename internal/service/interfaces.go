@@ -183,6 +183,11 @@ type ParseService interface {
 	XListTweets(ctx context.Context, listID, cursor string) (*XListTweetsPageDTO, error)
 	XListMembers(ctx context.Context, listID, cursor string) (*XListMembersPageDTO, error)
 	XUserLists(ctx context.Context, uidOrHandle string) (*XUserListsPageDTO, error)
+	// CachedXShortLink returns a body t.co link's already-expanded destination
+	// from memory (no request); ExpandXShortLink fetches it from t.co only when
+	// the payload left it unexpanded (automatic source "link_expand").
+	CachedXShortLink(shortURL string) (string, bool)
+	ExpandXShortLink(ctx context.Context, shortURL string) (string, error)
 	StagePreviewMedia(ctx context.Context, siteID, rawURL, ext string) (string, error)
 	FetchHistoryThumbs(ctx context.Context, job HistoryThumbJob) error
 	FetchImage(ctx context.Context, rawURL string) ([]byte, error)
