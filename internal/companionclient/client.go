@@ -658,6 +658,14 @@ func RescanUpdateAddrs(
 	for _, addr := range addrs {
 		var resp companionapi.PairStartResponse
 		err := tmp.doOneAddr(ctx, httpCli, addr, http.MethodPost, companionapi.PathPair, nil, body, &resp, true, false)
+		if err == nil && !strings.EqualFold(strings.TrimSpace(resp.Status), companionapi.PairStatusUpdated) {
+			// The desktop did not accept the existing token as an address refresh.
+			// Never treat that as success: the stale token would immediately 401.
+			// Current desktops answer a stale token with 401 before consuming the
+			// code, so the caller's full-pair fallback reuses the same QR code; an
+			// older desktop that already consumed the code here needs a fresh QR.
+			return nil, "", &Error{Kind: KindUnauthorized, Code: companionapi.CodeUnauthorized, Message: "电脑端未确认本机令牌"}
+		}
 		if err == nil {
 			port := DefaultPortForChannel(req.Channel)
 			if _, portStr, splitErr := net.SplitHostPort(addr); splitErr == nil {

@@ -333,6 +333,39 @@ func TestLoopbackIntegrationEndToEnd(t *testing.T) {
 		t.Fatalf("QR rescan created unexpected desktop confirmation prompt")
 	}
 
+	// 6b. QR re-scan with a stale (removed) Bearer token must return 401 without
+	// consuming the code and without creating a pending pair, so the phone can fall
+	// back to a full pairing with the same code.
+	sessStale, err := mgr.StartPairing()
+	if err != nil {
+		t.Fatalf("StartPairing stale rescan: %v", err)
+	}
+	stalePayload, _ := companionapi.DecodePairPayload(sessStale.Payload)
+	var staleErr companionapi.ErrorBody
+	sc, rawStale := phone.doJSON(t, http.MethodPost, companionapi.PathPair, "removed-device-token-0000000000000000", nil, companionapi.PairRequest{
+		Code:       stalePayload.Code,
+		Channel:    companionapi.ChannelDev,
+		PairSecret: "0123456789abcdef0123456789abcdef",
+	}, &staleErr)
+	if sc != http.StatusUnauthorized || staleErr.Error.Code != companionapi.CodeUnauthorized {
+		t.Fatalf("stale-token rescan = %d body=%s, want 401 unauthorized", sc, rawStale)
+	}
+	if len(mgr.Status().PendingPairs) != 0 {
+		t.Fatalf("stale-token rescan created an orphan pending pair")
+	}
+	var fallbackResp companionapi.PairStartResponse
+	fc, rawFallback := phone.doJSON(t, http.MethodPost, companionapi.PathPair, "", nil, companionapi.PairRequest{
+		Code:       stalePayload.Code,
+		Channel:    companionapi.ChannelDev,
+		PairSecret: "0123456789abcdef0123456789abcdef",
+	}, &fallbackResp)
+	if fc != http.StatusOK || fallbackResp.Status != companionapi.PairStatusPending || fallbackResp.PairID == "" {
+		t.Fatalf("full-pair fallback with same code = %d body=%s, want pending", fc, rawFallback)
+	}
+	if err := mgr.RejectPairing(fallbackResp.PairID); err != nil {
+		t.Fatalf("RejectPairing fallback: %v", err)
+	}
+
 	// 7. WebSocket GET /api/v1/events receives bye{reason: "exit"} within 1s on Shutdown!
 	wsClientConn := phone.dialWS(t, companionapi.PathEvents, token)
 	defer wsClientConn.Close()

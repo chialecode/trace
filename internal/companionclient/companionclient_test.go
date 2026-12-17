@@ -533,6 +533,36 @@ func TestPinnedHTTPClientLongPollAnd401InvalidCodeAndRescanPortNormalization(t *
 	}
 }
 
+// A desktop that answers a token-bearing rescan with a new pending pair (instead
+// of "updated") must not be treated as a successful address refresh: the stale
+// token would 401 right after and the phone would loop on "已移除本机".
+func TestRescanUpdateAddrsRejectsNonUpdatedStatus(t *testing.T) {
+	cert, fp := generateTestCert(t)
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == companionapi.PathPair && r.Method == http.MethodPost {
+			_ = json.NewEncoder(w).Encode(companionapi.PairStartResponse{
+				PairID: "0123456789abcdef0123456789abcdef",
+				Status: companionapi.PairStatusPending,
+				Addrs:  []string{"192.168.1.99"},
+			})
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	srv.TLS = &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{cert}}
+	srv.StartTLS()
+	defer srv.Close()
+	addr := srv.Listener.Addr().String()
+
+	_, _, err := RescanUpdateAddrs(context.Background(), []string{addr}, fp, "stale-tok", companionapi.PairRequest{
+		Code:    "ABCD-EFGH",
+		Channel: "dev",
+	})
+	if KindOf(err) != KindUnauthorized {
+		t.Fatalf("RescanUpdateAddrs pending response err = %v, want KindUnauthorized", err)
+	}
+}
+
 func TestMediaProxyLivePreviewTicketsHLSAndRevokeCancelsStream(t *testing.T) {
 	cert, fp := generateTestCert(t)
 	payload := []byte("LIVE-FMP4-BYTES-0123456789ABCDEF")

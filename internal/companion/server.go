@@ -308,7 +308,17 @@ func (s *Server) handlePairStart(w http.ResponseWriter, r *http.Request, ipStr s
 
 	// Design §4.7: already-paired device re-scanning a QR code for the same node & fp
 	// refreshes its address list and consumes the one-time code without desktop confirmation.
-	if dev, authed := s.authenticateRequest(r); authed {
+	// A request that carries a Bearer token which no longer authenticates (device removed
+	// on the desktop) gets 401 WITHOUT consuming the code, so the phone can fall back to a
+	// full pairing with the same QR code instead of silently starting an orphan pending pair.
+	if strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ") {
+		dev, authed := s.authenticateRequest(r)
+		if !authed {
+			s.limiter.RecordFailure(ipStr, now)
+			s.logf("companion pair refresh rejected stale token: ip=%s", ipStr)
+			writeError(w, http.StatusUnauthorized, companionapi.CodeUnauthorized, "这台电脑已移除本机或访问令牌无效", nil)
+			return
+		}
 		if err := s.pairing.ConsumeCode(req.Code); err != nil {
 			s.limiter.RecordFailure(ipStr, now)
 			writeError(w, http.StatusUnauthorized, companionapi.CodeInvalidCode, err.Error(), nil)
