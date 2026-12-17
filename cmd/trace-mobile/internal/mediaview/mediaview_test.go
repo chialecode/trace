@@ -212,19 +212,24 @@ func (f *fakeHost) FetchImage(_ context.Context, path string) ([]byte, error) {
 }
 
 type mockPlaybackHandle struct {
-	mu        sync.Mutex
-	source    string
-	opts      videoplayer.Options
-	state     videoplayer.State
-	onState   func(videoplayer.State)
-	destroyed bool
-	paused    bool
-	volume    float64
-	lastSeek  time.Duration
+	mu           sync.Mutex
+	source       string
+	opts         videoplayer.Options
+	state        videoplayer.State
+	onState      func(videoplayer.State)
+	destroyed    bool
+	destroyCount int
+	paused       bool
+	pauseCount   int
+	playCount    int
+	volume       float64
+	volumes      []float64
+	lastSeek     time.Duration
 }
 
 func (m *mockPlaybackHandle) Play() {
 	m.mu.Lock()
+	m.playCount++
 	m.paused = false
 	m.state.Playing = true
 	cb := m.onState
@@ -237,6 +242,7 @@ func (m *mockPlaybackHandle) Play() {
 
 func (m *mockPlaybackHandle) Pause() {
 	m.mu.Lock()
+	m.pauseCount++
 	m.paused = true
 	m.state.Playing = false
 	m.mu.Unlock()
@@ -252,6 +258,7 @@ func (m *mockPlaybackHandle) Seek(to time.Duration) {
 func (m *mockPlaybackHandle) SetVolume(v float64) {
 	m.mu.Lock()
 	m.volume = v
+	m.volumes = append(m.volumes, v)
 	m.mu.Unlock()
 }
 
@@ -270,6 +277,7 @@ func (m *mockPlaybackHandle) OnState(fn func(videoplayer.State)) {
 func (m *mockPlaybackHandle) Destroy() {
 	m.mu.Lock()
 	m.destroyed = true
+	m.destroyCount++
 	m.mu.Unlock()
 }
 
@@ -277,6 +285,12 @@ func (m *mockPlaybackHandle) isDestroyed() bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.destroyed
+}
+
+func (m *mockPlaybackHandle) stats() (destroyed bool, destroyCount, pauseCount, playCount int, volume float64) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.destroyed, m.destroyCount, m.pauseCount, m.playCount, m.volume
 }
 
 func (m *mockPlaybackHandle) getLastSeek() time.Duration {
@@ -1108,5 +1122,264 @@ func TestVideoPlayerDanmakuSubtitlesChaptersAndLivePreview(t *testing.T) {
 	CloseAllActive()
 	if !revoked || !previewHandle.isDestroyed() {
 		t.Fatalf("expected CloseAllActive to destroy live preview handle and close window")
+	}
+}
+
+func TestVideoPlayerExitBackPauseOverlapAndStreamCancel(t *testing.T) {
+	codeccheck.SetProbeForTest(func(mime string, w, h int) (bool, bool) {
+		return true, true
+	})
+	defer codeccheck.SetProbeForTest(nil)
+	defer SetPlayerFactoryForTest(nil)
+	defer CloseAllActive()
+
+	danmakuStarted := make(chan struct{}, 1)
+	danmakuCanceled := make(chan struct{}, 1)
+	fh, cleanup := newFakeHost(t, func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/P01.danmaku.xml") {
+			select {
+			case danmakuStarted <- struct{}{}:
+			default:
+			}
+			<-r.Context().Done()
+			select {
+			case danmakuCanceled <- struct{}{}:
+			default:
+			}
+			return
+		}
+		w.Header().Set("Content-Type", "video/mp4")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("synthetic-mp4-bytes"))
+	})
+	defer cleanup()
+
+	var (
+		mu      sync.Mutex
+		handles []*mockPlaybackHandle
+	)
+	SetPlayerFactoryForTest(func(_ *mygo.Window, source string, opts videoplayer.Options) (PlaybackHandle, error) {
+		h := &mockPlaybackHandle{source: source, opts: opts, volume: 1}
+		mu.Lock()
+		handles = append(handles, h)
+		mu.Unlock()
+		return h, nil
+	})
+
+	// 1. Close button tap stops & destroys handle, revokes ticket, cancels danmaku fetch, and fires onClose once.
+	closeCalls := 0
+	vp1 := NewVideoPlayer(fh, VideoRequest{
+		ItemKey: "k-exit-1",
+		Title:   "关闭按钮测试",
+		Tracks: []VideoTrack{{
+			Label:          "P1",
+			RelPath:        "P01.mp4",
+			CodecHint:      "AVC",
+			DanmakuRelPath: "P01.danmaku.xml",
+		}},
+	}, func() { closeCalls++ })
+	tt1 := newMobileTester(func(c *ui.Context) {
+		c.SetTheme(theme.TraceTheme())
+		vp1.View(c)
+	}, 412, 915)
+	if len(handles) != 1 {
+		t.Fatalf("expected 1 playback handle created, got %d", len(handles))
+	}
+	select {
+	case <-danmakuStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for danmaku fetch to start")
+	}
+	h1 := handles[0]
+	h1.emit(videoplayer.State{Ready: true, Playing: true, Width: 1280, Height: 720, Duration: 60 * time.Second})
+	tt1.Frame()
+
+	if err := tt1.Click("关闭播放器"); err != nil {
+		t.Fatalf("click close button: %v", err)
+	}
+	tt1.Frame()
+	// Repeated Close calls must be idempotent (single destroy, single onClose callback).
+	vp1.Close()
+	vp1.Close()
+	destroyed, destroyCount, pauseCount, _, vol := h1.stats()
+	if !destroyed || destroyCount != 1 || pauseCount < 1 || vol != 0 {
+		t.Fatalf("expected single mute+pause+destroy on close, got destroyed=%v destroyCount=%d pauseCount=%d vol=%v", destroyed, destroyCount, pauseCount, vol)
+	}
+	if closeCalls != 1 || !vp1.IsClosed() || ActiveCount() != 0 {
+		t.Fatalf("expected onClose once and ActiveCount=0, got closeCalls=%d closed=%v active=%d", closeCalls, vp1.IsClosed(), ActiveCount())
+	}
+	select {
+	case <-danmakuCanceled:
+	case <-time.After(2 * time.Second):
+		t.Fatal("expected in-flight danmaku fetch canceled on video player close")
+	}
+	// Proxy ticket must be revoked (403 Forbidden).
+	resp, err := http.Get(h1.source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected revoked ticket to return 403, got %d", resp.StatusCode)
+	}
+	// Extra frame after close must not recreate playback handles.
+	tt1.Frame()
+	if len(handles) != 1 {
+		t.Fatalf("closed player must not recreate playback handles, got %d", len(handles))
+	}
+
+	// 2. Hardware Back (ui.KeyBack) and Escape (ui.KeyEscape) both tear down playback cleanly.
+	for _, tc := range []struct {
+		name string
+		key  ui.Key
+	}{
+		{name: "KeyBack", key: ui.KeyBack},
+		{name: "KeyEscape", key: ui.KeyEscape},
+	} {
+		closedCount := 0
+		before := len(handles)
+		vp := NewVideoPlayer(fh, VideoRequest{
+			ItemKey: "k-" + tc.name,
+			Title:   tc.name,
+			Tracks:  []VideoTrack{{Label: "P1", RelPath: "P01.mp4", CodecHint: "AVC"}},
+		}, func() { closedCount++ })
+		tt := newMobileTester(func(c *ui.Context) {
+			c.SetTheme(theme.TraceTheme())
+			vp.View(c)
+		}, 412, 915)
+		if len(handles) != before+1 {
+			t.Fatalf("%s: expected new playback handle", tc.name)
+		}
+		h := handles[len(handles)-1]
+		h.emit(videoplayer.State{Ready: true, Playing: true, Width: 1280, Height: 720})
+		tt.Frame()
+		tt.Key(0, tc.key)
+		tt.Frame()
+		if !vp.IsClosed() || !h.isDestroyed() || closedCount != 1 {
+			t.Fatalf("%s: expected closed+destroyed+onClose=1, got closed=%v destroyed=%v onClose=%d", tc.name, vp.IsClosed(), h.isDestroyed(), closedCount)
+		}
+	}
+
+	// 3. PauseForLifecycle (Android onPause) while still preparing (!Ready):
+	// mutes + pauses immediately AND catches late OnPrepared auto-start, then
+	// ResumeFromLifecycle restores volume without auto-playing until user taps Play.
+	vpPause := NewVideoPlayer(fh, VideoRequest{
+		ItemKey: "k-pause",
+		Title:   "生命周期暂停测试",
+		Tracks:  []VideoTrack{{Label: "P1", RelPath: "P01.mp4", CodecHint: "AVC"}},
+	}, nil)
+	ttPause := newMobileTester(func(c *ui.Context) {
+		c.SetTheme(theme.TraceTheme())
+		vpPause.View(c)
+	}, 412, 915)
+	hPause := handles[len(handles)-1]
+	PauseAllActive()
+	_, _, pausesBeforeReady, _, volBeforeReady := hPause.stats()
+	if pausesBeforeReady != 1 || volBeforeReady != 0 {
+		t.Fatalf("expected mute+pause while preparing, got pauses=%d vol=%v", pausesBeforeReady, volBeforeReady)
+	}
+	// Simulate Android MediaPlayer.OnPreparedListener auto-starting after onPause.
+	hPause.emit(videoplayer.State{Ready: true, Playing: true, Width: 1280, Height: 720})
+	_, _, pausesAfterLateStart, _, volAfterLateStart := hPause.stats()
+	if pausesAfterLateStart < 2 || volAfterLateStart != 0 {
+		t.Fatalf("expected late Playing state during lifecycle pause to be re-paused+muted, got pauses=%d vol=%v", pausesAfterLateStart, volAfterLateStart)
+	}
+	// Regaining focus restores volume without auto-playing.
+	ResumeLifecycleActive()
+	_, _, _, playsAfterResume, volAfterResume := hPause.stats()
+	if playsAfterResume != 0 || volAfterResume != 1 {
+		t.Fatalf("expected ResumeLifecycleActive to restore volume=1 with 0 Play calls, got plays=%d vol=%v", playsAfterResume, volAfterResume)
+	}
+	// Explicit user Play tap resumes playback cleanly.
+	ttPause.Frame()
+	if err := ttPause.Click("播放"); err != nil {
+		t.Fatalf("click play after lifecycle pause: %v", err)
+	}
+	_, _, _, playsAfterClick, _ := hPause.stats()
+	if playsAfterClick != 1 {
+		t.Fatalf("expected Play button to call Play once, got %d", playsAfterClick)
+	}
+
+	// 4. Overlapping OpenVideoPlayer automatically closes previous active player.
+	vpSecond := OpenVideoPlayer(fh, VideoRequest{
+		ItemKey: "k-overlap",
+		Title:   "重叠打开测试",
+		Tracks:  []VideoTrack{{Label: "P1", RelPath: "P01.mp4", CodecHint: "AVC"}},
+	})
+	if vpSecond == nil || !vpPause.IsClosed() || !hPause.isDestroyed() {
+		t.Fatalf("expected second OpenVideoPlayer to close & destroy previous player")
+	}
+	if ActiveCount() != 1 {
+		t.Fatalf("expected ActiveCount=1 after overlap open, got %d", ActiveCount())
+	}
+	hSecond := handles[len(handles)-1]
+	CloseAllActive()
+	if !hSecond.isDestroyed() || ActiveCount() != 0 {
+		t.Fatalf("expected CloseAllActive to destroy second player and clear registry")
+	}
+
+	// 5. Stale PlaybackHandle created concurrently with Close() is immediately torn down.
+	var staleHandle *mockPlaybackHandle
+	var vpRace *VideoPlayer
+	SetPlayerFactoryForTest(func(_ *mygo.Window, source string, opts videoplayer.Options) (PlaybackHandle, error) {
+		// Simulate Close() racing while native videoplayer.New is running.
+		vpRace.Close()
+		staleHandle = &mockPlaybackHandle{source: source, opts: opts, volume: 1}
+		return staleHandle, nil
+	})
+	vpRace = NewVideoPlayer(fh, VideoRequest{
+		ItemKey: "k-race",
+		Title:   "竞态关闭测试",
+		Tracks:  []VideoTrack{{Label: "P1", RelPath: "P01.mp4", CodecHint: "AVC"}},
+	}, nil)
+	vpRace.StartTrack(0)
+	if staleHandle == nil || !staleHandle.isDestroyed() {
+		t.Fatalf("expected stale handle created during Close() race to be destroyed immediately")
+	}
+	respRace, err := http.Get(staleHandle.source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	respRace.Body.Close()
+	if respRace.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected stale race ticket revoked (403), got %d", respRace.StatusCode)
+	}
+
+	// 6. ImageViewer live-photo motion clip stops on PauseAllActive, KeyBack, and CloseAllActive.
+	var motionHandles []*mockPlaybackHandle
+	SetPlayerFactoryForTest(func(_ *mygo.Window, source string, opts videoplayer.Options) (PlaybackHandle, error) {
+		h := &mockPlaybackHandle{source: source, opts: opts, volume: 1}
+		motionHandles = append(motionHandles, h)
+		return h, nil
+	})
+	iv := NewImageViewer(fh, []ImageItem{{
+		ItemKey:       "k-live-photo",
+		RelPath:       "img/01.jpg",
+		MotionRelPath: "img/01.mp4",
+	}}, 0, nil)
+	ttImg := newMobileTester(func(c *ui.Context) {
+		c.SetTheme(theme.TraceTheme())
+		iv.View(c)
+	}, 412, 915)
+	if len(motionHandles) != 1 || !iv.IsMotionPlaying() {
+		t.Fatalf("expected live photo motion clip playing, got count=%d active=%v", len(motionHandles), iv.IsMotionPlaying())
+	}
+	PauseAllActive()
+	if iv.IsMotionPlaying() || !motionHandles[0].isDestroyed() {
+		t.Fatalf("expected PauseAllActive to stop & destroy live-photo motion clip")
+	}
+	// Replay motion clip, then press KeyBack -> closes viewer & destroys clip.
+	ttImg.Frame()
+	if err := ttImg.Click("播放实况"); err != nil {
+		t.Fatalf("click replay live photo: %v", err)
+	}
+	ttImg.Frame()
+	if len(motionHandles) != 2 || !iv.IsMotionPlaying() {
+		t.Fatalf("expected replayed live photo motion clip")
+	}
+	ttImg.Key(0, ui.KeyBack)
+	ttImg.Frame()
+	if !iv.IsClosed() || !motionHandles[1].isDestroyed() || ActiveCount() != 0 {
+		t.Fatalf("expected KeyBack on ImageViewer to close viewer and destroy motion handle")
 	}
 }

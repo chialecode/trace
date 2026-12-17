@@ -172,6 +172,12 @@ func (a *App) Run() error {
 		return b
 	})
 
+	mygo.App.OnDidResignActive(func() { a.OnResignActive() })
+	mygo.App.OnDidBecomeActive(func() { a.OnBecomeActive() })
+	mygo.App.OnBeforeQuit(func(*mygo.QuitEvent) { a.Shutdown() })
+	mygo.App.OnWillQuit(func(*mygo.QuitEvent) { a.Shutdown() })
+	mygo.App.OnQuit(func() { a.Shutdown() })
+
 	mygo.Power.OnSuspend(func() { a.SetForeground(false) })
 	mygo.Power.OnResume(func() { a.SetForeground(true) })
 	mygo.App.OnActivate(func(bool) { a.SetForeground(true) })
@@ -204,7 +210,7 @@ func (a *App) Run() error {
 		}
 		a.StartForegroundConnect()
 	})
-	defer a.closeShareReceiver()
+	defer a.Shutdown()
 	return mygo.App.Run()
 }
 
@@ -230,6 +236,10 @@ func (a *App) setupWindows() {
 	a.mu.Lock()
 	a.mainWindow = w
 	a.mu.Unlock()
+	if w != nil {
+		w.OnClose(func(*mygo.CloseEvent) { a.closeActiveMediaAndChildren() })
+		w.OnClosed(func() { a.closeActiveMediaAndChildren() })
+	}
 }
 
 // View renders the edge-to-edge root view (used on Android and in ui.Tester):
@@ -279,6 +289,7 @@ func (a *App) View(c *ui.Context) {
 			sel := idx
 			theme.GlassFloatingTabBar(c, &sel, dockItems...)
 			if sel != idx {
+				a.closeActiveMediaAndChildren()
 				a.mu.Lock()
 				a.activeTab = sel
 				a.mu.Unlock()
@@ -307,8 +318,32 @@ func (a *App) snapshotGateError() (pagekit.ConnState, string, *companionclient.E
 	return a.connState, a.tryingAddr, a.lastErr
 }
 
+// OnResignActive pauses active media playback when the app loses active focus
+// (e.g. Android Activity.onPause: Recents switcher, split-screen, incoming call,
+// screen lock) before full background onStop/Power.OnSuspend arrives.
+func (a *App) OnResignActive() {
+	mediaview.PauseAllActive()
+}
+
+// OnBecomeActive notifies open media players that the app regained active focus
+// (Android Activity.onResume) without auto-restarting paused playback.
+func (a *App) OnBecomeActive() {
+	mediaview.ResumeLifecycleActive()
+}
+
+// Shutdown stops all active playback, closes pushed windows, tears down the
+// companion connection and loopback media proxy, and releases receivers on app exit.
+func (a *App) Shutdown() {
+	a.SetForeground(false)
+	a.closeActiveMediaAndChildren()
+	a.closeShareReceiver()
+}
+
 // SetForeground handles foreground/background transitions (design §7.4).
 func (a *App) SetForeground(fg bool) {
+	if !fg {
+		a.closeActiveMediaAndChildren()
+	}
 	a.mu.Lock()
 	if a.foreground == fg {
 		a.mu.Unlock()
@@ -419,6 +454,7 @@ func (a *App) RetryNow() {
 
 // StartRescan opens the pairing QR screen to re-pair or update computer addresses.
 func (a *App) StartRescan() {
+	a.closeActiveMediaAndChildren()
 	a.Update(func() {
 		a.mu.Lock()
 		a.pair.rescanning = true
@@ -613,7 +649,7 @@ func (a *App) stopConnectionLocked(ce *companionclient.Error) {
 	}
 	a.mu.Unlock()
 
-	mediaview.CloseAllActive()
+	a.closeActiveMediaAndChildren()
 	a.shareSheet.Reset()
 	if proxy != nil {
 		_ = proxy.Close()
@@ -799,6 +835,23 @@ func (a *App) removePushedWindow(w *mygo.Window) int {
 	}
 	a.pushedWindows = out
 	return len(a.pushedWindows)
+}
+
+func (a *App) closeAllPushedWindows() {
+	a.mu.Lock()
+	wins := append([]*mygo.Window(nil), a.pushedWindows...)
+	a.pushedWindows = nil
+	a.mu.Unlock()
+	for _, cw := range wins {
+		if cw != nil {
+			cw.Close()
+		}
+	}
+}
+
+func (a *App) closeActiveMediaAndChildren() {
+	mediaview.CloseAllActive()
+	a.closeAllPushedWindows()
 }
 
 // OpenExternal opens an http(s) URL in the phone's system browser.
@@ -1032,10 +1085,12 @@ func (h *tabHost) Router() *ui.Router {
 }
 
 func (h *tabHost) PushRoute(path string) {
+	h.app.closeActiveMediaAndChildren()
 	h.app.routers[h.idx].Push(path)
 }
 
 func (h *tabHost) Back() {
+	h.app.closeActiveMediaAndChildren()
 	h.app.routers[h.idx].Back()
 }
 
@@ -1047,7 +1102,9 @@ func (h *tabHost) PushWindow(title string, view func(c *ui.Context)) *mygo.Windo
 		Hidden:          true,
 		Content: ui.View(func(c *ui.Context) {
 			c.Root().Background(ui.Hex("#08080a"))
-			if (c.Shortcut(0, ui.KeyBack) || c.Shortcut(0, ui.KeyEscape)) && child != nil {
+			backPressed := c.Shortcut(0, ui.KeyBack)
+			escPressed := c.Shortcut(0, ui.KeyEscape)
+			if (backPressed || escPressed) && child != nil {
 				child.Close()
 				return
 			}
@@ -1087,8 +1144,12 @@ func (h *tabHost) SelectTab(tab pagekit.TabID) {
 	}
 	h.app.Update(func() {
 		h.app.mu.Lock()
+		changed := h.app.activeTab != idx
 		h.app.activeTab = idx
 		h.app.mu.Unlock()
+		if changed {
+			h.app.closeActiveMediaAndChildren()
+		}
 	})
 }
 

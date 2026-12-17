@@ -21,10 +21,13 @@ import (
 	"testing"
 	"time"
 
+	"trace.invalid/trace/cmd/trace-mobile/internal/mediaview"
 	"trace.invalid/trace/cmd/trace-mobile/internal/pagekit"
 	"trace.invalid/trace/cmd/trace-mobile/internal/theme"
 	"trace.invalid/trace/internal/companionapi"
 	"trace.invalid/trace/internal/companionclient"
+	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/plugins/videoplayer"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -831,4 +834,172 @@ func TestShareIntentDisconnectedBannerAndConnectedAutoSubmit(t *testing.T) {
 		t.Fatalf("expected share sheet result card, texts=%v", tt.Texts())
 	}
 	assertNoHorizontalOverflow(t, tt, 360)
+}
+
+type appMockPlaybackHandle struct {
+	mu        sync.Mutex
+	source    string
+	paused    bool
+	playCount int
+	destroyed bool
+	volume    float64
+	state     videoplayer.State
+	onState   func(videoplayer.State)
+}
+
+func (m *appMockPlaybackHandle) Play() {
+	m.mu.Lock()
+	m.playCount++
+	m.paused = false
+	m.state.Playing = true
+	m.mu.Unlock()
+}
+func (m *appMockPlaybackHandle) Pause() {
+	m.mu.Lock()
+	m.paused = true
+	m.state.Playing = false
+	m.mu.Unlock()
+}
+func (m *appMockPlaybackHandle) Seek(time.Duration) {}
+func (m *appMockPlaybackHandle) SetVolume(v float64) {
+	m.mu.Lock()
+	m.volume = v
+	m.mu.Unlock()
+}
+func (m *appMockPlaybackHandle) State() videoplayer.State {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.state
+}
+func (m *appMockPlaybackHandle) OnState(fn func(videoplayer.State)) {
+	m.mu.Lock()
+	m.onState = fn
+	m.mu.Unlock()
+}
+func (m *appMockPlaybackHandle) Destroy() {
+	m.mu.Lock()
+	m.destroyed = true
+	m.mu.Unlock()
+}
+func (m *appMockPlaybackHandle) NativeView() ui.NativeWebView { return nil }
+
+func TestAppLifecycleRoutesAndTabsStopActiveMedia(t *testing.T) {
+	defer mediaview.SetPlayerFactoryForTest(nil)
+	defer mediaview.CloseAllActive()
+
+	mediaSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "video/mp4")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("synthetic-mp4"))
+	}))
+	defer mediaSrv.Close()
+
+	newProxy := func() *companionclient.MediaProxy {
+		t.Helper()
+		p, err := companionclient.NewMediaProxy(mediaSrv.Client(), func() (string, string, string, string, bool) {
+			return mediaSrv.URL, "tok-app-media", "0.1.0-dev", "dev", true
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = p.Close() })
+		return p
+	}
+
+	a := newTestApp(NewMemoryStore())
+	a.connState = pagekit.ConnConnected
+	a.proxy = newProxy()
+	host := a.tabHost(int(pagekit.TabLibrary))
+
+	startPlayer := func() (*mediaview.VideoPlayer, *appMockPlaybackHandle) {
+		t.Helper()
+		if a.proxy == nil {
+			a.proxy = newProxy()
+		}
+		var h *appMockPlaybackHandle
+		mediaview.SetPlayerFactoryForTest(func(_ *mygo.Window, source string, opts videoplayer.Options) (mediaview.PlaybackHandle, error) {
+			h = &appMockPlaybackHandle{source: source, volume: 1, state: videoplayer.State{Ready: true, Playing: true, Width: 1280, Height: 720}}
+			return h, nil
+		})
+		vp := mediaview.NewVideoPlayer(host, mediaview.VideoRequest{
+			ItemKey: "k-app",
+			Title:   "生命周期测试",
+			Tracks:  []mediaview.VideoTrack{{Label: "P1", RelPath: "P01.mp4", CodecHint: "AVC"}},
+		}, nil)
+		vp.StartTrack(0)
+		if h == nil {
+			t.Fatal("expected mock playback handle created")
+		}
+		return vp, h
+	}
+
+	// 1. OnResignActive (Android onPause) pauses without destroying; OnBecomeActive does not auto-play.
+	vp, h := startPlayer()
+	a.OnResignActive()
+	h.mu.Lock()
+	paused, destroyed := h.paused, h.destroyed
+	h.mu.Unlock()
+	if !paused || destroyed || vp.IsClosed() {
+		t.Fatalf("OnResignActive should pause without closing: paused=%v destroyed=%v closed=%v", paused, destroyed, vp.IsClosed())
+	}
+	a.OnBecomeActive()
+	h.mu.Lock()
+	plays := h.playCount
+	h.mu.Unlock()
+	if plays != 0 {
+		t.Fatalf("OnBecomeActive must not auto-restart playback, got playCount=%d", plays)
+	}
+
+	// 2. SetForeground(false) (Android onStop) closes & destroys player; redundant false call still closes newly opened player.
+	a.SetForeground(false)
+	if !vp.IsClosed() || !h.destroyed || mediaview.ActiveCount() != 0 {
+		t.Fatalf("SetForeground(false) must close & destroy active video player")
+	}
+	// Even if foreground is already false, a redundant SetForeground(false) must still close active players.
+	a.proxy = newProxy()
+	vp2, h2 := startPlayer()
+	a.SetForeground(false)
+	if !vp2.IsClosed() || !h2.destroyed {
+		t.Fatalf("redundant SetForeground(false) must still close active video player")
+	}
+
+	// 3. Shutdown closes active video player cleanly.
+	a.foreground = true
+	a.proxy = newProxy()
+	vp3, h3 := startPlayer()
+	a.Shutdown()
+	if !vp3.IsClosed() || !h3.destroyed || mediaview.ActiveCount() != 0 {
+		t.Fatalf("Shutdown must close & destroy active video player")
+	}
+
+	// 4. StartRescan closes active video player cleanly.
+	a.foreground = true
+	a.connState = pagekit.ConnConnected
+	a.proxy = newProxy()
+	vp4, h4 := startPlayer()
+	a.StartRescan()
+	if !vp4.IsClosed() || !h4.destroyed {
+		t.Fatalf("StartRescan must close active video player")
+	}
+
+	// 5. Tab switch (SelectTab) closes active video player cleanly.
+	a.pair.rescanning = false
+	a.activeTab = int(pagekit.TabLibrary)
+	vp5, h5 := startPlayer()
+	host.SelectTab(pagekit.TabHome)
+	if !vp5.IsClosed() || !h5.destroyed {
+		t.Fatalf("SelectTab must close active video player")
+	}
+
+	// 6. PushRoute and Back close active video player cleanly.
+	vp6, h6 := startPlayer()
+	host.PushRoute("/library/item/k-app")
+	if !vp6.IsClosed() || !h6.destroyed {
+		t.Fatalf("PushRoute must close active video player")
+	}
+	vp7, h7 := startPlayer()
+	host.Back()
+	if !vp7.IsClosed() || !h7.destroyed {
+		t.Fatalf("Back must close active video player")
+	}
 }

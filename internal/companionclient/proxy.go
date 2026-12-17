@@ -258,9 +258,13 @@ func (p *MediaProxy) Close() error {
 	if srv == nil {
 		return nil
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
 	defer cancel()
-	return srv.Shutdown(ctx)
+	if err := srv.Shutdown(ctx); err != nil {
+		_ = srv.Close()
+		return err
+	}
+	return nil
 }
 
 func (p *MediaProxy) registerActive(ticket string, parent context.Context) (context.Context, uint64, func(), bool) {
@@ -475,8 +479,16 @@ func (p *MediaProxy) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		var writeErr error
 
 		for {
+			if upCtx.Err() != nil {
+				readErr = upCtx.Err()
+				break
+			}
 			nr, rErr := curResp.Body.Read(buf)
 			if nr > 0 {
+				if upCtx.Err() != nil {
+					readErr = upCtx.Err()
+					break
+				}
 				if resumable && totalForwarded+int64(nr) > win.expectedLen {
 					nr = int(win.expectedLen - totalForwarded)
 				}

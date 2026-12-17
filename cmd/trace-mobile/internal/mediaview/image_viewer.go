@@ -42,13 +42,16 @@ type ImageViewer struct {
 	lastMotionPage  int
 
 	// Live photo clip playback state.
-	mu           sync.Mutex
-	closed       bool
-	motionPlayer PlaybackHandle
-	motionTicket string
-	motionActive bool
-	motionEnded  bool
-	motionErr    string
+	mu            sync.Mutex
+	closed        bool
+	onCloseCalled bool
+	deferMotion   bool
+	motionGen     uint64
+	motionPlayer  PlaybackHandle
+	motionTicket  string
+	motionActive  bool
+	motionEnded   bool
+	motionErr     string
 }
 
 // NewImageViewer constructs a testable ImageViewer instance.
@@ -70,7 +73,10 @@ func NewImageViewer(h pagekit.Host, items []ImageItem, startIndex int, onClose f
 		wantNoWatermark: make([]bool, len(items)),
 		lastMotionPage:  -1,
 	}
-	registerActive(v, v.Close)
+	registerActive(v, activeMediaHooks{
+		closeFn: v.Close,
+		pauseFn: v.stopMotionClip,
+	})
 	return v
 }
 
@@ -79,30 +85,74 @@ func OpenImageViewer(h pagekit.Host, items []ImageItem, startIndex int) *ImageVi
 	if h == nil || len(items) == 0 {
 		return nil
 	}
+	CloseAllActive()
+
 	var v *ImageViewer
 	v = NewImageViewer(h, items, startIndex, func() {
-		if v != nil && v.win != nil {
-			v.win.Close()
+		if v == nil {
+			return
+		}
+		v.mu.Lock()
+		win := v.win
+		v.mu.Unlock()
+		if win != nil {
+			win.Close()
 		}
 	})
-	v.win = h.PushWindow("查看图片", func(c *ui.Context) {
+	// Defer live-photo motion clip startup until v.win and its OnClose/OnClosed
+	// listeners are attached, avoiding attaching a PluginView to the main window.
+	v.mu.Lock()
+	v.deferMotion = true
+	v.mu.Unlock()
+
+	w := h.PushWindow("查看图片", func(c *ui.Context) {
 		c.SetTheme(theme.TraceTheme())
 		v.View(c)
 	})
-	if v.win != nil {
-		v.win.OnClose(func(*mygo.CloseEvent) {
+	v.mu.Lock()
+	v.win = w
+	v.deferMotion = false
+	v.mu.Unlock()
+	if w != nil {
+		w.OnClose(func(*mygo.CloseEvent) {
 			v.cleanup()
 		})
+		w.OnClosed(func() {
+			v.cleanup()
+		})
+		if w.IsDestroyed() {
+			v.cleanup()
+			return v
+		}
+	}
+	if idx := v.CurrentIndex(); idx >= 0 && idx < len(v.items) && v.items[idx].MotionRelPath != "" {
+		v.lastMotionPage = idx
+		v.startMotionClip(idx)
 	}
 	return v
 }
 
-// Close releases all playback resources and closes the viewer.
+// Close releases all playback resources and closes the viewer. Safe to call repeatedly.
 func (v *ImageViewer) Close() {
 	v.cleanup()
-	if v.onClose != nil {
-		v.onClose()
+	v.mu.Lock()
+	if v.onCloseCalled {
+		v.mu.Unlock()
+		return
 	}
+	v.onCloseCalled = true
+	fn := v.onClose
+	v.mu.Unlock()
+	if fn != nil {
+		fn()
+	}
+}
+
+// IsClosed reports whether the image viewer has been closed and torn down.
+func (v *ImageViewer) IsClosed() bool {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	return v.closed
 }
 
 func (v *ImageViewer) cleanup() {
@@ -152,6 +202,7 @@ func (v *ImageViewer) IsMotionPlaying() bool {
 
 func (v *ImageViewer) stopMotionClip() {
 	v.mu.Lock()
+	v.motionGen++
 	p := v.motionPlayer
 	ticket := v.motionTicket
 	v.motionPlayer = nil
@@ -161,13 +212,10 @@ func (v *ImageViewer) stopMotionClip() {
 	v.motionErr = ""
 	v.mu.Unlock()
 
-	if p != nil {
-		p.Pause()
-		p.Destroy()
-	}
 	if ticket != "" && v.host != nil && v.host.MediaProxy() != nil {
 		v.host.MediaProxy().RevokeTicket(ticket)
 	}
+	teardownPlaybackHandle(p)
 }
 
 func (v *ImageViewer) startMotionClip(idx int) {
@@ -179,6 +227,15 @@ func (v *ImageViewer) startMotionClip(idx int) {
 	if item.MotionRelPath == "" || v.host == nil {
 		return
 	}
+	v.mu.Lock()
+	if v.closed {
+		v.mu.Unlock()
+		return
+	}
+	gen := v.motionGen
+	win := v.win
+	v.mu.Unlock()
+
 	proxy := v.host.MediaProxy()
 	if proxy == nil {
 		return
@@ -187,7 +244,16 @@ func (v *ImageViewer) startMotionClip(idx int) {
 	if err != nil {
 		return
 	}
-	win := v.win
+	v.mu.Lock()
+	staleBeforeCreate := v.closed || v.motionGen != gen
+	if v.win != nil {
+		win = v.win
+	}
+	v.mu.Unlock()
+	if staleBeforeCreate {
+		proxy.RevokeTicket(ticket)
+		return
+	}
 	if win == nil {
 		win = v.host.Window()
 	}
@@ -198,18 +264,25 @@ func (v *ImageViewer) startMotionClip(idx int) {
 		return
 	}
 	v.mu.Lock()
-	if v.closed {
+	if v.closed || v.motionGen != gen {
 		v.mu.Unlock()
-		p.Destroy()
 		proxy.RevokeTicket(ticket)
+		teardownPlaybackHandle(p)
 		return
 	}
+	prevPlayer := v.motionPlayer
+	prevTicket := v.motionTicket
 	v.motionPlayer = p
 	v.motionTicket = ticket
 	v.motionActive = true
 	v.motionEnded = false
 	v.motionErr = ""
 	v.mu.Unlock()
+
+	if prevTicket != "" {
+		proxy.RevokeTicket(prevTicket)
+	}
+	teardownPlaybackHandle(prevPlayer)
 
 	p.OnState(func(st videoplayer.State) {
 		v.mu.Lock()
@@ -233,6 +306,13 @@ func (v *ImageViewer) startMotionClip(idx int) {
 
 // View renders the full-screen image viewer.
 func (v *ImageViewer) View(c *ui.Context) {
+	v.mu.Lock()
+	closed := v.closed
+	deferMotion := v.deferMotion
+	v.mu.Unlock()
+	if closed {
+		return
+	}
 	if len(v.items) == 0 {
 		ui.Column(c).Fill().Background(ui.Hex("#000000")).Justify(ui.Center).AlignItems(ui.Center).Children(func() {
 			ui.Text(c, "没有可查看的图片").FontSize(15).TextColor(theme.ColorWhite)
@@ -240,8 +320,9 @@ func (v *ImageViewer) View(c *ui.Context) {
 		return
 	}
 
-	// Keyboard shortcuts for desktop/accessibility/testing.
+	// Keyboard shortcuts for desktop/accessibility/testing/Android back.
 	c.OnWindowShortcut(0, ui.KeyEscape, func() { v.Close() })
+	c.OnWindowShortcut(0, ui.KeyBack, func() { v.Close() })
 	c.OnWindowShortcut(0, ui.KeyLeft, func() {
 		if v.pageState.Page > 0 {
 			v.pageState.Page--
@@ -254,7 +335,7 @@ func (v *ImageViewer) View(c *ui.Context) {
 	})
 
 	curIdx := v.CurrentIndex()
-	if curIdx != v.lastMotionPage {
+	if !deferMotion && curIdx != v.lastMotionPage {
 		v.lastMotionPage = curIdx
 		if v.items[curIdx].MotionRelPath != "" {
 			v.startMotionClip(curIdx)

@@ -244,6 +244,7 @@ func (p *Page) openImageViewer(h pagekit.Host, item companionapi.FeedItem, imgs 
 	if len(imgs) == 0 {
 		return
 	}
+	mediaview.CloseAllActive()
 	if startIdx < 0 || startIdx >= len(imgs) {
 		startIdx = 0
 	}
@@ -279,7 +280,15 @@ func (p *Page) openImageViewer(h pagekit.Host, item companionapi.FeedItem, imgs 
 
 	title := firstNonEmpty(item.Title, "查看图片")
 	w := h.PushWindow(title, func(c *ui.Context) {
+		mu.Lock()
+		isClosed := closed
+		mu.Unlock()
+		if isClosed {
+			return
+		}
 		c.SetTheme(theme.TraceTheme())
+		c.OnWindowShortcut(0, ui.KeyEscape, func() { cleanup(false) })
+		c.OnWindowShortcut(0, ui.KeyBack, func() { cleanup(false) })
 		curIdx := pageSt.Page
 		if curIdx < 0 || curIdx >= len(imgs) {
 			curIdx = 0
@@ -382,6 +391,10 @@ func (p *Page) openImageViewer(h pagekit.Host, item companionapi.FeedItem, imgs 
 			w.Close()
 		} else {
 			w.OnClose(func(*mygo.CloseEvent) { cleanup(true) })
+			w.OnClosed(func() { cleanup(true) })
+			if w.IsDestroyed() {
+				cleanup(true)
+			}
 		}
 	}
 }

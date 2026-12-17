@@ -696,3 +696,107 @@ func TestMediaProxyLivePreviewTicketsHLSAndRevokeCancelsStream(t *testing.T) {
 		t.Fatalf("UpdateAddrs unexpected record: %+v", rec)
 	}
 }
+
+func TestMediaProxyRevokeCancelsStaticStreamAndCloseCompletesPromptly(t *testing.T) {
+	cert, fp := generateTestCert(t)
+	const wantToken = "tok-static-stream-cancel"
+
+	firstChunkSent := make(chan struct{}, 1)
+	upstreamCanceled := make(chan struct{}, 1)
+	var upRequests atomic.Int32
+
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upRequests.Add(1)
+		w.Header().Set("Content-Type", "video/mp4")
+		w.Header().Set("Accept-Ranges", "bytes")
+		w.Header().Set("Content-Length", "1048576")
+		w.WriteHeader(http.StatusOK)
+		flusher, _ := w.(http.Flusher)
+		chunk := make([]byte, 32*1024)
+		_, _ = w.Write(chunk)
+		if flusher != nil {
+			flusher.Flush()
+		}
+		select {
+		case firstChunkSent <- struct{}{}:
+		default:
+		}
+		<-r.Context().Done()
+		select {
+		case upstreamCanceled <- struct{}{}:
+		default:
+		}
+	}))
+	srv.TLS = &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{cert}}
+	srv.StartTLS()
+	defer srv.Close()
+
+	pinned, err := PinnedHTTPClient(fp, 5*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proxy, err := NewMediaProxy(pinned, func() (string, string, string, string, bool) {
+		return srv.URL, wantToken, "0.2.0-dev", "dev", true
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	mediaURL, ticket, err := proxy.IssueTicket("k-static", "P01.mp4")
+	if err != nil {
+		t.Fatal(err)
+	}
+	doneRead := make(chan int, 1)
+	go func() {
+		resp, err := http.Get(mediaURL)
+		if err != nil {
+			doneRead <- -1
+			return
+		}
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(resp.Body)
+		doneRead <- len(b)
+	}()
+
+	select {
+	case <-firstChunkSent:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for static media stream to start")
+	}
+
+	// Revoking ticket must cancel upstream immediately without Range resume.
+	proxy.RevokeTicket(ticket)
+	select {
+	case <-upstreamCanceled:
+	case <-time.After(2 * time.Second):
+		t.Fatal("RevokeTicket did not cancel active static media stream")
+	}
+	select {
+	case gotBytes := <-doneRead:
+		if gotBytes >= 1048576 {
+			t.Fatalf("expected truncated stream after revoke, got full %d bytes", gotBytes)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("downstream reader did not finish after RevokeTicket")
+	}
+	if n := upRequests.Load(); n != 1 {
+		t.Fatalf("RevokeTicket must not trigger Range resume retries, got %d upstream requests", n)
+	}
+
+	// Subsequent request using revoked ticket is rejected with 403.
+	resp403, err := http.Get(mediaURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp403.Body.Close()
+	if resp403.StatusCode != http.StatusForbidden {
+		t.Fatalf("revoked static ticket status = %d, want 403", resp403.StatusCode)
+	}
+
+	// Proxy.Close completes promptly.
+	closeStart := time.Now()
+	_ = proxy.Close()
+	if elapsed := time.Since(closeStart); elapsed > 2*time.Second {
+		t.Fatalf("MediaProxy.Close took too long: %s", elapsed)
+	}
+}

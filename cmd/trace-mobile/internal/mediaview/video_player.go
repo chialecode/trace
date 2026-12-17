@@ -145,23 +145,27 @@ type VideoPlayer struct {
 	win     *mygo.Window
 	onClose func()
 
-	mu             sync.Mutex
-	closed         bool
-	trackGen       uint64
-	currentIdx     int
-	player         PlaybackHandle
-	ticket         string
-	state          videoplayer.State
-	posAnchorUI    time.Time
-	unsupportedMsg string
-	loadErrMsg     string
-	muted          bool
-	landscape      bool
-	pickerOpen     bool
-	optionsOpen    bool
-	seekFraction   float64
-	startedInitial bool
-	nativeFallback bool
+	mu              sync.Mutex
+	closed          bool
+	onCloseCalled   bool
+	lifecyclePaused bool
+	trackGen        uint64
+	trackCtx        context.Context
+	trackCancel     context.CancelFunc
+	currentIdx      int
+	player          PlaybackHandle
+	ticket          string
+	state           videoplayer.State
+	posAnchorUI     time.Time
+	unsupportedMsg  string
+	loadErrMsg      string
+	muted           bool
+	landscape       bool
+	pickerOpen      bool
+	optionsOpen     bool
+	seekFraction    float64
+	startedInitial  bool
+	nativeFallback  bool
 
 	// In-memory only danmaku & subtitle buffers (zero disk writes, wiped on close/switch).
 	danmaku        *DanmakuEngine
@@ -198,7 +202,11 @@ func NewVideoPlayer(h pagekit.Host, req VideoRequest, onClose func()) *VideoPlay
 		danmakuArea:    defaultDanmakuArea,
 		subtitleTracks: make(map[string]*SubtitleTrackData),
 	}
-	registerActive(vp, vp.Close)
+	registerActive(vp, activeMediaHooks{
+		closeFn:  vp.Close,
+		pauseFn:  vp.PauseForLifecycle,
+		resumeFn: vp.ResumeFromLifecycle,
+	})
 	return vp
 }
 
@@ -207,6 +215,10 @@ func OpenVideoPlayer(h pagekit.Host, req VideoRequest) *VideoPlayer {
 	if h == nil || (len(req.Tracks) == 0 && !req.IsLivePreview) {
 		return nil
 	}
+	// Close any existing active video player or image viewer first so rapid taps
+	// or overlapping opens can never leave a hidden MediaPlayer playing underneath.
+	CloseAllActive()
+
 	if req.IsLivePreview && len(req.Tracks) == 0 {
 		req.Tracks = []VideoTrack{{
 			Label: firstNonEmptyStr(req.Title, "直播实时预览"),
@@ -214,10 +226,23 @@ func OpenVideoPlayer(h pagekit.Host, req VideoRequest) *VideoPlayer {
 	}
 	var vp *VideoPlayer
 	vp = NewVideoPlayer(h, req, func() {
-		if vp != nil && vp.win != nil {
-			vp.win.Close()
+		if vp == nil {
+			return
+		}
+		vp.mu.Lock()
+		win := vp.win
+		vp.mu.Unlock()
+		if win != nil {
+			win.Close()
 		}
 	})
+	// Mark startedInitial before PushWindow so an immediate frame rendered during
+	// child.Show() never races to create a PlaybackHandle on the main window before
+	// vp.win and its OnClose/OnClosed hooks are attached.
+	vp.mu.Lock()
+	vp.startedInitial = true
+	vp.mu.Unlock()
+
 	title := req.Title
 	if strings.TrimSpace(title) == "" {
 		if req.IsLivePreview {
@@ -226,26 +251,93 @@ func OpenVideoPlayer(h pagekit.Host, req VideoRequest) *VideoPlayer {
 			title = "播放视频"
 		}
 	}
-	vp.win = h.PushWindow(title, func(c *ui.Context) {
+	w := h.PushWindow(title, func(c *ui.Context) {
 		c.SetTheme(theme.TraceTheme())
 		vp.View(c)
 	})
-	if vp.win != nil {
-		vp.win.OnClose(func(*mygo.CloseEvent) {
+	vp.mu.Lock()
+	vp.win = w
+	vp.mu.Unlock()
+	if w != nil {
+		// Wire BOTH OnClose and OnClosed: MyGo's Window.Destroy(), Pop(), and
+		// mobile navigation Popped() destroy the window without emitting OnClose.
+		w.OnClose(func(*mygo.CloseEvent) {
 			vp.cleanup()
 		})
+		w.OnClosed(func() {
+			vp.cleanup()
+		})
+		if w.IsDestroyed() {
+			vp.cleanup()
+			return vp
+		}
 	}
 	vp.StartTrack(vp.currentIdx)
 	return vp
 }
 
 // Close stops playback, revokes proxy tickets, wipes in-memory danmaku/subtitles,
-// restores screen orientation, and closes the window.
+// restores screen orientation, and closes the window. Safe to call repeatedly.
 func (vp *VideoPlayer) Close() {
 	vp.cleanup()
-	if vp.onClose != nil {
-		vp.onClose()
+	vp.mu.Lock()
+	if vp.onCloseCalled {
+		vp.mu.Unlock()
+		return
 	}
+	vp.onCloseCalled = true
+	fn := vp.onClose
+	vp.mu.Unlock()
+	if fn != nil {
+		fn()
+	}
+}
+
+// PauseForLifecycle pauses active playback when the app resigns active focus
+// (e.g. Android onPause: Recents, split-screen, incoming call, screen lock).
+// Because MyGo's Android VideoPlayerPlugin ignores "pause" while MediaPlayer
+// is still preparing (!ready) and auto-starts in OnPreparedListener, this also
+// mutes until ready and catches late Playing callbacks in handlePlayerState.
+func (vp *VideoPlayer) PauseForLifecycle() {
+	vp.mu.Lock()
+	if vp.closed {
+		vp.mu.Unlock()
+		return
+	}
+	vp.lifecyclePaused = true
+	p := vp.player
+	ready := vp.state.Ready
+	vp.mu.Unlock()
+	if p != nil {
+		if !ready {
+			p.SetVolume(0)
+		}
+		p.Pause()
+	}
+}
+
+// ResumeFromLifecycle clears the transient lifecycle pause flag when the app
+// regains active focus. Playback stays paused until the user explicitly taps Play.
+func (vp *VideoPlayer) ResumeFromLifecycle() {
+	vp.mu.Lock()
+	if vp.closed || !vp.lifecyclePaused {
+		vp.mu.Unlock()
+		return
+	}
+	vp.lifecyclePaused = false
+	p := vp.player
+	muted := vp.muted
+	vp.mu.Unlock()
+	if p != nil && !muted {
+		p.SetVolume(1)
+	}
+}
+
+// IsClosed reports whether the video player has been closed and torn down.
+func (vp *VideoPlayer) IsClosed() bool {
+	vp.mu.Lock()
+	defer vp.mu.Unlock()
+	return vp.closed
 }
 
 func (vp *VideoPlayer) cleanup() {
@@ -256,6 +348,7 @@ func (vp *VideoPlayer) cleanup() {
 		return
 	}
 	vp.closed = true
+	vp.lifecyclePaused = false
 	wasLandscape := vp.landscape
 	vp.landscape = false
 	vp.mu.Unlock()
@@ -284,8 +377,12 @@ func (vp *VideoPlayer) stopCurrentLocked() {
 	vp.trackGen++
 	p := vp.player
 	ticket := vp.ticket
+	cancelFetch := vp.trackCancel
 	vp.player = nil
 	vp.ticket = ""
+	vp.trackCtx = nil
+	vp.trackCancel = nil
+	vp.state = videoplayer.State{}
 	vp.posAnchorUI = time.Time{}
 	vp.danmaku = nil
 	vp.danmakuLoading = false
@@ -295,13 +392,13 @@ func (vp *VideoPlayer) stopCurrentLocked() {
 	vp.subtitleErr = ""
 	vp.mu.Unlock()
 
-	if p != nil {
-		p.Pause()
-		p.Destroy()
+	if cancelFetch != nil {
+		cancelFetch()
 	}
 	if ticket != "" && vp.host != nil && vp.host.MediaProxy() != nil {
 		vp.host.MediaProxy().RevokeTicket(ticket)
 	}
+	teardownPlaybackHandle(p)
 }
 
 // CurrentIndex returns the active track index.
@@ -416,6 +513,7 @@ func (vp *VideoPlayer) SelectSubtitle(trackKey string) {
 	}
 	idx := vp.currentIdx
 	gen := vp.trackGen
+	trackCtx := vp.trackCtx
 	closed := vp.closed
 	vp.mu.Unlock()
 
@@ -424,7 +522,7 @@ func (vp *VideoPlayer) SelectSubtitle(trackKey string) {
 	}
 	for _, src := range vp.req.Tracks[idx].Subtitles {
 		if src.TrackKey() == trackKey {
-			vp.fetchSubtitleAsync(gen, src)
+			vp.fetchSubtitleAsync(trackCtx, gen, src)
 			return
 		}
 	}
@@ -443,6 +541,9 @@ func (vp *VideoPlayer) StartTrack(idx int) {
 		vp.mu.Unlock()
 		return
 	}
+	trackCtx, trackCancel := context.WithCancel(context.Background())
+	vp.trackCtx = trackCtx
+	vp.trackCancel = trackCancel
 	vp.startedInitial = true
 	vp.currentIdx = idx
 	gen := vp.trackGen
@@ -453,14 +554,18 @@ func (vp *VideoPlayer) StartTrack(idx int) {
 	vp.nativeFallback = false
 	vp.seekFraction = 0
 	muted := vp.muted
+	lifecyclePaused := vp.lifecyclePaused
 	wantSubKey := vp.subtitleKey
+	win := vp.win
 	vp.mu.Unlock()
 
 	// Layer 1: Pre-check codec capabilities via Kotlin MediaCodecList(ALL_CODECS).
 	capRes := codeccheck.CheckTrack(track.CodecHint+" "+track.QualitySummary, track.AudioCodecHint, track.Width, track.Height)
 	if capRes.Known && !capRes.Supported {
 		vp.mu.Lock()
-		vp.unsupportedMsg = capRes.Message
+		if !vp.closed && vp.trackGen == gen {
+			vp.unsupportedMsg = capRes.Message
+		}
 		vp.mu.Unlock()
 		vp.notifyUI()
 		return
@@ -468,39 +573,29 @@ func (vp *VideoPlayer) StartTrack(idx int) {
 
 	if vp.host == nil || vp.host.MediaProxy() == nil {
 		vp.mu.Lock()
-		vp.loadErrMsg = "尚未连接到电脑端，无法读取视频流"
+		if !vp.closed && vp.trackGen == gen {
+			vp.loadErrMsg = "尚未连接到电脑端，无法读取视频流"
+		}
 		vp.mu.Unlock()
+		return
+	}
+
+	vp.mu.Lock()
+	staleBeforeTicket := vp.closed || vp.trackGen != gen
+	vp.mu.Unlock()
+	if staleBeforeTicket {
 		return
 	}
 
 	loopURL, ticket, err := vp.issueTrackTicket(track)
 	if err != nil {
 		vp.mu.Lock()
-		if vp.req.IsLivePreview {
-			vp.loadErrMsg = "无法准备直播实时预览地址：" + err.Error()
-		} else {
-			vp.loadErrMsg = "无法准备本机视频播放地址"
-		}
-		vp.mu.Unlock()
-		vp.notifyUI()
-		return
-	}
-
-	win := vp.win
-	if win == nil {
-		win = vp.host.Window()
-	}
-	p, err := newPlaybackHandle(win, loopURL, videoplayer.Options{
-		AutoPlay: true,
-		Muted:    muted,
-	})
-	if err != nil {
-		vp.host.MediaProxy().RevokeTicket(ticket)
-		vp.mu.Lock()
-		if errors.Is(err, errors.ErrUnsupported) {
-			vp.nativeFallback = true
-		} else {
-			vp.loadErrMsg = "无法启动系统播放器：" + err.Error()
+		if !vp.closed && vp.trackGen == gen {
+			if vp.req.IsLivePreview {
+				vp.loadErrMsg = "无法准备直播实时预览地址：" + err.Error()
+			} else {
+				vp.loadErrMsg = "无法准备本机视频播放地址"
+			}
 		}
 		vp.mu.Unlock()
 		vp.notifyUI()
@@ -508,15 +603,61 @@ func (vp *VideoPlayer) StartTrack(idx int) {
 	}
 
 	vp.mu.Lock()
-	if vp.closed {
-		vp.mu.Unlock()
-		p.Destroy()
+	staleBeforeCreate := vp.closed || vp.trackGen != gen
+	lifecyclePaused = vp.lifecyclePaused
+	if vp.win != nil {
+		win = vp.win
+	}
+	vp.mu.Unlock()
+	if staleBeforeCreate {
 		vp.host.MediaProxy().RevokeTicket(ticket)
 		return
 	}
+
+	if win == nil {
+		win = vp.host.Window()
+	}
+	p, err := newPlaybackHandle(win, loopURL, videoplayer.Options{
+		AutoPlay: !lifecyclePaused,
+		Muted:    muted || lifecyclePaused,
+	})
+	if err != nil {
+		vp.host.MediaProxy().RevokeTicket(ticket)
+		vp.mu.Lock()
+		if !vp.closed && vp.trackGen == gen {
+			if errors.Is(err, errors.ErrUnsupported) {
+				vp.nativeFallback = true
+			} else {
+				vp.loadErrMsg = "无法启动系统播放器：" + err.Error()
+			}
+		}
+		vp.mu.Unlock()
+		vp.notifyUI()
+		return
+	}
+
+	vp.mu.Lock()
+	if vp.closed || vp.trackGen != gen {
+		vp.mu.Unlock()
+		vp.host.MediaProxy().RevokeTicket(ticket)
+		teardownPlaybackHandle(p)
+		return
+	}
+	prevPlayer := vp.player
+	prevTicket := vp.ticket
 	vp.player = p
 	vp.ticket = ticket
+	nowPaused := vp.lifecyclePaused
 	vp.mu.Unlock()
+
+	if prevTicket != "" {
+		vp.host.MediaProxy().RevokeTicket(prevTicket)
+	}
+	teardownPlaybackHandle(prevPlayer)
+	if nowPaused {
+		p.SetVolume(0)
+		p.Pause()
+	}
 
 	p.OnState(func(st videoplayer.State) {
 		vp.handlePlayerState(p, idx, track, st)
@@ -525,14 +666,14 @@ func (vp *VideoPlayer) StartTrack(idx int) {
 	// Load in-memory danmaku & selected subtitle asynchronously (never persisted to phone disk).
 	if !vp.req.IsLivePreview {
 		if strings.TrimSpace(track.DanmakuRelPath) != "" {
-			vp.fetchDanmakuAsync(gen, track.DanmakuRelPath)
+			vp.fetchDanmakuAsync(trackCtx, gen, track.DanmakuRelPath)
 		}
 		if wantSubKey != "" {
 			matched := false
 			for _, src := range track.Subtitles {
 				if src.TrackKey() == wantSubKey {
 					matched = true
-					vp.fetchSubtitleAsync(gen, src)
+					vp.fetchSubtitleAsync(trackCtx, gen, src)
 					break
 				}
 			}
@@ -560,10 +701,13 @@ func (vp *VideoPlayer) issueTrackTicket(track VideoTrack) (string, string, error
 	return vp.host.MediaProxy().IssueTicket(vp.req.ItemKey, track.RelPath)
 }
 
-func (vp *VideoPlayer) fetchDanmakuAsync(gen uint64, relPath string) {
+func (vp *VideoPlayer) fetchDanmakuAsync(parent context.Context, gen uint64, relPath string) {
 	cli := vp.host.Client()
 	if cli == nil || strings.TrimSpace(vp.req.ItemKey) == "" || strings.TrimSpace(relPath) == "" {
 		return
+	}
+	if parent == nil {
+		parent = context.Background()
 	}
 	vp.mu.Lock()
 	if vp.closed || vp.trackGen != gen {
@@ -576,7 +720,7 @@ func (vp *VideoPlayer) fetchDanmakuAsync(gen uint64, relPath string) {
 
 	itemKey := vp.req.ItemKey
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		ctx, cancel := context.WithTimeout(parent, 15*time.Second)
 		defer cancel()
 		raw, err := cli.FetchDanmaku(ctx, itemKey, relPath)
 		var eng *DanmakuEngine
@@ -601,10 +745,13 @@ func (vp *VideoPlayer) fetchDanmakuAsync(gen uint64, relPath string) {
 	}()
 }
 
-func (vp *VideoPlayer) fetchSubtitleAsync(gen uint64, src SubtitleSource) {
+func (vp *VideoPlayer) fetchSubtitleAsync(parent context.Context, gen uint64, src SubtitleSource) {
 	cli := vp.host.Client()
 	if cli == nil || strings.TrimSpace(vp.req.ItemKey) == "" || strings.TrimSpace(src.RelPath) == "" {
 		return
+	}
+	if parent == nil {
+		parent = context.Background()
 	}
 	key := src.TrackKey()
 	vp.mu.Lock()
@@ -618,7 +765,7 @@ func (vp *VideoPlayer) fetchSubtitleAsync(gen uint64, src SubtitleSource) {
 
 	itemKey := vp.req.ItemKey
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		ctx, cancel := context.WithTimeout(parent, 15*time.Second)
 		defer cancel()
 		raw, err := cli.FetchSubtitle(ctx, itemKey, src.RelPath)
 		vp.mu.Lock()
@@ -645,6 +792,7 @@ func (vp *VideoPlayer) handlePlayerState(p PlaybackHandle, idx int, track VideoT
 		vp.mu.Unlock()
 		return
 	}
+	lifecyclePaused := vp.lifecyclePaused
 	vp.state = st
 	vp.posAnchorUI = time.Time{}
 	if st.Duration > 0 {
@@ -656,6 +804,17 @@ func (vp *VideoPlayer) handlePlayerState(p PlaybackHandle, idx int, track VideoT
 			frac = 1
 		}
 		vp.seekFraction = frac
+	}
+
+	// If Android MediaPlayer auto-started in OnPreparedListener after the app
+	// already resigned active focus (onPause), enforce mute+pause immediately.
+	if lifecyclePaused && st.Playing {
+		vp.state.Playing = false
+		vp.mu.Unlock()
+		p.SetVolume(0)
+		p.Pause()
+		vp.notifyUI()
+		return
 	}
 
 	// Layer 2a: Runtime silent video-track drop detection (Android MediaPlayer
@@ -684,8 +843,8 @@ func (vp *VideoPlayer) handlePlayerState(p PlaybackHandle, idx int, track VideoT
 		return
 	}
 
-	// Sequential multi-part live recording auto-advance (never in live preview mode).
-	shouldAdvance := st.Ended && vp.req.IsLiveRecording && !vp.req.IsLivePreview && idx+1 < len(vp.req.Tracks)
+	// Sequential multi-part live recording auto-advance (never in live preview mode or while paused by lifecycle).
+	shouldAdvance := !lifecyclePaused && st.Ended && vp.req.IsLiveRecording && !vp.req.IsLivePreview && idx+1 < len(vp.req.Tracks)
 	vp.mu.Unlock()
 
 	if shouldAdvance {
@@ -775,13 +934,18 @@ func (vp *VideoPlayer) seekTo(p PlaybackHandle, curTrack VideoTrack, target time
 // multi-P / segment picker sheet.
 func (vp *VideoPlayer) View(c *ui.Context) {
 	vp.mu.Lock()
+	closed := vp.closed
 	started := vp.startedInitial
 	vp.mu.Unlock()
+	if closed {
+		return
+	}
 	if !started && len(vp.req.Tracks) > 0 {
 		vp.StartTrack(vp.currentIdx)
 	}
 
 	c.OnWindowShortcut(0, ui.KeyEscape, func() { vp.Close() })
+	c.OnWindowShortcut(0, ui.KeyBack, func() { vp.Close() })
 
 	now := c.Now()
 	vw, vh := c.Size()
@@ -1139,6 +1303,13 @@ func (vp *VideoPlayer) View(c *ui.Context) {
 								if st.Playing {
 									p.Pause()
 								} else {
+									vp.mu.Lock()
+									vp.lifecyclePaused = false
+									isMuted := vp.muted
+									vp.mu.Unlock()
+									if !isMuted {
+										p.SetVolume(1)
+									}
 									p.Play()
 								}
 							}

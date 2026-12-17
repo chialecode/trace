@@ -43,6 +43,12 @@ type PlayerFactory func(w *mygo.Window, source string, opts videoplayer.Options)
 // LivePreviewTicketIssuer mints a loopback URL + ticket for an active live recording preview.
 type LivePreviewTicketIssuer func(proxy *companionclient.MediaProxy, recordingKey string) (string, string, error)
 
+type activeMediaHooks struct {
+	closeFn  func()
+	pauseFn  func()
+	resumeFn func()
+}
+
 var (
 	factoryMu         sync.RWMutex
 	customFactory     PlayerFactory
@@ -50,7 +56,7 @@ var (
 	customLivePreview LivePreviewTicketIssuer
 
 	activeMu      sync.Mutex
-	activeClosers = map[any]func(){}
+	activeEntries = map[any]activeMediaHooks{}
 )
 
 // SetLivePreviewTicketIssuerForTest overrides live preview ticket minting for tests (pass nil to restore).
@@ -118,31 +124,85 @@ func setOrientations(o mygo.Orientation) {
 	mygo.SetOrientations(o)
 }
 
-func registerActive(key any, closeFn func()) {
+func teardownPlaybackHandle(p PlaybackHandle) {
+	if p == nil {
+		return
+	}
+	// Mute before pausing and destroying so a still-preparing Android MediaPlayer
+	// (where MyGo's VideoPlayerPlugin ignores "pause" until OnPrepared) cannot
+	// emit any audio tail before the async "dispose" call reaches the UI thread.
+	p.SetVolume(0)
+	p.Pause()
+	p.Destroy()
+}
+
+func registerActive(key any, hooks activeMediaHooks) {
 	activeMu.Lock()
-	activeClosers[key] = closeFn
+	activeEntries[key] = hooks
 	activeMu.Unlock()
 }
 
 func unregisterActive(key any) {
 	activeMu.Lock()
-	delete(activeClosers, key)
+	delete(activeEntries, key)
 	activeMu.Unlock()
+}
+
+// ActiveCount returns the number of currently open media viewers and video players.
+func ActiveCount() int {
+	activeMu.Lock()
+	defer activeMu.Unlock()
+	return len(activeEntries)
+}
+
+// PauseAllActive pauses all active video playback (and stops active live-photo
+// motion clips) when the app resigns active focus (e.g. Android onPause: Recents,
+// split-screen, incoming call, screen lock). Windows stay open so returning
+// directly to the app preserves context until full background suspend closes them.
+func PauseAllActive() {
+	activeMu.Lock()
+	fns := make([]func(), 0, len(activeEntries))
+	for _, h := range activeEntries {
+		if h.pauseFn != nil {
+			fns = append(fns, h.pauseFn)
+		}
+	}
+	activeMu.Unlock()
+	for _, fn := range fns {
+		fn()
+	}
+}
+
+// ResumeLifecycleActive notifies open players that the app regained active focus
+// after a transient pause (Android onResume). Playback remains paused until the
+// user explicitly taps Play.
+func ResumeLifecycleActive() {
+	activeMu.Lock()
+	fns := make([]func(), 0, len(activeEntries))
+	for _, h := range activeEntries {
+		if h.resumeFn != nil {
+			fns = append(fns, h.resumeFn)
+		}
+	}
+	activeMu.Unlock()
+	for _, fn := range fns {
+		fn()
+	}
 }
 
 // CloseAllActive immediately stops and closes every open image viewer and video
 // player, revoking loopback tickets and resetting screen orientation (FR-MOB-006).
 func CloseAllActive() {
 	activeMu.Lock()
-	closers := make([]func(), 0, len(activeClosers))
-	for k, fn := range activeClosers {
-		closers = append(closers, fn)
-		delete(activeClosers, k)
+	closers := make([]func(), 0, len(activeEntries))
+	for k, h := range activeEntries {
+		if h.closeFn != nil {
+			closers = append(closers, h.closeFn)
+		}
+		delete(activeEntries, k)
 	}
 	activeMu.Unlock()
 	for _, fn := range closers {
-		if fn != nil {
-			fn()
-		}
+		fn()
 	}
 }

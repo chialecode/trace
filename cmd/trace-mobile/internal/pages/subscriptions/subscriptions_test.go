@@ -758,6 +758,18 @@ func TestSubscriptionsAllSegmentsDetailControlsAndErrors(t *testing.T) {
 	if brightClosePx < 10 {
 		t.Fatalf("expected visible close icon strokes inside 关闭看图 button bounds %+v, got %d bright pixels", closeInfo.Bounds, brightClosePx)
 	}
+	// Hardware Back closes the subscriptions image viewer and unregisters its child window.
+	imgTT.Key(0, ui.KeyBack)
+	imgTT.Frame()
+	if imgTT.HasText("1 / 2") {
+		t.Fatalf("expected subscriptions image viewer closed after KeyBack")
+	}
+	pg.childMu.Lock()
+	remainingChildWins := len(pg.activeChildClosers)
+	pg.childMu.Unlock()
+	if remainingChildWins != 0 {
+		t.Fatalf("expected 0 remaining activeChildClosers after KeyBack, got %d", remainingChildWins)
+	}
 
 	// 5. Switch detail to "账号": verify last-known live status (zero extra queries),
 	// "开始录制" on B站, "停止录制" on 抖音, and ZERO recording buttons on Weibo & X!

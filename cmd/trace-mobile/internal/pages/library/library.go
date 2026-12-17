@@ -96,9 +96,10 @@ func (f filterState) summaryText() string {
 
 // Page implements pagekit.TabPage for 媒体库 (FR-MOB-012).
 type Page struct {
-	mu     sync.Mutex
-	gen    uint64
-	loader *mediaview.ImageLoader
+	mu           sync.Mutex
+	gen          uint64
+	openMediaGen uint64
+	loader       *mediaview.ImageLoader
 
 	filter       filterState
 	sheetOpen    bool
@@ -157,6 +158,7 @@ func (p *Page) OnDisconnected() {
 
 	p.mu.Lock()
 	p.gen++
+	p.openMediaGen++
 	p.sheetOpen = false
 	p.items = nil
 	p.authors = nil
@@ -306,6 +308,8 @@ func (p *Page) openItemMedia(h pagekit.Host, item companionapi.LibraryItemSummar
 	}
 	p.mu.Lock()
 	gen := p.gen
+	p.openMediaGen++
+	reqGen := p.openMediaGen
 	p.noticeMsg = ""
 	p.mu.Unlock()
 
@@ -316,7 +320,7 @@ func (p *Page) openItemMedia(h pagekit.Host, item companionapi.LibraryItemSummar
 		err := cli.DoJSON(ctx, http.MethodGet, companionapi.LibraryItemPath(item.ItemKey), nil, &det)
 
 		p.mu.Lock()
-		if p.gen != gen {
+		if p.gen != gen || p.openMediaGen != reqGen {
 			p.mu.Unlock()
 			return
 		}
@@ -324,6 +328,12 @@ func (p *Page) openItemMedia(h pagekit.Host, item companionapi.LibraryItemSummar
 
 		if err == nil {
 			h.Update(func() {
+				p.mu.Lock()
+				stale := p.gen != gen || p.openMediaGen != reqGen
+				p.mu.Unlock()
+				if stale || h.ConnState() != pagekit.ConnConnected {
+					return
+				}
 				p.openDetailPrimaryMedia(h, det)
 			})
 			return
@@ -331,6 +341,12 @@ func (p *Page) openItemMedia(h pagekit.Host, item companionapi.LibraryItemSummar
 		// Fallback to summary primary media if detail fetch failed.
 		if item.PrimaryRelPath != "" {
 			h.Update(func() {
+				p.mu.Lock()
+				stale := p.gen != gen || p.openMediaGen != reqGen
+				p.mu.Unlock()
+				if stale || h.ConnState() != pagekit.ConnConnected {
+					return
+				}
 				if item.PrimaryKind == "image" {
 					p.triggerOpenImages(h, []mediaview.ImageItem{{
 						ItemKey: item.ItemKey,
@@ -354,6 +370,10 @@ func (p *Page) openItemMedia(h pagekit.Host, item companionapi.LibraryItemSummar
 			return
 		}
 		p.mu.Lock()
+		if p.gen != gen || p.openMediaGen != reqGen {
+			p.mu.Unlock()
+			return
+		}
 		p.noticeMsg = formatClientError(err, "无法打开媒体文件")
 		p.mu.Unlock()
 		h.Update(nil)

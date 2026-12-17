@@ -23,6 +23,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -53,13 +54,23 @@ type libTestHost struct {
 	proxy      *companionclient.MediaProxy
 	imgCache   *companionclient.MemoryImageCache
 	router     *ui.Router
+	connState  pagekit.ConnState
+	connSet    bool
 	onUpdate   func()
 	postUpdate func(func())
 	openedURLs []string
 	samplePNG  []byte
 }
 
-func (h *libTestHost) ConnState() pagekit.ConnState { return pagekit.ConnConnected }
+func (h *libTestHost) ConnState() pagekit.ConnState {
+	h.mu.Lock()
+	set, st := h.connSet, h.connState
+	h.mu.Unlock()
+	if set {
+		return st
+	}
+	return pagekit.ConnConnected
+}
 func (h *libTestHost) Desktop() pagekit.DesktopSnapshot {
 	return pagekit.DesktopSnapshot{ComputerName: "Studio-PC"}
 }
@@ -1597,4 +1608,178 @@ func TestLibraryDetailNestedOriginMediaAttributionAndPrimaryFallback(t *testing.
 		assertNoHorizontalOverflow(t, tt, w)
 	}
 	p.OnDisconnected()
+}
+
+func TestLibraryOpenItemMediaDoubleTapAndDisconnectSuppression(t *testing.T) {
+	gate1 := make(chan struct{})
+	req1Started := make(chan struct{}, 1)
+	req2Started := make(chan struct{}, 1)
+	var reqCount atomic.Int32
+
+	cert, fp := sharedSyntheticTLSCert(t)
+	upSrv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/api/v1/library/") {
+			n := reqCount.Add(1)
+			if n == 1 {
+				select {
+				case req1Started <- struct{}{}:
+				default:
+				}
+				<-gate1
+			} else if n == 2 {
+				select {
+				case req2Started <- struct{}{}:
+				default:
+				}
+			}
+			_ = json.NewEncoder(w).Encode(companionapi.LibraryItemDetail{
+				ItemKey: "k-tap",
+				Kind:    "video",
+				Title:   fmt.Sprintf("Video #%d", n),
+				Parts: []companionapi.VideoPartDTO{{
+					Page: 1, Title: "P1", File: fmt.Sprintf("P%02d.mp4", n), Duration: 30,
+				}},
+			})
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	upSrv.TLS = &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{cert}}
+	upSrv.StartTLS()
+	defer upSrv.Close()
+
+	addr := strings.TrimPrefix(upSrv.URL, "https://")
+	cli, err := companionclient.NewClient(companionclient.PairingRecord{
+		Node: "node-lib-tap", Name: "Studio-PC", Channel: "dev", FP: fp, Addrs: []string{addr}, LastAddr: addr,
+	}, "tok-secret-lib", "0.1.0-dev", "dev")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cli.Close()
+
+	host := &libTestHost{
+		connState: pagekit.ConnConnected,
+		client:    cli,
+		router:    ui.NewRouter("/"),
+	}
+	var (
+		mu      sync.Mutex
+		updates []func()
+		opened  []mediaview.VideoRequest
+	)
+	updateCh := make(chan struct{}, 8)
+	host.postUpdate = func(fn func()) {
+		if fn != nil {
+			mu.Lock()
+			updates = append(updates, fn)
+			mu.Unlock()
+		}
+		select {
+		case updateCh <- struct{}{}:
+		default:
+		}
+	}
+	drainUpdates := func() {
+		for {
+			mu.Lock()
+			batch := updates
+			updates = nil
+			mu.Unlock()
+			if len(batch) == 0 {
+				return
+			}
+			for _, fn := range batch {
+				fn()
+			}
+		}
+	}
+
+	p := New()
+	p.openVideoFn = func(_ pagekit.Host, req mediaview.VideoRequest) {
+		mu.Lock()
+		opened = append(opened, req)
+		mu.Unlock()
+	}
+	item := companionapi.LibraryItemSummary{ItemKey: "k-tap", Kind: "video", Title: "Double Tap Video", PrimaryRelPath: "P01.mp4"}
+
+	// Rapid double tap: request #1 stays blocked while request #2 completes first.
+	p.openItemMedia(host, item)
+	<-req1Started
+	p.openItemMedia(host, item)
+	<-req2Started
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		drainUpdates()
+		mu.Lock()
+		n := len(opened)
+		mu.Unlock()
+		if n >= 1 {
+			break
+		}
+		select {
+		case <-updateCh:
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	// Release request #1 (stale): it MUST NOT trigger a second player open!
+	close(gate1)
+	time.Sleep(60 * time.Millisecond)
+	drainUpdates()
+
+	mu.Lock()
+	gotOpened := append([]mediaview.VideoRequest(nil), opened...)
+	opened = nil
+	mu.Unlock()
+	if len(gotOpened) != 1 || gotOpened[0].Title != "Video #2" {
+		t.Fatalf("double-tap must open only latest request once, got %+v", gotOpened)
+	}
+
+	// Disconnect while openItemMedia is in flight suppresses stale open inside h.Update too.
+	gate3 := make(chan struct{})
+	req3Started := make(chan struct{}, 1)
+	discSrv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case req3Started <- struct{}{}:
+		default:
+		}
+		<-gate3
+		_ = json.NewEncoder(w).Encode(companionapi.LibraryItemDetail{
+			ItemKey: "k-disc",
+			Kind:    "video",
+			Title:   "Post Disconnect Video",
+			Parts:   []companionapi.VideoPartDTO{{Page: 1, Title: "P1", File: "P01.mp4"}},
+		})
+	}))
+	discSrv.TLS = &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{cert}}
+	discSrv.StartTLS()
+	defer discSrv.Close()
+
+	addr3 := strings.TrimPrefix(discSrv.URL, "https://")
+	cli3, err := companionclient.NewClient(companionclient.PairingRecord{
+		Node: "node-lib-disc", Name: "Studio-PC", Channel: "dev", FP: fp, Addrs: []string{addr3}, LastAddr: addr3,
+	}, "tok-secret-lib", "0.1.0-dev", "dev")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cli3.Close()
+	host.client = cli3
+
+	p.openItemMedia(host, companionapi.LibraryItemSummary{ItemKey: "k-disc", Kind: "video", PrimaryRelPath: "P01.mp4"})
+	<-req3Started
+	p.OnDisconnected()
+	host.mu.Lock()
+	host.connSet = true
+	host.connState = pagekit.ConnError
+	host.mu.Unlock()
+	close(gate3)
+	time.Sleep(60 * time.Millisecond)
+	drainUpdates()
+
+	mu.Lock()
+	afterDisc := len(opened)
+	mu.Unlock()
+	if afterDisc != 0 {
+		t.Fatalf("expected 0 video opens after OnDisconnected, got %d", afterDisc)
+	}
 }
