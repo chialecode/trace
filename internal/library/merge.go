@@ -764,6 +764,7 @@ func MergeItemMetadata(local, imported ItemMetadata, mode string, sameContent fu
 				lv.LastSequenceAt = imported.Live.LastSequenceAt
 			}
 			lv.PendingFile, lv.PendingBytes, lv.PendingDuration = "", 0, 0
+			lv.AudioOnlyPending = nil
 			out.Live = &lv
 		}
 	}

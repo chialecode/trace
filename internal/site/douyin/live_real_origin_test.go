@@ -75,13 +75,16 @@ func TestSelectFLVOffersRealOriginFromAudioOnlyURLs(t *testing.T) {
 		t.Fatalf("no-ao plan: %+v err=%v", plan2, err)
 	}
 
-	// An ao-only room is still an audio-only room: no plan, no real_origin.
+	// An ao-only room is an audio-only room (DEC-113): it records the ao URL
+	// as served (only_audio=1 kept) in audio-only mode, never as real_origin.
 	aoOnly := `{"flv_pull_url": {"AO": "https://pull-flv-f11.douyincdn.com/stage/s.flv?only_audio=1"}}`
 	var stream3 rawLiveStreamURL
 	if err := json.Unmarshal([]byte(aoOnly), &stream3); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := selectFLVFromStreamURL(&stream3, nil, mediaSpec, false); !site.IsUnsupported(err) {
-		t.Fatalf("ao-only room must stay unsupported, got %v", err)
+	plan3, err := selectFLVFromStreamURL(&stream3, nil, mediaSpec, false)
+	if err != nil || !plan3.AudioOnly || plan3.RealOrigin != nil || plan3.Status != site.LiveStateAudioOnly ||
+		!slices.Equal(plan3.URLs, []string{"https://pull-flv-f11.douyincdn.com/stage/s.flv?only_audio=1"}) {
+		t.Fatalf("ao-only room plan = %+v err=%v; want audio-only plan with the ao URL", plan3, err)
 	}
 }

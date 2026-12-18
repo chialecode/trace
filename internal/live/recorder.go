@@ -84,6 +84,9 @@ type partStreamMeta struct {
 	codec       string
 	quality     int
 	qualityName string
+	// audioOnly records the part from an audio-only stream into an audio-only
+	// MP4 (DEC-113); the mode is fixed per part.
+	audioOnly bool
 }
 
 type reconnectOutcome uint8
@@ -571,6 +574,7 @@ sessionLoop:
 		pm := driver.currentMeta()
 		m.mu.Lock()
 		sess.codec, sess.quality, sess.qualityName = pm.codec, pm.quality, pm.qualityName
+		sess.audioOnly = pm.audioOnly
 		driver.updateStateMeta(pm)
 		sess.wroteMedia = false
 		sess.segmentDuration = 0
@@ -592,6 +596,7 @@ sessionLoop:
 				if !slices.Contains(meta.PendingParts, pending) {
 					meta.PendingParts = append(meta.PendingParts, pending)
 				}
+				setLiveAudioOnlyPending(meta, pending, pm.audioOnly)
 				if meta.Live != nil {
 					meta.Live.Codec = pm.codec
 					meta.Live.Quality = pm.quality
@@ -648,6 +653,7 @@ sessionLoop:
 				quality:     pm.quality,
 				qualityName: pm.qualityName,
 				staged:      isStaged,
+				audioOnly:   pm.audioOnly,
 			}
 			if outcome.willContinue {
 				// Convert in the background across both rollovers and disconnects so
@@ -1367,7 +1373,32 @@ func clearLiveMissing(meta *library.ItemMetadata, item string) {
 	meta.Missing = keep
 }
 
+// isLiveAudioOnlyPending reports whether pending was persisted as a part
+// recorded from an audio-only stream (DEC-113).
+func isLiveAudioOnlyPending(meta library.ItemMetadata, pending string) bool {
+	return meta.Live != nil && slices.Contains(meta.Live.AudioOnlyPending, pending)
+}
+
+// setLiveAudioOnlyPending records (or clears) the audio-only marker of a
+// pending part; it is written together with the PendingParts entry so crash
+// recovery always knows the part's mode.
+func setLiveAudioOnlyPending(meta *library.ItemMetadata, pending string, audioOnly bool) {
+	if meta.Live == nil {
+		return
+	}
+	meta.Live.AudioOnlyPending = removePending(meta.Live.AudioOnlyPending, pending)
+	if audioOnly {
+		meta.Live.AudioOnlyPending = append(meta.Live.AudioOnlyPending, pending)
+	}
+	if len(meta.Live.AudioOnlyPending) == 0 {
+		meta.Live.AudioOnlyPending = nil
+	}
+}
+
+// clearLiveCheckpoint drops the pending part's checkpoint and its audio-only
+// marker; every caller removes the part from PendingParts at the same time.
 func clearLiveCheckpoint(meta *library.ItemMetadata, pending string) {
+	setLiveAudioOnlyPending(meta, pending, false)
 	if meta.Live == nil || meta.Live.PendingFile != pending {
 		return
 	}

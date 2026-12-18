@@ -17,6 +17,13 @@ import (
 // line directly after it had to fall back from FLV, before trying FLV again.
 const douyinHLSPreferWindow = 10 * time.Minute
 
+// douyinOnAir reports whether a Douyin live state is a broadcast that can be
+// recorded: a video live or an audio-only ("语音直播") live, which is recorded
+// as an audio-only MP4 (DEC-113).
+func douyinOnAir(status string) bool {
+	return status == site.LiveStateLive || status == site.LiveStateAudioOnly
+}
+
 func douyinPlanTransport(plan site.LiveStreamPlan) string {
 	if plan.Transport == site.LiveTransportHLSTS {
 		return string(site.LiveTransportHLSTS)
@@ -159,7 +166,7 @@ func (m *Manager) startDouyinRecordingWithPlan(
 		plan        site.LiveStreamPlan
 		fetchedMeta *site.LiveStatus
 	)
-	if prefetchedPlan != nil && len(prefetchedPlan.URLs) > 0 && prefetchedPlan.Status == site.LiveStateLive {
+	if prefetchedPlan != nil && len(prefetchedPlan.URLs) > 0 && douyinOnAir(prefetchedPlan.Status) {
 		plan = *prefetchedPlan
 		if prefetchedStatus != nil {
 			stCopy := *prefetchedStatus
@@ -180,15 +187,7 @@ func (m *Manager) startDouyinRecordingWithPlan(
 			return RoomState{}, err
 		}
 	}
-	if plan.Status == site.LiveStateAudioOnly {
-		return RoomState{}, &site.Error{
-			Site:        site.Douyin,
-			Kind:        site.ErrKindUnavailable,
-			Unsupported: true,
-			Message:     "这个直播间是语音直播，暂不支持录制",
-		}
-	}
-	if plan.Status != site.LiveStateLive {
+	if !douyinOnAir(plan.Status) {
 		return RoomState{}, &site.Error{
 			Site:    site.Douyin,
 			Kind:    site.ErrKindUnavailable,
@@ -398,8 +397,12 @@ func (m *Manager) startDouyinRecordingWithPlan(
 		codec:           plan.Codec,
 		streamTransport: douyinPlanTransport(plan),
 		downgradeHint:   plan.DowngradeHint,
-		previewSupport:  true,
+		audioOnly:       plan.AudioOnly,
+		previewSupport:  !plan.AudioOnly,
 		previewReason:   previewReasonWaitingFirstFragment,
+	}
+	if plan.AudioOnly {
+		sess.previewReason = previewReasonUnsupported
 	}
 	m.initSessionIncidents(sess)
 	if plan.BitrateBps > 0 {
@@ -415,7 +418,7 @@ func (m *Manager) startDouyinRecordingWithPlan(
 		RoomIDStr:         roomID,
 		WebRID:            webRID,
 		RoomKey:           stateKey,
-		LiveState:         site.LiveStateLive,
+		LiveState:         liveStateForPlan(plan),
 		Uname:             uname,
 		Face:              face,
 		Title:             title,
@@ -424,20 +427,21 @@ func (m *Manager) startDouyinRecordingWithPlan(
 		LiveStatus:        1,
 		LiveSince:         liveSince,
 		Source:            meta.Live.Source,
-		StatusText:        "直播中",
+		StatusText:        douyinLiveStatusText(plan.AudioOnly),
 		Quality:           plan.Quality,
 		QualityName:       plan.QualityName,
 		Codec:             plan.Codec,
 		Transport:         douyinPlanTransport(plan),
 		DowngradeHint:     plan.DowngradeHint,
+		AudioOnly:         plan.AudioOnly,
 		Recording:         true,
 		RecordSession:     roomID,
 		RecordDurationSec: sess.recordedDurationSec(now),
 		RecordBytes:       sess.bytesTotal,
 		RecordSegments:    len(sess.segments),
 		RecordItemDir:     itemDir,
-		PreviewSupported:  true,
-		PreviewReason:     previewReasonWaitingFirstFragment,
+		PreviewSupported:  sess.previewSupport,
+		PreviewReason:     sess.previewReason,
 		Incidents:         cloneIncidents(sess.incidents),
 		UpdatedAt:         now.Format(time.RFC3339),
 	}
@@ -603,11 +607,20 @@ func (m *Manager) runDouyinRecordingSession(ctx context.Context, sess *recordSes
 				codec:       plan.Codec,
 				quality:     plan.Quality,
 				qualityName: plan.QualityName,
+				audioOnly:   plan.AudioOnly,
 			}
 		},
 		updateStateMeta: func(pm partStreamMeta) {
 			if st, ok := m.douyinStates[sess.stateKey]; ok {
 				st.Codec, st.Quality, st.QualityName = pm.codec, pm.quality, pm.qualityName
+				st.AudioOnly = pm.audioOnly
+				if st.LiveStatus == 1 {
+					st.LiveState = site.LiveStateLive
+					if pm.audioOnly {
+						st.LiveState = site.LiveStateAudioOnly
+					}
+					st.StatusText = douyinLiveStatusText(pm.audioOnly)
+				}
 				m.douyinStates[sess.stateKey] = st
 			}
 		},
@@ -680,14 +693,7 @@ func (m *Manager) runDouyinRecordingSession(ctx context.Context, sess *recordSes
 					curWebRID = liveSt.WebRID
 					m.mu.Unlock()
 				}
-				if liveSt.Status == site.LiveStateAudioOnly {
-					return reconnectStop, &site.Error{
-						Site:    site.Douyin,
-						Kind:    site.ErrKindBlocked,
-						Message: "直播间已切换为不支持录制的流格式",
-					}
-				}
-				if liveSt.Status != "" && (liveSt.Status != site.LiveStateLive || (liveSt.RoomID != "" && liveSt.RoomID != sess.roomIDStr)) {
+				if liveSt.Status != "" && (!douyinOnAir(liveSt.Status) || (liveSt.RoomID != "" && liveSt.RoomID != sess.roomIDStr)) {
 					return reconnectEnded, nil
 				}
 				if selErr != nil {
@@ -701,7 +707,7 @@ func (m *Manager) runDouyinRecordingSession(ctx context.Context, sess *recordSes
 				liveSt, statusErr := provider.CheckLiveStatus(ctx, sess.accountUID, curWebRID)
 				leave()
 				if statusErr == nil {
-					if liveSt.Status != site.LiveStateLive || (liveSt.RoomID != "" && liveSt.RoomID != sess.roomIDStr) {
+					if !douyinOnAir(liveSt.Status) || (liveSt.RoomID != "" && liveSt.RoomID != sess.roomIDStr) {
 						return reconnectEnded, nil
 					}
 					if liveSt.WebRID != "" {
@@ -724,7 +730,7 @@ func (m *Manager) runDouyinRecordingSession(ctx context.Context, sess *recordSes
 						leave = sess.enterExternal()
 						st2, sErr2 := provider.CheckLiveStatus(ctx, sess.accountUID, curWebRID)
 						leave()
-						if sErr2 == nil && st2.Status != site.LiveStateLive {
+						if sErr2 == nil && !douyinOnAir(st2.Status) {
 							return reconnectEnded, nil
 						}
 					}
@@ -734,14 +740,14 @@ func (m *Manager) runDouyinRecordingSession(ctx context.Context, sess *recordSes
 					return reconnectRetry, selErr
 				}
 			}
-			if freshPlan.Status == site.LiveStateAudioOnly || (len(freshPlan.URLs) > 0 && !douyinPlanRecordable(freshPlan)) {
+			if len(freshPlan.URLs) > 0 && !douyinPlanRecordable(freshPlan) {
 				return reconnectStop, &site.Error{
 					Site:    site.Douyin,
 					Kind:    site.ErrKindBlocked,
 					Message: "直播间已切换为不支持录制的流格式",
 				}
 			}
-			if freshPlan.Status != site.LiveStateLive || len(freshPlan.URLs) == 0 || (freshPlan.RoomID != "" && freshPlan.RoomID != sess.roomIDStr) {
+			if !douyinOnAir(freshPlan.Status) || len(freshPlan.URLs) == 0 || (freshPlan.RoomID != "" && freshPlan.RoomID != sess.roomIDStr) {
 				return reconnectEnded, nil
 			}
 			if len(freshPlan.Media.AllowedDomains) == 0 {
@@ -757,6 +763,12 @@ func (m *Manager) runDouyinRecordingSession(ctx context.Context, sess *recordSes
 				m.douyinStates[sess.stateKey] = st
 			}
 			m.mu.Unlock()
+			if freshPlan.AudioOnly != plan.AudioOnly {
+				// Voice <-> video switch: the next part is recorded in the new
+				// mode; every reconnect starts a new part (DEC-113).
+				m.logEvent("INFO", "live mode switch: site=%s room=%s audio_only=%t",
+					liveLogSite(sess), liveLogRoom(sess), freshPlan.AudioOnly)
+			}
 			plan = freshPlan
 			realOriginTried = false
 			return reconnectOK, nil
@@ -772,11 +784,8 @@ func (m *Manager) runDouyinRecordingSession(ctx context.Context, sess *recordSes
 			state.RecordSegments = len(sess.segments)
 			state.RecordItemDir = sess.itemDir
 			state.Incidents = cloneIncidents(sess.incidents)
-			hydrateSessionPreviewFieldsLocked(&state, nil)
 			if reason == "ended" {
-				state.LiveStatus = 0
-				state.LiveState = site.LiveStateOffline
-				state.StatusText = "未开播"
+				markDouyinOffline(&state)
 				if sess.accountUID != "" {
 					delete(m.douyinStatusCache, sess.accountUID)
 					if m.douyinRoomHints[sess.accountUID] == sess.roomIDStr {
@@ -785,6 +794,7 @@ func (m *Manager) runDouyinRecordingSession(ctx context.Context, sess *recordSes
 					m.douyinPrevLive[sess.accountUID] = site.LiveStateOffline
 				}
 			}
+			hydrateSessionPreviewFieldsLocked(&state, nil)
 			m.douyinStates[sess.stateKey] = state
 			return state
 		},
@@ -792,4 +802,27 @@ func (m *Manager) runDouyinRecordingSession(ctx context.Context, sess *recordSes
 			m.douyinStates[sess.stateKey] = state
 		},
 	})
+}
+
+func markDouyinOffline(st *RoomState) {
+	st.LiveStatus = 0
+	st.LiveState = site.LiveStateOffline
+	st.StatusText = "未开播"
+	st.AudioOnly = false
+	st.PreviewSupported = false
+	st.PreviewReason = ""
+}
+
+func liveStateForPlan(plan site.LiveStreamPlan) string {
+	if plan.AudioOnly {
+		return site.LiveStateAudioOnly
+	}
+	return site.LiveStateLive
+}
+
+func douyinLiveStatusText(audioOnly bool) string {
+	if audioOnly {
+		return "语音直播中"
+	}
+	return "直播中"
 }

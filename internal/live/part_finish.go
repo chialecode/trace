@@ -25,6 +25,7 @@ type partJob struct {
 	quality     int
 	qualityName string
 	staged      bool
+	audioOnly   bool // recorded from an audio-only stream (DEC-113)
 }
 
 func roundedLiveDurationSec(sec float64) int {
@@ -147,11 +148,11 @@ func (m *Manager) finishPartWithGate(sess *recordSession, job partJob, serialize
 		if slotErr != nil {
 			conversionErr = slotErr
 		} else {
-			summary, conversionErr = m.runConvertPart(finishCtx, job.path, filepath.Join(sess.itemDir, job.partRel))
+			summary, conversionErr = m.runConvertPart(withAudioOnlyFinalize(finishCtx, job.audioOnly), job.path, filepath.Join(sess.itemDir, job.partRel))
 			releaseSlot()
 		}
 	} else {
-		summary, conversionErr = m.runConvertPart(finishCtx, job.path, filepath.Join(sess.itemDir, job.partRel))
+		summary, conversionErr = m.runConvertPart(withAudioOnlyFinalize(finishCtx, job.audioOnly), job.path, filepath.Join(sess.itemDir, job.partRel))
 	}
 	ctxErr := finishCtx.Err()
 	cancel()
@@ -246,6 +247,7 @@ func (m *Manager) finishPartWithGate(sess *recordSession, job partJob, serialize
 		Height:      summary.Height,
 		Quality:     job.quality,
 		QualityName: job.qualityName,
+		AudioOnly:   job.audioOnly,
 	}
 	applyPart := func(meta *library.ItemMetadata) {
 		meta.Media = mergeLiveMedia(meta.Media, mediaEntry)

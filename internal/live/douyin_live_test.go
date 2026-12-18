@@ -582,7 +582,9 @@ func TestDouyinHTTPFLVEndToEndCodecsReconnectRolloverAndOrphanRecovery(t *testin
 		t.Fatalf("expected 640x360 -> 960x540 split parts, got s1=%+v(%v) s2=%+v(%v)", s1, err1, s2, err2)
 	}
 
-	// 4. Audio-only & HLS-only Douyin rooms rejected with clear Chinese messages.
+	// 4. An audio-only plan without any stream URL and an unrecordable HLS plan
+	// are rejected with clear Chinese messages (voice rooms with an audio-only
+	// stream are recorded, DEC-113; see douyin_audio_only_test.go).
 	provider.statusFn = func(_, _ string, _ int) (site.LiveStatus, error) {
 		return site.LiveStatus{
 			Site: site.Douyin, AccountUID: secUID, WebRID: "200203", RoomID: "7400000000000000203",
@@ -595,8 +597,8 @@ func TestDouyinHTTPFLVEndToEndCodecsReconnectRolloverAndOrphanRecovery(t *testin
 			Status: site.LiveStateAudioOnly, Transport: site.LiveTransportHTTPFLV, Media: transport,
 		}, nil
 	}
-	if _, err := liveMgr.StartDouyinRecording(context.Background(), secUID, "200203"); err == nil || !strings.Contains(err.Error(), "语音直播") {
-		t.Fatalf("expected clear Chinese audio-only rejection, got %v", err)
+	if _, err := liveMgr.StartDouyinRecording(context.Background(), secUID, "200203"); err == nil || !strings.Contains(err.Error(), "缺少可录制") {
+		t.Fatalf("expected clear Chinese rejection of a stream-less audio-only plan, got %v", err)
 	}
 
 	provider.statusFn = func(_, _ string, _ int) (site.LiveStatus, error) {

@@ -1173,7 +1173,7 @@ func (b *Backend) DouyinLive(ctx context.Context, webRID string) (*DouyinLiveVie
 	if detail.RoomStatus == 2 {
 		liveStatus = 1
 		if detail.AudioOnly {
-			statusText = "纯语音直播"
+			statusText = "语音直播中"
 		} else {
 			statusText = "直播中"
 		}

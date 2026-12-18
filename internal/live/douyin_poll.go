@@ -210,9 +210,7 @@ func (m *Manager) pollDouyinAutoRecord(ctx context.Context) ([]RoomState, error)
 						}
 						key := "douyin:live:" + rid
 						if st, has := m.douyinStates[key]; has {
-							st.LiveStatus = 0
-							st.LiveState = site.LiveStateOffline
-							st.StatusText = "未开播"
+							markDouyinOffline(&st)
 							st.Recording = false
 							st.UpdatedAt = now.UTC().Format(time.RFC3339)
 							m.douyinStates[key] = st
@@ -276,7 +274,7 @@ func (m *Manager) pollDouyinAutoRecord(ctx context.Context) ([]RoomState, error)
 		)
 		if hasStreamStatus {
 			liveSt, prefetched, cErr = streamStatusProvider.CheckLiveStatusWithStream(ctx, uid, webRIDHint, codecOrder)
-			hasPrefetched = cErr == nil && prefetched.Status == site.LiveStateLive && len(prefetched.URLs) > 0
+			hasPrefetched = cErr == nil && douyinOnAir(prefetched.Status) && len(prefetched.URLs) > 0
 		} else {
 			liveSt, cErr = provider.CheckLiveStatus(ctx, uid, webRIDHint)
 		}
@@ -300,11 +298,11 @@ func (m *Manager) pollDouyinAutoRecord(ctx context.Context) ([]RoomState, error)
 		m.mu.Lock()
 		prev := m.douyinPrevLive[uid]
 		m.douyinPrevLive[uid] = liveSt.Status
-		if liveSt.Status != site.LiveStateLive && liveSt.RoomID != "" {
+		if !douyinOnAir(liveSt.Status) && liveSt.RoomID != "" {
 			delete(m.douyinStoppedRooms, liveSt.RoomID)
 		}
 		var notify *Notification
-		if liveSt.Status == site.LiveStateLive && prev != site.LiveStateLive && notifyGlobal && t.sub.LiveNotify {
+		if douyinOnAir(liveSt.Status) && !douyinOnAir(prev) && notifyGlobal && t.sub.LiveNotify {
 			n := Notification{
 				Site:       string(site.Douyin),
 				AccountUID: uid,

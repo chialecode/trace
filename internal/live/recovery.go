@@ -258,13 +258,16 @@ func (m *Manager) recoverSingleLiveItem(ctx context.Context, meta library.ItemMe
 			}
 		}
 
+		// Only parts persisted as audio-only (DEC-113) may finalize without a
+		// video track; video parts keep discarding video-less output.
+		audioOnlyPart := isLiveAudioOnlyPending(meta, rel)
 		_, finalStatErr := os.Stat(finalPath)
 		noPositiveCheckpoint := meta.Live == nil || meta.Live.PendingFile != rel || meta.Live.PendingBytes == 0
 		pendingEmpty := (os.IsNotExist(partStatErr) || (partStatErr == nil && partInfo.Size() == 0)) &&
 			os.IsNotExist(finalStatErr) &&
 			noPositiveCheckpoint
 		discardedInitOnly := false
-		if !pendingEmpty && partStatErr == nil && os.IsNotExist(finalStatErr) && noPositiveCheckpoint && isEmptyInitOnlyLivePart(partPath) {
+		if !pendingEmpty && partStatErr == nil && os.IsNotExist(finalStatErr) && noPositiveCheckpoint && isEmptyInitOnlyLivePart(partPath, audioOnlyPart) {
 			pendingEmpty = true
 			discardedInitOnly = true
 		}
@@ -279,6 +282,7 @@ func (m *Manager) recoverSingleLiveItem(ctx context.Context, meta library.ItemMe
 
 		startWall := time.Now()
 		finishCtx, cancel := m.finishContext()
+		convertCtx := withAudioOnlyFinalize(finishCtx, audioOnlyPart)
 		var convErr error
 		var effectiveBytes int64
 		if partStatErr == nil {
@@ -302,11 +306,11 @@ func (m *Manager) recoverSingleLiveItem(ctx context.Context, meta library.ItemMe
 					// .part is already gone and finalPath exists on disk: keep full InspectMP4FileContext
 					// because inline SHA-256 did not run.
 					summary, convErr = download.InspectMP4FileContext(finishCtx, finalPath)
-					if convErr == nil && !finalizedLivePart(summary) {
+					if convErr == nil && !finalizedLivePartMode(summary, audioOnlyPart) {
 						// The final name holds the unconverted fragments (for example a
 						// ".part" renamed by hand): keep rename strictly same-volume in itemDir.
 						if convErr = os.Rename(finalPath, itemPartPath); convErr == nil {
-							if summary, convErr = m.runConvertPart(finishCtx, itemPartPath, finalPath); convErr == nil {
+							if summary, convErr = m.runConvertPart(convertCtx, itemPartPath, finalPath); convErr == nil {
 								_ = removeFileWithRetry(itemPartPath)
 							} else {
 								_ = os.Rename(itemPartPath, finalPath) // keep the file where the item expects it
@@ -314,7 +318,7 @@ func (m *Manager) recoverSingleLiveItem(ctx context.Context, meta library.ItemMe
 						}
 					}
 				} else {
-					summary, convErr = m.runConvertPart(finishCtx, partPath, finalPath)
+					summary, convErr = m.runConvertPart(convertCtx, partPath, finalPath)
 				}
 				releaseSlot()
 			}
@@ -388,16 +392,30 @@ func (m *Manager) recoverSingleLiveItem(ctx context.Context, meta library.ItemMe
 					qName = site.BilibiliLiveQualityFallbackName(target.Live.Quality)
 				}
 				target.Live.QualityName = qName
+				// The session describes the latest stream, which can differ from a pending part.
+				quality := target.Live.Quality
+				if audioOnlyPart {
+					codec, quality, qName = "aac", 0, site.LiveAudioOnlyQualityName
+				} else if codec == "aac" || qName == site.LiveAudioOnlyQualityName {
+					codec, quality, qName = "", 0, ""
+					for i, handler := range summary.Handlers {
+						if handler == "vide" && i < len(summary.Codecs) {
+							codec = summary.Codecs[i]
+							break
+						}
+					}
+				}
 				target.Live.Segments = mergeLiveSegment(target.Live.Segments, library.LiveSegmentInfo{
 					File:        finalRel,
 					Bytes:       summary.FileBytes,
 					SHA256:      summary.SHA256,
 					DurationSec: summary.DurationSec,
 					Codec:       codec,
-					Quality:     target.Live.Quality,
+					Quality:     quality,
 					QualityName: qName,
 					Width:       summary.Width,
 					Height:      summary.Height,
+					AudioOnly:   audioOnlyPart,
 				})
 				target.Live.Incidents = dropResolvedConvertFailed(target.Live.Incidents, rel)
 			}
@@ -657,9 +675,11 @@ func (m *Manager) sweepStaleConvertTemps(ctx context.Context, meta library.ItemM
 
 // isEmptyInitOnlyLivePart reports whether partPath is a valid fragmented fMP4
 // (ftyp+moov) with zero decodable video samples (either an init-only .part or
-// an audio-only micro-fragment .part). Arbitrary, truncated, or corrupted files
-// return false so recovery never discards inspectable media.
-func isEmptyInitOnlyLivePart(partPath string) bool {
+// an audio-only micro-fragment .part). For a part recorded from an audio-only
+// stream (audioOnly, DEC-113) only a part with no samples at all is empty.
+// Arbitrary, truncated, or corrupted files return false so recovery never
+// discards inspectable media.
+func isEmptyInitOnlyLivePart(partPath string, audioOnly bool) bool {
 	f, err := os.Open(partPath)
 	if err != nil {
 		return false
@@ -674,5 +694,8 @@ func isEmptyInitOnlyLivePart(partPath string) bool {
 		return false
 	}
 	keptIDs, hasVideo, _, _, hasUnknownTrack := liveTracksWithSamples(parsed)
+	if audioOnly {
+		return !hasUnknownTrack && len(keptIDs) == 0
+	}
 	return !hasUnknownTrack && (!hasVideo || len(keptIDs) == 0)
 }

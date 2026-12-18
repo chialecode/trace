@@ -294,6 +294,11 @@ type LiveRecordingInfo struct {
 	QualityName     string            `json:"qualityName,omitempty"`
 	Segments        []LiveSegmentInfo `json:"segments,omitempty"`
 	Incidents       []LiveIncident    `json:"incidents,omitempty"`
+	// AudioOnlyPending lists the pending part names ("part-NNN.mp4.part") that
+	// were recorded from an audio-only stream (DEC-113), so finalize and crash
+	// recovery accept them without a video track. Optional; absent in older
+	// manifests, where every part is a video part.
+	AudioOnlyPending []string `json:"audioOnlyPending,omitempty"`
 }
 
 type LiveSegmentInfo struct {
@@ -306,6 +311,8 @@ type LiveSegmentInfo struct {
 	Height      int     `json:"height"`
 	Quality     int     `json:"quality"`
 	QualityName string  `json:"qualityName,omitempty"`
+	// AudioOnly marks an audio-only segment (no video track, DEC-113). Optional.
+	AudioOnly bool `json:"audioOnly,omitempty"`
 }
 
 // MissingRecord describes a missing media component and the reason.

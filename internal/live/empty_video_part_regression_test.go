@@ -749,7 +749,7 @@ func TestRecoveryDiscardsStuckAudioOnlyZeroVideoStagedPartAndPreservesInvalid(t 
 				t.Fatal(err)
 			}
 			partPaths[i] = pp
-			if isEmptyInitOnlyLivePart(pp) {
+			if isEmptyInitOnlyLivePart(pp, false) {
 				t.Fatalf("%s unexpectedly classified as empty by isEmptyInitOnlyLivePart", c.name)
 			}
 			if _, err := lib.SaveLiveItem(dir, library.ItemMetadata{

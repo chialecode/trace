@@ -656,7 +656,7 @@ func mapSiteLiveStateDisplay(state string) (int, string) {
 	case site.LiveStateRound:
 		return 2, "轮播中"
 	case site.LiveStateAudioOnly:
-		return 0, "语音直播（暂不支持录制）"
+		return 1, "语音直播中"
 	default:
 		return 0, "未开播"
 	}
@@ -716,7 +716,7 @@ func (m *Manager) douyinAccountAutoRecords(secUID string) bool {
 // start recording: it is live and neither recorded already nor stopped by
 // hand. The caller holds m.mu.
 func (m *Manager) douyinShouldAutoStartLocked(liveSt site.LiveStatus) bool {
-	if liveSt.Status != site.LiveStateLive || liveSt.RoomID == "" || m.stopping {
+	if !douyinOnAir(liveSt.Status) || liveSt.RoomID == "" || m.stopping {
 		return false
 	}
 	return m.douyinSessionLocked(liveSt.RoomID) == nil && !m.douyinStoppedRooms[liveSt.RoomID]
@@ -728,7 +728,7 @@ func (m *Manager) douyinShouldAutoStartLocked(liveSt site.LiveStatus) bool {
 // recording started.
 func (m *Manager) autoStartDouyin(ctx context.Context, liveSt site.LiveStatus, st RoomState) bool {
 	m.mu.Lock()
-	if liveSt.Status != site.LiveStateLive && liveSt.RoomID != "" {
+	if !douyinOnAir(liveSt.Status) && liveSt.RoomID != "" {
 		delete(m.douyinStoppedRooms, liveSt.RoomID)
 	}
 	start := m.douyinShouldAutoStartLocked(liveSt)

@@ -141,6 +141,7 @@ func (m *Manager) recordFLVPartWithCallback(
 	if *connPtr == nil {
 		m.mu.Lock()
 		idleDur := m.flvIdleTimeout
+		audioOnly := sess.audioOnly
 		m.mu.Unlock()
 		body, openedURL, err := openHTTPFLVStreamWithCallback(ctx, transport, urls, idleDur, func(failedURL string) {
 			m.mu.Lock()
@@ -157,7 +158,7 @@ func (m *Manager) recordFLVPartWithCallback(
 		sess.lastPartSourceURL = openedURL
 		m.mu.Unlock()
 		m.markSessionReconnected(sess, m.now(), true, partBase)
-		remuxer := NewFLVRemuxer(bufio.NewReaderSize(body, flvReadBufferSize), FLVRemuxOptions{})
+		remuxer := NewFLVRemuxer(bufio.NewReaderSize(body, flvReadBufferSize), FLVRemuxOptions{AudioOnly: audioOnly})
 		*connPtr = &activeFLVConn{
 			body:      body,
 			remuxer:   remuxer,

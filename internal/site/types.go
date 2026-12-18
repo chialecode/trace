@@ -486,7 +486,13 @@ type LiveStreamPlan struct {
 	// HLSURLs is an optional same-tier HLS (MPEG-TS) backup line for an
 	// HTTP-FLV plan, used when no FLV node can be opened. Memory only.
 	HLSURLs []string `json:"-"`
+	// AudioOnly marks a plan for an audio-only ("语音直播") room: URLs serve an
+	// AAC-only FLV stream and the recorder writes an audio-only MP4. Memory only.
+	AudioOnly bool `json:"-"`
 }
+
+// LiveAudioOnlyQualityName is the quality label of an audio-only live plan.
+const LiveAudioOnlyQualityName = "纯音频"
 
 // LiveStreamCandidate describes an alternative live stream that must be probed
 // before use. URLs are never persisted or logged.

@@ -51,6 +51,30 @@ func liveTracksWithSamples(f *mp4.File) (keptIDs []uint32, hasVideo bool, emptyC
 
 type finalizeStallTimeoutKey struct{}
 
+type finalizeAudioOnlyKey struct{}
+
+// withAudioOnlyFinalize marks a conversion as belonging to a part recorded
+// from an audio-only stream (DEC-113): finalize then accepts an MP4 without a
+// video track. Only parts persisted as audio-only may set it, so video parts
+// keep rejecting (and discarding) video-less output exactly as before.
+func withAudioOnlyFinalize(ctx context.Context, audioOnly bool) context.Context {
+	if !audioOnly {
+		return ctx
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, finalizeAudioOnlyKey{}, true)
+}
+
+func finalizeAudioOnlyFromContext(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	v, _ := ctx.Value(finalizeAudioOnlyKey{}).(bool)
+	return v
+}
+
 // withFinalizeStallTimeout returns a child context overriding the no-progress
 // stall watchdog duration used by finalizeLivePart when d > 0.
 func withFinalizeStallTimeout(ctx context.Context, d time.Duration) context.Context {
@@ -152,9 +176,10 @@ func finalizeLivePartFromReadSeeker(ctx context.Context, src io.ReadSeeker, fina
 	name := out.Name()
 	defer os.Remove(name)
 
+	audioOnly := finalizeAudioOnlyFromContext(ctx)
 	finRes, err := hlsremux.FinalizeFMP4(ctx, src, out, hlsremux.FinalizeOptions{
 		StallTimeout:    finalizeStallTimeoutFromContext(ctx),
-		AllowAudioOnly:  false,
+		AllowAudioOnly:  audioOnly,
 		WriteBufferSize: finalizeWriteBufferSize,
 	})
 	if err != nil {
@@ -176,7 +201,7 @@ func finalizeLivePartFromReadSeeker(ctx context.Context, src io.ReadSeeker, fina
 		return summary, fmt.Errorf("直播录像输出长度校验失败（写入 %d，磁盘 %d）", finRes.WrittenBytes, summary.FileBytes)
 	}
 	summary.SHA256 = finRes.SHA256
-	if !finalizedLivePart(summary) || finRes.SourceDurationSec > 0 && math.Abs(summary.DurationSec-finRes.SourceDurationSec) > liveFinalizeToleranceSec {
+	if !finalizedLivePartMode(summary, audioOnly) || finRes.SourceDurationSec > 0 && math.Abs(summary.DurationSec-finRes.SourceDurationSec) > liveFinalizeToleranceSec {
 		return summary, errors.New("直播录像轨道或时长校验失败")
 	}
 	if err := ctx.Err(); err != nil {
@@ -191,9 +216,19 @@ func finalizeLivePartFromReadSeeker(ctx context.Context, src io.ReadSeeker, fina
 // finalizedLivePart reports whether an MP4 is a converted recording: a video
 // track, moov before mdat and a positive duration.
 func finalizedLivePart(summary download.MuxTrackSummary) bool {
-	video := false
+	return finalizedLivePartMode(summary, false)
+}
+
+// finalizedLivePartMode is finalizedLivePart for a part of known mode: an
+// audio-only part must carry an audio track and no video track.
+func finalizedLivePartMode(summary download.MuxTrackSummary, audioOnly bool) bool {
+	video, audio := false, false
 	for _, handler := range summary.Handlers {
 		video = video || handler == "vide"
+		audio = audio || handler == "soun"
+	}
+	if audioOnly {
+		return audio && !video && summary.MoovBeforeMdat && summary.DurationSec > 0
 	}
 	return video && summary.MoovBeforeMdat && summary.DurationSec > 0
 }

@@ -661,12 +661,16 @@ func (c *Client) checkLiveViaProfileWithStream(ctx context.Context, secUID strin
 			var qID int
 			var qLabel, codec string
 			var plan site.LiveStreamPlan
-			if !audioOnly && embedded.StreamURL != nil {
-				if p, sErr := selectFLVFromStreamURL(embedded.StreamURL, codecOrder, c.LiveTransport(), c.allowLocalhost); sErr == nil {
+			if embedded.StreamURL != nil {
+				if p, sErr := selectLiveStreamFromURL(embedded.StreamURL, codecOrder, c.LiveTransport(), c.allowLocalhost, audioOnly); sErr == nil {
 					p.AccountUID = secUID
 					p.WebRID = webRID
 					p.RoomID = prof.RoomID
 					p.Status = site.LiveStateLive
+					if p.AudioOnly {
+						p.Status = site.LiveStateAudioOnly
+						state = site.LiveStateAudioOnly
+					}
 					plan = p
 					qID = p.Quality
 					qLabel = p.QualityName
@@ -735,20 +739,22 @@ func (c *Client) roomToLiveStatusAndPlan(secUID string, room *LiveRoomDetail, in
 	var qLabel, codec string
 	var selectedPlan site.LiveStreamPlan
 	if room.RoomStatus == 2 && room.RoomID != "" {
+		state = site.LiveStateLive
 		if room.AudioOnly {
 			state = site.LiveStateAudioOnly
-		} else {
-			state = site.LiveStateLive
-			if room.StreamURL != nil {
-				if plan, err := SelectFLVStreamFromRoom(room, codecOrder, c.LiveTransport(), c.allowLocalhost); err == nil {
-					if plan.AccountUID == "" {
-						plan.AccountUID = secUID
-					}
-					selectedPlan = plan
-					qID = plan.Quality
-					qLabel = plan.QualityName
-					codec = plan.Codec
+		}
+		if room.StreamURL != nil {
+			if plan, err := SelectFLVStreamFromRoom(room, codecOrder, c.LiveTransport(), c.allowLocalhost); err == nil {
+				if plan.AccountUID == "" {
+					plan.AccountUID = secUID
 				}
+				if plan.AudioOnly {
+					state = site.LiveStateAudioOnly
+				}
+				selectedPlan = plan
+				qID = plan.Quality
+				qLabel = plan.QualityName
+				codec = plan.Codec
 			}
 		}
 	}
@@ -773,8 +779,9 @@ func (c *Client) roomToLiveStatusAndPlan(secUID string, room *LiveRoomDetail, in
 }
 
 // SelectLiveStream resolves the target room and selects the highest-quality HTTP-FLV stream
-// (origin > uhd > hd > sd > ld), excluding only_audio=1 and reporting clear Chinese errors
-// on audio-only or HLS-only rooms (DEC-043).
+// (origin > uhd > hd > sd > ld), excluding only_audio=1 (audio-only rooms get an
+// audio-only plan instead, DEC-113) and reporting clear Chinese errors
+// on rooms without a recordable stream (DEC-043).
 func (c *Client) SelectLiveStream(ctx context.Context, secUID string, roomOrWebRID string, codecOrder []string) (site.LiveStreamPlan, error) {
 	plan, _, err := c.SelectLiveStreamWithStatus(ctx, secUID, roomOrWebRID, codecOrder)
 	return plan, err
@@ -877,14 +884,6 @@ func SelectFLVStreamFromRoom(room *LiveRoomDetail, codecOrder []string, mediaSpe
 			Message: "主播当前未开播",
 		}
 	}
-	if room.AudioOnly {
-		return site.LiveStreamPlan{}, &site.Error{
-			Site:        site.Douyin,
-			Kind:        site.ErrKindUnavailable,
-			Unsupported: true,
-			Message:     "这个直播间是语音直播，暂不支持录制",
-		}
-	}
 	if room.StreamURL == nil {
 		return site.LiveStreamPlan{}, &site.Error{
 			Site:    site.Douyin,
@@ -893,7 +892,7 @@ func SelectFLVStreamFromRoom(room *LiveRoomDetail, codecOrder []string, mediaSpe
 		}
 	}
 
-	plan, err := selectFLVFromStreamURL(room.StreamURL, codecOrder, mediaSpec, allowLocalhost)
+	plan, err := selectLiveStreamFromURL(room.StreamURL, codecOrder, mediaSpec, allowLocalhost, room.AudioOnly)
 	if err != nil {
 		return site.LiveStreamPlan{}, err
 	}
@@ -901,6 +900,9 @@ func SelectFLVStreamFromRoom(room *LiveRoomDetail, codecOrder []string, mediaSpe
 	plan.WebRID = room.PreferredWebRID()
 	plan.RoomID = room.RoomID
 	plan.Status = site.LiveStateLive
+	if plan.AudioOnly {
+		plan.Status = site.LiveStateAudioOnly
+	}
 	return plan, nil
 }
 
@@ -1009,9 +1011,45 @@ func excludeStrings(in, drop []string) []string {
 }
 
 func selectFLVFromStreamURL(s *rawLiveStreamURL, codecOrder []string, mediaSpec site.MediaTransportSpec, allowLocalhost bool) (site.LiveStreamPlan, error) {
+	return selectLiveStreamFromURL(s, codecOrder, mediaSpec, allowLocalhost, false)
+}
+
+// douyinAudioOnlyPlan builds the plan of an audio-only ("语音直播") room from
+// its audio-only FLV URLs, kept exactly as served (only_audio=1 included).
+func douyinAudioOnlyPlan(urls []string, mediaSpec site.MediaTransportSpec) site.LiveStreamPlan {
+	return site.LiveStreamPlan{
+		Site:        site.Douyin,
+		Status:      site.LiveStateAudioOnly,
+		Transport:   site.LiveTransportHTTPFLV,
+		Protocol:    "http_stream",
+		Format:      "flv",
+		Codec:       "aac",
+		QualityName: site.LiveAudioOnlyQualityName,
+		URLs:        dedupStrings(urls),
+		Media:       mediaSpec,
+		AudioOnly:   true,
+	}
+}
+
+func douyinNoAudioStreamError() error {
+	return &site.Error{
+		Site:        site.Douyin,
+		Kind:        site.ErrKindUnavailable,
+		Unsupported: true,
+		Message:     "这个语音直播间没有可录制的音频流",
+	}
+}
+
+// selectLiveStreamFromURL selects the recording plan. audioOnlyRoom forces the
+// audio-only plan (DEC-113); otherwise a room whose only streams are
+// audio-only also gets the audio-only plan, and video rooms are unaffected.
+func selectLiveStreamFromURL(s *rawLiveStreamURL, codecOrder []string, mediaSpec site.MediaTransportSpec, allowLocalhost bool, audioOnlyRoom bool) (site.LiveStreamPlan, error) {
 	prefCodec := preferredCodecFromOrder(codecOrder)
 	var candidates []flvTierCandidate
 	var realOriginURLs []string
+	// aoTierURLs are the ao/audio tier FLV URLs; otherAudioURLs are only_audio=1
+	// FLV URLs found under other tiers. Both are used only for audio-only plans.
+	var aoTierURLs, otherAudioURLs []string
 	sawAudioOnlyURL := false
 	sawHLSURL := false
 	collectedQualOpts := make(map[string]rawLiveQualityOption)
@@ -1051,12 +1089,23 @@ func selectFLVFromStreamURL(s *rawLiveStreamURL, codecOrder []string, mediaSpec 
 		}
 		if isAudioOnlyStreamURL(uStr) {
 			sawAudioOnlyURL = true
+			if mediaSpec.ValidateURL(uStr) == nil {
+				otherAudioURLs = append(otherAudioURLs, uStr)
+			}
 			return "", false
 		}
 		if mediaSpec.ValidateURL(uStr) != nil {
 			return "", false
 		}
 		return uStr, true
+	}
+
+	addAudioTierURL := func(raw string) {
+		uStr := upgradeDouyinHTTPS(raw, allowLocalhost)
+		if uStr == "" || mediaSpec.ValidateURL(uStr) != nil {
+			return
+		}
+		aoTierURLs = append(aoTierURLs, uStr)
 	}
 
 	// addRealOriginURL derives a real_origin candidate URL from an audio-only
@@ -1156,6 +1205,7 @@ func selectFLVFromStreamURL(s *rawLiveStreamURL, codecOrder []string, mediaSpec 
 				for _, lineName := range []string{"main", "backup"} {
 					if line, exists := lineMap[lineName]; exists {
 						addRealOriginURL(line.FLV)
+						addAudioTierURL(line.FLV)
 					}
 				}
 				continue
@@ -1293,6 +1343,7 @@ func selectFLVFromStreamURL(s *rawLiveStreamURL, codecOrder []string, mediaSpec 
 					sawAudioOnlyURL = true
 				}
 				addRealOriginURL(rawURL)
+				addAudioTierURL(rawURL)
 				continue
 			}
 			spec, ok := matchLiveTierByLegacyKey(upperKey)
@@ -1361,14 +1412,19 @@ func selectFLVFromStreamURL(s *rawLiveStreamURL, codecOrder []string, mediaSpec 
 		}
 	}
 
+	audioURLs := dedupStrings(append(append([]string(nil), aoTierURLs...), otherAudioURLs...))
+	if audioOnlyRoom {
+		if len(audioURLs) == 0 {
+			return site.LiveStreamPlan{}, douyinNoAudioStreamError()
+		}
+		return douyinAudioOnlyPlan(audioURLs, mediaSpec), nil
+	}
 	if len(candidates) == 0 {
 		if sawAudioOnlyURL && !sawHLSURL {
-			return site.LiveStreamPlan{}, &site.Error{
-				Site:        site.Douyin,
-				Kind:        site.ErrKindUnavailable,
-				Unsupported: true,
-				Message:     "这个直播间是语音直播，暂不支持录制",
+			if len(audioURLs) > 0 {
+				return douyinAudioOnlyPlan(audioURLs, mediaSpec), nil
 			}
+			return site.LiveStreamPlan{}, douyinNoAudioStreamError()
 		}
 		if sawHLSURL {
 			// HLS-only room: record the best HLS (MPEG-TS) tier instead (LOOP-008).

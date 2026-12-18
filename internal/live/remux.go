@@ -33,6 +33,10 @@ const (
 // ErrNoVideoKeyframe indicates the FLV stream ended before a decodable video keyframe arrived.
 var ErrNoVideoKeyframe = errors.New("live: 未收到可解码的视频关键帧")
 
+// ErrNoAudioFrame indicates an audio-only FLV stream ended (or stalled) before
+// a decodable AAC frame with its AudioSpecificConfig arrived (DEC-113).
+var ErrNoAudioFrame = errors.New("live: 未收到可解码的音频帧")
+
 // PartTarget is the file-like sink for one .mp4.part segment.
 type PartTarget interface {
 	io.Writer
@@ -47,6 +51,9 @@ type FLVRemuxOptions struct {
 	MaxFragmentBytes  int64
 	MaxForwardJumpMs  int64
 	MaxBackwardJumpMs int64
+	// AudioOnly records only the AAC track of the stream into an audio-only
+	// fMP4 (Douyin voice rooms, DEC-113); video tags are ignored.
+	AudioOnly bool
 }
 
 func (o FLVRemuxOptions) withDefaults() FLVRemuxOptions {
@@ -191,6 +198,10 @@ func (rm *FLVRemuxer) WritePart(
 		rolloverCheck:  rm.rolloverCheck,
 		activeVideoCfg: rm.latestVideoCfg,
 		activeAudioCfg: rm.latestAudioCfg,
+		audioOnly:      rm.opts.AudioOnly,
+	}
+	if ps.audioOnly {
+		ps.activeVideoCfg = nil
 	}
 
 	for {
@@ -206,6 +217,9 @@ func (rm *FLVRemuxer) WritePart(
 			if errors.Is(err, io.EOF) {
 				rm.eofReached = true
 				if !ps.started {
+					if ps.audioOnly {
+						return FLVCheckpoint{}, ErrNoAudioFrame
+					}
 					if ps.preAudioSeen && !ps.preVideoSeen && ps.activeVideoCfg == nil {
 						return FLVCheckpoint{}, &UnsupportedCodecError{
 							Media:  "stream",
@@ -229,6 +243,10 @@ func (rm *FLVRemuxer) WritePart(
 				}
 			}
 			return ps.lastCheckpoint, err
+		}
+
+		if ps.audioOnly && (pkt.Kind == ParsedTagVideoEnd || pkt.Kind == ParsedTagVideoConfig || pkt.Kind == ParsedTagVideoFrame) {
+			continue
 		}
 
 		switch pkt.Kind {
@@ -332,6 +350,11 @@ func (rm *FLVRemuxer) nextParsedTag() (ParsedTag, error) {
 	if err != nil {
 		return ParsedTag{}, err
 	}
+	if rm.opts.AudioOnly && rawTag.Type == flvTagTypeVideo {
+		// Audio-only recording never decodes video tags, so an unexpected or
+		// unsupported video payload cannot fail the audio recording.
+		return ParsedTag{Kind: ParsedTagIgnored, Timestamp: rawTag.Timestamp}, nil
+	}
 	return ParseFLVTag(rawTag)
 }
 
@@ -343,6 +366,8 @@ type partWriterState struct {
 
 	activeVideoCfg *VideoConfig
 	activeAudioCfg *AudioConfig
+	// audioOnly writes an audio-only init segment and fragments (track 1 = AAC).
+	audioOnly bool
 
 	// Pre-keyframe track presence (detects >3s audio-only streams without killing >3s GOP video streams).
 	preVideoSeen     bool
@@ -535,7 +560,46 @@ func (ps *partWriterState) startAtFirstVideoKeyframe(keyframeRawTS uint32) {
 	}
 }
 
+// handleAudioOnlyFrame starts an audio-only part at the first AAC frame that
+// has a config, flushes GOP-free fragments every MaxFragmentMs, and rolls over
+// cleanly on staging low space at a frame boundary.
+func (ps *partWriterState) handleAudioOnlyFrame(pkt ParsedTag) (rolloverReason string, err error) {
+	if !ps.started {
+		if ps.activeAudioCfg == nil || ps.activeAudioCfg.SampleRate <= 0 {
+			aMs := ps.preAudioUnwrap.unwrap(pkt.Timestamp)
+			if !ps.preAudioSeen {
+				ps.preAudioSeen = true
+				ps.preAudioOriginMs = aMs
+			} else if aMs-ps.preAudioOriginMs > max(ps.opts.SingleTrackWaitMs*10, defaultKeyframeWaitMs) {
+				return "", ErrNoAudioFrame
+			}
+			return "", nil
+		}
+		ps.started = true
+		origin := ps.audioUnwrap.clone()
+		ps.originMs = origin.unwrap(pkt.Timestamp)
+	} else if ps.initWritten && ps.rolloverCheck != nil && ps.rolloverCheck() {
+		return "staging_low_space", nil
+	}
+	reason, err := ps.appendAudioSample(pkt.Timestamp, pkt.RawPayload)
+	if err != nil || reason != "" {
+		return reason, err
+	}
+	if n := len(ps.aBuf); n >= 2 {
+		spanMs := int64(mulDiv64(ps.aBuf[n-1].dts-ps.aBuf[0].dts, 1000, uint64(ps.activeAudioCfg.SampleRate)))
+		if spanMs >= ps.opts.MaxFragmentMs || ps.bufferedBytes >= ps.opts.MaxFragmentBytes {
+			if err := ps.flushPending(false); err != nil {
+				return "", err
+			}
+		}
+	}
+	return "", nil
+}
+
 func (ps *partWriterState) handleAudioFrame(pkt ParsedTag) (rolloverReason string, err error) {
+	if ps.audioOnly {
+		return ps.handleAudioOnlyFrame(pkt)
+	}
 	if !ps.started {
 		aMs := ps.preAudioUnwrap.unwrap(pkt.Timestamp)
 		if !ps.preAudioSeen {
@@ -763,12 +827,17 @@ func (ps *partWriterState) selectFlushSamples(flushAll bool) (vFlush, aFlush []b
 }
 
 func (ps *partWriterState) buildMediaFragment(vFlush, aFlush []bufferedMediaSample) (*mp4.Fragment, error) {
+	// The audio track is track 2 behind video, or track 1 in an audio-only init.
+	audioTrackID := uint32(2)
+	if ps.audioOnly {
+		audioTrackID = 1
+	}
 	var trackIDs []uint32
 	if len(vFlush) > 0 {
 		trackIDs = append(trackIDs, 1)
 	}
 	if len(aFlush) > 0 {
-		trackIDs = append(trackIDs, 2)
+		trackIDs = append(trackIDs, audioTrackID)
 	}
 
 	ps.seqNumber++
@@ -819,7 +888,7 @@ func (ps *partWriterState) buildMediaFragment(vFlush, aFlush []bufferedMediaSamp
 			},
 			DecodeTime: s.dts,
 			Data:       s.data,
-		}, 2); err != nil {
+		}, audioTrackID); err != nil {
 			return nil, err
 		}
 		ps.flushedAudioEndDTS = s.dts + uint64(dur)
@@ -861,19 +930,22 @@ func (ps *partWriterState) writeAndCheckpointFragment(frag *mp4.Fragment) error 
 		}
 	}
 
-	codecLabel := "avc"
-	if ps.activeVideoCfg.Codec == VideoCodecHEVC {
-		codecLabel = "hevc"
-	}
 	cp := FLVCheckpoint{
 		BytesWritten: ps.writtenBytes,
 		DurationSec:  durSec,
 		Sequence:     int64(ps.seqNumber),
-		Codec:        codecLabel,
-		FourCC:       ps.activeVideoCfg.Codec,
-		Width:        ps.activeVideoCfg.Width,
-		Height:       ps.activeVideoCfg.Height,
 		HasAudio:     ps.initHasAudio,
+	}
+	if ps.audioOnly || ps.activeVideoCfg == nil {
+		cp.Codec = "aac"
+	} else {
+		cp.Codec = "avc"
+		if ps.activeVideoCfg.Codec == VideoCodecHEVC {
+			cp.Codec = "hevc"
+		}
+		cp.FourCC = ps.activeVideoCfg.Codec
+		cp.Width = ps.activeVideoCfg.Width
+		cp.Height = ps.activeVideoCfg.Height
 	}
 	ps.lastCheckpoint = cp
 	if ps.onCheckpoint != nil {
@@ -885,6 +957,9 @@ func (ps *partWriterState) writeAndCheckpointFragment(frag *mp4.Fragment) error 
 }
 
 func (ps *partWriterState) writeInitSegment() error {
+	if ps.audioOnly {
+		return ps.writeAudioOnlyInitSegment()
+	}
 	if ps.activeVideoCfg == nil {
 		return &FLVFormatError{Reason: "缺少视频编码参数集"}
 	}
@@ -910,6 +985,32 @@ func (ps *partWriterState) writeInitSegment() error {
 			Canonical:       ps.activeAudioCfg.Canonical,
 		}
 	}
+	if err := ps.encodeAndWriteInit(vCfg, aCfg); err != nil {
+		return err
+	}
+	ps.initHasAudio = includeAudio
+	return nil
+}
+
+func (ps *partWriterState) writeAudioOnlyInitSegment() error {
+	if ps.activeAudioCfg == nil {
+		return &FLVFormatError{Reason: "缺少音频编码参数集"}
+	}
+	aCfg := &hlsremux.AudioConfig{
+		ASC:             ps.activeAudioCfg.ASC,
+		SampleRate:      ps.activeAudioCfg.SampleRate,
+		Channels:        ps.activeAudioCfg.Channels,
+		SamplesPerFrame: ps.activeAudioCfg.SamplesPerFrame,
+		Canonical:       ps.activeAudioCfg.Canonical,
+	}
+	if err := ps.encodeAndWriteInit(nil, aCfg); err != nil {
+		return err
+	}
+	ps.initHasAudio = true
+	return nil
+}
+
+func (ps *partWriterState) encodeAndWriteInit(vCfg *hlsremux.VideoConfig, aCfg *hlsremux.AudioConfig) error {
 	raw, _, _, err := hlsremux.EncodeInitSegment(vCfg, aCfg)
 	if err != nil {
 		var uErr *hlsremux.UnsupportedError
@@ -928,7 +1029,6 @@ func (ps *partWriterState) writeInitSegment() error {
 		return err
 	}
 	ps.initWritten = true
-	ps.initHasAudio = includeAudio
 	return nil
 }
 
@@ -994,7 +1094,7 @@ func RemuxFLVStream(
 		if isRollover {
 			continue
 		}
-		if errors.Is(writeErr, io.EOF) || errors.Is(writeErr, ErrNoVideoKeyframe) && len(parts) > 0 {
+		if errors.Is(writeErr, io.EOF) || (errors.Is(writeErr, ErrNoVideoKeyframe) || errors.Is(writeErr, ErrNoAudioFrame)) && len(parts) > 0 {
 			return parts, nil
 		}
 		return parts, writeErr

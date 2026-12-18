@@ -819,7 +819,7 @@ func TestLiveResolutionFallbackCheckAliveAndFLVSelection(t *testing.T) {
 			}),
 		})
 
-		// 1. Audio-only room -> LiveStateAudioOnly on CheckLiveStatus & clear Chinese Unsupported error on SelectLiveStream.
+		// 1. Audio-only room -> LiveStateAudioOnly on CheckLiveStatus and an audio-only plan on SelectLiveStream (DEC-113).
 		enterBody = `{
 			"status_code": 0,
 			"data": {
@@ -839,9 +839,11 @@ func TestLiveResolutionFallbackCheckAliveAndFLVSelection(t *testing.T) {
 		if err != nil || st.Status != site.LiveStateAudioOnly {
 			t.Fatalf("CheckLiveStatus(audio-only) = %+v, err=%v; want LiveStateAudioOnly", st, err)
 		}
-		_, err = client.SelectLiveStream(ctx, anchorSecUID, "22334455", nil)
-		if !site.IsUnsupported(err) || !strings.Contains(err.Error(), "语音直播") {
-			t.Fatalf("SelectLiveStream(audio-only) err = %v, want Unsupported with 语音直播 message", err)
+		aoPlan, err := client.SelectLiveStream(ctx, anchorSecUID, "22334455", nil)
+		if err != nil || !aoPlan.AudioOnly || aoPlan.Status != site.LiveStateAudioOnly || aoPlan.Transport != site.LiveTransportHTTPFLV ||
+			aoPlan.QualityName != site.LiveAudioOnlyQualityName || aoPlan.RoomID != "7400000000000000201" ||
+			len(aoPlan.URLs) != 1 || aoPlan.URLs[0] != "https://pull-flv-f1.douyincdn.com/stage/ao.flv?only_audio=1" {
+			t.Fatalf("SelectLiveStream(audio-only) = %+v, err = %v; want audio-only plan with the ao URL", aoPlan, err)
 		}
 
 		// 2. HLS-only room -> clear Chinese Unsupported error stating HTTP-FLV only.
