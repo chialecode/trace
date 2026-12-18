@@ -450,10 +450,19 @@ type roundAccountTarget struct {
 	lastCheckedAt string
 }
 
+type roundKind int
+
+const (
+	manualRound roundKind = iota
+	scheduledRound
+	startupRound
+)
+
 // executeMultiSiteRound checks the accounts of all subscriptions, of subID
 // only, of the subscriptions with Bilibili account targetMid only, or (with
 // accSite and accUID) one account of subID.
-func (m *Manager) executeMultiSiteRound(ctx context.Context, targetMid int64, isScheduled bool, subID, accSite, accUID string) (CheckSummary, error) {
+func (m *Manager) executeMultiSiteRound(ctx context.Context, targetMid int64, kind roundKind, subID, accSite, accUID string) (CheckSummary, error) {
+	isScheduled := kind != manualRound
 	if !m.hasAnySiteAuth() {
 		if isScheduled {
 			return CheckSummary{}, nil
@@ -483,6 +492,20 @@ func (m *Manager) executeMultiSiteRound(ctx context.Context, targetMid int64, is
 	}
 
 	m.mu.Lock()
+	var cutoff time.Time
+	if kind == startupRound {
+		cfg := m.subSettings
+		mode := strings.ToLower(strings.TrimSpace(cfg.Mode))
+		if mode == "manual" || mode == "" || (!cfg.CheckOnStartup && mode != "interval") || !m.hasScheduledSubscriptionLocked() {
+			m.mu.Unlock()
+			return CheckSummary{}, nil
+		}
+		if !cfg.CheckOnStartup {
+			now := m.nowFunc()
+			next, _ := NextRunTime(cfg, now)
+			cutoff = now.Add(-next.Sub(now))
+		}
+	}
 	if m.checking {
 		var prev CheckSummary
 		if m.lastSummary != nil {
@@ -557,6 +580,11 @@ func (m *Manager) executeMultiSiteRound(ctx context.Context, targetMid int64, is
 				continue
 			}
 			st := accStates[accSite+":"+a.UID]
+			if !cutoff.IsZero() {
+				if last, err := time.Parse(time.RFC3339, st.LastCheckedAt); err == nil && last.After(cutoff) {
+					continue
+				}
+			}
 			bySite[accSite] = append(bySite[accSite], roundAccountTarget{
 				subIndex:      i,
 				acc:           a,

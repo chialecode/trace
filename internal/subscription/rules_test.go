@@ -805,6 +805,49 @@ func TestTrackingPresetsRoundTripAndMatching(t *testing.T) {
 	}
 }
 
+func TestStartupCatchUpOnlyChecksDueScheduledAccounts(t *testing.T) {
+	t.Parallel()
+	mgr := openRuleTestManager(t, t.TempDir())
+	now := time.Date(2026, 12, 18, 20, 0, 0, 0, time.UTC)
+	mgr.SetNowFunc(func() time.Time { return now })
+	mgr.SetSiteAuthCheck(func(id site.ID) bool { return id == site.Bilibili })
+	for _, uid := range []string{"101", "102", "103"} {
+		rules := EmptySubRules()
+		rules.ScheduledCheck = uid != "103"
+		if _, err := mgr.Create(uid, "", []AccountRef{{Site: "bilibili", UID: uid, Name: uid}}, rules); err != nil {
+			t.Fatal(err)
+		}
+		last := now.Add(-time.Hour)
+		if uid == "102" {
+			last = last.Add(time.Minute)
+		}
+		if err := mgr.saveAccountStateLocked(AccountState{Site: "bilibili", UID: uid, LastCheckedAt: last.Format(time.RFC3339)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mgr.Start(context.Background())
+	defer mgr.Stop()
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		mgr.mu.Lock()
+		armed := !mgr.nextRunAt.IsZero()
+		mgr.mu.Unlock()
+		if armed {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("startup check did not finish")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	for _, uid := range []string{"101", "102", "103"} {
+		st, ok, err := mgr.GetAccountState("bilibili", uid)
+		if err != nil || !ok || (st.LastCheckedAt == now.Format(time.RFC3339)) != (uid == "101") {
+			t.Fatalf("uid=%s state=%+v err=%v", uid, st, err)
+		}
+	}
+}
+
 func TestPerSubscriptionSchedulerIgnoresLegacyGlobalEnabledAndWakes(t *testing.T) {
 	t.Parallel()
 	tmp := t.TempDir()

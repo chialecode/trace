@@ -755,7 +755,7 @@ func (a *App) renderSubscriptionSettings(c *ui.Context) {
 		if chkMinStr == "0" {
 			chkMinStr = "60"
 		}
-		if settingChoiceRow(c, "检查间隔", "只在 TRACE 打开时按此间隔检查已开启「定时检查」的订阅；遇到风控会自动放慢", "选择订阅检查间隔", &chkMinStr, subscriptionIntervalChoices) {
+		if settingChoiceRow(c, "检查间隔", "启动时先补查已到期的定时订阅账号，之后按此间隔检查。遇到风控会自动放慢", "选择订阅检查间隔", &chkMinStr, subscriptionIntervalChoices) {
 			if v, err := strconv.Atoi(chkMinStr); err == nil {
 				a.DraftSettings.Subscription.IntervalMinutes = v
 				a.DraftSettings.CheckIntervalMin = v

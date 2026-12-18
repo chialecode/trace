@@ -26,7 +26,7 @@ func (m *Manager) hasScheduledSubscriptionLocked() bool {
 	return false
 }
 
-// Start launches the background schedule loop (and optional checkOnStartup).
+// Start launches the background scheduler and its initial catch-up round.
 func (m *Manager) Start(parentCtx context.Context) {
 	m.mu.Lock()
 	if m.schedCancel != nil {
@@ -35,13 +35,9 @@ func (m *Manager) Start(parentCtx context.Context) {
 	}
 	ctx, cancel := context.WithCancel(parentCtx)
 	m.schedCancel = cancel
-	checkStartup := m.subSettings.CheckOnStartup &&
-		!strings.EqualFold(strings.TrimSpace(m.subSettings.Mode), "manual") &&
-		m.hasScheduledSubscriptionLocked()
-	m.mu.Unlock()
-
 	m.wg.Add(1)
-	go m.scheduleLoop(ctx, checkStartup)
+	m.mu.Unlock()
+	go m.scheduleLoop(ctx)
 }
 
 // Stop stops the background schedule loop and waits for it to exit.
@@ -141,10 +137,10 @@ func (m *Manager) WakeScheduler() {
 	}
 }
 
-func (m *Manager) scheduleLoop(ctx context.Context, checkOnStartup bool) {
+func (m *Manager) scheduleLoop(ctx context.Context) {
 	defer m.wg.Done()
-	if checkOnStartup && m.hasAnySiteAuth() {
-		_, _ = m.RunScheduledRound(ctx)
+	if m.hasAnySiteAuth() {
+		_, _ = m.executeMultiSiteRound(site.WithAutomaticRequests(ctx, "subscription"), 0, startupRound, "", "", "")
 	}
 
 	for {
@@ -236,7 +232,11 @@ func (m *Manager) CheckSubscription(ctx context.Context, subID string) (CheckSum
 }
 
 func (m *Manager) runRoundForSubscription(ctx context.Context, targetMid int64, isScheduled bool, subID string) (CheckSummary, error) {
-	return m.executeMultiSiteRound(ctx, targetMid, isScheduled, subID, "", "")
+	kind := manualRound
+	if isScheduled {
+		kind = scheduledRound
+	}
+	return m.executeMultiSiteRound(ctx, targetMid, kind, subID, "", "")
 }
 
 // CheckAccount checks one account of a subscription for updates at once
@@ -252,5 +252,5 @@ func (m *Manager) CheckAccount(ctx context.Context, subID, siteName, uid string)
 	if normUID, err := site.NormalizeUID(siteID, uid); err == nil {
 		uid = normUID
 	}
-	return m.executeMultiSiteRound(ctx, 0, false, subID, string(siteID), uid)
+	return m.executeMultiSiteRound(ctx, 0, manualRound, subID, string(siteID), uid)
 }
