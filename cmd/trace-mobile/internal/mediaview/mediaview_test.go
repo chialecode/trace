@@ -1383,3 +1383,187 @@ func TestVideoPlayerExitBackPauseOverlapAndStreamCancel(t *testing.T) {
 		t.Fatalf("expected KeyBack on ImageViewer to close viewer and destroy motion handle")
 	}
 }
+
+func TestPlayerControlsAutoHideDecision(t *testing.T) {
+	base := time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC)
+	cases := []struct {
+		name       string
+		now        time.Time
+		activeAt   time.Time
+		hidden     bool
+		pinned     bool
+		wantHidden bool
+		wantAnchor time.Time
+		wantWait   time.Duration
+	}{
+		{"pinned keeps visible and clears anchor", base.Add(10 * time.Second), base, true, true, false, time.Time{}, 0},
+		{"first frame anchors countdown", base, time.Time{}, false, false, false, base, playerControlsAutoHideDelay},
+		{"before delay schedules remaining wait", base.Add(1200 * time.Millisecond), base, false, false, false, base, playerControlsAutoHideDelay - 1200*time.Millisecond},
+		{"at delay hides", base.Add(playerControlsAutoHideDelay), base, false, false, true, base, 0},
+		{"stays hidden without interaction", base.Add(time.Minute), base, true, false, true, base, 0},
+		{"future anchor clamps to now", base, base.Add(time.Hour), false, false, false, base, playerControlsAutoHideDelay},
+	}
+	for _, tc := range cases {
+		gotHidden, gotAnchor, gotWait := playerControlsAutoHide(tc.now, tc.activeAt, tc.hidden, tc.pinned)
+		if gotHidden != tc.wantHidden || !gotAnchor.Equal(tc.wantAnchor) || gotWait != tc.wantWait {
+			t.Fatalf("%s: got hidden=%v anchor=%v wait=%v, want hidden=%v anchor=%v wait=%v",
+				tc.name, gotHidden, gotAnchor, gotWait, tc.wantHidden, tc.wantAnchor, tc.wantWait)
+		}
+	}
+}
+
+func TestVideoPlayerImmersiveControlsToggleAutoHideAndSystemBars(t *testing.T) {
+	fh, cleanup := newFakeHost(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		w.WriteHeader(http.StatusOK)
+	})
+	defer cleanup()
+	codeccheck.SetProbeForTest(func(string, int, int) (bool, bool) { return true, true })
+	defer codeccheck.SetProbeForTest(nil)
+	var handle *mockPlaybackHandle
+	SetPlayerFactoryForTest(func(_ *mygo.Window, source string, opts videoplayer.Options) (PlaybackHandle, error) {
+		handle = &mockPlaybackHandle{source: source, opts: opts, volume: 1}
+		return handle, nil
+	})
+	defer SetPlayerFactoryForTest(nil)
+	var bars []bool
+	SetSystemBarsSetterForTest(func(immersive bool) { bars = append(bars, immersive) })
+	defer SetSystemBarsSetterForTest(nil)
+	defer CloseAllActive()
+
+	vp := OpenVideoPlayer(fh, VideoRequest{
+		ItemKey: "k-immersive",
+		Title:   "沉浸式播放器测试",
+		Tracks: []VideoTrack{
+			{Label: "P1 正片", RelPath: "P01.mp4", DurationSec: 120, CodecHint: "AVC"},
+			{Label: "P2 花絮", RelPath: "P02.mp4", DurationSec: 60, CodecHint: "AVC"},
+		},
+	})
+	if vp == nil || handle == nil {
+		t.Fatal("expected video player opened with a playback handle")
+	}
+	if len(bars) != 1 || !bars[0] {
+		t.Fatalf("expected system bars hidden (immersive) on open, got %v", bars)
+	}
+	tt := newMobileTester(func(c *ui.Context) {
+		c.SetTheme(theme.TraceTheme())
+		vp.View(c)
+	}, 412, 915)
+
+	controlsShown := func() bool {
+		_, hasSeek := tt.Find("播放进度")
+		_, hasClose := tt.Find("关闭播放器")
+		return hasSeek && hasClose && vp.ControlsVisible()
+	}
+	tapVideo := func() {
+		t.Helper()
+		if err := tt.Click("显示或隐藏播放控件"); err != nil {
+			t.Fatal(err)
+		}
+		tt.Frame()
+	}
+
+	// Buffering (not playing yet): controls stay visible no matter how long.
+	tt.Advance(5 * time.Second)
+	tt.Frame()
+	if !controlsShown() {
+		t.Fatal("controls must stay visible while buffering")
+	}
+
+	// Playing: visible right away, still visible just before 3 s, hidden after.
+	handle.emit(videoplayer.State{Ready: true, Playing: true, Width: 1920, Height: 1080, Duration: 120 * time.Second, Position: 5 * time.Second})
+	tt.Frame()
+	if !controlsShown() {
+		t.Fatal("controls must be visible when playback starts")
+	}
+	assertNoHorizontalOverflow(t, tt, 412)
+	saveOptionalShot(t, tt, "mediaview-video-immersive-controls-412x915")
+	tt.Advance(playerControlsAutoHideDelay - 100*time.Millisecond)
+	if !controlsShown() {
+		t.Fatal("controls must still be visible before the auto-hide delay")
+	}
+	tt.Advance(200 * time.Millisecond)
+	if controlsShown() {
+		t.Fatal("controls must auto-hide after 3 s of playback without interaction")
+	}
+	if _, ok := tt.Find("暂停"); ok {
+		t.Fatal("play/pause button must be hidden with the controls")
+	}
+	saveOptionalShot(t, tt, "mediaview-video-immersive-hidden-412x915")
+
+	// Tap the video: controls come back, then auto-hide again after 3 s.
+	tapVideo()
+	if !controlsShown() {
+		t.Fatal("tap on video must show the controls")
+	}
+	tt.Advance(playerControlsAutoHideDelay + 100*time.Millisecond)
+	if controlsShown() {
+		t.Fatal("controls shown by tap must auto-hide again during playback")
+	}
+
+	// Tap twice: show, then hide immediately.
+	tapVideo()
+	tt.Advance(time.Second)
+	tapVideo()
+	if controlsShown() {
+		t.Fatal("second tap must hide the controls immediately")
+	}
+
+	// Interacting with a control restarts the countdown.
+	tapVideo()
+	tt.Advance(2 * time.Second)
+	if err := tt.Click("静音"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	tt.Advance(2 * time.Second)
+	if !controlsShown() {
+		t.Fatal("control interaction must restart the auto-hide countdown")
+	}
+
+	// Pause: controls stay visible indefinitely.
+	if err := tt.Click("暂停"); err != nil {
+		t.Fatal(err)
+	}
+	handle.emit(videoplayer.State{Ready: true, Playing: false, Width: 1920, Height: 1080, Duration: 120 * time.Second, Position: 9 * time.Second})
+	tt.Frame()
+	tt.Advance(10 * time.Second)
+	if !controlsShown() {
+		t.Fatal("controls must stay visible while paused")
+	}
+
+	// Resuming after a long pause restarts the countdown instead of hiding at once.
+	handle.emit(videoplayer.State{Ready: true, Playing: true, Width: 1920, Height: 1080, Duration: 120 * time.Second, Position: 9 * time.Second})
+	tt.Frame()
+	if !controlsShown() {
+		t.Fatal("controls must stay visible when playback resumes after a long pause")
+	}
+
+	// An open sheet pins the controls during playback too.
+	if err := tt.Click("选集 (2)"); err != nil {
+		t.Fatal(err)
+	}
+	settleAnim(tt)
+	tt.Advance(10 * time.Second)
+	if !vp.ControlsVisible() {
+		t.Fatal("controls must stay visible while the picker sheet is open")
+	}
+	vp.pickerOpen = false
+	settleAnim(tt)
+
+	// Landscape layout (controls visible right after the sheet closed) stays overflow-free.
+	tt.SetSize(915, 412)
+	tt.Frame()
+	if !controlsShown() {
+		t.Fatal("controls must be visible right after the sheet closes")
+	}
+	assertNoHorizontalOverflow(t, tt, 915)
+	saveOptionalShot(t, tt, "mediaview-video-immersive-landscape-915x412")
+
+	// Closing restores the system bars exactly once.
+	vp.Close()
+	vp.Close()
+	if len(bars) != 2 || bars[1] {
+		t.Fatalf("expected system bars restored once on close, got %v", bars)
+	}
+}

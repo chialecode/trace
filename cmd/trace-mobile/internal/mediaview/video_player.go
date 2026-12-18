@@ -14,7 +14,6 @@ import (
 	"trace.invalid/trace/cmd/trace-mobile/internal/theme"
 	"trace.invalid/trace/internal/companionapi"
 	"github.com/egoist/mygo"
-	"github.com/egoist/mygo/plugins/glass"
 	"github.com/egoist/mygo/plugins/videoplayer"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/mobile"
@@ -132,7 +131,36 @@ const (
 	defaultDanmakuOpacity = 0.85
 	defaultDanmakuArea    = 0.5
 	defaultDanmakuDensity = "medium"
+
+	// playerControlsAutoHideDelay is how long the floating player controls stay
+	// on screen during playback without any interaction before fading out.
+	playerControlsAutoHideDelay = 3 * time.Second
 )
+
+// playerControlsAutoHide decides the immersive player's control visibility.
+// pinned (paused, buffering, seeking, a sheet open, or an error panel) keeps
+// the controls visible and clears the anchor so the countdown restarts on the
+// first unpinned frame (no frames run while paused, so a stale anchor would
+// hide the controls the instant playback resumes); otherwise visible controls
+// hide once playerControlsAutoHideDelay has passed since activeAt. It returns
+// the new hidden flag, the new activity anchor, and how long until the next
+// auto-hide check is due (0 when none is pending).
+func playerControlsAutoHide(now, activeAt time.Time, hidden, pinned bool) (bool, time.Time, time.Duration) {
+	if pinned {
+		return false, time.Time{}, 0
+	}
+	if hidden {
+		return true, activeAt, 0
+	}
+	if activeAt.IsZero() || activeAt.After(now) {
+		activeAt = now
+	}
+	elapsed := now.Sub(activeAt)
+	if elapsed >= playerControlsAutoHideDelay {
+		return true, activeAt, 0
+	}
+	return false, activeAt, playerControlsAutoHideDelay - elapsed
+}
 
 // VideoPlayer plays cached videos (with multi-P picker, in-memory danmaku
 // overlay, WebVTT/SRT subtitles, and chapter jumps), multi-segment live
@@ -166,6 +194,12 @@ type VideoPlayer struct {
 	seekFraction    float64
 	startedInitial  bool
 	nativeFallback  bool
+
+	// Immersive overlay controls (UI clock based, see playerControlsAutoHide).
+	controlsHidden   bool
+	controlsActiveAt time.Time
+	controlsSeeking  bool
+	immersiveBars    bool
 
 	// In-memory only danmaku & subtitle buffers (zero disk writes, wiped on close/switch).
 	danmaku        *DanmakuEngine
@@ -241,7 +275,12 @@ func OpenVideoPlayer(h pagekit.Host, req VideoRequest) *VideoPlayer {
 	// vp.win and its OnClose/OnClosed hooks are attached.
 	vp.mu.Lock()
 	vp.startedInitial = true
+	vp.immersiveBars = true
 	vp.mu.Unlock()
+	// Immersive mode: hide the status and navigation bars (swipe from an edge
+	// shows them transiently) with light icons; cleanup restores them. Called
+	// without holding vp.mu (MyGo posts it to the main thread).
+	setPlayerSystemBars(true)
 
 	title := req.Title
 	if strings.TrimSpace(title) == "" {
@@ -253,6 +292,8 @@ func OpenVideoPlayer(h pagekit.Host, req VideoRequest) *VideoPlayer {
 	}
 	w := h.PushWindow(title, func(c *ui.Context) {
 		c.SetTheme(theme.TraceTheme())
+		// Pure black behind the edge-to-edge video, including any cutout insets.
+		c.Root().Background(playerBackground)
 		vp.View(c)
 	})
 	vp.mu.Lock()
@@ -351,12 +392,41 @@ func (vp *VideoPlayer) cleanup() {
 	vp.lifecyclePaused = false
 	wasLandscape := vp.landscape
 	vp.landscape = false
+	wasImmersive := vp.immersiveBars
+	vp.immersiveBars = false
 	vp.mu.Unlock()
 
 	vp.stopCurrentLocked()
 	if wasLandscape {
 		setOrientations(mygo.OrientationAny)
 	}
+	if wasImmersive {
+		setPlayerSystemBars(false)
+	}
+}
+
+// ControlsVisible reports whether the floating immersive controls are shown.
+func (vp *VideoPlayer) ControlsVisible() bool {
+	vp.mu.Lock()
+	defer vp.mu.Unlock()
+	return !vp.controlsHidden
+}
+
+// ToggleControls shows or hides the floating controls (a tap on the video)
+// and restarts the auto-hide countdown at now (UI clock).
+func (vp *VideoPlayer) ToggleControls(now time.Time) {
+	vp.mu.Lock()
+	vp.controlsHidden = !vp.controlsHidden
+	vp.controlsActiveAt = now
+	vp.mu.Unlock()
+}
+
+// touchControls keeps the controls visible after an interaction with them.
+func (vp *VideoPlayer) touchControls(now time.Time) {
+	vp.mu.Lock()
+	vp.controlsHidden = false
+	vp.controlsActiveAt = now
+	vp.mu.Unlock()
 }
 
 func (vp *VideoPlayer) notifyUI() {
@@ -1036,8 +1106,19 @@ func (vp *VideoPlayer) View(c *ui.Context) {
 		activeCaption = activeSubTrack.ActiveCueAt(posSec)
 	}
 
-	ui.Box(c).Fill().Background(ui.Hex("#0d0d0d")).Children(func() {
-		// Video surface or state panel.
+	// Immersive overlay controls: a tap toggles them; while playing they hide
+	// after playerControlsAutoHideDelay without interaction, and they stay
+	// pinned while paused, buffering, seeking, a sheet is open, or an error /
+	// fallback panel is shown.
+	canToggleControls := p != nil && unsupported == "" && loadErr == ""
+	vp.mu.Lock()
+	seeking := vp.controlsSeeking
+	vp.mu.Unlock()
+	pinned := !canToggleControls || !st.Playing || seeking || vp.optionsOpen || vp.pickerOpen
+	hasBottomControls := (unsupported == "" && loadErr == "") || hasChapters || (len(vp.req.Tracks) > 1 && !vp.req.IsLivePreview)
+
+	ui.Box(c).Fill().Background(playerBackground).Children(func() {
+		// Video surface (edge-to-edge; the native view keeps the aspect ratio) or state panel.
 		switch {
 		case unsupported != "":
 			ui.Column(c).Fill().Justify(ui.Center).AlignItems(ui.Center).Padding(32, 24).Gap(12).Children(func() {
@@ -1085,6 +1166,30 @@ func (vp *VideoPlayer) View(c *ui.Context) {
 			})
 		}
 
+		// Full-screen transparent tap target over the video that toggles the
+		// controls. Painted over the native video view, it takes the taps there.
+		if canToggleControls {
+			tapLayer := ui.ButtonBase(c).
+				Label("显示或隐藏播放控件").
+				Absolute().Top(0).Left(0).Right(0).Bottom(0).ZIndex(4)
+			if tapLayer.Clicked() {
+				vp.ToggleControls(now)
+			}
+		}
+
+		vp.mu.Lock()
+		hidden, activeAt, hideWait := playerControlsAutoHide(now, vp.controlsActiveAt, vp.controlsHidden, pinned)
+		vp.controlsHidden = hidden
+		vp.controlsActiveAt = activeAt
+		if hidden {
+			vp.controlsSeeking = false
+		}
+		vp.mu.Unlock()
+		if hideWait > 0 {
+			c.After(hideWait)
+		}
+		controlsVisible := !hidden
+
 		// In-memory danmaku overlay (painted directly, pass-through touch, zero overflow).
 		if len(visibleDanmaku) > 0 {
 			alphaF := float32(dmOpacity)
@@ -1112,11 +1217,15 @@ func (vp *VideoPlayer) View(c *ui.Context) {
 				})
 		}
 
-		// Synchronized subtitle caption overlay (centered above bottom controls).
+		// Synchronized subtitle caption overlay: above the bottom controls while
+		// they show, near the bottom edge while they are hidden.
 		if activeCaption != "" {
-			subBottom := float32(126)
-			if hasChapters {
-				subBottom = 172
+			subBottom := float32(28)
+			if controlsVisible && hasBottomControls {
+				subBottom = 120
+				if hasChapters {
+					subBottom = 162
+				}
 			}
 			ui.Row(c).
 				Absolute().Bottom(subBottom).Left(16).Right(16).ZIndex(6).
@@ -1128,7 +1237,7 @@ func (vp *VideoPlayer) View(c *ui.Context) {
 						MaxWidth(vw-32).
 						Padding(6, 12).
 						Radius(8).
-						Background(ui.RGBA(0, 0, 0, 0.76)).
+						Background(ui.RGBA(0, 0, 0, 0.56)).
 						Children(func() {
 							ui.Text(c, activeCaption).
 								FontSize(15).FontWeight(600).
@@ -1140,22 +1249,76 @@ func (vp *VideoPlayer) View(c *ui.Context) {
 				})
 		}
 
-		// Floating dark Liquid Glass top bar: close, title, live preview / track badge, landscape toggle.
-		ui.Row(c).
-			Absolute().Top(10).Left(12).Right(12).ZIndex(10).
-			Padding(8, 10).
-			Radius(28).
-			Material(glass.Glass{Style: glass.Clear, Tint: ui.RGBA(14, 18, 26, 0.58)}).
-			Border(1, theme.ColorGlassRimDark).
-			Shadow(0, 6, 20, -2, ui.RGBA(0, 0, 0, 0.30)).
-			Gap(8).
-			AlignItems(ui.Center).
-			ClipX().
-			Children(func() {
-				closeBtn := theme.DarkGlassCircleButton(c, "关闭播放器", 42)
-				closeBtn.Children(func() {
-					DrawIcon(c, "close", 19, theme.ColorWhite, 2)
+		if controlsVisible {
+			vp.renderTopScrim(c, idx, curTrack)
+			if hasBottomControls {
+				vp.renderBottomScrim(c, playerControlsFrame{
+					now:          now,
+					p:            p,
+					st:           st,
+					curTrack:     curTrack,
+					posSec:       posSec,
+					seekVal:      seekVal,
+					unsupported:  unsupported,
+					loadErr:      loadErr,
+					muted:        muted,
+					landscape:    landscape,
+					hasChapters:  hasChapters,
+					hasOptions:   hasOptions,
+					hasDanmaku:   hasDanmaku,
+					hasSubtitles: hasSubtitles,
+					dmEnabled:    dmEnabled,
+					subKey:       subKey,
 				})
+			} else {
+				vp.mu.Lock()
+				vp.controlsSeeking = false
+				vp.mu.Unlock()
+			}
+		}
+
+		// Danmaku & subtitle options bottom sheet (mobile.Sheet).
+		if hasOptions {
+			vp.renderOptionsSheet(c, curTrack, dmEngine, dmEnabled, dmOpacity, dmDensity, dmArea, dmLoading, dmErr, subKey, subLoading, subErr)
+		}
+
+		// Multi-P / live segment picker bottom sheet (mobile.Sheet).
+		if len(vp.req.Tracks) > 1 && !vp.req.IsLivePreview {
+			vp.renderTrackPickerSheet(c, idx)
+		}
+	})
+}
+
+// playerControlsFrame carries one frame's snapshot into the bottom scrim builder.
+type playerControlsFrame struct {
+	now          time.Time
+	p            PlaybackHandle
+	st           videoplayer.State
+	curTrack     VideoTrack
+	posSec       float64
+	seekVal      float64
+	unsupported  string
+	loadErr      string
+	muted        bool
+	landscape    bool
+	hasChapters  bool
+	hasOptions   bool
+	hasDanmaku   bool
+	hasSubtitles bool
+	dmEnabled    bool
+	subKey       string
+}
+
+// renderTopScrim draws the top black → transparent gradient scrim with the
+// back button, title, live preview badge and multi-P / segment line.
+func (vp *VideoPlayer) renderTopScrim(c *ui.Context, idx int, curTrack VideoTrack) {
+	ui.Column(c).
+		Absolute().Top(0).Left(0).Right(0).ZIndex(10).
+		Gradient(ui.RGBA(0, 0, 0, 0.72), ui.RGBA(0, 0, 0, 0), 180).
+		Padding(6, 12, 30, 4).
+		Children(func() {
+			ui.Row(c).FillWidth().Gap(4).AlignItems(ui.Center).ClipX().Children(func() {
+				closeBtn := overlayIconButton(c, "关闭播放器", "chevron-left", 44, 24)
 				if closeBtn.Clicked() {
 					vp.Close()
 				}
@@ -1171,7 +1334,7 @@ func (vp *VideoPlayer) View(c *ui.Context) {
 						if title == "" {
 							title = curTrack.Label
 						}
-						ui.Text(c, title).FontSize(14).FontWeight(600).TextColor(theme.ColorWhite).SingleLine().Grow(1).Shrink(1)
+						ui.Text(c, title).FontSize(15).FontWeight(600).TextColor(theme.ColorWhite).SingleLine().Grow(1).Shrink(1)
 					})
 					if len(vp.req.Tracks) > 1 && !vp.req.IsLivePreview {
 						sub := fmt.Sprintf("P%d / %d", idx+1, len(vp.req.Tracks))
@@ -1184,218 +1347,287 @@ func (vp *VideoPlayer) View(c *ui.Context) {
 						ui.Text(c, sub).FontSize(12).TextColor(ui.RGBA(255, 255, 255, 0.78)).SingleLine()
 					}
 				})
+			})
+		})
+}
 
-				landLabel := "横屏全屏"
-				landText := "横屏"
-				if landscape {
-					landLabel = "退出横屏"
-					landText = "竖屏"
-				}
-				landBtn := theme.DarkGlassPillButton(c, landLabel, 38, ui.RGBA(255, 255, 255, 0.16))
-				landBtn.Children(func() {
-					ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
-						DrawIcon(c, "fullscreen", 15, theme.ColorWhite, 1.8)
-						ui.Text(c, landText).FontSize(12).FontWeight(600).TextColor(theme.ColorWhite).SingleLine()
+// renderBottomScrim draws the bottom transparent → black gradient scrim with
+// the chapter strip, progress bar and times (or the live preview line), and
+// the play / mute / danmaku & subtitle / picker / landscape buttons.
+func (vp *VideoPlayer) renderBottomScrim(c *ui.Context, f playerControlsFrame) {
+	p := f.p
+	st := f.st
+	curTrack := f.curTrack
+	now := f.now
+	ui.Column(c).
+		Absolute().Bottom(0).Left(0).Right(0).ZIndex(10).
+		Gradient(ui.RGBA(0, 0, 0, 0), ui.RGBA(0, 0, 0, 0.78), 180).
+		Padding(36, 12, 8, 12).
+		Gap(6).
+		ClipX().
+		Children(func() {
+			// Chapter jump strip (horizontal scroll, highlighted current chapter).
+			if f.hasChapters {
+				ui.ScrollHorizontal(c).FillWidth().ClipX().Scrollbars(false).Children(func() {
+					ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+						for ci, ch := range curTrack.Chapters {
+							chapter := ch
+							active := f.posSec >= float64(chapter.FromSec) &&
+								(chapter.ToSec <= chapter.FromSec || f.posSec < float64(chapter.ToSec))
+							ts := FormatDuration(chapter.FromSec)
+							if ts == "" {
+								ts = "00:00"
+							}
+							chText := ts
+							if strings.TrimSpace(chapter.Title) != "" {
+								chText += " " + strings.TrimSpace(chapter.Title)
+							}
+							chBtn := overlayPillButton(c.Key("ch-"+fmt.Sprint(ci)), fmt.Sprintf("章节跳转：%s", chText), chText, 34, active)
+							if chBtn.Clicked() && p != nil {
+								vp.touchControls(now)
+								vp.seekTo(p, curTrack, time.Duration(chapter.FromSec)*time.Second)
+							}
+						}
 					})
 				})
+			}
+
+			// Progress slider (hidden in live preview mode) OR live stream status line.
+			sliderShown := false
+			if f.unsupported == "" && f.loadErr == "" {
+				if vp.req.IsLivePreview {
+					liveHint := "实时同步电脑端正在录制的直播画面"
+					if sec := int(st.Position.Seconds()); sec > 0 {
+						if d := FormatDuration(sec); d != "" {
+							liveHint = "实时预览 · 已播放 " + d
+						}
+					}
+					ui.Text(c, liveHint).FontSize(12).TextColor(ui.RGBA(255, 255, 255, 0.85)).SingleLine()
+				} else {
+					sliderShown = true
+					durSec := int(st.Duration.Seconds())
+					if durSec <= 0 {
+						durSec = curTrack.DurationSec
+					}
+					posInt := int(f.posSec)
+					ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Children(func() {
+						posText := FormatDuration(posInt)
+						if posText == "" {
+							posText = "00:00"
+						}
+						ui.Text(c, posText).FontSize(12).FontWeight(500).TextColor(theme.ColorWhite).SingleLine().Shrink(0)
+
+						sliderVal := f.seekVal
+						sl := overlaySeekBar(c, &sliderVal)
+						pressed := sl.Pressed()
+						vp.mu.Lock()
+						vp.controlsSeeking = pressed
+						vp.mu.Unlock()
+						if pressed {
+							vp.touchControls(now)
+						}
+						if sl.Changed() && p != nil {
+							vp.touchControls(now)
+							targetDur := st.Duration
+							if targetDur <= 0 && curTrack.DurationSec > 0 {
+								targetDur = time.Duration(curTrack.DurationSec) * time.Second
+							}
+							if targetDur > 0 {
+								vp.seekTo(p, curTrack, time.Duration(float64(targetDur)*sliderVal))
+							}
+						}
+
+						durText := FormatDuration(durSec)
+						if durText == "" {
+							durText = "--:--"
+						}
+						ui.Text(c, durText).FontSize(12).FontWeight(500).TextColor(ui.RGBA(255, 255, 255, 0.82)).SingleLine().Shrink(0)
+					})
+				}
+			}
+			if !sliderShown {
+				vp.mu.Lock()
+				vp.controlsSeeking = false
+				vp.mu.Unlock()
+			}
+
+			ui.Row(c).FillWidth().Gap(4).AlignItems(ui.Center).ClipX().Children(func() {
+				if f.unsupported == "" && f.loadErr == "" && p != nil {
+					playLbl := "播放"
+					playIcon := "play"
+					if st.Playing {
+						playLbl = "暂停"
+						playIcon = "pause"
+					}
+					playBtn := overlayIconButton(c, playLbl, playIcon, 44, 22)
+					if playBtn.Clicked() {
+						vp.touchControls(now)
+						if st.Playing {
+							p.Pause()
+						} else {
+							vp.mu.Lock()
+							vp.lifecyclePaused = false
+							isMuted := vp.muted
+							vp.mu.Unlock()
+							if !isMuted {
+								p.SetVolume(1)
+							}
+							p.Play()
+						}
+					}
+
+					muteIcon := "volume"
+					muteLbl := "静音"
+					if f.muted {
+						muteIcon = "volume-mute"
+						muteLbl = "取消静音"
+					}
+					muteBtn := overlayIconButton(c, muteLbl, muteIcon, 44, 22)
+					if muteBtn.Clicked() {
+						vp.touchControls(now)
+						vp.mu.Lock()
+						vp.muted = !vp.muted
+						newMuted := vp.muted
+						vp.mu.Unlock()
+						if newMuted {
+							p.SetVolume(0)
+						} else {
+							p.SetVolume(1)
+						}
+					}
+				}
+
+				ui.Box(c).Grow(1).Basis(0)
+
+				// Danmaku & Subtitle options sheet button.
+				if f.hasOptions && f.unsupported == "" && f.loadErr == "" {
+					optText := "弹幕/字幕"
+					if f.hasDanmaku && !f.hasSubtitles {
+						if f.dmEnabled {
+							optText = "弹幕 开"
+						} else {
+							optText = "弹幕 关"
+						}
+					} else if !f.hasDanmaku && f.hasSubtitles {
+						if f.subKey != "" {
+							optText = "字幕 开"
+						} else {
+							optText = "字幕"
+						}
+					}
+					optActive := (f.hasDanmaku && f.dmEnabled) || f.subKey != ""
+					optBtn := overlayPillButton(c, "弹幕与字幕设置", optText, 40, optActive)
+					if optBtn.Clicked() {
+						vp.touchControls(now)
+						vp.optionsOpen = true
+					}
+				}
+
+				// Multi-P or multi-segment picker button.
+				if len(vp.req.Tracks) > 1 && !vp.req.IsLivePreview {
+					btnTitle := fmt.Sprintf("选集 (%d)", len(vp.req.Tracks))
+					if vp.req.IsLiveRecording {
+						btnTitle = fmt.Sprintf("分段 (%d)", len(vp.req.Tracks))
+					}
+					pickBtn := overlayPillButton(c, btnTitle, btnTitle, 40, false)
+					if pickBtn.Clicked() {
+						vp.touchControls(now)
+						vp.pickerOpen = true
+					}
+				}
+
+				// Landscape fullscreen toggle.
+				landLabel := "横屏全屏"
+				if f.landscape {
+					landLabel = "退出横屏"
+				}
+				landBtn := overlayIconButton(c, landLabel, "fullscreen", 44, 20)
 				if landBtn.Clicked() {
+					vp.touchControls(now)
 					vp.ToggleLandscape()
 				}
 			})
+		})
+}
 
-		// Floating dark Liquid Glass bottom control dock (only when controls exist).
-		hasBottomControls := (unsupported == "" && loadErr == "") || hasChapters || (len(vp.req.Tracks) > 1 && !vp.req.IsLivePreview)
-		if hasBottomControls {
-			theme.DarkGlassBar(c, 26).
-				Absolute().Bottom(12).Left(12).Right(12).ZIndex(10).
-				Padding(12, 14).
-				Gap(9).
-				Children(func() {
-					// Chapter jump strip (horizontal scroll, highlighted current chapter).
-					if hasChapters {
-						ui.ScrollHorizontal(c).FillWidth().ClipX().Scrollbars(false).Children(func() {
-							ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-								for ci, ch := range curTrack.Chapters {
-									chapter := ch
-									active := posSec >= float64(chapter.FromSec) &&
-										(chapter.ToSec <= chapter.FromSec || posSec < float64(chapter.ToSec))
-									tint := ui.RGBA(255, 255, 255, 0.14)
-									if active {
-										tint = theme.ColorAccent.Alpha(0.88)
-									}
-									ts := FormatDuration(chapter.FromSec)
-									if ts == "" {
-										ts = "00:00"
-									}
-									chText := ts
-									if strings.TrimSpace(chapter.Title) != "" {
-										chText += " " + strings.TrimSpace(chapter.Title)
-									}
-									chBtn := theme.DarkGlassPillButton(c.Key("ch-"+fmt.Sprint(ci)), fmt.Sprintf("章节跳转：%s", chText), 34, tint)
-									chBtn.Children(func() {
-										ui.Text(c, chText).FontSize(12).FontWeight(600).TextColor(theme.ColorWhite).SingleLine()
-									})
-									if chBtn.Clicked() && p != nil {
-										vp.seekTo(p, curTrack, time.Duration(chapter.FromSec)*time.Second)
-									}
-								}
-							})
-						})
-					}
-
-					// Progress slider (hidden in live preview mode) OR live stream status line.
-					if unsupported == "" && loadErr == "" {
-						if vp.req.IsLivePreview {
-							liveHint := "实时同步电脑端正在录制的直播画面"
-							if sec := int(st.Position.Seconds()); sec > 0 {
-								if d := FormatDuration(sec); d != "" {
-									liveHint = "实时预览 · 已播放 " + d
-								}
-							}
-							ui.Text(c, liveHint).FontSize(12).TextColor(ui.RGBA(255, 255, 255, 0.85)).SingleLine()
-						} else {
-							durSec := int(st.Duration.Seconds())
-							if durSec <= 0 {
-								durSec = curTrack.DurationSec
-							}
-							posInt := int(posSec)
-							ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-								posText := FormatDuration(posInt)
-								if posText == "" {
-									posText = "00:00"
-								}
-								ui.Text(c, posText).FontSize(12).FontWeight(500).TextColor(theme.ColorWhite).SingleLine()
-
-								sliderVal := seekVal
-								sl := ui.Slider(c, &sliderVal, 0, 1).Label("播放进度").Grow(1).Basis(0)
-								if sl.Changed() && p != nil {
-									targetDur := st.Duration
-									if targetDur <= 0 && curTrack.DurationSec > 0 {
-										targetDur = time.Duration(curTrack.DurationSec) * time.Second
-									}
-									if targetDur > 0 {
-										vp.seekTo(p, curTrack, time.Duration(float64(targetDur)*sliderVal))
-									}
-								}
-
-								durText := FormatDuration(durSec)
-								if durText == "" {
-									durText = "--:--"
-								}
-								ui.Text(c, durText).FontSize(12).FontWeight(500).TextColor(ui.RGBA(255, 255, 255, 0.82)).SingleLine()
-							})
-						}
-					}
-
-					ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).ClipX().Children(func() {
-						if unsupported == "" && loadErr == "" && p != nil {
-							playLbl := "播放"
-							playIcon := "play"
-							if st.Playing {
-								playLbl = "暂停"
-								playIcon = "pause"
-							}
-							playBtn := theme.DarkGlassCircleButton(c, playLbl, 44)
-							playBtn.Children(func() {
-								DrawIcon(c, playIcon, 18, theme.ColorWhite, 1.9)
-							})
-							if playBtn.Clicked() {
-								if st.Playing {
-									p.Pause()
-								} else {
-									vp.mu.Lock()
-									vp.lifecyclePaused = false
-									isMuted := vp.muted
-									vp.mu.Unlock()
-									if !isMuted {
-										p.SetVolume(1)
-									}
-									p.Play()
-								}
-							}
-
-							muteIcon := "volume"
-							muteLbl := "静音"
-							if muted {
-								muteIcon = "volume-mute"
-								muteLbl = "取消静音"
-							}
-							muteBtn := theme.DarkGlassCircleButton(c, muteLbl, 44)
-							muteBtn.Children(func() {
-								DrawIcon(c, muteIcon, 18, theme.ColorWhite, 1.9)
-							})
-							if muteBtn.Clicked() {
-								vp.mu.Lock()
-								vp.muted = !vp.muted
-								newMuted := vp.muted
-								vp.mu.Unlock()
-								if newMuted {
-									p.SetVolume(0)
-								} else {
-									p.SetVolume(1)
-								}
-							}
-						}
-
-						ui.Box(c).Grow(1).Basis(0)
-
-						// Danmaku & Subtitle options sheet button.
-						if hasOptions && unsupported == "" && loadErr == "" {
-							optText := "弹幕/字幕"
-							if hasDanmaku && !hasSubtitles {
-								if dmEnabled {
-									optText = "弹幕 开"
-								} else {
-									optText = "弹幕 关"
-								}
-							} else if !hasDanmaku && hasSubtitles {
-								if subKey != "" {
-									optText = "字幕 开"
-								} else {
-									optText = "字幕"
-								}
-							}
-							optTint := ui.RGBA(255, 255, 255, 0.16)
-							if (hasDanmaku && dmEnabled) || subKey != "" {
-								optTint = theme.ColorAccent.Alpha(0.84)
-							}
-							optBtn := theme.DarkGlassPillButton(c, "弹幕与字幕设置", 40, optTint)
-							optBtn.Children(func() {
-								ui.Text(c, optText).FontSize(12).FontWeight(600).TextColor(theme.ColorWhite).SingleLine()
-							})
-							if optBtn.Clicked() {
-								vp.optionsOpen = true
-							}
-						}
-
-						// Multi-P or multi-segment picker button.
-						if len(vp.req.Tracks) > 1 && !vp.req.IsLivePreview {
-							btnTitle := fmt.Sprintf("选集 (%d)", len(vp.req.Tracks))
-							if vp.req.IsLiveRecording {
-								btnTitle = fmt.Sprintf("分段 (%d)", len(vp.req.Tracks))
-							}
-							pickBtn := theme.DarkGlassPillButton(c, btnTitle, 40, ui.RGBA(255, 255, 255, 0.16))
-							pickBtn.Children(func() {
-								ui.Text(c, btnTitle).FontSize(12).FontWeight(600).TextColor(theme.ColorWhite).SingleLine()
-							})
-							if pickBtn.Clicked() {
-								vp.pickerOpen = true
-							}
-						}
-					})
-				})
-		}
-
-		// Danmaku & subtitle options bottom sheet (mobile.Sheet).
-		if hasOptions {
-			vp.renderOptionsSheet(c, curTrack, dmEngine, dmEnabled, dmOpacity, dmDensity, dmArea, dmLoading, dmErr, subKey, subLoading, subErr)
-		}
-
-		// Multi-P / live segment picker bottom sheet (mobile.Sheet).
-		if len(vp.req.Tracks) > 1 && !vp.req.IsLivePreview {
-			vp.renderTrackPickerSheet(c, idx)
-		}
+// overlayIconButton is a borderless transparent icon button for the immersive
+// player overlays: white icon, at least 44 dp touch target, and only a faint
+// translucent circle while pressed (no solid background).
+func overlayIconButton(c *ui.Context, label, icon string, size, iconSize float32) ui.Element {
+	if size < 44 {
+		size = 44
+	}
+	btn := ui.ButtonBase(c).
+		Label(label).
+		Size(size, size).
+		Radius(size / 2).
+		Center().
+		Shrink(0)
+	if btn.Pressed() {
+		btn.Background(ui.RGBA(255, 255, 255, 0.18))
+	}
+	btn.Children(func() {
+		DrawIcon(c, icon, iconSize, theme.ColorWhite, 2)
 	})
+	return btn
+}
+
+// overlaySeekBar is the immersive progress bar: a thin translucent white track,
+// an accent played portion and a white thumb, readable over any video frame.
+func overlaySeekBar(c *ui.Context, value *float64) ui.Element {
+	const padX, thumb, trackH = float32(8), float32(14), float32(3)
+	sl := ui.SliderBase(c, value, 0, 1).
+		Label("播放进度").
+		Grow(1).Basis(0).
+		Height(32).
+		PaddingX(padX)
+	sl.Draw(func(pt *ui.Painter, r ui.Rect) {
+		v := float32(*value)
+		if v < 0 || v != v {
+			v = 0
+		}
+		if v > 1 {
+			v = 1
+		}
+		x0 := r.X + padX
+		w := r.W - 2*padX
+		if w < 0 {
+			w = 0
+		}
+		cy := r.Y + r.H/2
+		pt.Fill(ui.Rect{X: x0, Y: cy - trackH/2, W: w, H: trackH}, ui.RGBA(255, 255, 255, 0.32), trackH/2)
+		pt.Fill(ui.Rect{X: x0, Y: cy - trackH/2, W: w * v, H: trackH}, theme.ColorAccent, trackH/2)
+		pt.Fill(ui.Rect{X: x0 + w*v - thumb/2, Y: cy - thumb/2, W: thumb, H: thumb}, theme.ColorWhite, thumb/2)
+	})
+	return sl
+}
+
+// overlayPillButton is a translucent capsule text button for the immersive
+// player overlays: white text with a thin light rim; active state adds a
+// translucent accent tint instead of a solid fill.
+func overlayPillButton(c *ui.Context, label, text string, minH float32, active bool) ui.Element {
+	bg := ui.RGBA(255, 255, 255, 0.10)
+	rim := ui.RGBA(255, 255, 255, 0.38)
+	if active {
+		bg = theme.ColorAccent.Alpha(0.42)
+		rim = theme.ColorAccent.Alpha(0.9)
+	}
+	btn := ui.ButtonBase(c).
+		Label(label).
+		MinHeight(minH).
+		Padding(6, 12).
+		Radius(999).
+		Background(bg).
+		Border(1, rim).
+		Center().
+		Shrink(0)
+	if btn.Pressed() {
+		btn.Background(ui.RGBA(255, 255, 255, 0.22))
+	}
+	btn.Children(func() {
+		ui.Text(c, text).FontSize(12).FontWeight(600).TextColor(theme.ColorWhite).SingleLine()
+	})
+	return btn
 }
 
 func (vp *VideoPlayer) renderOptionsSheet(
@@ -1633,6 +1865,9 @@ func optionChipButton(c *ui.Context, text, label string, active bool) ui.Element
 	})
 	return btn
 }
+
+// playerBackground is the pure black behind the immersive video player.
+var playerBackground = ui.Hex("#000000")
 
 func firstNonEmptyStr(vals ...string) string {
 	for _, v := range vals {

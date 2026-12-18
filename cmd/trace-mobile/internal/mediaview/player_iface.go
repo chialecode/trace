@@ -53,6 +53,7 @@ var (
 	factoryMu         sync.RWMutex
 	customFactory     PlayerFactory
 	customOrientation func(mygo.Orientation)
+	customSystemBars  func(immersive bool)
 	customLivePreview LivePreviewTicketIssuer
 
 	activeMu      sync.Mutex
@@ -94,6 +95,35 @@ func SetOrientationSetterForTest(fn func(mygo.Orientation)) {
 	factoryMu.Lock()
 	customOrientation = fn
 	factoryMu.Unlock()
+}
+
+// SetSystemBarsSetterForTest replaces the immersive system-bar switch used by
+// the video player for unit testing (pass nil to restore).
+func SetSystemBarsSetterForTest(fn func(immersive bool)) {
+	factoryMu.Lock()
+	customSystemBars = fn
+	factoryMu.Unlock()
+}
+
+// setPlayerSystemBars hides the phone's status and navigation bars with light
+// icons while the immersive video player is open, and restores the app-wide
+// visible bars with dark icons (app.setupWindows uses mygo.BarStyleDark) when
+// it closes. Desktops have no system bars, so this is a no-op there.
+func setPlayerSystemBars(immersive bool) {
+	factoryMu.RLock()
+	fn := customSystemBars
+	factoryMu.RUnlock()
+	if fn != nil {
+		fn(immersive)
+		return
+	}
+	if immersive {
+		mygo.SystemBars.SetStyle(mygo.BarStyleLight)
+		mygo.SystemBars.SetHidden(true)
+		return
+	}
+	mygo.SystemBars.SetHidden(false)
+	mygo.SystemBars.SetStyle(mygo.BarStyleDark)
 }
 
 func newPlaybackHandle(w *mygo.Window, source string, opts videoplayer.Options) (PlaybackHandle, error) {

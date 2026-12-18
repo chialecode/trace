@@ -127,6 +127,7 @@
 ### 7.2 界面结构
 
 - `mygo.NewTabs` 五个标签：主页、媒体库、订阅、任务、我的电脑；各标签内用 `ui.Router` 且 `SystemStack = true`（Android 返回键与预测性返回、iOS 左滑返回）。细节见[界面 §3.12](../ui.md#mobile)。
+- 视频播放器是 `PushWindow` 子窗口：`ui.WebView` 承载 `plugins/videoplayer` 原生画面铺满纯黑底（原生视图自行按比例适配），控件以渐变遮罩悬浮其上，其下一层全屏透明按钮接管画面上的点按以显示/隐藏控件（自动隐藏按 `ui.Context.Now` 计时并用 `After` 唤醒，便于 `ui.Tester` 推进时钟测试）；打开时经 `mygo.SystemBars.SetHidden(true)`（亮色图标）进入沉浸模式，关闭清理时与横屏一并恢复（显示系统栏、`BarStyleDark`）。交互细节见[界面 §3.12](../ui.md#mobile)。
 - 列表用虚拟化列表、`PullToRefresh`；看图用 `ui/mobile.Zoomable`；网格列数按宽度（< 600 dp 两列，600～900 三列，> 900 四列）。
 - 图片由客户端取字节后交给 `ui.Image`（只放内存，上限 128 MiB，按最近使用淘汰）；不用会按缓存头写磁盘的 `ui/netimage`。
 
