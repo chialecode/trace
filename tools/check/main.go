@@ -216,11 +216,12 @@ func runStepsParallel(steps []checkStep, maxConc int, stdout, stderr io.Writer) 
 }
 
 func main() {
+	full := flag.Bool("full", false, "run every build and test regardless of changed files")
 	fast := flag.Bool("fast", false, "run fast local gate scoped to changed packages with -short (docs-only skips Go checks)")
 	skipTest := flag.Bool("skip-test", false, "skip go test step (used when CI runs a single -race test pass separately)")
 	ciScope := flag.Bool("ci-scope", false, "classify CI changed files and emit docs_only=true|false (for .github/workflows/ci.yml)")
 	eventName := flag.String("event", "", "optional GitHub event name override for -ci-scope (defaults to GITHUB_EVENT_NAME)")
-	baseRef := flag.String("base", "", "optional git base ref for -fast or -ci-scope (defaults to merge-base HEAD origin/main or BASE_SHA)")
+	baseRef := flag.String("base", "", "optional git base ref for local scope or -ci-scope (defaults to merge-base HEAD origin/main or BASE_SHA)")
 	beforeRef := flag.String("before", "", "optional git before ref for push events in -ci-scope (defaults to BEFORE_SHA)")
 	githubOutput := flag.String("github-output", "", "optional GITHUB_OUTPUT file path for -ci-scope")
 	flag.Parse()
@@ -236,61 +237,45 @@ func main() {
 	appdirs.LowerCurrentProcessPriority()
 	start := time.Now()
 
+	if *fast && *full {
+		fmt.Fprintln(os.Stderr, "-fast and -full cannot be combined")
+		os.Exit(2)
+	}
+	plan := classifyFastChanges(nil, false)
+	if *fast || (!*full && !*skipTest && !strings.EqualFold(os.Getenv("CI"), "true")) {
+		var note string
+		plan, note = buildFastPlan(*baseRef)
+		fmt.Println(note)
+	}
 	var parallelSteps []checkStep
 	var testStep *checkStep
-	if *fast {
-		plan, note := buildFastPlan(*baseRef)
-		if note != "" {
-			fmt.Println(note)
-		}
-		if plan.docsOnly {
-			parallelSteps = []checkStep{
-				{"tools/checkdocs", checkDocs},
-				{"git diff --check HEAD", checkGitDiff},
-			}
-		} else {
-			parallelSteps = append(parallelSteps,
-				checkStep{"gofmt -l", checkGofmt},
-				checkStep{"go vet ./...", checkGoVet},
-				checkStep{"dependency direction", checkDependencyDirection},
-				checkStep{"internal package DAG", checkInternalDAG},
-				checkStep{"third-party notices & licenses", checkThirdPartyNotices},
-			)
-			if plan.needServerBuild {
-				parallelSteps = append(parallelSteps, checkStep{"trace-server linux build (fast)", func() (string, error) {
-					return "", checkServerBuild(false)
-				}})
-			}
-			parallelSteps = append(parallelSteps,
-				checkStep{"tools/checkdocs", checkDocs},
-				checkStep{"git diff --check HEAD", checkGitDiff},
-			)
-			if !*skipTest {
-				s := checkStep{plan.testLabel, func() (string, error) {
-					return checkGoTestFast(plan)
-				}}
-				testStep = &s
-			}
-		}
-	} else {
+	if !plan.docsOnly {
 		parallelSteps = []checkStep{
 			{"gofmt -l", checkGofmt},
 			{"go vet ./...", checkGoVet},
 			{"dependency direction", checkDependencyDirection},
 			{"internal package DAG", checkInternalDAG},
 			{"third-party notices & licenses", checkThirdPartyNotices},
-			{"trace-server linux build", func() (string, error) {
-				return "", checkServerBuild(true)
-			}},
-			{"tools/checkdocs", checkDocs},
-			{"git diff --check HEAD", checkGitDiff},
+		}
+		if !*fast && !(runtime.GOOS == "linux" && runtime.GOARCH == "amd64") {
+			parallelSteps = append(parallelSteps, checkStep{"linux go vet ./...", func() (string, error) {
+				return runCmdStdoutWithEnv([]string{"CGO_ENABLED=0", "GOOS=linux", "GOARCH=amd64"}, "go", "vet", "./...")
+			}})
+		}
+		if plan.needServerBuild || plan.fullShort {
+			parallelSteps = append(parallelSteps, checkStep{"trace-server linux build", func() (string, error) { return "", checkServerBuild() }})
 		}
 		if !*skipTest {
-			s := checkStep{"go test ./...", checkGoTest}
-			testStep = &s
+			label := "go test"
+			if *fast {
+				label += " -short"
+			}
+			testStep = &checkStep{label + " " + strings.Join(plan.testTargets, " "), func() (string, error) {
+				return runPackageTests(plan.testTargets, *fast, *fast && plan.needNSISFullTest)
+			}}
 		}
 	}
-
+	parallelSteps = append(parallelSteps, checkStep{"tools/checkdocs", checkDocs}, checkStep{"git diff --check HEAD", checkGitDiff})
 	if err := runStepsParallel(parallelSteps, checkStepConcurrency(runtime.NumCPU()), os.Stdout, os.Stderr); err != nil {
 		os.Exit(1)
 	}
@@ -426,17 +411,6 @@ func goTestPerPackageParallel(isCI bool, numCPU int) int {
 	return per
 }
 
-func checkGoTest() (string, error) {
-	isCI := strings.EqualFold(strings.TrimSpace(os.Getenv("CI")), "true")
-	p := goTestParallelism(isCI, runtime.NumCPU())
-	par := goTestPerPackageParallel(isCI, runtime.NumCPU())
-	out, err := runCmd("go", "test", "-p", strconv.Itoa(p), "-parallel", strconv.Itoa(par), "./...")
-	if err != nil {
-		return "", fmt.Errorf("%w\n%s", err, out)
-	}
-	return out, nil
-}
-
 type fastPlan struct {
 	docsOnly         bool
 	fullShort        bool
@@ -445,7 +419,6 @@ type fastPlan struct {
 	changedDirs      []string
 	extraPackages    []string
 	testTargets      []string
-	testLabel        string
 }
 
 func normalizeRepoPath(p string) string {
@@ -481,7 +454,6 @@ func classifyFastChanges(files []string, hasDeletedGo bool) fastPlan {
 			fullShort:       true,
 			needServerBuild: true,
 			testTargets:     []string{"./..."},
-			testLabel:       "go test -short ./...",
 		}
 	}
 
@@ -539,6 +511,10 @@ func classifyFastChanges(files []string, hasDeletedGo bool) fastPlan {
 			addExtra("./tools/package")
 		case strings.HasPrefix(p, "tools/deps/"):
 			addExtra("./tools/deps")
+		default:
+			if !strings.HasSuffix(p, ".go") && !strings.Contains(p, "/testdata/") {
+				plan.fullShort = true
+			}
 		}
 
 		if strings.HasPrefix(p, "cmd/trace-server/") ||
@@ -567,7 +543,6 @@ func classifyFastChanges(files []string, hasDeletedGo bool) fastPlan {
 	}
 	if plan.fullShort {
 		plan.testTargets = []string{"./..."}
-		plan.testLabel = "go test -short ./..."
 	}
 	return plan
 }
@@ -627,9 +602,10 @@ func expandReverseDepPackages(changedDirs []string, extraPackages []string, grap
 		if trimmed != "" && trimmed != "." {
 			ip = modulePrefix + trimmed
 		}
-		if _, ok := nodes[ip]; ok {
-			seeds[ip] = true
+		if _, ok := nodes[ip]; !ok {
+			return []string{"./..."}, true, true
 		}
+		seeds[ip] = true
 	}
 
 	affected := map[string]bool{}
@@ -732,12 +708,18 @@ func parseGitNameStatus(raw string) ([]string, bool) {
 func collectFastChangedFiles(baseRef string) ([]string, bool, string, error) {
 	base := strings.TrimSpace(baseRef)
 	if base == "" {
-		if out, err := runCmdStdout("git", "merge-base", "HEAD", "origin/main"); err == nil && strings.TrimSpace(out) != "" {
+		if configured, err := runCmdStdout("git", "config", "--local", "--get", "trace.checkBase"); err == nil && strings.TrimSpace(configured) != "" {
+			mergeBase, err := runCmdStdout("git", "merge-base", "HEAD", strings.TrimSpace(configured))
+			if err != nil {
+				return nil, false, "", err
+			}
+			base = strings.TrimSpace(mergeBase)
+		} else if out, err := runCmdStdout("git", "merge-base", "HEAD", "origin/main"); err == nil && strings.TrimSpace(out) != "" {
 			base = strings.TrimSpace(out)
 		} else if out, err := runCmdStdout("git", "merge-base", "HEAD", "main"); err == nil && strings.TrimSpace(out) != "" {
 			base = strings.TrimSpace(out)
 		} else {
-			base = "HEAD"
+			return nil, false, "", fmt.Errorf("no comparison base")
 		}
 	}
 
@@ -747,7 +729,11 @@ func collectFastChangedFiles(baseRef string) ([]string, bool, string, error) {
 	}
 	files, hasDeletedGo := parseGitNameStatus(diffOut)
 
-	if untrackedOut, err := runCmdStdout("git", "ls-files", "--others", "--exclude-standard"); err == nil {
+	untrackedOut, err := runCmdStdout("git", "ls-files", "--others", "--exclude-standard")
+	if err != nil {
+		return nil, false, base, err
+	}
+	if untrackedOut != "" {
 		for _, line := range strings.Split(strings.TrimSpace(untrackedOut), "\n") {
 			if p := strings.TrimSpace(line); p != "" {
 				files = append(files, p)
@@ -775,16 +761,15 @@ func buildFastPlan(baseRef string) (fastPlan, string) {
 			fullShort:       true,
 			needServerBuild: true,
 			testTargets:     []string{"./..."},
-			testLabel:       "go test -short ./...",
-		}, fmt.Sprintf("[check -fast] git change detection failed (%v); falling back to full -short ./...", err)
+		}, fmt.Sprintf("[check] git change detection failed (%v); falling back to full ./...", err)
 	}
 
 	plan := classifyFastChanges(files, hasDeletedGo)
 	if plan.docsOnly {
-		return plan, fmt.Sprintf("[check -fast] docs-only changes (%d files vs %s); skipping Go build/test", len(files), shortRef(base))
+		return plan, fmt.Sprintf("[check] docs-only changes (%d files vs %s); skipping Go build/test", len(files), shortRef(base))
 	}
 	if plan.fullShort {
-		return plan, fmt.Sprintf("[check -fast] %d changed files vs %s -> running full -short ./...", len(files), shortRef(base))
+		return plan, fmt.Sprintf("[check] %d changed files vs %s -> running full ./...", len(files), shortRef(base))
 	}
 
 	graphOut, err := runCmdStdout("go", "list", "-f", "{{.ImportPath}}|{{join .Deps \",\"}}|{{join .TestImports \",\"}}|{{join .XTestImports \",\"}}", "./...")
@@ -792,8 +777,7 @@ func buildFastPlan(baseRef string) (fastPlan, string) {
 		plan.fullShort = true
 		plan.needServerBuild = true
 		plan.testTargets = []string{"./..."}
-		plan.testLabel = "go test -short ./..."
-		return plan, fmt.Sprintf("[check -fast] go list dependency graph failed (%v); falling back to full -short ./...", err)
+		return plan, fmt.Sprintf("[check] go list dependency graph failed (%v); falling back to full ./...", err)
 	}
 
 	targets, touchesServer, fellOpen := expandReverseDepPackages(plan.changedDirs, plan.extraPackages, graphOut)
@@ -803,11 +787,9 @@ func buildFastPlan(baseRef string) (fastPlan, string) {
 	}
 	if fellOpen {
 		plan.fullShort = true
-		plan.testLabel = "go test -short ./..."
-		return plan, fmt.Sprintf("[check -fast] %d changed files vs %s -> fail-open to full -short ./...", len(files), shortRef(base))
+		return plan, fmt.Sprintf("[check] %d changed files vs %s -> fail-open to full ./...", len(files), shortRef(base))
 	}
-	plan.testLabel = fmt.Sprintf("go test -short (%d pkgs)", len(targets))
-	return plan, fmt.Sprintf("[check -fast] %d changed files vs %s -> testing %d affected packages (serverBuild=%v, nsisFull=%v)", len(files), shortRef(base), len(targets), plan.needServerBuild, plan.needNSISFullTest)
+	return plan, fmt.Sprintf("[check] %d changed files vs %s -> testing %d affected packages (serverBuild=%v, nsisFull=%v)", len(files), shortRef(base), len(targets), plan.needServerBuild, plan.needNSISFullTest)
 }
 
 func shortRef(ref string) string {
@@ -817,20 +799,25 @@ func shortRef(ref string) string {
 	return ref
 }
 
-func checkGoTestFast(plan fastPlan) (string, error) {
+func runPackageTests(targets []string, short, extraNSIS bool) (string, error) {
 	isCI := strings.EqualFold(strings.TrimSpace(os.Getenv("CI")), "true")
 	p := goTestParallelism(isCI, runtime.NumCPU())
 	par := goTestPerPackageParallel(isCI, runtime.NumCPU())
-	args := append([]string{"test", "-short", "-p", strconv.Itoa(p), "-parallel", strconv.Itoa(par)}, plan.testTargets...)
+	// The static stage has already run go vet ./... with the full analyzer set.
+	args := []string{"test", "-vet=off", "-p", strconv.Itoa(p), "-parallel", strconv.Itoa(par)}
+	if short {
+		args = append(args, "-short")
+	}
+	args = append(args, targets...)
 	out, err := runCmd("go", args...)
 	if err != nil {
 		return "", fmt.Errorf("%w\n%s", err, out)
 	}
 	var buf strings.Builder
 	buf.WriteString(out)
-	if plan.needNSISFullTest && runtime.GOOS == "windows" {
+	if extraNSIS && runtime.GOOS == "windows" {
 		buf.WriteString("==> [check] tools/internal/build (full NSIS test) ...\n")
-		nsisOut, nsisErr := runCmd("go", "test", "./tools/internal/build")
+		nsisOut, nsisErr := runCmd("go", "test", "-vet=off", "./tools/internal/build")
 		if nsisErr != nil {
 			return buf.String(), fmt.Errorf("tools/internal/build full NSIS test: %w\n%s", nsisErr, nsisOut)
 		}
@@ -1161,8 +1148,8 @@ func runServerBuildTasks(tasks []serverBuildTask) error {
 }
 
 // checkServerBuild cross-compiles trace-server for linux/amd64 and
-// linux/arm64 without cgo and optionally vets the tree for Linux concurrently.
-func checkServerBuild(includeLinuxVet bool) error {
+// linux/arm64 without cgo.
+func checkServerBuild() error {
 	dir, err := os.MkdirTemp("", "trace-check-server-")
 	if err != nil {
 		return err
@@ -1177,22 +1164,6 @@ func checkServerBuild(includeLinuxVet bool) error {
 			fn: func() error {
 				cmd := exec.Command("go", "build", "-trimpath", "-o", filepath.Join(dir, "trace-server-"+arch), "./cmd/trace-server")
 				cmd.Env = append(append([]string(nil), baseEnv...), "CGO_ENABLED=0", "GOOS=linux", "GOARCH="+arch, "TRACE_QUIET=1")
-				appdirs.SetSubprocessQuiet(cmd)
-				if out, err := cmd.CombinedOutput(); err != nil {
-					return fmt.Errorf("%w\n%s", err, out)
-				}
-				return nil
-			},
-		})
-	}
-	// Skip redundant GOOS=linux GOARCH=amd64 go vet ./... when the host already
-	// ran go vet ./... for linux/amd64 in checkGoVet() or in -fast mode.
-	if includeLinuxVet && !(runtime.GOOS == "linux" && runtime.GOARCH == "amd64") {
-		tasks = append(tasks, serverBuildTask{
-			label: "GOOS=linux go vet",
-			fn: func() error {
-				cmd := exec.Command("go", "vet", "./...")
-				cmd.Env = append(append([]string(nil), baseEnv...), "CGO_ENABLED=0", "GOOS=linux", "GOARCH=amd64", "TRACE_QUIET=1")
 				appdirs.SetSubprocessQuiet(cmd)
 				if out, err := cmd.CombinedOutput(); err != nil {
 					return fmt.Errorf("%w\n%s", err, out)

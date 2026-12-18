@@ -823,6 +823,10 @@ func TestIsDocsOnlyFile(t *testing.T) {
 }
 
 func TestClassifyFastChanges(t *testing.T) {
+	if p := classifyFastChanges([]string{"internal/ui/app.go", "cmd/trace-mobile/mygo.json"}, false); !p.fullShort {
+		t.Fatal("unknown inputs mixed with Go changes must run the full suite")
+	}
+
 	if p := classifyFastChanges([]string{"README.md", "docs/dev-rules/engineering.md"}, false); !p.docsOnly {
 		t.Fatalf("expected docsOnly=true, got %+v", p)
 	}
