@@ -164,7 +164,7 @@ func CheckCompatibility(info AppInfo, remote companionapi.MobileUpdateResponse) 
 	if !remote.Available {
 		return false, "电脑端暂无可用的手机端安装包"
 	}
-	if strings.TrimSpace(info.PackageName) != "" && strings.TrimSpace(remote.PackageName) != "" &&
+	if strings.TrimSpace(info.PackageName) == "" ||
 		strings.TrimSpace(info.PackageName) != strings.TrimSpace(remote.PackageName) {
 		return false, fmt.Sprintf("安装包通道与当前应用不一致（目标 %s，当前 %s），无法覆盖安装",
 			strings.TrimSpace(remote.PackageName), strings.TrimSpace(info.PackageName))
@@ -172,15 +172,19 @@ func CheckCompatibility(info AppInfo, remote companionapi.MobileUpdateResponse) 
 	if remote.MinSDK > 0 && info.SDKInt > 0 && info.SDKInt < remote.MinSDK {
 		return false, fmt.Sprintf("当前 Android 系统版本（API %d）低于安装包最低要求（API %d）", info.SDKInt, remote.MinSDK)
 	}
-	if len(info.SupportedABIs) > 0 && len(remote.ABIs) > 0 {
-		if _, ok := MatchingABI(info.SupportedABIs, remote.ABIs); !ok {
-			return false, fmt.Sprintf("安装包架构（%s）与当前手机（%s）不兼容",
-				strings.Join(remote.ABIs, " / "), strings.Join(info.SupportedABIs, " / "))
-		}
+	if len(info.SupportedABIs) == 0 || len(remote.ABIs) == 0 {
+		return false, "缺少手机或安装包的架构信息，无法检查兼容性"
+	}
+	if _, ok := MatchingABI(info.SupportedABIs, remote.ABIs); !ok {
+		return false, fmt.Sprintf("安装包架构（%s）与当前手机（%s）不兼容",
+			strings.Join(remote.ABIs, " / "), strings.Join(info.SupportedABIs, " / "))
 	}
 	instCert := strings.ToLower(strings.TrimSpace(info.CertSHA256))
 	remCert := strings.ToLower(strings.TrimSpace(remote.CertSHA256))
-	if instCert != "" && remCert != "" && instCert != remCert {
+	if len(instCert) != 64 || len(remCert) != 64 {
+		return false, "无法核对当前应用与安装包的签名证书，请重新检查更新"
+	}
+	if instCert != remCert {
 		return false, "安装包签名与当前已安装版本不一致，无法覆盖安装（请确认电脑端导入了同一签名密钥构建的 APK）"
 	}
 	return true, ""
@@ -206,13 +210,13 @@ func VerifyDownloadedArchive(info AppInfo, remote companionapi.MobileUpdateRespo
 		return fmt.Errorf("安装包版本号（%d）低于当前已安装版本（%d），无法降级安装", arch.VersionCode, info.VersionCode)
 	}
 	archCert := strings.ToLower(strings.TrimSpace(arch.CertSHA256))
-	if archCert == "" {
+	if len(archCert) != 64 {
 		return errors.New("安装包缺少有效的签名证书")
 	}
-	if remCert := strings.ToLower(strings.TrimSpace(remote.CertSHA256)); remCert != "" && archCert != remCert {
+	if remCert := strings.ToLower(strings.TrimSpace(remote.CertSHA256)); archCert != remCert {
 		return errors.New("安装包签名与电脑端校验信息不一致，已中止安装")
 	}
-	if instCert := strings.ToLower(strings.TrimSpace(info.CertSHA256)); instCert != "" && archCert != instCert {
+	if instCert := strings.ToLower(strings.TrimSpace(info.CertSHA256)); archCert != instCert {
 		return errors.New("安装包签名与当前已安装版本不一致，无法覆盖安装")
 	}
 	return nil

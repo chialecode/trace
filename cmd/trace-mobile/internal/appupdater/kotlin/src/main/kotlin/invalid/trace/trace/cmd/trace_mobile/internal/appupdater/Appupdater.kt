@@ -56,7 +56,7 @@ private class AndroidAppUpdater : Updater {
         }
         val installedInfo = getInstalledPackageInfo(pm, ctx.packageName)
         val installedCert = extractFirstCertSha256(installedInfo)
-        if (installedCert.isNotEmpty() && !archiveCert.equals(installedCert, ignoreCase = true)) {
+        if (installedCert.isEmpty() || !archiveCert.equals(installedCert, ignoreCase = true)) {
             throw IllegalArgumentException("安装包签名与当前已安装版本不一致，无法覆盖安装")
         }
 

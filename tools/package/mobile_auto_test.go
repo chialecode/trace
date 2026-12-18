@@ -2,7 +2,9 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -23,11 +25,36 @@ func writeAutoFixture(t *testing.T, withAPK bool, commit string) (root, stage st
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(filepath.Join(dir, "VERSION.txt"), []byte("version=0.1.1-dev.x\ncommit="+commit+"\n"), 0o644); err != nil {
+		if err := os.WriteFile(filepath.Join(dir, "VERSION.txt"), []byte(fmt.Sprintf("version=0.1.1-dev.x\ncommit=%s\nabis=arm64-v8a,armeabi-v7a,x86_64\napk_sha256=%x\n", commit, sha256.Sum256([]byte("apk")))), 0o644); err != nil {
 			t.Fatal(err)
 		}
 	}
 	return root, stage
+}
+
+func TestHostedPackageAndABIRequiredForReuse(t *testing.T) {
+	root, stage := writeAutoFixture(t, true, "abc123")
+	deps := mobileAutoDeps{Root: root, StageDir: func() (string, error) { return stage, nil }, Git: func(string, ...string) (string, int, error) { return "", 0, nil }}
+	path := filepath.Join(root, "dist", "trace-mobile", "dev", "VERSION.txt")
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, bytes.ReplaceAll(raw, []byte(",armeabi-v7a,x86_64"), nil), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if need, _ := devMobileNeedsRebuild(deps, "all"); !need {
+		t.Fatal("single ABI package reused for all")
+	}
+	if need, _ := devMobileNeedsRebuild(deps, "arm64"); need {
+		t.Fatal("matching ABI not reused")
+	}
+	if err := os.WriteFile(filepath.Join(stage, "trace-dev-0.1.1-dev.x-1-abcd1234.apk"), []byte("old"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if need, _ := devMobileNeedsRebuild(deps, "arm64"); !need {
+		t.Fatal("different hosted APK reused")
+	}
 }
 
 func TestAutoStageDevMobileDecisions(t *testing.T) {

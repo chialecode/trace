@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -598,6 +599,44 @@ func (r *mobileUpdateRepo) Import(srcPath string) (MobileAPKStatus, error) {
 	return hosted.status(), nil
 }
 
+// Pin the directory while enumerating and deleting, even if the path is replaced.
+func removeImportedAPKs(dir string) error {
+	invalid := errors.New("手机端安装包目录不可用，请检查目录和访问权限")
+	info, err := os.Lstat(dir)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+		return invalid
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return invalid
+	}
+	defer root.Close()
+	current, err := root.Stat(".")
+	if err != nil || !os.SameFile(info, current) {
+		return invalid
+	}
+	entries, err := fs.ReadDir(root.FS(), ".")
+	if err != nil {
+		return invalid
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		if !entry.Type().IsRegular() {
+			continue
+		}
+		if !strings.EqualFold(filepath.Ext(name), ".apk") && !(strings.HasPrefix(name, ".import-") && strings.HasSuffix(name, ".tmp")) {
+			continue
+		}
+		if err := root.Remove(name); err != nil && !os.IsNotExist(err) {
+			return errors.New("无法移除安装包，请检查访问权限或等待下载完成后重试")
+		}
+	}
+	return nil
+}
+
 // RemoveImported deletes APKs stored in <DataDir>/mobile-updates/ and falls back
 // to lower-priority sources (bundled/env) if present.
 func (r *mobileUpdateRepo) RemoveImported() error {
@@ -609,24 +648,10 @@ func (r *mobileUpdateRepo) RemoveImported() error {
 	}
 
 	r.scanMu.Lock()
-	destDir := filepath.Join(r.dataDir, MobileUpdatesRelDir)
-	var removeErr error
-	if entries, err := os.ReadDir(destDir); err == nil {
-		for _, ent := range entries {
-			name := ent.Name()
-			if ent.IsDir() {
-				continue
-			}
-			if strings.EqualFold(filepath.Ext(name), ".apk") || strings.HasPrefix(name, ".import-") {
-				if err := os.Remove(filepath.Join(destDir, name)); err != nil && !os.IsNotExist(err) {
-					removeErr = errors.New("无法移除正在使用的安装包，请等待下载完成后重试")
-				}
-			}
-		}
-	}
+	removeErr := removeImportedAPKs(filepath.Join(r.dataDir, MobileUpdatesRelDir))
 	r.scanMu.Unlock()
-
 	if removeErr != nil {
+		r.Refresh()
 		return removeErr
 	}
 	cur, _ := r.scanNow()

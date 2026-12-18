@@ -202,7 +202,7 @@ func (a *App) isForeground() bool {
 
 // CheckAppUpdate queries GET /api/v1/mobile/update on the paired desktop.
 // Works both when connected and during protocol_mismatch recovery (DEC-110).
-func (a *App) CheckAppUpdate(manual bool) {
+func (a *App) CheckAppUpdate(_ bool) {
 	a.startUpdaterInit()
 
 	a.upd.mu.Lock()
@@ -214,7 +214,7 @@ func (a *App) CheckAppUpdate(manual bool) {
 	myGen := a.upd.checkGen
 	startDlGen := a.upd.dlGen
 	prevState := a.upd.state
-	if manual || (prevState != pagekit.UpdateNeedPermission && prevState != pagekit.UpdateReadyToInstall) {
+	if prevState != pagekit.UpdateNeedPermission && prevState != pagekit.UpdateReadyToInstall {
 		a.upd.state = pagekit.UpdateChecking
 		a.upd.errMsg = ""
 	}
@@ -226,46 +226,31 @@ func (a *App) CheckAppUpdate(manual bool) {
 		ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 		defer cancel()
 
-		if !a.waitUpdaterInit(ctx) {
-			return
-		}
-
-		cli := a.getOrCreateUpdateClient()
-		if cli == nil {
+		fail := func(message string) {
 			a.upd.mu.Lock()
-			if a.upd.checkGen == myGen && a.upd.dlGen == startDlGen {
-				if manual {
-					a.upd.state = pagekit.UpdateError
-					a.upd.errMsg = "未连接到电脑，无法检查更新"
-					a.upd.lastFailedAction = "check"
-				} else if a.upd.state == pagekit.UpdateChecking {
-					a.upd.state = prevState
-				}
+			if a.upd.checkGen == myGen && a.upd.dlGen == startDlGen && a.upd.state == pagekit.UpdateChecking {
+				a.upd.state = pagekit.UpdateError
+				a.upd.errMsg = message
+				a.upd.lastFailedAction = "check"
 			}
 			a.upd.mu.Unlock()
 			a.Update(nil)
+		}
+		if !a.waitUpdaterInit(ctx) {
+			fail("读取手机安装信息超时，请重试")
 			return
 		}
-
+		cli := a.getOrCreateUpdateClient()
+		if cli == nil {
+			fail("未连接到电脑，无法检查更新")
+			return
+		}
 		a.upd.mu.Lock()
 		info := a.upd.installed
 		a.upd.mu.Unlock()
-
 		resp, err := cli.CheckMobileUpdate(ctx, appupdater.PrimaryABI(info), info.VersionCode)
 		if err != nil {
-			a.upd.mu.Lock()
-			if a.upd.checkGen == myGen && a.upd.dlGen == startDlGen &&
-				a.upd.state != pagekit.UpdateDownloading && a.upd.state != pagekit.UpdateVerifying {
-				if manual {
-					a.upd.state = pagekit.UpdateError
-					a.upd.errMsg = asCompanionError(err).UserMessage()
-					a.upd.lastFailedAction = "check"
-				} else if a.upd.state == pagekit.UpdateChecking {
-					a.upd.state = prevState
-				}
-			}
-			a.upd.mu.Unlock()
-			a.Update(nil)
+			fail(asCompanionError(err).UserMessage())
 			return
 		}
 
@@ -405,6 +390,13 @@ func (a *App) StartAppUpdateDownload() {
 		}()
 
 		if !a.waitUpdaterInit(dlCtx) {
+			a.upd.mu.Lock()
+			if a.upd.dlGen == myGen {
+				a.upd.state = pagekit.UpdateAvailable
+				a.upd.pausedByCancel = true
+			}
+			a.upd.mu.Unlock()
+			a.Update(nil)
 			return
 		}
 

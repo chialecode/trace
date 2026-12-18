@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -62,7 +63,7 @@ func autoStageDevMobile(now time.Time, abi string, out io.Writer) {
 }
 
 func runAutoStageDevMobile(deps mobileAutoDeps, abi string, out io.Writer) {
-	need, why := devMobileNeedsRebuild(deps)
+	need, why := devMobileNeedsRebuild(deps, abi)
 	if !need {
 		fmt.Fprintf(out, "==> [mobile-auto] dev APK is up to date (%s); not rebuilding\n", why)
 		return
@@ -77,19 +78,34 @@ func runAutoStageDevMobile(deps mobileAutoDeps, abi string, out io.Writer) {
 }
 
 // devMobileNeedsRebuild decides whether the hosted dev APK is stale.
-func devMobileNeedsRebuild(deps mobileAutoDeps) (bool, string) {
+func devMobileNeedsRebuild(deps mobileAutoDeps, abi string) (bool, string) {
 	stageDir, err := deps.StageDir()
 	if err != nil {
 		return false, "dev mobile-updates directory unavailable: " + err.Error()
 	}
-	if !dirHasAPK(stageDir) {
-		return true, "no dev APK is hosted yet"
+	version := readMobileVersion(filepath.Join(deps.Root, "dist", "trace-mobile", build.ChannelDev, "VERSION.txt"))
+	if !hostedAPKMatches(stageDir, version["apk_sha256"]) {
+		return true, "hosted APK does not match this build"
 	}
-	staged := readVersionCommit(filepath.Join(deps.Root, "dist", "trace-mobile", build.ChannelDev, "VERSION.txt"))
+	_, want, err := build.NormalizeMobileABI(abi)
+	if err != nil {
+		return true, err.Error()
+	}
+	required := []string{want}
+	if want == "" {
+		required = []string{"arm64-v8a", "armeabi-v7a", "x86_64"}
+	}
+	abis := strings.Split(version["abis"], ",")
+	for _, arch := range required {
+		if !slices.Contains(abis, arch) {
+			return true, "hosted APK lacks requested ABI"
+		}
+	}
+	staged := version["commit"]
 	if staged == "" || strings.HasSuffix(staged, "-dirty") {
 		return true, "hosted dev APK has no clean source commit on record"
 	}
-	if st, _, err := deps.Git(deps.Root, append([]string{"status", "--porcelain", "--"}, mobileSourcePaths...)...); err != nil || strings.TrimSpace(st) != "" {
+	if st, code, err := deps.Git(deps.Root, append([]string{"status", "--porcelain", "--"}, mobileSourcePaths...)...); err != nil || code != 0 || strings.TrimSpace(st) != "" {
 		return true, "mobile sources have uncommitted changes"
 	}
 	_, code, err := deps.Git(deps.Root, append([]string{"diff", "--quiet", staged, "HEAD", "--"}, mobileSourcePaths...)...)
@@ -103,32 +119,53 @@ func devMobileNeedsRebuild(deps mobileAutoDeps) (bool, string) {
 	}
 }
 
-func dirHasAPK(dir string) bool {
+// Multiple candidates make it unsafe to assume which file the server will serve.
+func hostedAPKMatches(dir, expected string) bool {
+	if len(expected) != 64 {
+		return false
+	}
+	info, err := os.Lstat(dir)
+	if err != nil || !info.IsDir() {
+		return false
+	}
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return false
 	}
+	var apk string
 	for _, e := range entries {
-		if !e.IsDir() && !strings.HasPrefix(e.Name(), ".") && strings.EqualFold(filepath.Ext(e.Name()), ".apk") {
-			return true
+		if strings.HasPrefix(e.Name(), ".") || !strings.EqualFold(filepath.Ext(e.Name()), ".apk") {
+			continue
 		}
+		if apk != "" || !e.Type().IsRegular() {
+			return false
+		}
+		apk = filepath.Join(dir, e.Name())
 	}
-	return false
+	if apk == "" {
+		return false
+	}
+	got, err := build.SHA256File(apk)
+	return err == nil && got == expected
 }
 
-func readVersionCommit(path string) string {
+func readMobileVersion(path string) map[string]string {
 	f, err := os.Open(path)
 	if err != nil {
-		return ""
+		return nil
 	}
 	defer f.Close()
+	version := make(map[string]string)
 	sc := bufio.NewScanner(f)
 	for sc.Scan() {
-		if v, ok := strings.CutPrefix(strings.TrimSpace(sc.Text()), "commit="); ok {
-			return strings.TrimSpace(v)
+		if key, value, ok := strings.Cut(sc.Text(), "="); ok {
+			version[key] = strings.TrimSpace(value)
 		}
 	}
-	return ""
+	if sc.Err() != nil {
+		return nil
+	}
+	return version
 }
 
 // runGit runs git in root and returns stdout and the exit code (err is set

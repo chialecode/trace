@@ -196,6 +196,7 @@ func buildMobileWith(opt mobileBuildOptions) (mobileBuildSummary, error) {
 		return mobileBuildSummary{}, fmt.Errorf("stage THIRD-PARTY-NOTICES.txt: %w", err)
 	}
 	versionTxt := build.MobileVersionFile(info, versionCode, meta.PackageName, meta.ABIs, meta.CertSHA256)
+	versionTxt += "apk_sha256=" + meta.SHA256 + "\n"
 	if err := os.WriteFile(filepath.Join(bundleDir, "VERSION.txt"), []byte(versionTxt), 0o644); err != nil {
 		return mobileBuildSummary{}, err
 	}

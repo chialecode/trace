@@ -198,6 +198,21 @@ func TestCheckCompatibilityAndVerifyDownloadedArchive(t *testing.T) {
 		t.Fatalf("expected valid archive to pass, got %v", err)
 	}
 
+	missingCert := info
+	missingCert.CertSHA256 = ""
+	if ok, _ := CheckCompatibility(missingCert, goodRemote); ok || VerifyDownloadedArchive(missingCert, goodRemote, goodArch) == nil {
+		t.Fatal("accepted missing local certificate")
+	}
+	incomplete := goodRemote
+	incomplete.CertSHA256 = ""
+	if ok, _ := CheckCompatibility(info, incomplete); ok || VerifyDownloadedArchive(info, incomplete, goodArch) == nil {
+		t.Fatal("accepted missing remote certificate")
+	}
+	incomplete = goodRemote
+	incomplete.ABIs = nil
+	if ok, _ := CheckCompatibility(info, incomplete); ok {
+		t.Fatal("accepted missing ABI")
+	}
 	badCertArch := goodArch
 	badCertArch.CertSHA256 = certB
 	if err := VerifyDownloadedArchive(info, goodRemote, badCertArch); err == nil || !strings.Contains(err.Error(), "签名") {

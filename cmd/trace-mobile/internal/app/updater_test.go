@@ -730,6 +730,40 @@ func TestProtocolMismatchSelfRescueGateUIAndDownload(t *testing.T) {
 	a.Shutdown()
 }
 
+func TestUpdateFailureAndCancelDuringInit(t *testing.T) {
+	waitState := func(a *App, want pagekit.AppUpdateSnapshot) {
+		t.Helper()
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			snap := a.AppUpdateSnapshot()
+			if snap.State == want.State && snap.PausedByCancel == want.PausedByCancel {
+				return
+			}
+			time.Sleep(time.Millisecond)
+		}
+		t.Fatalf("unexpected update state: %+v", a.AppUpdateSnapshot())
+	}
+	a := newTestApp(nil)
+	defer a.Shutdown()
+	// Hold both automatic checks until the newer one owns the result.
+	a.upd.initOnce.Do(func() {})
+	a.CheckAppUpdate(false)
+	a.CheckAppUpdate(false)
+	close(a.upd.initDone)
+	waitState(a, pagekit.AppUpdateSnapshot{State: pagekit.UpdateError})
+	a.RetryAppUpdate()
+	waitState(a, pagekit.AppUpdateSnapshot{State: pagekit.UpdateError})
+	b := newTestApp(nil)
+	defer b.Shutdown()
+	b.upd.initOnce.Do(func() {})
+	b.upd.remote = companionapi.MobileUpdateResponse{Available: true, SHA256: strings.Repeat("a", 64)}
+	b.upd.compatible = true
+	b.StartAppUpdateDownload()
+	b.CancelAppUpdateDownload()
+	waitState(b, pagekit.AppUpdateSnapshot{State: pagekit.UpdateAvailable, PausedByCancel: true})
+	close(b.upd.initDone)
+}
+
 func TestCheckAppUpdateRaceDoesNotRevertBecomeActiveOrDownloadReady(t *testing.T) {
 	updatesDir := filepath.Join(t.TempDir(), "updates")
 	if err := os.MkdirAll(updatesDir, 0o700); err != nil {

@@ -19,6 +19,34 @@ import (
 	"trace.invalid/trace/internal/service"
 )
 
+func TestRemoveImportedRejectsReplacedDirectory(t *testing.T) {
+	data, other := t.TempDir(), t.TempDir()
+	dest := filepath.Join(data, MobileUpdatesRelDir)
+	repo := newMobileUpdateRepo(mobileUpdateRepoOptions{DataDir: data, Channel: companionapi.ChannelDev})
+	if err := os.WriteFile(dest, []byte("file"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.RemoveImported(); err == nil {
+		t.Fatal("invalid directory reported success")
+	}
+	if err := os.Remove(dest); err != nil {
+		t.Fatal(err)
+	}
+	keep := filepath.Join(other, "keep.apk")
+	if err := os.WriteFile(keep, []byte("keep"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(other, dest); err != nil {
+		t.Skipf("directory symlinks unavailable: %v", err)
+	}
+	if err := repo.RemoveImported(); err == nil {
+		t.Fatal("followed directory link")
+	}
+	if _, err := os.Stat(keep); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestMobileUpdateRepoPriorityFilteringImportRemoveAndPathSentinel(t *testing.T) {
 	root := t.TempDir()
 	const sentinel = "SENTINEL_LOCAL_DIR_98765"
