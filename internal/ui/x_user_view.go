@@ -279,6 +279,7 @@ func (a *App) renderXUserHeader(c *ui.Context, u *service.XUserDTO, activeTab st
 					MoreMenuButton(c, "X主页更多", 32, &open, func(m *ui.Menu) {
 						if activeTab == "posts" {
 							a.cacheOlderMenu(m, "x")
+							a.xSearchBackfillMenu(m)
 						} else if !(u.Protected && len(a.CurrentXPosts) == 0) {
 							uncachedCnt := a.countXCurrentTabCacheableUncached()
 							busy := a.isPending("x-batch-cache-" + u.RestID + "-" + activeTab)

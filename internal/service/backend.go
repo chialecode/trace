@@ -136,6 +136,12 @@ type Backend struct {
 	conflictPrefetch            *conflictPrefetchCache
 	conflictStager              *conflictStageScheduler
 	wl                          *watchLaterRuntime
+
+	// xSearchMinInterval is the extra spacing between manual search backfill
+	// SearchTimeline requests (0 = xSearchBackfillMinInterval, <0 disables; tests).
+	xSearchMinInterval time.Duration
+	xSearchMu          sync.Mutex
+	xSearchLastRequest time.Time
 }
 
 // NewBackend initializes all storage, credential, site, library, download, subscription, and live components.

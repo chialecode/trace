@@ -239,6 +239,9 @@ type CacheService interface {
 	ListCacheQueue() []CacheQueueTask
 	FindCacheQueueTask(siteID, user, list string) (CacheQueueTask, bool)
 	EnqueueCacheQueue(ctx context.Context, req CacheQueueRequest) (CacheQueueTask, error)
+	// PlanXSearchBackfill previews the manual X search backfill date range (0 network requests);
+	// EnqueueCacheQueue with List CacheQueueListXSearchBackfill starts it (DEC-111).
+	PlanXSearchBackfill(restID string) (XSearchBackfillPlan, error)
 	PauseCacheQueue(id string) (CacheQueueTask, error)
 	ResumeCacheQueue(id string) (CacheQueueTask, error)
 	MoveCacheQueue(id, direction string) (CacheQueueTask, error)

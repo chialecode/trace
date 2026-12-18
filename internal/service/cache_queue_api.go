@@ -72,6 +72,9 @@ func (b *Backend) EnqueueCacheQueue(ctx context.Context, req CacheQueueRequest) 
 	if err != nil {
 		return CacheQueueTask{}, err
 	}
+	if normSite == site.X && normList == CacheQueueListXSearchBackfill {
+		return b.EnqueueXSearchBackfill(ctx, req)
+	}
 	if err := b.requireSiteLogin(normSite); err != nil {
 		return CacheQueueTask{}, err
 	}

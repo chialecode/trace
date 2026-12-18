@@ -30,6 +30,7 @@ var allowedGraphQLOperations = map[string]bool{
 	OpListByRestId:             true,
 	OpListLatestTweetsTimeline: true,
 	OpListMembers:              true,
+	OpSearchTimeline:           true,
 }
 
 // IsAllowedOperation reports whether opName is one of the read-only GraphQL operations

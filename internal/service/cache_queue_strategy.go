@@ -643,6 +643,14 @@ func (j *creatorListJob) fetchNextPageLocked(ctx context.Context, env *queueStep
 			}
 		}
 		j.state.pagerNetworkRetries = 0
+		if xSearchBackfillPagerErrorPausable(siteID, entry.rec.List, err) {
+			return stepOutcome{
+				kind:        stepPause,
+				pauseReason: xSearchBackfillPauseReason,
+				stopReason:  "搜索补全已暂停：" + err.Error() + "（进度已保存，可点继续重试）",
+				saveOp:      "pager_err_pause",
+			}, true
+		}
 		return stepOutcome{
 			kind:       stepStop,
 			stopReason: "读取列表失败：" + err.Error(),
@@ -654,7 +662,7 @@ func (j *creatorListJob) fetchNextPageLocked(ctx context.Context, env *queueStep
 	if len(items) == 0 {
 		j.state.consecutiveEmptyPages++
 		cleanNext, canAdvanceEmpty := canAdvanceQueuePageCursor(siteID, entry.rec.List, entry.rec.Cursor, nextCursor, nextMore, true)
-		if canAdvanceEmpty && j.state.consecutiveEmptyPages <= maxConsecutiveEmptyQueuePages {
+		if canAdvanceEmpty && j.state.consecutiveEmptyPages <= maxConsecutiveEmptyPagesFor(entry.rec.List) {
 			entry.rec.Cursor = cleanNext
 			entry.rec.HasMore = true
 			entry.rec.ProcessedKeys = nil
@@ -672,7 +680,7 @@ func (j *creatorListJob) fetchNextPageLocked(ctx context.Context, env *queueStep
 			m.b.logInfo(fmt.Sprintf("cache_queue.cursor_guard_stop site=%s id=%s reason=%s",
 				siteID, entry.rec.ID, queueCursorGuardReason(siteID, entry.rec.Cursor, nextCursor, cleanNext)))
 		}
-		if canAdvanceEmpty && j.state.consecutiveEmptyPages > maxConsecutiveEmptyQueuePages {
+		if canAdvanceEmpty && j.state.consecutiveEmptyPages > maxConsecutiveEmptyPagesFor(entry.rec.List) {
 			if m.b != nil {
 				m.b.logInfo(fmt.Sprintf("cache_queue.empty_page_cap site=%s id=%s pages=%d",
 					siteID, entry.rec.ID, j.state.consecutiveEmptyPages))

@@ -802,6 +802,9 @@ type App struct {
 	SettingsPasteComposing bool
 	SettingsPasteError     string
 
+	// X user page "⋯ → 按日期搜索补全更早帖子…" confirmation (DEC-111).
+	XSearchBackfill XSearchBackfillDialogState
+
 	// Updates of TRACE (FR-UPD-002).
 	updater            UpdaterAPI
 	UpdateNotesOpen    bool
@@ -1539,6 +1542,9 @@ func (a *App) View(c *ui.Context) {
 	}
 	if a.Remote.ConfirmPushXOpen {
 		a.renderRemotePushXConfirmOverlay(c, w, h)
+	}
+	if a.XSearchBackfill.Open {
+		a.renderXSearchBackfillOverlay(c, w)
 	}
 	if a.companion != nil {
 		if snap := a.companion.Status(); a.Mobile.PairDialogOpen || len(snap.PendingPairs) > 0 {

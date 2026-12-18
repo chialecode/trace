@@ -627,8 +627,8 @@ func TestClientFrontendDriftRefreshCooldownQuotaAndBearerSentinel(t *testing.T) 
 		t.Fatalf("Bearer sentinel leaked into marshaled metadata")
 	}
 
-	// Disallowed operation (e.g., SearchTimeline) rejected locally with 0 HTTP requests!
-	if _, err := client.doGraphQL(context.Background(), graphqlRequest{operation: "SearchTimeline"}); !site.IsKind(err, site.ErrKindBadRequest) {
+	// Disallowed operation (e.g., TweetResultByRestId) rejected locally with 0 HTTP requests!
+	if _, err := client.doGraphQL(context.Background(), graphqlRequest{operation: "TweetResultByRestId"}); !site.IsKind(err, site.ErrKindBadRequest) {
 		t.Fatalf("disallowed operation err = %v, want bad_request", err)
 	}
 }

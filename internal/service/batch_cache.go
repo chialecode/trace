@@ -131,6 +131,13 @@ func normalizeCacheQueueTarget(rawSite, rawList, rawUser string) (site.ID, strin
 		if list == CacheQueueListQualityRecheck {
 			return site.X, CacheQueueListQualityRecheck, CacheQueueRecheckUser, nil
 		}
+		if list == CacheQueueListXSearchBackfill {
+			normUID, uerr := site.NormalizeUID(site.X, rawUser)
+			if uerr != nil {
+				return "", "", "", &site.Error{Site: siteID, Kind: site.ErrKindBadRequest, Message: "X 用户 rest_id 无效"}
+			}
+			return site.X, CacheQueueListXSearchBackfill, normUID, nil
+		}
 		if list != "posts" {
 			return "", "", "", &site.Error{Site: siteID, Kind: site.ErrKindBadRequest, Message: "不支持的 X 列表类型"}
 		}
@@ -152,6 +159,9 @@ func cacheQueueListLabel(siteID, list string) string {
 	}
 	if cleanList == CacheQueueListQualityRecheck {
 		return "画质延迟复查"
+	}
+	if cleanList == CacheQueueListXSearchBackfill {
+		return "搜索补全更早帖子"
 	}
 	switch strings.ToLower(strings.TrimSpace(siteID)) {
 	case string(site.Douyin):
@@ -408,6 +418,13 @@ func (b *Backend) buildQueuePager(siteID site.ID, list, normUser, userName strin
 			}
 			return out, nextCursor, hasMore, nil
 		}, nil
+
+	case siteID == site.X && list == CacheQueueListXSearchBackfill:
+		uid, uerr := site.NormalizeUID(site.X, normUser)
+		if uerr != nil {
+			return nil, &site.Error{Site: siteID, Kind: site.ErrKindBadRequest, Message: "X 用户 rest_id 无效"}
+		}
+		return b.buildXSearchBackfillPager(uid), nil
 
 	case siteID == site.X:
 		uid, uerr := site.NormalizeUID(site.X, normUser)

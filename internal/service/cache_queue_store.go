@@ -30,10 +30,15 @@ const (
 	CacheQueueCompleted      = "completed"
 	CacheQueueStopped        = "stopped"
 
-	cacheQueueFileName             = "cache-queue.json"
-	cacheQueueSchemaVersion        = 3
-	maxCacheQueueRecentItems       = 30
-	maxConsecutiveEmptyQueuePages  = 20
+	cacheQueueFileName            = "cache-queue.json"
+	cacheQueueSchemaVersion       = 3
+	maxCacheQueueRecentItems      = 30
+	maxConsecutiveEmptyQueuePages = 20
+	// maxXQueueCursorLen bounds persisted X timeline cursors; maxXSearchQueueCursorLen
+	// bounds search backfill cursors, which carry a date-window prefix plus X's
+	// ~430–470 character search Bottom cursor (DEC-077 check).
+	maxXQueueCursorLen             = 512
+	maxXSearchQueueCursorLen       = 1024
 	CacheQueueListWeiboBackfill    = "weibo_backfill"
 	CacheQueueKindWeiboBackfill    = "weibo_backfill"
 	CacheQueueListSiteBackfill     = "site_backfill"
@@ -452,7 +457,11 @@ func sanitizeQueueCursor(c string) string {
 func sanitizeQueueCursorForSite(siteID site.ID, c string) string {
 	if siteID == site.X {
 		c = strings.TrimSpace(c)
-		if c == "" || len(c) > 512 || strings.Contains(c, "://") || !xQueueCursorPattern.MatchString(c) {
+		limit := maxXQueueCursorLen
+		if strings.HasPrefix(c, xSearchCursorPrefix+".") {
+			limit = maxXSearchQueueCursorLen
+		}
+		if c == "" || len(c) > limit || strings.Contains(c, "://") || !xQueueCursorPattern.MatchString(c) {
 			return ""
 		}
 		for _, seg := range strings.Split(c, "|") {

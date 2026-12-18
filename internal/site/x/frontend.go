@@ -70,6 +70,9 @@ const (
 	OpListByRestId             = "ListByRestId"
 	OpListLatestTweetsTimeline = "ListLatestTweetsTimeline"
 	OpListMembers              = "ListMembers"
+	// OpSearchTimeline is used ONLY by the user-triggered manual X search date-range
+	// backfill queue (DEC-111); scheduled checks and automatic full cache never call it.
+	OpSearchTimeline = "SearchTimeline"
 )
 
 // CoreOperations returns a fresh copy of the 5 core GraphQL operation names that
@@ -138,6 +141,7 @@ func OptionalOperations() []string {
 		OpListByRestId,
 		OpListLatestTweetsTimeline,
 		OpListMembers,
+		OpSearchTimeline,
 	}
 }
 
@@ -155,7 +159,8 @@ func IsOptionalOperation(opName string) bool {
 		OpListOwnerships,
 		OpListByRestId,
 		OpListLatestTweetsTimeline,
-		OpListMembers:
+		OpListMembers,
+		OpSearchTimeline:
 		return true
 	default:
 		return false
@@ -2499,6 +2504,19 @@ func scoreLazyChunkName(opName, chunkName string) int {
 		case name == "api" || strings.HasPrefix(name, "api.") || strings.HasPrefix(name, "api-"):
 			return 45
 		}
+	case OpSearchTimeline:
+		switch {
+		case name == "bundle.search" || strings.HasPrefix(name, "bundle.search.") || strings.HasPrefix(name, "bundle.search-"):
+			return 115
+		case strings.Contains(name, "loader.") && hasAnyChunkToken(name, "search", "searchtimeline"):
+			return 112
+		case hasAnyChunkToken(name, "search", "searchtimeline"):
+			return 98
+		case name == "endpoints" || strings.Contains(name, "endpoints") || strings.Contains(name, "graphql"):
+			return 50
+		case name == "api" || strings.HasPrefix(name, "api.") || strings.HasPrefix(name, "api-"):
+			return 45
+		}
 	case OpCombinedLists, OpListOwnerships, OpListByRestId, OpListLatestTweetsTimeline, OpListMembers:
 		// DEC-093 verified 2-hop topology: bundle.UserLists / loader.ListHandler ->
 		// shared~* child chunk containing all Lists GraphQL operations.
@@ -2775,7 +2793,7 @@ func parseHTMLAttrs(tag string) map[string]string {
 
 // ---------- main.*.js & Lazy Chunk Operation Parsing (Webpack + Vite) ----------
 
-const graphqlOperationMatchNames = `UserByScreenName|UserByRestId|UserTweets|UserTweetsAndReplies|UserMedia|UserHighlightsTweets|UserArticlesTweets|TweetDetail|Following|Bookmarks|BookmarkTimeline|BookmarksTimeline|Likes|CombinedLists|ListOwnerships|ListByRestId|ListLatestTweetsTimeline|ListMembers`
+const graphqlOperationMatchNames = `UserByScreenName|UserByRestId|UserTweets|UserTweetsAndReplies|UserMedia|UserHighlightsTweets|UserArticlesTweets|TweetDetail|Following|Bookmarks|BookmarkTimeline|BookmarksTimeline|Likes|CombinedLists|ListOwnerships|ListByRestId|ListLatestTweetsTimeline|ListMembers|SearchTimeline`
 
 var (
 	reExplicitBearerLit = regexp.MustCompile(`["'` + "`" + `]Bearer\s+([A-Za-z0-9%+/=._-]{16,256})["'` + "`" + `]`)
@@ -2831,7 +2849,8 @@ func canonicalGraphQLOpName(rawName string) (canonical string, isAlias bool, ok 
 		OpListOwnerships,
 		OpListByRestId,
 		OpListLatestTweetsTimeline,
-		OpListMembers:
+		OpListMembers,
+		OpSearchTimeline:
 		return rawName, false, true
 	case "BookmarkTimeline", "BookmarksTimeline":
 		return OpBookmarks, true, true
