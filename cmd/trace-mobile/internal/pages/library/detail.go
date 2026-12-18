@@ -202,11 +202,10 @@ func (p *Page) renderDetailBody(c *ui.Context, h pagekit.Host, det companionapi.
 							if !playable {
 								titleCol = theme.ColorTextMuted
 							}
-							rowBtn := ui.Button(c.Key("part-"+fmt.Sprint(i)), "").
+							rowBtn := ui.ButtonBase(c.Key("part-"+fmt.Sprint(i))).
 								Label("播放 "+lbl).
 								FillWidth().MinHeight(46).Padding(10, 12).Radius(10).
-								Background(theme.ColorBgPanel).Border(1, theme.ColorBorder).
-								Justify(ui.Start).AlignItems(ui.Center).
+								Background(theme.ColorBgPanel).Justify(ui.Start).AlignItems(ui.Center).
 								Disabled(!playable)
 							rowBtn.Children(func() {
 								ui.Column(c).FillWidth().Gap(2).Children(func() {
@@ -249,7 +248,7 @@ func (p *Page) renderDetailBody(c *ui.Context, h pagekit.Host, det companionapi.
 						}
 					}
 					if musicURL, ok := detailDouyinMusicURL(det.Music.ID); ok {
-						btn := ui.Button(c, "").
+						btn := ui.ButtonBase(c).
 							Label("打开抖音配乐 "+strings.TrimSpace(det.Music.ID)).
 							FillWidth().
 							Padding(8, 12).
@@ -632,10 +631,10 @@ func (p *Page) renderDetailArticleSection(c *ui.Context, h pagekit.Host, det com
 				}
 				if tid := strings.TrimSpace(blk.TweetID); tid != "" {
 					tweetURL, hasTweetURL := detailXStatusURL("", "", tid)
-					ui.Row(c).FillWidth().Padding(8, 10).Radius(8).Background(theme.ColorBgPanel).Border(1, theme.ColorBorder).Gap(6).AlignItems(ui.Center).Justify(ui.SpaceBetween).ClipX().Children(func() {
+					ui.Row(c).FillWidth().Padding(8, 10).Radius(8).Background(theme.ColorBgPanel).Gap(6).AlignItems(ui.Center).Justify(ui.SpaceBetween).ClipX().Children(func() {
 						ui.Text(c, "引用帖子 · ID "+tid).FontSize(12).TextColor(theme.ColorTextMuted).SingleLine().Grow(1).Basis(0)
 						if hasTweetURL {
-							btn := ui.Button(c, "").Label("打开文章引用帖子 "+tid).Background(ui.Color{}).Padding(2, 6).Shrink(0)
+							btn := ui.ButtonBase(c).Label("打开文章引用帖子 "+tid).Padding(2, 6).Shrink(0)
 							btn.Children(func() {
 								ui.Text(c, "在浏览器中打开").FontSize(12).FontWeight(500).TextColor(theme.ColorAccent).SingleLine()
 							})
@@ -663,7 +662,7 @@ func (p *Page) renderDetailLinks(c *ui.Context, h pagekit.Host, links []companio
 	ui.Row(c).FillWidth().Wrap().Gap(6).Children(func() {
 		for i, lnk := range links {
 			u := lnk.URL
-			btn := ui.Button(c.Key(i), "").
+			btn := ui.ButtonBase(c.Key(i)).
 				Label("打开链接 "+lnk.Label).
 				MinHeight(34).Padding(4, 10).Radius(999).
 				Background(theme.ColorAccentBg)
@@ -754,12 +753,7 @@ func (p *Page) renderDetailThreadVideoCardSized(c *ui.Context, h pagekit.Host, i
 	}
 	card := ui.Row(c.Key("dtv-"+fmt.Sprint(idx))).
 		FillWidth().
-		Padding(8, 8).
-		Gap(10).
-		Radius(10).
-		Background(theme.ColorBgMain).
-		Border(1, theme.ColorBorder).
-		AlignItems(ui.Center).
+		Padding(4, 0).Gap(10).AlignItems(ui.Center).
 		ClipX().
 		Label("播放 " + cardTitle)
 	card.Children(func() {
@@ -927,9 +921,8 @@ func (p *Page) renderDetailXHandleLink(c *ui.Context, h pagekit.Host, rawHandle 
 		ui.Text(c, "@"+trimmed).FontSize(fontSize).TextColor(theme.ColorTextMuted).SingleLine().Shrink(1)
 		return
 	}
-	btn := ui.Button(c, "").
+	btn := ui.ButtonBase(c).
 		Label(label).
-		Background(ui.Color{}).
 		Padding(0).
 		Shrink(1).
 		ClipX()
@@ -957,9 +950,8 @@ func (p *Page) renderDetailReplyHint(c *ui.Context, h pagekit.Host, target *comp
 	ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(4).ClipX().Children(func() {
 		if strings.HasPrefix(hint, "回复 @") {
 			if profURL, ok := detailXProfileURL(handle); ok {
-				btn := ui.Button(c, "").
+				btn := ui.ButtonBase(c).
 					Label("回复目标 @" + handle).
-					Background(ui.Color{}).
 					Padding(0).
 					Shrink(1).
 					ClipX()
@@ -974,9 +966,8 @@ func (p *Page) renderDetailReplyHint(c *ui.Context, h pagekit.Host, target *comp
 			}
 			if hasStatusURL {
 				ui.Text(c, "·").FontSize(fontSize).TextColor(theme.ColorTextMuted).SingleLine().Shrink(0)
-				stBtn := ui.Button(c, "").
+				stBtn := ui.ButtonBase(c).
 					Label("回复原帖 " + sid).
-					Background(ui.Color{}).
 					Padding(0).
 					Shrink(0)
 				stBtn.Children(func() {
@@ -989,9 +980,8 @@ func (p *Page) renderDetailReplyHint(c *ui.Context, h pagekit.Host, target *comp
 			return
 		}
 		if hasStatusURL {
-			stBtn := ui.Button(c, "").
+			stBtn := ui.ButtonBase(c).
 				Label("回复原帖 " + sid).
-				Background(ui.Color{}).
 				Padding(0).
 				Shrink(1).
 				ClipX()
@@ -1044,18 +1034,15 @@ func (p *Page) renderDetailOriginBoxDepth(c *ui.Context, h pagekit.Host, itemKey
 	if orig == nil {
 		return
 	}
-	bg := theme.ColorBgPanel
-	pad := float32(12)
-	radius := float32(10)
 	boxLabel := "原内容卡片 " + firstNonEmptyDetail(orig.ID, orig.AuthorName, "origin")
 	if depth > 0 {
-		bg = theme.ColorBgMain
-		pad = 9
-		radius = 8
 		boxLabel = "内层引用卡片 " + firstNonEmptyDetail(orig.ID, orig.AuthorName, "nested")
 	}
-	ui.Column(c).Label(boxLabel).FillWidth().Padding(pad, pad).Radius(radius).Background(bg).Border(1, theme.ColorBorder).Gap(6).ClipX().Children(func() {
+	theme.QuoteSection(c, boxLabel, depth > 0).Children(func() {
 		if orig.Unavailable {
+			if depth > 0 {
+				ui.Text(c, "引用").FontSize(12).TextColor(theme.ColorTextMuted).SingleLine()
+			}
 			msg := orig.UnavailableReason
 			if msg == "" {
 				msg = "原内容已删除或不可见"
@@ -1070,11 +1057,14 @@ func (p *Page) renderDetailOriginBoxDepth(c *ui.Context, h pagekit.Host, itemKey
 			origAuthorName := strings.TrimSpace(orig.AuthorName)
 			origHandle := strings.TrimPrefix(strings.TrimSpace(orig.AuthorUniqueID), "@")
 			origPostURL, hasOrigPostURL := detailOriginPostURL(origSite, orig.CanonicalURL, orig.ID, origHandle)
-			if origAuthorName != "" || origHandle != "" || hasOrigPostURL {
+			if depth > 0 || origAuthorName != "" || origHandle != "" || hasOrigPostURL {
 				ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(6).ClipX().Children(func() {
 					ui.Row(c).AlignItems(ui.Center).Gap(4).Grow(1).Basis(0).ClipX().Children(func() {
+						if depth > 0 {
+							ui.Text(c, "引用").FontSize(12).TextColor(theme.ColorTextMuted).SingleLine().Shrink(0)
+						}
 						if origAuthorName != "" {
-							ui.Text(c, origAuthorName).FontSize(13).FontWeight(600).TextColor(theme.ColorTextMuted).SingleLine().Shrink(1)
+							ui.Text(c, origAuthorName).FontSize(13).FontWeight(600).TextColor(theme.ColorTextMain).SingleLine().Shrink(1)
 						}
 						if origHandle != "" {
 							if origIsX {
@@ -1085,9 +1075,8 @@ func (p *Page) renderDetailOriginBoxDepth(c *ui.Context, h pagekit.Host, itemKey
 						}
 					})
 					if hasOrigPostURL {
-						origBtn := ui.Button(c, "").
+						origBtn := ui.ButtonBase(c).
 							Label("打开原内容 "+firstNonEmptyDetail(orig.ID, origHandle, "origin")).
-							Background(ui.Color{}).
 							Padding(2, 4).
 							Shrink(0)
 						origBtn.Children(func() {
@@ -1147,11 +1136,10 @@ func (p *Page) renderDetailEditHistorySection(c *ui.Context, h pagekit.Host, det
 	}
 
 	ui.Column(c).Label("移动端离线编辑历史").FillWidth().Gap(8).ClipX().Children(func() {
-		toggleBtn := ui.Button(c.Key("eh-toggle"), "").
+		toggleBtn := ui.ButtonBase(c.Key("eh-toggle")).
 			Label("切换编辑历史").
 			FillWidth().MinHeight(40).Padding(8, 12).Radius(10).
-			Background(theme.ColorBgPanel).Border(1, theme.ColorBorder).
-			Justify(ui.SpaceBetween).AlignItems(ui.Center)
+			Background(theme.ColorBgPanel).Justify(ui.SpaceBetween).AlignItems(ui.Center)
 		toggleBtn.Children(func() {
 			ui.Text(c, title).FontSize(13).FontWeight(600).TextColor(theme.ColorTextMain).SingleLine().Grow(1)
 			stateTxt := "收起"
@@ -1181,8 +1169,7 @@ func (p *Page) renderDetailEditHistorySection(c *ui.Context, h pagekit.Host, det
 			ui.Column(c.Key(fmt.Sprintf("eh-rev-%d-%d", rev.Version, idx))).
 				Label(fmt.Sprintf("编辑历史版本 %d", rev.Version)).
 				FillWidth().Padding(10, 12).Radius(10).
-				Background(theme.ColorBgPanel).Border(1, theme.ColorBorder).
-				Gap(6).ClipX().
+				Background(theme.ColorBgPanel).Gap(6).ClipX().
 				Children(func() {
 					ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(6).ClipX().Children(func() {
 						ui.Box(c).Padding(2, 6).Radius(4).Background(theme.ColorAccentBg).Shrink(0).Children(func() {
@@ -1225,7 +1212,6 @@ func (p *Page) renderDetailEditHistorySection(c *ui.Context, h pagekit.Host, det
 										Radius(8).
 										Clip().
 										Background(theme.ColorBgSecondary).
-										Border(1, theme.ColorBorder).
 										Shrink(0).
 										Label(fmt.Sprintf("查看编辑历史第 %d 版图片 %d", rev.Version, ii+1))
 									tile.Children(func() {
@@ -1251,7 +1237,7 @@ func (p *Page) renderDetailEditHistorySection(c *ui.Context, h pagekit.Host, det
 }
 
 func (p *Page) renderDetailRichCard(c *ui.Context, h pagekit.Host, card *companionapi.ItemRichCardDTO) {
-	ui.Column(c).FillWidth().Padding(10, 12).Radius(10).Background(theme.ColorBgPanel).Border(1, theme.ColorBorder).Gap(4).ClipX().Children(func() {
+	ui.Column(c).FillWidth().Padding(4, 0).Gap(4).ClipX().Children(func() {
 		if card.Label != "" {
 			ui.Text(c, card.Label).FontSize(11).FontWeight(600).TextColor(theme.ColorTextMuted)
 		}
@@ -1300,7 +1286,6 @@ func (p *Page) renderDetailAutoRecheckNotice(c *ui.Context, det companionapi.Lib
 		Padding(8, 12).
 		Radius(8).
 		Background(theme.ColorBgPanel).
-		Border(1, theme.ColorBorder).
 		ClipX().
 		Children(func() {
 			ui.Text(c, msg).
@@ -2020,7 +2005,7 @@ func (p *Page) renderDetailLiveSection(c *ui.Context, h pagekit.Host, det compan
 		}
 		if hasRoomURL && roomDisp != "" {
 			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Wrap().ClipX().Children(func() {
-				roomBtn := ui.Button(c, "").Label("打开直播间 " + roomDisp).Background(ui.Color{}).Padding(0).Shrink(1).ClipX()
+				roomBtn := ui.ButtonBase(c).Label("打开直播间 " + roomDisp).Padding(0).Shrink(1).ClipX()
 				roomBtn.Children(func() {
 					ui.Text(c, "直播间 "+roomDisp).FontSize(13).TextColor(theme.ColorAccent).SingleLine()
 				})
@@ -2068,11 +2053,10 @@ func (p *Page) renderDetailLiveSection(c *ui.Context, h pagekit.Host, det compan
 					titleCol = theme.ColorTextMuted
 					iconCol = theme.ColorTextFaint
 				}
-				rowBtn := ui.Button(c.Key("seg-"+fmt.Sprint(i)), "").
+				rowBtn := ui.ButtonBase(c.Key("seg-"+fmt.Sprint(i))).
 					Label("播放 "+lbl).
 					FillWidth().MinHeight(46).Padding(10, 12).Radius(10).
-					Background(theme.ColorBgPanel).Border(1, theme.ColorBorder).
-					Justify(ui.Start).AlignItems(ui.Center).
+					Background(theme.ColorBgPanel).Justify(ui.Start).AlignItems(ui.Center).
 					Disabled(!playable)
 				rowBtn.Children(func() {
 					ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {

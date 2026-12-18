@@ -149,8 +149,6 @@ func GlassTopBar(c *ui.Context, o GlassTopBarOptions) ui.Element {
 		FillWidth().
 		Shrink(0).
 		Material(glass.Glass{Style: glass.Regular, Tint: ColorGlassTintHeader}).
-		BorderWidth(0, 0, 1, 0).
-		BorderColor(ColorBorder).
 		ClipX().
 		Role(ui.RoleGroup)
 
@@ -202,7 +200,6 @@ func GlassBackButton(c *ui.Context, label string) ui.Element {
 		Size(44, 44).
 		Radius(22).
 		Material(glass.Glass{Style: glass.Regular, Tint: ColorGlassTintPill, Interactive: true}).
-		Border(1, ColorBorderStrong).
 		Shadow(0, 2, 8, -2, ColorShadowSoft).
 		Center().
 		Shrink(0)
@@ -222,7 +219,6 @@ func GlassIconCircle(c *ui.Context, label string, size float32, icon func()) ui.
 		Size(size, size).
 		Radius(size/2).
 		Material(glass.Glass{Style: glass.Regular, Tint: ColorGlassTintPill, Interactive: true}).
-		Border(1, ColorBorderStrong).
 		Shadow(0, 2, 8, -2, ColorShadowSoft).
 		Center().
 		Shrink(0)
@@ -240,7 +236,6 @@ func GlassSegmented(c *ui.Context, selected *int, label string, options ...strin
 		Gap(4).
 		Radius(999).
 		Background(ui.RGBA(15, 23, 42, 0.06)).
-		Border(1, ui.RGBA(15, 23, 42, 0.05)).
 		AlignItems(ui.Center).
 		ClipX().
 		Role(ui.RoleTabList).
@@ -292,9 +287,17 @@ func GlassCard(c *ui.Context) ui.Element {
 		FillWidth().
 		Radius(CardRadius).
 		Background(ColorBgMain).
-		Border(1, ColorBorder).
 		Shadow(0, 3, 14, -2, ColorShadowSoft).
 		ClipX()
+}
+
+// QuoteSection keeps a whole chain on one surface, with a common text inset.
+func QuoteSection(c *ui.Context, label string, nested bool) ui.Element {
+	section := ui.Column(c).Label(label).FillWidth().Gap(6).ClipX()
+	if nested {
+		return section.Padding(8, 0, 0, 0)
+	}
+	return section.Padding(12).Radius(ThumbRadius).Background(ColorBgPanel)
 }
 
 // GlassSectionTitle renders a clean inset-grouped section header.
@@ -393,10 +396,8 @@ func DarkGlassBar(c *ui.Context, radius float32) ui.Element {
 // (used for top-bar filter buttons, section clear/action pills, etc.).
 func CompactGlassPillButton(c *ui.Context, label string, active bool) ui.Element {
 	tint := ColorGlassTintPill
-	border := ColorBorderStrong
 	if active {
 		tint = ColorAccentGlassTint(0.90)
-		border = ColorAccent.Alpha(0.35)
 	}
 	return ui.ButtonBase(c).
 		Label(label).
@@ -404,7 +405,6 @@ func CompactGlassPillButton(c *ui.Context, label string, active bool) ui.Element
 		Padding(6, 13).
 		Radius(999).
 		Material(glass.Glass{Style: glass.Regular, Tint: tint, Interactive: true}).
-		Border(1, border).
 		Shadow(0, 2, 8, -2, ColorShadowSoft).
 		Center().
 		Shrink(0)

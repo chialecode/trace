@@ -134,7 +134,6 @@ func (p *Page) renderFeedbackBanners(c *ui.Context) {
 			Padding(8, 12).
 			Radius(10).
 			Background(theme.ColorBgSecondary).
-			Border(1, theme.ColorBorder).
 			AlignItems(ui.Center).
 			Justify(ui.SpaceBetween).
 			Gap(8).
@@ -230,7 +229,6 @@ func (p *Page) renderSubscriptionGridCell(c *ui.Context, h pagekit.Host, sub com
 		Padding(14, 8).
 		Radius(theme.CardRadius).
 		Background(theme.ColorBgMain).
-		Border(1, theme.ColorBorder).
 		Shadow(0, 3, 12, -2, theme.ColorShadowSoft).
 		MinHeight(44).
 		ClipX()
@@ -322,19 +320,18 @@ func (p *Page) renderAllAccountsSegment(c *ui.Context, h pagekit.Host) {
 				active := p.siteFilter == f.id
 				bg := theme.ColorBgSecondary
 				fg := theme.ColorTextMain
-				border := theme.ColorBorder
+
 				if active {
 					bg = theme.ColorAccentBg
 					fg = theme.ColorAccent
-					border = theme.ColorAccent
+
 				}
-				pill := ui.Button(c.Key("acct-filter-"+f.id), "").
+				pill := ui.ButtonBase(c.Key("acct-filter-"+f.id)).
 					Label("筛选站点："+f.label).
 					Radius(999).
 					Padding(6, 12).
 					MinHeight(34).
 					Background(bg).
-					Border(1, border).
 					Center()
 				pill.Children(func() {
 					ui.Text(c, f.label).FontSize(12).FontWeight(600).TextColor(fg).SingleLine()
@@ -406,7 +403,6 @@ func (p *Page) renderAccountListRow(c *ui.Context, h pagekit.Host, acc companion
 		MinHeight(58).
 		Radius(16).
 		Background(theme.ColorBgMain).
-		Border(1, theme.ColorBorder).
 		Shadow(0, 2, 10, -2, theme.ColorShadowSoft).
 		ClipX()
 	btn.Children(func() {
@@ -430,7 +426,7 @@ func (p *Page) renderAccountListRow(c *ui.Context, h pagekit.Host, acc companion
 			})
 
 			if acc.SubName != "" {
-				ui.Box(c).Padding(4, 8).Radius(999).Background(theme.ColorBgSecondary).Border(1, theme.ColorBorder).Shrink(0).Children(func() {
+				ui.Box(c).Padding(4, 8).Radius(999).Background(theme.ColorBgSecondary).Shrink(0).Children(func() {
 					ui.Text(c, acc.SubName).FontSize(11).FontWeight(500).TextColor(theme.ColorTextMuted).SingleLine()
 				})
 			}
@@ -458,8 +454,6 @@ func (p *Page) renderCheckPlanSegment(c *ui.Context, h pagekit.Host) {
 			FillWidth().
 			Padding(12, 14).
 			Background(theme.ColorBgMain).
-			BorderWidth(0, 0, 1, 0).
-			BorderColor(theme.ColorBorder).
 			AlignItems(ui.Center).
 			Justify(ui.SpaceBetween).
 			Gap(10).

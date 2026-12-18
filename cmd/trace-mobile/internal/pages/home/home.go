@@ -754,7 +754,6 @@ func (p *Page) renderSiteFilterBar(c *ui.Context, h pagekit.Host, activeSite str
 		Gap(3).
 		Radius(999).
 		Background(ui.RGBA(15, 23, 42, 0.06)).
-		Border(1, ui.RGBA(15, 23, 42, 0.05)).
 		AlignItems(ui.Center).
 		ClipX().
 		Children(func() {
@@ -800,8 +799,6 @@ func (p *Page) renderSubAvatarStrip(c *ui.Context, h pagekit.Host, subs []compan
 	ui.Box(c).
 		FillWidth().
 		Background(theme.ColorBgMain).
-		BorderWidth(0, 0, 1, 0).
-		BorderColor(theme.ColorBorder).
 		Children(func() {
 			ui.ScrollHorizontal(c).FillWidth().Scrollbars(false).Children(func() {
 				ui.Row(c).Padding(10, 12).Gap(10).AlignItems(ui.Start).Children(func() {
@@ -868,7 +865,7 @@ func (p *Page) renderSubAvatarStrip(c *ui.Context, h pagekit.Host, subs []compan
 func (p *Page) renderSubStripAvatar(c *ui.Context, h pagekit.Host, row companionapi.FeedSubscriptionRow) {
 	ui.Box(c).Size(48, 48).Children(func() {
 		ringCol := theme.ColorBorder
-		ringW := float32(1)
+		ringW := float32(0)
 		if row.Live {
 			ringCol = theme.ColorLive
 			ringW = 2.5

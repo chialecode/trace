@@ -44,8 +44,6 @@ func (p *Page) renderDetailView(c *ui.Context, h pagekit.Host, r *ui.Router, tit
 			Padding(12, 14, 10, 14).
 			Gap(10).
 			Background(theme.ColorBgMain).
-			BorderWidth(0, 0, 1, 0).
-			BorderColor(theme.ColorBorder).
 			Shrink(0).
 			ClipX().
 			Children(func() {
@@ -80,17 +78,16 @@ func (p *Page) renderDetailView(c *ui.Context, h pagekit.Host, r *ui.Router, tit
 						if strings.TrimSpace(lbl) == "" {
 							continue
 						}
-						ui.Box(c.Key(idx)).Padding(4, 10).Radius(999).Background(theme.ColorBgSecondary).Border(1, theme.ColorBorder).Shrink(0).Children(func() {
+						ui.Box(c.Key(idx)).Padding(4, 10).Radius(999).Background(theme.ColorBgSecondary).Shrink(0).Children(func() {
 							ui.Text(c, lbl).FontSize(12).TextColor(theme.ColorTextMuted).SingleLine()
 						})
 					}
-					editBtn := ui.Button(c, "").
+					editBtn := ui.ButtonBase(c).
 						Label("编辑订阅缓存标签").
 						Padding(4, 10).
 						MinHeight(32).
 						Radius(999).
-						Background(theme.ColorBgMain).
-						Border(1, theme.ColorAccent).
+						Background(theme.ColorAccentBg).
 						Shrink(0).
 						Center()
 					editBtn.Children(func() {
@@ -107,13 +104,12 @@ func (p *Page) renderDetailView(c *ui.Context, h pagekit.Host, r *ui.Router, tit
 						for idx, lnk := range sub.Links {
 							link := lnk
 							lbl := firstNonEmpty(link.Label, link.URL)
-							linkBtn := ui.Button(c.Key("link-"+fmt.Sprint(idx)), "").
+							linkBtn := ui.ButtonBase(c.Key("link-"+fmt.Sprint(idx))).
 								Label("打开外部链接："+lbl).
 								Radius(999).
 								Padding(6, 12).
 								MinHeight(34).
-								Background(theme.ColorBgMain).
-								Border(1, theme.ColorBorderStrong).
+								Background(theme.ColorAccentBg).
 								Center()
 							linkBtn.Children(func() {
 								ui.Text(c, "↗ "+lbl).FontSize(12).FontWeight(500).TextColor(theme.ColorAccent).SingleLine()
@@ -332,32 +328,29 @@ func (p *Page) renderSubOriginBoxDepth(
 	if orig == nil {
 		return
 	}
-	bg := theme.ColorBgPanel
-	padV, padH := float32(10), float32(12)
-	radius := float32(10)
 	boxLabel := "原内容卡片 " + firstNonEmpty(orig.ID, orig.AuthorName, "origin")
 	linkPrefix := "orig-link-"
 	linkLabelPrefix := "打开原内容链接："
 	if depth > 0 {
-		bg = theme.ColorBgMain
-		padV, padH = 8, 10
-		radius = 8
 		boxLabel = "内层引用卡片 " + firstNonEmpty(orig.ID, orig.AuthorName, "nested")
 		linkPrefix = "nested-orig-link-"
 		linkLabelPrefix = "打开内层原内容链接："
 	}
-	ui.Column(c).Label(boxLabel).FillWidth().Padding(padV, padH).Radius(radius).Background(bg).Border(1, theme.ColorBorder).Gap(6).ClipX().Children(func() {
+	theme.QuoteSection(c, boxLabel, depth > 0).Children(func() {
 		origSite := firstNonEmpty(orig.Site, fallbackSite)
 		origAuthor := strings.TrimSpace(orig.AuthorName)
 		origHandle := strings.TrimPrefix(strings.TrimSpace(orig.AuthorUniqueID), "@")
-		if origAuthor != "" || origHandle != "" {
+		if depth > 0 || origAuthor != "" || origHandle != "" {
 			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(4).ClipX().Children(func() {
+				if depth > 0 {
+					ui.Text(c, "引用").FontSize(12).TextColor(theme.ColorTextMuted).SingleLine().Shrink(0)
+				}
 				if origAuthor != "" {
 					display := "@" + origAuthor
 					if strings.EqualFold(strings.TrimSpace(origSite), "x") && origHandle != "" {
 						display = origAuthor
 					}
-					ui.Text(c, display).FontSize(12).FontWeight(600).TextColor(theme.ColorTextMuted).SingleLine().Shrink(1)
+					ui.Text(c, display).FontSize(13).FontWeight(600).TextColor(theme.ColorTextMain).SingleLine().Shrink(1)
 				}
 				if origHandle != "" && (!strings.EqualFold(origHandle, origAuthor) || origAuthor == "") {
 					ui.Text(c, "@"+origHandle).FontSize(12).TextColor(theme.ColorTextMuted).SingleLine().Shrink(1)
@@ -414,37 +407,29 @@ func (p *Page) renderSubOriginBoxDepth(
 }
 
 func (p *Page) renderSubRichCard(c *ui.Context, h pagekit.Host, card *companionapi.ItemRichCardDTO) {
-	ui.Column(c).
-		FillWidth().
-		Padding(8, 10).
-		Radius(8).
-		Background(theme.ColorBgPanel).
-		Border(1, theme.ColorBorder).
-		Gap(4).
-		ClipX().
-		Children(func() {
-			if card.Label != "" {
-				ui.Text(c, card.Label).FontSize(11).FontWeight(600).TextColor(theme.ColorTextMuted).SingleLine()
+	ui.Column(c).FillWidth().Padding(4, 0).Gap(4).ClipX().Children(func() {
+		if card.Label != "" {
+			ui.Text(c, card.Label).FontSize(11).FontWeight(600).TextColor(theme.ColorTextMuted).SingleLine()
+		}
+		if card.Title != "" {
+			ui.Text(c, card.Title).FontSize(13).FontWeight(600).TextColor(theme.ColorTextMain).MaxLines(2)
+		}
+		if card.Desc != "" {
+			ui.Text(c, card.Desc).FontSize(12).LineHeight(theme.LineHeightCompact).TextColor(theme.ColorTextMuted).MaxLines(2)
+		}
+		if mediaview.IsSafeExternalURL(card.URL) {
+			u := card.URL
+			btn := ui.ButtonBase(c).
+				Label("打开外链 "+firstNonEmpty(card.Title, card.Label)).
+				Padding(2, 0)
+			btn.Children(func() {
+				ui.Text(c, "在浏览器中打开").FontSize(12).FontWeight(500).TextColor(theme.ColorAccent).SingleLine()
+			})
+			if btn.Clicked() {
+				_ = h.OpenExternal(u)
 			}
-			if card.Title != "" {
-				ui.Text(c, card.Title).FontSize(13).FontWeight(600).TextColor(theme.ColorTextMain).MaxLines(2)
-			}
-			if card.Desc != "" {
-				ui.Text(c, card.Desc).FontSize(12).LineHeight(theme.LineHeightCompact).TextColor(theme.ColorTextMuted).MaxLines(2)
-			}
-			if mediaview.IsSafeExternalURL(card.URL) {
-				u := card.URL
-				btn := ui.ButtonBase(c).
-					Label("打开外链 "+firstNonEmpty(card.Title, card.Label)).
-					Padding(2, 0)
-				btn.Children(func() {
-					ui.Text(c, "在浏览器中打开").FontSize(12).FontWeight(500).TextColor(theme.ColorAccent).SingleLine()
-				})
-				if btn.Clicked() {
-					_ = h.OpenExternal(u)
-				}
-			}
-		})
+		}
+	})
 }
 
 func (p *Page) renderVideoPreviewCard(c *ui.Context, h pagekit.Host, item companionapi.FeedItem, videos []playableSegment) {

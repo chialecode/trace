@@ -1119,6 +1119,7 @@ func TestHomeXReplyHintThreadPartOriginAndNestedQuoteDepthCap(t *testing.T) {
 			t.Fatalf("mobile home missing %q; texts=%v", want, tt.Texts())
 		}
 	}
+	saveOptionalShot(t, tt, "home-nested-412x1600")
 	if tt.HasText("第三层嵌套不应展示") {
 		t.Fatalf("mobile home rendered depth-3 nested origin; texts=%v", tt.Texts())
 	}

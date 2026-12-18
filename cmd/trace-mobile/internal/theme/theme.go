@@ -177,7 +177,7 @@ func SecondaryPillButton(c *ui.Context, text, label string) ui.Element {
 		Padding(12, 20).
 		MinHeight(46).
 		Material(glass.Glass{Style: glass.Regular, Tint: ColorGlassTintPill, Interactive: true}).
-		Border(1, ColorBorderStrong).
+		Border(0, ui.Color{}).
 		Shadow(0, 2, 10, -2, ColorShadowSoft).
 		TextColor(ColorTextMain).
 		Justify(ui.Center).

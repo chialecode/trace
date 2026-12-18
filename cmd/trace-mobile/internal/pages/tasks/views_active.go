@@ -181,12 +181,12 @@ func (p *Page) renderDownloadTaskCard(c *ui.Context, h pagekit.Host, task compan
 								ui.Text(c, title).FontSize(14).FontWeight(600).TextColor(theme.ColorTextMain).SingleLine().Shrink(1)
 								renderSiteTag(c, task.Site)
 								if isDegradedDownloadTask(task) {
-									ui.Box(c).Padding(1, 5).Radius(4).Background(theme.ColorBgSecondary).Border(1, theme.ColorBorder).Shrink(0).Children(func() {
+									ui.Box(c).Padding(1, 5).Radius(4).Background(theme.ColorBgSecondary).Shrink(0).Children(func() {
 										ui.Text(c, "本地缓存已保留").FontSize(10).FontWeight(600).TextColor(theme.ColorTextMuted).SingleLine()
 									})
 								}
 								if task.Source == "auto" {
-									ui.Box(c).Padding(1, 5).Radius(4).Background(theme.ColorBgSecondary).Border(1, theme.ColorBorder).Shrink(0).Children(func() {
+									ui.Box(c).Padding(1, 5).Radius(4).Background(theme.ColorBgSecondary).Shrink(0).Children(func() {
 										ui.Text(c, "自动").FontSize(10).FontWeight(600).TextColor(theme.ColorTextMuted).SingleLine()
 									})
 								}
@@ -657,7 +657,7 @@ func (p *Page) renderDownloadDetailView(c *ui.Context, h pagekit.Host, r *ui.Rou
 						ui.Text(c, firstNonEmpty(task.Title, task.TargetID)).
 							FontSize(16).FontWeight(600).TextColor(theme.ColorTextMain).MaxLines(2).Grow(1).Shrink(1)
 						if isDegraded {
-							ui.Box(c).Padding(2, 7).Radius(999).Background(theme.ColorBgSecondary).Border(1, theme.ColorBorder).Shrink(0).Children(func() {
+							ui.Box(c).Padding(2, 7).Radius(999).Background(theme.ColorBgSecondary).Shrink(0).Children(func() {
 								ui.Text(c, "本地缓存已保留").FontSize(10).FontWeight(600).TextColor(theme.ColorTextMuted).SingleLine()
 							})
 						}
@@ -835,7 +835,7 @@ func (p *Page) renderDownloadDetailView(c *ui.Context, h pagekit.Host, r *ui.Rou
 				}
 
 				// Per-file progress list.
-				ui.Column(c).FillWidth().Padding(14).Radius(12).Background(theme.ColorBgMain).Border(1, theme.ColorBorder).Gap(8).ClipX().Children(func() {
+				ui.Column(c).FillWidth().Padding(14).Radius(12).Background(theme.ColorBgMain).Gap(8).ClipX().Children(func() {
 					ui.Text(c, fmt.Sprintf("逐文件进度（%d 个文件）", len(resp.Files))).
 						FontSize(14).FontWeight(600).TextColor(theme.ColorTextMain)
 					if len(resp.Files) == 0 {
@@ -869,7 +869,7 @@ func (p *Page) renderDownloadDetailView(c *ui.Context, h pagekit.Host, r *ui.Rou
 
 				// Sanitized retry attempts (host only, never signed URLs).
 				if len(resp.Attempts) > 0 {
-					ui.Column(c).FillWidth().Padding(14).Radius(12).Background(theme.ColorBgMain).Border(1, theme.ColorBorder).Gap(6).ClipX().Children(func() {
+					ui.Column(c).FillWidth().Padding(14).Radius(12).Background(theme.ColorBgMain).Gap(6).ClipX().Children(func() {
 						ui.Text(c, fmt.Sprintf("分段重试记录（已脱敏，%d 条）", len(resp.Attempts))).
 							FontSize(14).FontWeight(600).TextColor(theme.ColorTextMain)
 						for idx, att := range resp.Attempts {

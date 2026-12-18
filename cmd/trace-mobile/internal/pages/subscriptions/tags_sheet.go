@@ -115,21 +115,20 @@ func (p *Page) renderTagsEditorSheet(c *ui.Context, h pagekit.Host, sub companio
 						pr := preset
 						selected := activePresetID == pr.ID
 						cardBg := theme.ColorBgMain
-						borderCol := theme.ColorBorder
+
 						titleCol := theme.ColorTextMain
 						if selected {
 							cardBg = theme.ColorAccentBg
-							borderCol = theme.ColorAccent
+
 							titleCol = theme.ColorAccent
 						}
-						btn := ui.Button(c.Key("preset-"+pr.ID), "").
+						btn := ui.ButtonBase(c.Key("preset-"+pr.ID)).
 							Label("选择追踪预设："+pr.Name).
 							FillWidth().
 							MinHeight(52).
 							Padding(10, 12).
 							Radius(10).
 							Background(cardBg).
-							Border(1, borderCol).
 							Justify(ui.Start).
 							AlignItems(ui.Center).
 							Disabled(p.tagsSaving)
@@ -199,7 +198,7 @@ func (p *Page) renderTagsEditorSheet(c *ui.Context, h pagekit.Host, sub companio
 				}
 
 				if p.tagsShowAdvanced {
-					ui.Column(c).FillWidth().Padding(8, 12).Radius(10).Background(theme.ColorBgPanel).Border(1, theme.ColorBorder).Gap(8).ClipX().Children(func() {
+					ui.Column(c).FillWidth().Padding(8, 12).Radius(10).Background(theme.ColorBgPanel).Gap(8).ClipX().Children(func() {
 						for _, def := range mobileCapabilityTags {
 							d := def
 							on := hasMobileTag(draft, d.ID)

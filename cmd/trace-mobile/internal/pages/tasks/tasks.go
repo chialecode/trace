@@ -494,7 +494,6 @@ func (p *Page) renderFeedbackBanners(c *ui.Context) {
 			Padding(8, 12).
 			Radius(10).
 			Background(theme.ColorBgSecondary).
-			Border(1, theme.ColorBorder).
 			AlignItems(ui.Center).
 			Justify(ui.SpaceBetween).
 			Gap(8).

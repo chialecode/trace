@@ -710,7 +710,6 @@ func (p *Page) renderGridCard(c *ui.Context, h pagekit.Host, item companionapi.L
 		Grow(1).Basis(0).
 		Radius(16).
 		Background(theme.ColorBgMain).
-		Border(1, theme.ColorBorder).
 		Shadow(0, 3, 12, -2, theme.ColorShadowSoft).
 		Clip()
 
@@ -928,14 +927,14 @@ func (p *Page) renderFilterSheet(
 }
 
 func filterChip(c *ui.Context, key, text, label string, selected bool) ui.Element {
-	bg := theme.ColorBgMain
+	bg := theme.ColorBgPanel
 	txtCol := theme.ColorTextMain
-	borderCol := theme.ColorBorderStrong
+
 	weight := 500
 	if selected {
 		bg = theme.ColorAccentBg
 		txtCol = theme.ColorAccent
-		borderCol = theme.ColorAccent.Alpha(0.45)
+
 		weight = 600
 	}
 	btn := ui.ButtonBase(c.Key(key)).
@@ -944,7 +943,6 @@ func filterChip(c *ui.Context, key, text, label string, selected bool) ui.Elemen
 		Padding(6, 14).
 		Radius(999).
 		Background(bg).
-		Border(1, borderCol).
 		Center()
 	btn.Children(func() {
 		ui.Text(c, text).FontSize(13).FontWeight(weight).TextColor(txtCol).SingleLine()
@@ -953,12 +951,12 @@ func filterChip(c *ui.Context, key, text, label string, selected bool) ui.Elemen
 }
 
 func sourceRow(c *ui.Context, key, name, meta string, selected bool) ui.Element {
-	bg := theme.ColorBgMain
-	borderCol := theme.ColorBorder
+	bg := theme.ColorBgPanel
+
 	txtCol := theme.ColorTextMain
 	if selected {
 		bg = theme.ColorAccentBg
-		borderCol = theme.ColorAccent.Alpha(0.45)
+
 		txtCol = theme.ColorAccent
 	}
 	btn := ui.ButtonBase(c.Key(key)).
@@ -968,7 +966,6 @@ func sourceRow(c *ui.Context, key, name, meta string, selected bool) ui.Element 
 		Padding(10, 14).
 		Radius(14).
 		Background(bg).
-		Border(1, borderCol).
 		Justify(ui.Start).
 		AlignItems(ui.Center)
 	btn.Children(func() {
@@ -987,7 +984,7 @@ func (p *Page) renderGridSkeleton(c *ui.Context, cols int) {
 		for r := 0; r < 3; r++ {
 			ui.Row(c.Key(r)).FillWidth().Gap(10).Children(func() {
 				for col := 0; col < cols; col++ {
-					ui.Column(c.Key(col)).Grow(1).Basis(0).Padding(6).Gap(6).Radius(16).Background(theme.ColorBgMain).Border(1, theme.ColorBorder).Children(func() {
+					ui.Column(c.Key(col)).Grow(1).Basis(0).Padding(6).Gap(6).Radius(16).Background(theme.ColorBgMain).Children(func() {
 						ui.Box(c).FillWidth().AspectRatio(16.0 / 9.0).Radius(11).Background(theme.ColorBgSecondary)
 						ui.Box(c).FillWidth().Height(14).Radius(5).Background(theme.ColorBgSecondary)
 						ui.Box(c).WidthPercent(65).Height(11).Radius(5).Background(theme.ColorBgSecondary)

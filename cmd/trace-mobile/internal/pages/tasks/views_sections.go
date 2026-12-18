@@ -66,15 +66,9 @@ func (p *Page) renderLiveRecordingCard(c *ui.Context, h pagekit.Host, rec compan
 	expanded := p.expandedLiveIncs[recKey]
 	busy := p.busyActionKey == "live:stop:"+recKey
 
-	borderCol := theme.ColorBorder
-	if rec.Recording {
-		borderCol = ui.RGBA(194, 65, 12, 0.35)
-	}
-
 	theme.GlassCard(c.Key("live-"+recKey)).
 		Label("直播录制卡片："+recKey).
 		Padding(14, 15).
-		Border(1, borderCol).
 		Gap(8).
 		Children(func() {
 			ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(8).ClipX().Children(func() {
@@ -446,7 +440,7 @@ func (p *Page) renderPendingDownloadCard(c *ui.Context, h pagekit.Host, task com
 						ui.Text(c, firstNonEmpty(task.Title, task.TargetID)).
 							FontSize(14).FontWeight(600).TextColor(theme.ColorTextMain).SingleLine().Grow(1).Shrink(1)
 						if isDegraded {
-							ui.Box(c).Padding(2, 7).Radius(999).Background(theme.ColorBgSecondary).Border(1, theme.ColorBorder).Shrink(0).Children(func() {
+							ui.Box(c).Padding(2, 7).Radius(999).Background(theme.ColorBgSecondary).Shrink(0).Children(func() {
 								ui.Text(c, "本地缓存已保留").FontSize(10).FontWeight(600).TextColor(theme.ColorTextMuted).SingleLine()
 							})
 						}
@@ -610,7 +604,7 @@ func renderLiveIncidentSessionCard(c *ui.Context, sess companionapi.LiveIncident
 }
 
 func renderIncidentListBox(c *ui.Context, incidents []companionapi.LiveIncident) {
-	ui.Column(c).FillWidth().Padding(10, 12).Radius(10).Background(theme.ColorBgPanel).Border(1, theme.ColorBorder).Gap(6).ClipX().Children(func() {
+	ui.Column(c).FillWidth().Padding(10, 12).Radius(10).Background(theme.ColorBgPanel).Gap(6).ClipX().Children(func() {
 		for idx, inc := range incidents {
 			var parts []string
 			if ts := formatTimeShort(inc.At); ts != "" {
@@ -754,7 +748,7 @@ func renderSiteTag(c *ui.Context, site string) {
 func (p *Page) renderLoadingSkeleton(c *ui.Context) {
 	ui.Column(c).Grow(1).Basis(0).FillWidth().Padding(14).Gap(10).Background(theme.ColorBgPanel).ClipX().Children(func() {
 		for i := 0; i < 4; i++ {
-			ui.Column(c.Key(i)).FillWidth().Padding(14).Radius(12).Background(theme.ColorBgMain).Border(1, theme.ColorBorder).Gap(8).Children(func() {
+			ui.Column(c.Key(i)).FillWidth().Padding(14).Radius(12).Background(theme.ColorBgMain).Gap(8).Children(func() {
 				ui.Box(c).FillWidth().Height(14).Radius(4).Background(theme.ColorBgSecondary)
 				ui.Box(c).Width(160).Height(10).Radius(4).Background(theme.ColorBgSecondary)
 				ui.Box(c).FillWidth().Height(6).Radius(3).Background(theme.ColorBgSecondary)

@@ -250,9 +250,8 @@ func (p *Page) renderThreadPostCard(
 				if hiddenCount > 0 {
 					ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).ClipX().Children(func() {
 						renderMobileThreadDots(c, 36)
-						btn := ui.Button(c, "").
+						btn := ui.ButtonBase(c).
 							Label("展开自回复串 "+key).
-							Background(ui.Color{}).
 							Padding(4, 0).
 							AlignSelf(ui.Start)
 						btn.Children(func() {
@@ -267,9 +266,8 @@ func (p *Page) renderThreadPostCard(
 					})
 				} else if len(parts) > xThreadMaxInline && expanded {
 					ui.Row(c).FillWidth().Padding(6, 0, 0, 46).AlignItems(ui.Center).ClipX().Children(func() {
-						btn := ui.Button(c, "").
+						btn := ui.ButtonBase(c).
 							Label("收起自回复串 "+key).
-							Background(ui.Color{}).
 							Padding(2, 0).
 							AlignSelf(ui.Start)
 						btn.Children(func() {
@@ -339,9 +337,8 @@ func (p *Page) renderSegmentText(c *ui.Context, h pagekit.Host, siteID, expandKe
 		if expanded {
 			lbl = "收起"
 		}
-		toggleBtn := ui.Button(c, "").
+		toggleBtn := ui.ButtonBase(c).
 			Label(lbl+"正文").
-			Background(ui.Color{}).
 			Padding(2, 0).
 			AlignSelf(ui.Start)
 		toggleBtn.Children(func() {
@@ -378,12 +375,7 @@ func (p *Page) renderCompactThreadVideoCardSized(c *ui.Context, h pagekit.Host, 
 
 	card := ui.Row(c.Key("tv-"+fmt.Sprint(idx))).
 		FillWidth().
-		Padding(9, 10).
-		Gap(10).
-		Radius(theme.InnerRadius).
-		Background(theme.ColorBgSecondary).
-		Border(1, theme.ColorBorder).
-		AlignItems(ui.Center).
+		Padding(4, 0).Gap(10).AlignItems(ui.Center).
 		ClipX().
 		Label("播放 " + cardTitle)
 	card.Children(func() {
@@ -848,9 +840,8 @@ func (p *Page) renderPostTextWithVideo(c *ui.Context, h pagekit.Host, item compa
 			if expanded {
 				lbl = "收起"
 			}
-			toggleBtn := ui.Button(c, "").
+			toggleBtn := ui.ButtonBase(c).
 				Label(lbl+"正文").
-				Background(ui.Color{}).
 				Padding(2, 0).
 				AlignSelf(ui.Start)
 			toggleBtn.Children(func() {
@@ -878,7 +869,7 @@ func (p *Page) renderExternalLinks(c *ui.Context, h pagekit.Host, links []compan
 	ui.Row(c).FillWidth().Wrap().Gap(6).Children(func() {
 		for i, lnk := range links {
 			u := lnk.URL
-			btn := ui.Button(c.Key(i), "").
+			btn := ui.ButtonBase(c.Key(i)).
 				Label("打开链接 "+lnk.Label).
 				MinHeight(32).
 				Padding(4, 10).
@@ -1012,7 +1003,6 @@ func (p *Page) renderPostVideoCard(c *ui.Context, h pagekit.Host, item companion
 		Gap(11).
 		Radius(theme.ThumbRadius).
 		Background(theme.ColorBgSecondary).
-		Border(1, theme.ColorBorder).
 		AlignItems(ui.Center).
 		Label("播放 " + cardTitle)
 	card.Children(func() {
@@ -1173,9 +1163,8 @@ func (p *Page) renderMobileXHandleLink(c *ui.Context, h pagekit.Host, rawHandle 
 		ui.Text(c, "@"+trimmed).FontSize(fontSize).TextColor(theme.ColorTextMuted).SingleLine().Shrink(1)
 		return false
 	}
-	btn := ui.Button(c, "").
+	btn := ui.ButtonBase(c).
 		Label(label).
-		Background(ui.Color{}).
 		Padding(0).
 		Shrink(1).
 		ClipX()
@@ -1205,9 +1194,8 @@ func (p *Page) renderMobileReplyHint(c *ui.Context, h pagekit.Host, target *comp
 	ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(4).ClipX().Children(func() {
 		if strings.HasPrefix(hint, "回复 @") {
 			if profURL, ok := mobileXProfileURL(handle); ok {
-				btn := ui.Button(c, "").
+				btn := ui.ButtonBase(c).
 					Label("回复目标 @" + handle).
-					Background(ui.Color{}).
 					Padding(0).
 					Shrink(1).
 					ClipX()
@@ -1222,9 +1210,8 @@ func (p *Page) renderMobileReplyHint(c *ui.Context, h pagekit.Host, target *comp
 			}
 			if hasStatusURL {
 				ui.Text(c, "·").FontSize(fontSize).TextColor(theme.ColorTextMuted).SingleLine().Shrink(0)
-				stBtn := ui.Button(c, "").
+				stBtn := ui.ButtonBase(c).
 					Label("回复原帖 " + sid).
-					Background(ui.Color{}).
 					Padding(0).
 					Shrink(0)
 				stBtn.Children(func() {
@@ -1237,9 +1224,8 @@ func (p *Page) renderMobileReplyHint(c *ui.Context, h pagekit.Host, target *comp
 			return
 		}
 		if hasStatusURL {
-			stBtn := ui.Button(c, "").
+			stBtn := ui.ButtonBase(c).
 				Label("回复原帖 " + sid).
-				Background(ui.Color{}).
 				Padding(0).
 				Shrink(1).
 				ClipX()
@@ -1265,7 +1251,7 @@ func (p *Page) renderMusicBar(c *ui.Context, h pagekit.Host, m *companionapi.Mus
 		}
 	}
 	if musicURL, ok := mobileDouyinMusicURL(m.ID); ok {
-		btn := ui.Button(c, "").
+		btn := ui.ButtonBase(c).
 			Label("打开抖音配乐 "+strings.TrimSpace(m.ID)).
 			FillWidth().
 			Padding(6, 10).
@@ -1326,129 +1312,112 @@ func (p *Page) renderOriginBoxDepth(c *ui.Context, h pagekit.Host, itemKey, fall
 	if orig == nil {
 		return
 	}
-	bg := theme.ColorBgSecondary
-	padV, padH := float32(11), float32(13)
-	radius := theme.ThumbRadius
 	boxLabel := "原内容卡片 " + firstNonEmpty(orig.ID, orig.AuthorName, "origin")
 	if depth > 0 {
-		bg = theme.ColorBgMain
-		padV, padH = 9, 11
-		radius = 10
 		boxLabel = "内层引用卡片 " + firstNonEmpty(orig.ID, orig.AuthorName, "nested")
 	}
-	ui.Column(c).
-		Label(boxLabel).
-		FillWidth().
-		Padding(padV, padH).
-		Radius(radius).
-		Background(bg).
-		Border(1, theme.ColorBorder).
-		Gap(6).
-		ClipX().
-		Children(func() {
-			if orig.Unavailable {
-				reason := firstNonEmpty(orig.UnavailableReason, "原内容已删除或不可见")
-				ui.Text(c, reason).FontSize(13).TextColor(theme.ColorTextMuted)
-				return
+	theme.QuoteSection(c, boxLabel, depth > 0).Children(func() {
+		if orig.Unavailable {
+			if depth > 0 {
+				ui.Text(c, "引用").FontSize(12).TextColor(theme.ColorTextMuted).SingleLine()
 			}
-			origSite := firstNonEmpty(orig.Site, fallbackSite)
-			origIsX := strings.EqualFold(strings.TrimSpace(origSite), "x")
-			origAuthorName := strings.TrimSpace(orig.AuthorName)
-			origHandle := strings.TrimPrefix(strings.TrimSpace(orig.AuthorUniqueID), "@")
-			origPostURL, hasOrigPostURL := mobileOriginPostURL(origSite, orig.CanonicalURL, orig.ID, origHandle)
-			if origAuthorName != "" || origHandle != "" || hasOrigPostURL {
-				ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(6).ClipX().Children(func() {
-					ui.Row(c).AlignItems(ui.Center).Gap(4).Grow(1).Basis(0).ClipX().Children(func() {
-						if origAuthorName != "" {
-							ui.Text(c, origAuthorName).FontSize(12).FontWeight(600).TextColor(theme.ColorTextMuted).SingleLine().Shrink(1)
-						}
-						if origHandle != "" {
-							if origIsX {
-								p.renderMobileXHandleLink(c, h, origHandle, 12, "打开X原帖主页 @"+origHandle)
-							} else {
-								ui.Text(c, "@"+origHandle).FontSize(12).FontWeight(600).TextColor(theme.ColorTextMuted).SingleLine().Shrink(1)
-							}
-						}
-						if orig.Site != "" && depth == 0 {
-							ui.Text(c, "· "+mediaview.SiteLabel(orig.Site)).FontSize(12).TextColor(theme.ColorTextMuted).SingleLine().Shrink(0)
-						}
-					})
-					if hasOrigPostURL {
-						origBtn := ui.Button(c, "").
-							Label("打开原内容 "+firstNonEmpty(orig.ID, origHandle, "origin")).
-							Background(ui.Color{}).
-							Padding(2, 4).
-							Shrink(0)
-						origBtn.Children(func() {
-							ui.Text(c, "原内容").FontSize(12).FontWeight(500).TextColor(theme.ColorAccent).SingleLine()
-						})
-						if origBtn.Clicked() {
-							_ = h.OpenExternal(origPostURL)
+			reason := firstNonEmpty(orig.UnavailableReason, "原内容已删除或不可见")
+			ui.Text(c, reason).FontSize(13).TextColor(theme.ColorTextMuted)
+			return
+		}
+		origSite := firstNonEmpty(orig.Site, fallbackSite)
+		origIsX := strings.EqualFold(strings.TrimSpace(origSite), "x")
+		origAuthorName := strings.TrimSpace(orig.AuthorName)
+		origHandle := strings.TrimPrefix(strings.TrimSpace(orig.AuthorUniqueID), "@")
+		origPostURL, hasOrigPostURL := mobileOriginPostURL(origSite, orig.CanonicalURL, orig.ID, origHandle)
+		if depth > 0 || origAuthorName != "" || origHandle != "" || hasOrigPostURL {
+			ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(6).ClipX().Children(func() {
+				ui.Row(c).AlignItems(ui.Center).Gap(4).Grow(1).Basis(0).ClipX().Children(func() {
+					if depth > 0 {
+						ui.Text(c, "引用").FontSize(12).TextColor(theme.ColorTextMuted).SingleLine().Shrink(0)
+					}
+					if origAuthorName != "" {
+						ui.Text(c, origAuthorName).FontSize(13).FontWeight(600).TextColor(theme.ColorTextMain).SingleLine().Shrink(1)
+					}
+					if origHandle != "" {
+						if origIsX {
+							p.renderMobileXHandleLink(c, h, origHandle, 12, "打开X原帖主页 @"+origHandle)
+						} else {
+							ui.Text(c, "@"+origHandle).FontSize(12).FontWeight(600).TextColor(theme.ColorTextMuted).SingleLine().Shrink(1)
 						}
 					}
+					if orig.Site != "" && depth == 0 {
+						ui.Text(c, "· "+mediaview.SiteLabel(orig.Site)).FontSize(12).TextColor(theme.ColorTextMuted).SingleLine().Shrink(0)
+					}
 				})
-			}
-			p.renderMobileReplyHint(c, h, orig.InReplyTo, nil, 11)
-			if orig.Title != "" && orig.Title != orig.Text {
-				ui.Text(c, orig.Title).FontSize(13).FontWeight(600).TextColor(theme.ColorTextMain).MaxLines(2)
-			}
-			if orig.Text != "" {
-				maxLines := 6
-				if depth > 0 {
-					maxLines = 4
+				if hasOrigPostURL {
+					origBtn := ui.ButtonBase(c).
+						Label("打开原内容 "+firstNonEmpty(orig.ID, origHandle, "origin")).
+						Padding(2, 4).
+						Shrink(0)
+					origBtn.Children(func() {
+						ui.Text(c, "原内容").FontSize(12).FontWeight(500).TextColor(theme.ColorAccent).SingleLine()
+					})
+					if origBtn.Clicked() {
+						_ = h.OpenExternal(origPostURL)
+					}
 				}
-				ui.Text(c, orig.Text).FontSize(13).LineHeight(theme.LineHeightBody).TextColor(theme.ColorTextMain).MaxLines(maxLines)
+			})
+		}
+		p.renderMobileReplyHint(c, h, orig.InReplyTo, nil, 11)
+		if orig.Title != "" && orig.Title != orig.Text {
+			ui.Text(c, orig.Title).FontSize(13).FontWeight(600).TextColor(theme.ColorTextMain).MaxLines(2)
+		}
+		if orig.Text != "" {
+			maxLines := 6
+			if depth > 0 {
+				maxLines = 4
 			}
-			if links := mediaview.ExtractLinksForSite(origSite, orig.Text, orig.Links); len(links) > 0 {
-				p.renderExternalLinks(c, h, links)
-			}
-			if len(media.Images) > 0 {
-				p.renderPostImages(c, h, media.Images)
-			}
-			for vi, vid := range media.Videos {
-				p.renderCompactThreadVideoCardSized(c, h, itemKey, vid, vi, depth > 0)
-			}
-			if orig.Card != nil {
-				p.renderRichCard(c, h, orig.Card)
-			}
-			// Strictly cap nested origin recursion at 1 level (DEC-091).
-			if depth == 0 && orig.Origin != nil {
-				p.renderOriginBoxDepth(c, h, itemKey, origSite, orig.Origin, nestedMedia, mobileOriginMedia{}, depth+1)
-			}
-		})
+			ui.Text(c, orig.Text).FontSize(13).LineHeight(theme.LineHeightBody).TextColor(theme.ColorTextMain).MaxLines(maxLines)
+		}
+		if links := mediaview.ExtractLinksForSite(origSite, orig.Text, orig.Links); len(links) > 0 {
+			p.renderExternalLinks(c, h, links)
+		}
+		if len(media.Images) > 0 {
+			p.renderPostImages(c, h, media.Images)
+		}
+		for vi, vid := range media.Videos {
+			p.renderCompactThreadVideoCardSized(c, h, itemKey, vid, vi, depth > 0)
+		}
+		if orig.Card != nil {
+			p.renderRichCard(c, h, orig.Card)
+		}
+		// Strictly cap nested origin recursion at 1 level (DEC-091).
+		if depth == 0 && orig.Origin != nil {
+			p.renderOriginBoxDepth(c, h, itemKey, origSite, orig.Origin, nestedMedia, mobileOriginMedia{}, depth+1)
+		}
+	})
 }
 
 func (p *Page) renderRichCard(c *ui.Context, h pagekit.Host, card *companionapi.ItemRichCardDTO) {
-	ui.Column(c).
-		FillWidth().
-		Padding(10, 12).
-		Radius(10).
-		Background(theme.ColorBgPanel).
-		Border(1, theme.ColorBorder).
-		Gap(4).
-		Children(func() {
-			if card.Label != "" {
-				ui.Text(c, card.Label).FontSize(11).FontWeight(600).TextColor(theme.ColorTextMuted).SingleLine()
+	ui.Column(c).FillWidth().Padding(4, 0).Gap(4).ClipX().Children(func() {
+		if card.Label != "" {
+			ui.Text(c, card.Label).FontSize(11).FontWeight(600).TextColor(theme.ColorTextMuted).SingleLine()
+		}
+		if card.Title != "" {
+			ui.Text(c, card.Title).FontSize(13).FontWeight(600).TextColor(theme.ColorTextMain).MaxLines(2)
+		}
+		if card.Desc != "" {
+			ui.Text(c, card.Desc).FontSize(12).LineHeight(theme.LineHeightCompact).TextColor(theme.ColorTextMuted).MaxLines(2)
+		}
+		if mediaview.IsSafeExternalURL(card.URL) {
+			u := card.URL
+			btn := ui.ButtonBase(c).
+				Label("打开外链 "+firstNonEmpty(card.Title, card.Label)).
+				Padding(2, 0).AlignSelf(ui.Start)
+			btn.Children(func() {
+				ui.Text(c, "在浏览器中打开").FontSize(12).FontWeight(500).TextColor(theme.ColorAccent)
+			})
+			if btn.Clicked() {
+				_ = h.OpenExternal(u)
 			}
-			if card.Title != "" {
-				ui.Text(c, card.Title).FontSize(13).FontWeight(600).TextColor(theme.ColorTextMain).MaxLines(2)
-			}
-			if card.Desc != "" {
-				ui.Text(c, card.Desc).FontSize(12).LineHeight(theme.LineHeightCompact).TextColor(theme.ColorTextMuted).MaxLines(2)
-			}
-			if mediaview.IsSafeExternalURL(card.URL) {
-				u := card.URL
-				btn := ui.Button(c, "").
-					Label("打开外链 "+firstNonEmpty(card.Title, card.Label)).
-					Background(ui.Color{}).Padding(2, 0).AlignSelf(ui.Start)
-				btn.Children(func() {
-					ui.Text(c, "在浏览器中打开").FontSize(12).FontWeight(500).TextColor(theme.ColorAccent)
-				})
-				if btn.Clicked() {
-					_ = h.OpenExternal(u)
-				}
-			}
-		})
+		}
+	})
 }
 
 func (p *Page) triggerOpenImages(h pagekit.Host, items []mediaview.ImageItem, idx int) {
