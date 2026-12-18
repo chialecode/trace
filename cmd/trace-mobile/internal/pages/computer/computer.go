@@ -1,4 +1,4 @@
-// Package computer implements the 我的电脑 tab for TRACE mobile (FR-MOB-017, ui.md §3.12).
+// Package computer implements the 我的电脑 tab for TRACE mobile (FR-MOB-017, FR-MOB-031, ui.md §3.12).
 package computer
 
 import (
@@ -94,6 +94,13 @@ func (p *Page) View(c *ui.Context, h pagekit.Host) {
 						}
 					})
 
+					// Mobile app version & LAN update card (DEC-110, ui.md §3.12)
+					if uh, ok := h.(pagekit.AppUpdateHost); ok {
+						renderSectionCard(c, "手机端应用与更新", func() {
+							renderAppUpdateCard(c, uh)
+						})
+					}
+
 					// Read-only site login statuses (FR-MOB-017 / FR-MOB-025)
 					renderSectionCard(c, "站点登录状态（仅电脑端管理）", func() {
 						sites := snap.Sites
@@ -149,6 +156,233 @@ func (p *Page) View(c *ui.Context, h pagekit.Host) {
 // Keep scrolling surfaces opaque and avoid re-blurring large card shadows.
 func computerCard(c *ui.Context) ui.Element {
 	return ui.Column(c).FillWidth().Radius(theme.CardRadius).Background(theme.ColorBgMain).ClipX()
+}
+
+func renderAppUpdateCard(c *ui.Context, uh pagekit.AppUpdateHost) {
+	u := uh.AppUpdateSnapshot()
+
+	curVer := firstNonEmpty(u.InstalledVersion, "未知")
+	if u.ChannelLabel != "" {
+		curVer = fmt.Sprintf("%s（%s）", curVer, u.ChannelLabel)
+	}
+	renderKVRow(c, "当前版本", curVer)
+	if u.InstalledVersionCode > 0 {
+		theme.GlassInsetDivider(c)
+		renderKVRow(c, "版本代码", fmt.Sprintf("%d", u.InstalledVersionCode))
+	}
+
+	theme.GlassInsetDivider(c)
+
+	ui.Column(c).FillWidth().Padding(14, 16).Gap(10).ClipX().Children(func() {
+		switch u.State {
+		case pagekit.UpdateChecking:
+			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).ClipX().Children(func() {
+				ui.Box(c).Size(8, 8).Radius(4).Background(theme.ColorAccent).Shrink(0)
+				ui.Text(c, "正在检查电脑端更新…").FontSize(13.5).FontWeight(500).TextColor(theme.ColorTextMuted).SingleLine().Grow(1).Shrink(1)
+			})
+
+		case pagekit.UpdateAvailable:
+			verLabel := pagekit.DisplayVersion(u.Remote.VersionName)
+			ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(8).ClipX().Children(func() {
+				ui.Row(c).AlignItems(ui.Center).Gap(6).Grow(1).Shrink(1).ClipX().Children(func() {
+					if u.Compatible {
+						ui.Box(c).Padding(2, 8).Radius(999).Background(theme.ColorAccentBg).Shrink(0).Children(func() {
+							ui.Text(c, "发现新版本").FontSize(11).FontWeight(600).TextColor(theme.ColorAccent).SingleLine()
+						})
+					} else {
+						ui.Box(c).Padding(2, 8).Radius(999).Background(theme.ColorWarnBg).Shrink(0).Children(func() {
+							ui.Text(c, "不兼容").FontSize(11).FontWeight(600).TextColor(theme.ColorWarnText).SingleLine()
+						})
+					}
+					ui.Text(c, verLabel).FontSize(14).FontWeight(600).TextColor(theme.ColorTextMain).SingleLine().Grow(1).Shrink(1)
+				})
+				if u.Remote.VersionCode > 0 {
+					ui.Text(c, fmt.Sprintf("#%d", u.Remote.VersionCode)).FontSize(12).TextColor(theme.ColorTextFaint).SingleLine().Shrink(0)
+				}
+			})
+
+			var meta []string
+			if u.Remote.SizeBytes > 0 {
+				meta = append(meta, formatBytes(uint64(u.Remote.SizeBytes)))
+			}
+			if len(u.Remote.ABIs) > 0 {
+				meta = append(meta, strings.Join(u.Remote.ABIs, " / "))
+			}
+			if len(meta) > 0 {
+				ui.Text(c, strings.Join(meta, " · ")).FontSize(12.5).TextColor(theme.ColorTextMuted).SingleLine()
+			}
+			if notes := strings.TrimSpace(u.Remote.Notes); notes != "" {
+				ui.Text(c, notes).FontSize(12.5).LineHeight(theme.LineHeightCompact).TextColor(theme.ColorTextMuted).MaxLines(3)
+			}
+
+			if !u.Compatible {
+				reason := firstNonEmpty(u.IncompatReason, "该安装包与当前手机不兼容，无法覆盖安装")
+				ui.Row(c).
+					FillWidth().
+					Padding(10, 12).
+					Radius(theme.InnerRadius).
+					Background(theme.ColorWarnBg).
+					Border(1, theme.ColorWarnBorder).
+					AlignItems(ui.Center).
+					Gap(8).
+					ClipX().
+					Children(func() {
+						theme.DrawIcon(c, "alert-circle", 16, theme.ColorWarnText, 1.9)
+						ui.Text(c, reason).FontSize(12.5).LineHeight(theme.LineHeightCompact).TextColor(theme.ColorWarnText).Grow(1).Shrink(1)
+					})
+				if theme.SecondaryPillButton(c, "重新检查", "检查手机端更新").FillWidth().Clicked() {
+					uh.CheckAppUpdate(true)
+				}
+			} else {
+				btnText := "下载并安装更新"
+				btnLabel := "下载并安装更新"
+				if u.HasPartial || u.PausedByCancel {
+					btnText = "继续下载"
+					btnLabel = "继续下载更新"
+					hint := "已暂停下载，点击继续断点续传"
+					if u.DownloadedBytes > 0 && u.TotalBytes > 0 {
+						hint = fmt.Sprintf("已保留断点缓存（%s / %s），点击继续续传", formatBytes(uint64(u.DownloadedBytes)), formatBytes(uint64(u.TotalBytes)))
+					}
+					ui.Text(c, hint).FontSize(12).TextColor(theme.ColorTextMuted).LineHeight(theme.LineHeightCompact)
+				}
+				if theme.PrimaryPillButton(c, btnText, btnLabel).FillWidth().Clicked() {
+					uh.StartAppUpdateDownload()
+				}
+			}
+
+		case pagekit.UpdateDownloading:
+			verLabel := pagekit.DisplayVersion(u.Remote.VersionName)
+			ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(8).ClipX().Children(func() {
+				ui.Text(c, fmt.Sprintf("正在下载 %s", verLabel)).FontSize(13.5).FontWeight(600).TextColor(theme.ColorTextMain).SingleLine().Grow(1).Shrink(1)
+				ui.Text(c, fmt.Sprintf("%.0f%%", u.Progress*100)).FontSize(12.5).FontWeight(600).TextColor(theme.ColorAccent).SingleLine().Shrink(0)
+			})
+			renderProgressBar(c, u.Progress)
+			var stats []string
+			if u.TotalBytes > 0 {
+				stats = append(stats, fmt.Sprintf("%s / %s", formatBytes(uint64(u.DownloadedBytes)), formatBytes(uint64(u.TotalBytes))))
+			} else if u.DownloadedBytes > 0 {
+				stats = append(stats, formatBytes(uint64(u.DownloadedBytes)))
+			}
+			if u.SpeedBps > 0 {
+				stats = append(stats, formatSpeed(u.SpeedBps))
+			}
+			if len(stats) > 0 {
+				ui.Text(c, strings.Join(stats, " · ")).FontSize(12).TextColor(theme.ColorTextMuted).SingleLine()
+			}
+			if theme.SecondaryPillButton(c, "取消", "取消下载更新").FillWidth().Clicked() {
+				uh.CancelAppUpdateDownload()
+			}
+
+		case pagekit.UpdateVerifying:
+			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).ClipX().Children(func() {
+				ui.Box(c).Size(8, 8).Radius(4).Background(theme.ColorAccent).Shrink(0)
+				ui.Text(c, "正在校验安装包完整性与签名…").FontSize(13.5).FontWeight(600).TextColor(theme.ColorTextMain).SingleLine().Grow(1).Shrink(1)
+			})
+			ui.Text(c, "正在核验 SHA-256 摘要与签名证书，请稍候。").FontSize(12).TextColor(theme.ColorTextMuted).LineHeight(theme.LineHeightCompact)
+
+		case pagekit.UpdateNeedPermission:
+			ui.Row(c).
+				FillWidth().
+				Padding(10, 12).
+				Radius(theme.InnerRadius).
+				Background(theme.ColorWarnBg).
+				Border(1, theme.ColorWarnBorder).
+				AlignItems(ui.Center).
+				Gap(8).
+				ClipX().
+				Children(func() {
+					theme.DrawIcon(c, "alert-circle", 16, theme.ColorWarnText, 1.9)
+					ui.Text(c, "安装包已就绪，请先开启“允许安装未知应用”权限；开启后返回 TRACE 将自动继续安装。").
+						FontSize(12.5).LineHeight(theme.LineHeightCompact).TextColor(theme.ColorWarnText).Grow(1).Shrink(1)
+				})
+			if theme.PrimaryPillButton(c, "前往系统设置", "前往开启未知来源安装权限").FillWidth().Clicked() {
+				uh.OpenUnknownSourcesSettings()
+			}
+			if theme.SecondaryPillButton(c, "我已开启，立即安装", "复查权限并安装更新").FillWidth().Clicked() {
+				uh.InstallDownloadedUpdate()
+			}
+
+		case pagekit.UpdateReadyToInstall:
+			verLabel := pagekit.DisplayVersion(u.Remote.VersionName)
+			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).ClipX().Children(func() {
+				ui.Box(c).Padding(2, 8).Radius(999).Background(theme.ColorSuccessBg).Border(1, theme.ColorSuccessBorder).Shrink(0).Children(func() {
+					ui.Text(c, "已校验就绪").FontSize(11).FontWeight(600).TextColor(theme.ColorSuccessText).SingleLine()
+				})
+				ui.Text(c, verLabel).FontSize(14).FontWeight(600).TextColor(theme.ColorTextMain).SingleLine().Grow(1).Shrink(1)
+			})
+			if theme.PrimaryPillButton(c, "立即安装", "安装手机端更新").FillWidth().Clicked() {
+				uh.InstallDownloadedUpdate()
+			}
+
+		case pagekit.UpdateError:
+			ui.Row(c).
+				FillWidth().
+				Padding(10, 12).
+				Radius(theme.InnerRadius).
+				Background(theme.ColorErrorBg).
+				Border(1, theme.ColorErrorBorder).
+				AlignItems(ui.Center).
+				Gap(8).
+				ClipX().
+				Children(func() {
+					theme.DrawIcon(c, "alert-circle", 16, theme.ColorError, 1.9)
+					ui.Text(c, firstNonEmpty(u.ErrorMessage, "更新失败，请重试")).
+						FontSize(12.5).LineHeight(theme.LineHeightCompact).TextColor(theme.ColorError).Grow(1).Shrink(1)
+				})
+			if u.HasPartial {
+				ui.Text(c, "已保留未完成断点，点击重试将自动断点续传。").FontSize(12).TextColor(theme.ColorTextMuted)
+			}
+			ui.Row(c).FillWidth().Gap(10).Children(func() {
+				if theme.PrimaryPillButton(c, "重试", "重试手机端更新").Grow(1).Basis(0).Clicked() {
+					uh.RetryAppUpdate()
+				}
+				if theme.SecondaryPillButton(c, "检查更新", "检查手机端更新").Grow(1).Basis(0).Clicked() {
+					uh.CheckAppUpdate(true)
+				}
+			})
+
+		default: // UpdateUpToDate
+			statusText := "连接电脑后可检查局域网更新"
+			dotCol := theme.ColorTextFaint
+			if u.Checked {
+				if !u.Remote.Available {
+					statusText = "电脑端暂未提供手机端安装包"
+					dotCol = theme.ColorTextFaint
+				} else {
+					statusText = "当前已是最新版本"
+					dotCol = theme.ColorDotGreen
+				}
+			}
+			ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(10).ClipX().Children(func() {
+				ui.Row(c).AlignItems(ui.Center).Gap(7).Grow(1).Shrink(1).ClipX().Children(func() {
+					ui.Box(c).Size(7, 7).Radius(3.5).Background(dotCol).Shrink(0)
+					ui.Text(c, statusText).FontSize(13).TextColor(theme.ColorTextMuted).SingleLine().Grow(1).Shrink(1)
+				})
+				btn := theme.CompactGlassPillButton(c, "检查手机端更新", false)
+				btn.Children(func() {
+					ui.Text(c, "检查更新").FontSize(12.5).FontWeight(600).TextColor(theme.ColorAccent).SingleLine()
+				})
+				if btn.Clicked() {
+					uh.CheckAppUpdate(true)
+				}
+			})
+		}
+	})
+}
+
+func renderProgressBar(c *ui.Context, progress float64) {
+	ui.Box(c).FillWidth().Height(6).Radius(3).Background(theme.ColorBorder).Clip().Draw(func(painter *ui.Painter, r ui.Rect) {
+		frac := float32(progress)
+		if frac < 0 {
+			frac = 0
+		}
+		if frac > 1 {
+			frac = 1
+		}
+		if frac > 0 {
+			painter.Fill(ui.Rect{X: r.X, Y: r.Y, W: r.W * frac, H: r.H}, theme.ColorAccent, 3)
+		}
+	})
 }
 
 func renderSectionCard(c *ui.Context, title string, content func()) {
@@ -276,6 +510,13 @@ func formatBytes(n uint64) string {
 	default:
 		return fmt.Sprintf("%d B", n)
 	}
+}
+
+func formatSpeed(bps int64) string {
+	if bps <= 0 {
+		return ""
+	}
+	return formatBytes(uint64(bps)) + "/s"
 }
 
 func firstNonEmpty(a, b string) string {

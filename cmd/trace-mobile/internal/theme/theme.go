@@ -254,7 +254,7 @@ func PaintIcon(p *ui.Painter, r ui.Rect, name string, col ui.Color, strokeWidth 
 	case "subscriptions":
 		p.StrokePath((&ui.Path{}).Circle(x(12), y(8), s(4)), strokeWidth, col)
 		p.StrokePath((&ui.Path{}).MoveTo(x(4.5), y(20)).QuadTo(x(4.5), y(14.5), x(12), y(14.5)).QuadTo(x(19.5), y(14.5), x(19.5), y(20)), strokeWidth, col)
-	case "tasks":
+	case "tasks", "download":
 		p.StrokePath((&ui.Path{}).
 			MoveTo(x(12), y(3.5)).LineTo(x(12), y(15)).
 			MoveTo(x(7.5), y(10.5)).LineTo(x(12), y(15)).LineTo(x(16.5), y(10.5)).

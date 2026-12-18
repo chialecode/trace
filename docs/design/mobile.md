@@ -59,7 +59,7 @@
 - **鉴权**：除 `pair` 两个端点外，每个请求带 `Authorization: Bearer <设备令牌>`；同一来源 1 分钟失败 5 次后 10 分钟内一律 `429`（与远程版相同）。
 - **来源过滤**：只接受 `10.0.0.0/8`、`172.16.0.0/12`、`192.168.0.0/16`、`169.254.0.0/16`、`fc00::/7`、`fe80::/10`、回环，以及到达虚拟网卡的 `100.64.0.0/10` 来源（与监听地址的规则一致，第 3 节），其余来源一律返回 `403 forbidden_source`（不进入鉴权，也不读请求体）。
 - **限制**：请求体上限 64 KiB；没有 CORS，不提供网页；响应只含界面需要的 DTO，不含 Cookie、站点签名地址、流地址与本机绝对路径（条目只用条目键与清单里的相对路径）。
-- **版本**：请求与响应带 `X-Trace-Companion-Protocol`（从 `1` 开始，与远程版协议各自编号）、程序版本与通道；协议不同返回 `409 protocol_mismatch` 并带两边版本（NFR-MOB-VER-001）。
+- **版本与协议豁免（[DEC-110](../decisions.md#dec-110)）**：请求与响应带 `X-Trace-Companion-Protocol`（从 `1` 开始，与远程版协议各自编号）、程序版本与通道；协议不同返回 `409 protocol_mismatch` 并带两边版本（NFR-MOB-VER-001）。为避免手机端协议落后后陷入“连不上电脑就无法从电脑更新”的死锁，仅 `GET`/`HEAD /api/v1/mobile/update` 与 `GET`/`HEAD /api/v1/mobile/update/apk` 这两个更新端点位于来源过滤（Step 1）与失败限流（Step 2）之后、**豁免 Step 3 严格协议号相等校验**（若带 `X-Trace-Channel` 不等于服务端通道仍返回 `409 channel_mismatch`），同时**强制执行 Step 5 已配对设备 Bearer 令牌常数时间鉴权与 `dev.Channel == server.channel`**（未鉴权一律 `401`，绝不降级匿名），且不要求电脑端已登录站点。
 - **日志**：记连接、配对、移除与错误类别、设备 ID 与来源地址；不记令牌、配对码、请求体与媒体路径的查询串。哨兵测试覆盖。
 
 <a id="endpoints"></a>
@@ -78,6 +78,8 @@
 | `GET tasks/downloads`、`GET tasks/downloads/{id}` | `CacheService.Tasks`、`TaskDetail` | 下载任务与逐文件详情 |
 | `GET tasks/queues`、`GET live/recordings`、`GET live/incidents`、`GET checks/plan`、`GET conflicts`、`GET transfers` | 对应服务方法 | 缓存队列、直播录制、录制异常、检查计划（手机放在“订阅”里，同电脑端）、内容冲突（只读）、导入导出（只读）；手机按电脑端任务页的四组（进行中、直播、待处理、记录）组织 |
 | `GET events` | `EventHub` | WebSocket，第 5.4 节 |
+| `GET/HEAD mobile/update` | 电脑端本地 APK 仓库（`internal/companion`） | 返回当前通道可用手机端 APK 元数据（版本、`versionCode`、`packageName`、`minSdk`、`abis`、`sizeBytes`、`sha256`、`certSha256`、`fileName`、`updatedAt`、`minProtocol`、`targetProtocol`、`notes`），无包返回 `200` + `available: false`；豁免协议号相等校验，强制已配对设备鉴权，不要求站点登录，不含本机绝对路径（[DEC-110](../decisions.md#dec-110)） |
+| `GET/HEAD mobile/update/apk` | 电脑端本地 APK 仓库（`internal/companion`） | 下载当前通道已校验 APK，原生支持 `Range`/`If-Range`/`HEAD`、禁用 gzip；可选 `?sha256=<hex>` 不匹配时返回 `409 conflict` 防换包拼坏断点续传；携带 `Content-Type: application/vnd.android.package-archive`、`X-Trace-APK-SHA256`、`X-Trace-APK-Version-Code`、强 `ETag`、`Cache-Control: no-store`、`X-Content-Type-Options: nosniff`（[DEC-110](../decisions.md#dec-110)） |
 
 <a id="commands"></a>
 ### 5.3 控制端点
@@ -94,13 +96,13 @@
 | `GET/HEAD live/recordings/{id}/preview` 与 `preview.m3u8`（FR-MOB-030） | 录制中 `.part` 文件 Range 代理与 RFC 8216 v7 fMP4 HLS 字节范围播放列表（`Cache-Control: no-store`，用于手机端系统播放器连续实时预览） |
 | `DELETE devices/self` | 手机解除配对 |
 
-- 命令返回服务层的结果或错误类别（`auth_required` 带站点、`risk_control`、`rate_limited`、`conflict`、`unsupported` 等），手机按 FR-ERR-001 的口径显示。`GET status` 同时增量返回 `capabilities`、`mdnsActive` 与 `preventSleep` 字段（保持协议版本 `1` 向前兼容）。
+- 命令返回服务层的结果或错误类别（`auth_required` 带站点、`risk_control`、`rate_limited`、`conflict`、`unsupported` 等），手机按 FR-ERR-001 的口径显示。`GET status` 同时增量返回 `capabilities`（含 `mobile_update` 等增量能力标识）、`mdnsActive` 与 `preventSleep` 字段（保持协议版本 `1` 向前兼容）。
 - 不提供：登录与凭证、设置修改、删除媒体、导入导出、远程版管理、退出电脑端（FR-MOB-025）。
 
 <a id="events"></a>
 ### 5.4 事件
 
-- `GET events` 升级为 WebSocket，转发 `task:changed`、`cache:changed`、`cache_queue.updated`、`feed:changed`、`subs:changed`、`subs:check`、`live:changed`、`auth:changed`（只带站点与状态），另有 `bye{reason}`。进度类事件按连接合并，至多每秒一次。
+- `GET events` 升级为 WebSocket，转发 `task:changed`、`cache:changed`、`cache_queue.updated`、`feed:changed`、`subs:changed`、`subs:check`、`live:changed`、`auth:changed`（只带站点与状态）、`mobile:update_changed`（电脑端导入、刷新或移除手机端 APK 时广播，在线手机即时重拉 `/api/v1/mobile/update`），另有 `bye{reason}`。进度类事件按连接合并，至多每秒一次。
 - 心跳：服务端每 5 秒 ping，15 秒收不到 pong 就关闭；手机 15 秒收不到任何帧就判定断开（FR-MOB-006）。
 - 每台手机的发送队列有上限（256 条），满了就丢弃最旧的进度事件并标记“需要全量刷新”，不阻塞 `EventHub`（INV-13）。
 
@@ -120,7 +122,7 @@
 ### 7.1 工程与依赖
 
 - 独立的 MyGo 应用 `cmd/trace-mobile/`，自己的 `mygo.json`：名称“TRACE”，标识符 `app.desktop.trace`（正式版图标与旁边的 `-dev` 图标由 MyGo 自动按通道选用），`android.minSdk` `26`，`android.permissions` 声明 `["CAMERA"]`（`INTERNET`、`ACCESS_NETWORK_STATE`、`POST_NOTIFICATIONS` 由 MyGo 自动加入清单）；可选 `android.adaptiveIcon` 与 `android.splash`。开发版由 MyGo 自动加后缀（“TRACE Dev”、`app.desktop.trace.dev`），两者可在同一台手机并存（与电脑端通道隔离一致）。
-- 依赖边界：只链接 MyGo、`ui`、`ui/mobile`、`plugins/videoplayer`、手机端自有的小型 Android Kotlin 原生模块（`codeccheck` 承载 `network_security_config.xml` 与 `MediaCodecList` 解码能力查询、`qrscanner` 承载 CameraX `Preview`+`ImageAnalysis` 与 `com.google.zxing:core` 离线扫码、`shareintent` 承载 `ACTION_SEND` `text/plain` 分享接收、`mdns` 承载 `NsdManager` + `CHANGE_WIFI_MULTICAST_STATE` 局域网自动发现），以及纯 Go 客户端包 `internal/companionclient`（与电脑端共用无依赖的 `internal/companionapi`）；**不链接** `internal/site/...`、`internal/credential`、`internal/download`、`internal/live`、`internal/subscription`、`internal/library`、`internal/service`、`internal/companion`。`tools/check` 用 `go list -deps ./cmd/trace-mobile` 严格拦截依赖越界。
+- 依赖边界：只链接 MyGo、`ui`、`ui/mobile`、`plugins/videoplayer`、手机端自有的小型 Android Kotlin 原生模块（`codeccheck` 承载 `network_security_config.xml` 与 `MediaCodecList` 解码能力查询、`qrscanner` 承载 CameraX `Preview`+`ImageAnalysis` 与 `com.google.zxing:core` 离线扫码、`shareintent` 承载 `ACTION_SEND` `text/plain` 分享接收、`mdns` 承载 `NsdManager` + `CHANGE_WIFI_MULTICAST_STATE` 局域网自动发现、`appupdater` 承载 `REQUEST_INSTALL_PACKAGES` + `UpdateFileProvider` 局域网 APK 校验与拉起安装），以及纯 Go 客户端包 `internal/companionclient`（与电脑端共用无依赖的 `internal/companionapi`）；**不链接** `internal/site/...`、`internal/credential`、`internal/download`、`internal/live`、`internal/subscription`、`internal/library`、`internal/service`、`internal/companion`。`tools/check` 用 `go list -deps ./cmd/trace-mobile` 严格拦截依赖越界。
 - **局域网自动发现安全边界（FR-MOB-030）**：配对地址均不可达时，手机通过 `NsdManager` 浏览 `_trace-companion._tcp.` 并仅筛选与配对记录 `node`、`channel` 一致的局域网私有地址，再继续以配对时固定的 TLS 1.3 证书指纹（`rec.FP`）发起校验连接；绝不信任未固定证书，也不改写 `rec.FP`，仅在固定指纹握手与状态校验通过后更新本地保存的地址列表。
 - 帖子卡片、时间与大小格式化等纯展示代码，能与电脑端共用的抽成不依赖服务层的小包；不为共用而把 `internal/ui` 整体搬进手机端。
 
@@ -142,6 +144,25 @@
 - 前台（`resume`、`App.OnActivate`）才连接；进入后台（`suspend`）立即关闭 WebSocket 与转发、停止播放，不常驻后台、不用推送服务。
 - 自动重连只在前台进行，按 2、5、10、30 秒退避，之后每 30 秒；手机没联网（`mygo.Network`）时不重试，显示“手机没有连接网络”。
 
+<a id="mobile-update"></a>
+### 7.5 从电脑端检查并更新手机端应用（DEC-110）
+
+- **定位与隔离**：仅限已配对 Android 手机在局域网/VPN 内经固定证书指纹的 TLS 1.3 连接向电脑端检查、断点下载并安装同通道手机端 APK（`stable` → `app.desktop.trace`，`dev` → `app.desktop.trace.dev`，`test` 通道不参与）；手机仍不访问外网或站点，不经云服务中转。
+- **电脑端多来源 APK 仓库（`internal/companion/mobile_update.go`）**：
+  - 发现优先级：① `<DataDir>/mobile-updates/`（最高优先：桌面「设置 › 移动端」手动导入、`tools/package -mobile` 或 `-install` 自动同步写入的 dev APK，或未来桌面更新器缓存）；② `<InstallDir>/mobile/`（随程序目录附带，由 `internal/shell` 透传 `loc.InstallDir`）；③ 仅 `dev` 通道允许环境变量 `TRACE_MOBILE_APK_DIR`（供联调与测试，绝不硬编码本机路径）。
+  - 所有扫描与哈希均在后台协程执行并按 `(path, size, mtime)` 缓存，**绝不在 `Status()` 或桌面 UI 主线程同步读盘或算哈希**。每个通道按 `packageName == companionapi.AndroidPackageForChannel(channel)` 硬过滤：跨通道 APK 扫描静默跳过、手动导入返回明确中文错误；手动导入先流式写入 `<DataDir>/mobile-updates/.import-*.tmp` → 验包与通道匹配 → 原子落盘为规范文件名并清理同目录旧 APK → 刷新缓存并广播 `mobile:update_changed`；移除导入包仅删除 `<DataDir>/mobile-updates/` 内文件并回退到低优先级来源。对客户端与 UI 仅暴露来源标签（`imported`/`bundled`/`env`）与规范文件名，绝不泄露本机绝对路径。
+- **纯 Go APK 解析与验签（`internal/companion/apk_inspect.go`，零第三方依赖）**：
+  - 严格拒绝符号链接、非常规文件与超过 `150 MiB` 的文件；
+  - 校验 ZIP 结构、`classes.dex` 与 `AndroidManifest.xml`（限 `4 MiB` 防 ZIP bomb）；
+  - 完整解析二进制 AXML（支持 UTF-8 与 UTF-16LE `StringPool`、`ResourceMap`、`StartElement`），提取 `package`、`android:versionCode`（含可选 `versionCodeMajor`）、`android:versionName` 与 `minSdkVersion`；
+  - 枚举 `lib/<abi>/libmygoapp.so` 提取排序去重后的 `abis`；
+  - 解析 ZIP EOCD 前的 APK Signing Block（魔数 `APK Sig Block 42`，兼容 v2 `0x7109871a` / v3 `0xf05368c0` / v3.1 `0x1b93ad61`）提取首个 X.509 证书 DER 并计算小写十六进制 `certSha256`，无有效签名证书即拒绝；
+  - 流式计算完整 APK `sha256` 与 `sizeBytes`。
+- **手机端 `appupdater` 原生模块与断点下载（`cmd/trace-mobile/internal/appupdater/`、`internal/companionclient`）**：
+  - `AndroidManifest.xml` 声明 `REQUEST_INSTALL_PACKAGES` 并注册专属子类 `UpdateFileProvider : androidx.core.content.FileProvider()`（`authorities="${applicationId}.update.fileprovider"`，避免与 MyGo 宿主已声明的 `androidx.core.content.FileProvider` 触发 AGP Manifest Merger 冲突），配合最小权限 `res/xml/trace_update_file_paths.xml` 仅暴露 `<cache-path name="updates" path="updates/" />`；模块 Gradle 显式声明 `androidx.core:core:1.16.0`（同步登记于 `tools/internal/build/mobile_notices.go`）。
+  - 下载前通过 `PackageManager` 核对本机 `packageName`、`longVersionCode`、`Build.SUPPORTED_ABIS` 与当前已安装签名证书 `certSha256`：先比较 `remote.VersionCode > installed.VersionCode`（同值时以 `companionapi.CompareAppVersion` 二级比较），并在下载前拦截 ABI 不兼容或证书指纹不一致（避免覆盖安装时系统静默失败）。
+  - 下载使用 `StreamHTTPClient()` 写入 `<cacheDir>/updates/<sha256>.apk.part`，附带 `?sha256=<expected>`（若电脑端换包返回 `409 conflict` 立即重置重下）并支持 `Range`/`If-Range` 断点续传；下载完成做全量流式 SHA-256 核验与 `getPackageArchiveInfo` 二次验包/验签，原子重命名为 `.apk` 后拉起系统安装；缺少未知来源安装权限时跳转 `ACTION_MANAGE_UNKNOWN_APP_SOURCES` 并在 `App.OnDidBecomeActive` 自动复查权限恢复安装；每次 App 启动自动清理 `<cacheDir>/updates/` 下残留 `.apk`/`.part`（严守 `NFR-MOB-DATA-001`）。
+
 <a id="states"></a>
 ## 8. 连接状态与错误
 
@@ -155,7 +176,7 @@
 | 证书指纹不符 | “电脑的身份变了，请重新扫码”（不自动信任） | 重新扫码 |
 | `401` | “这台电脑已移除本机，请重新扫码” | 重新扫码 |
 | `403`（来源不被接受） | “电脑只接受同一局域网或 VPN 内的连接” | 重试 |
-| `409 protocol_mismatch` | 两边版本，以及“请更新手机上的 TRACE / 电脑上的 TRACE” | 打开下载页（更新手机时） |
+| `409 protocol_mismatch` | 两边版本，以及“请更新手机上的 TRACE / 电脑上的 TRACE”；需要更新手机时自动经强鉴权豁免接口查询电脑端是否有同通道新版 APK | 从电脑下载并安装更新（电脑有兼容包时直接内嵌完成），或手动更新 / 打开下载页 |
 | `429` | “尝试次数过多，请 10 分钟后再试” | — |
 | `status.loggedIn=false` | “请先在电脑上登录一个站点” | 重试 |
 | `bye: exit / update / disabled / revoked` | “电脑上的 TRACE 已退出 / 正在更新 / 已关闭手机连接 / 已移除本机” | 重试、重新扫码 |
@@ -191,9 +212,9 @@
 
 - **版本**：手机端版本号跟随电脑端的版本线（`0.1.x`，开发版带 `-dev.<时间>`）；能否连接只看协议版本，手机端不必每周跟着更新（NFR-MOB-VER-001）。
 - **通道**：正式版手机只配对正式版电脑端，开发版只配对开发版（二维码与 `pair` 都校验 `channel`）；`trace-test` 演练身份不参与移动端。
-- **构建环境**：**JDK 17**（MyGo `v0.10.0` 固定 Gradle `8.14.3` + `jvmToolchain(17)`，与 Android Studio 附带的 JBR 25 不兼容，需通过 `JAVA_HOME` 指定 JDK 17）、Android SDK（`compileSdk`/`targetSdk` 36，`build-tools` 36.0.0）、NDK，`mygo doctor` 检查；Windows 上使用 MyGo `v0.10.0` 需在 `.mygo/android/` 补放 `gradlew.bat`（并在使用代理时向 Gradle 转发 `-Dhttp(s).proxyHost/Port`），待上游修复后移除该绕过（`OSS-010`）。Gradle 与依赖在第一次构建时下载。iOS 只能在装 Xcode 的 Mac 上构建。
-- **打包**（计划）：`go run ./tools/package -mobile` 调用 `mygo build -platform android`（或按需单 ABI `android/arm64`，约 `14.6 MB`；全三 ABI APK 约 `39.5 MB`），输出 `dist/trace-mobile/<通道>/`（只留最新一份）；开发版用调试签名。正式版签名密钥放仓库外与 GitHub `release` 环境（同更新签名私钥的做法），生成与保管要用户授权；APK 由发布流程附在 GitHub Release（DEC-085 ⑦），不上架应用商店。打包与发布改动属于高风险清单。**许可与第三方声明清单（发布 APK 必做）**：`cmd/trace-mobile/mygo.json` 已声明 `"license": "MIT"` 并在 `resources` 中附带 `../../LICENSE`；实现 `-mobile` 打包或人工发布 Android APK 时，必须先调用 `tools/internal/build.MobileThirdPartyNotices` 生成移动端 `THIRD-PARTY-NOTICES.txt`（覆盖 Go 标准库、`cmd/trace-mobile/internal/theme/fonts/OFL.txt`、Android 实际链接的 Go 模块、AndroidX CameraX `1.6.2` Apache-2.0 与内置 `libyuv` BSD-3-Clause、`com.google.zxing:core:3.5.4` Apache-2.0 与 `NOTICE`、MyGo Android 宿主依赖及完整 Apache-2.0 原文；并对照 `build.gradle.kts` 做版本漂移门禁），通过临时 `resources` 一并打入 APK 且随包附于发布目录。
-- **手机端更新**：没有应用内自更新；遇到 `protocol_mismatch` 且需要更新手机时，打开 GitHub Release 页面。
+- **构建环境**：MyGo 已锁定 `v0.11.1`（`go.mod` `tool github.com/egoist/mygo/cmd/mygo`，统一使用 `go tool mygo` 调用）；内置 `gradlew.bat` 并升级至 Gradle `9.1.0` + AGP `8.13.2` + `jvmTarget = JVM_17`，已直接兼容 Android Studio 附带的 JBR 25 与标准 JDK 17（不再需要 `v0.10.0` 时手工补放 `gradlew.bat` 或降级 JDK 的绕过）；另需 Android SDK（`compileSdk`/`targetSdk` 36+）、NDK，`go tool mygo doctor` 检查；本机使用 HTTP 代理时仍需按需通过 `GRADLE_OPTS` 转发代理参数。Gradle 与依赖在第一次构建时下载。iOS 只能在装 Xcode 的 Mac 上构建。
+- **打包**：`go run ./tools/package -mobile`（支持 `-abi all|arm64|amd64|arm` 默认 `all`，dev 通道下默认把已校验 APK 同步写入 dev 通道 `<DataDir>/mobile-updates/`（`-stage-dev=false` 可跳过），绝不触碰正式版目录；`go run ./tools/package -install` 装完桌面开发版后，若 `cmd/trace-mobile`、`internal/companionapi`、`internal/companionclient`、`go.mod`/`go.sum` 自已托管 APK 的提交（`dist/trace-mobile/dev/VERSION.txt` 的 `commit`）以来有变化、有未提交改动或尚未托管 APK，就自动重建并托管 dev APK，没变化时不重建、不增加耗时；构建失败只提示警告，不影响已完成的桌面安装，`-mobile-auto=false` 可关闭）通过 `build.WithConfig` 临时生成 `cmd/trace-mobile/mygo.json`，按通道严格写入 Android 包名（`stable` 为 `app.desktop.trace`，`dev` 为 `app.desktop.trace.dev`）与**单调递增 `android.versionCode`**（`stable` 为 `major*1_000_000 + minor*1_000 + patch`，`dev` 为 `int(now.UTC().Unix() / 10)`，规避 MyGo 默认剥离 `-dev.*` 导致同版本线 `versionCode` 停滞的问题），并经 `MYGO_LDFLAGS` 注入 `main.channel` 与 `main.version`；调用 `go tool mygo build -platform android[/<abi>]` 构建后，使用纯 Go APK 解析校验产出文件并仅保留最新一份产物于 `dist/trace-mobile/<通道>/`（附 `VERSION.txt`、`THIRD-PARTY-NOTICES.txt` 与 `SHA256SUMS.txt`）。开发版用调试签名；正式版签名密钥放仓库外与 GitHub `release` 环境（同更新签名私钥的做法），生成与保管要用户授权；APK 附在 GitHub Release（DEC-085 ⑦），不上架应用商店。打包与发布改动属于高风险清单。**许可与第三方声明清单（发布 APK 必做）**：`cmd/trace-mobile/mygo.json` 已声明 `"license": "MIT"` 并在 `resources` 中附带 `../../LICENSE`；`-mobile` 打包自动调用 `tools/internal/build.MobileThirdPartyNotices` 生成移动端 `THIRD-PARTY-NOTICES.txt`（覆盖 Go 标准库、`cmd/trace-mobile/internal/theme/fonts/OFL.txt`、Android 实际链接的 Go 模块、AndroidX CameraX `1.6.2` Apache-2.0 与内置 `libyuv` BSD-3-Clause、`com.google.zxing:core:3.5.4` Apache-2.0 与 `NOTICE`、AndroidX Core 及 MyGo Android 宿主依赖与完整 Apache-2.0 原文；并对照 `build.gradle.kts` 做版本漂移门禁），通过临时 `resources` 一并打入 APK 且随包附于发布目录。
+- **手机端更新（[DEC-110](../decisions.md#dec-110)）**：已配对手机连上电脑后，可通过局域网/VPN 从电脑端检查、断点下载、验签并拉起系统安装同通道新版 APK（详见第 7.5 节）；电脑端可通过「设置 › 移动端」导入本地 APK、随程序目录附带或由开发打包 `-stage-dev` 自动同步。遇到 `protocol_mismatch` 且需要更新手机时，连接页优先通过强鉴权豁免通道直接从电脑下载更新脱困；若电脑端未托管兼容安装包，再提示用户手动更新或打开下载页。
 
 <a id="phases"></a>
 ## 11. 分期与 issue

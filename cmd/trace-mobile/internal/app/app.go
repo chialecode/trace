@@ -26,6 +26,7 @@ import (
 	"trace.invalid/trace/internal/companionapi"
 	"trace.invalid/trace/internal/companionclient"
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/plugins/glass"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -90,6 +91,7 @@ type App struct {
 	postUpdate    func(func()) // optional test hook to marshal Update callbacks onto the test goroutine
 
 	pair pairingState
+	upd  appUpdateManager
 }
 
 // New creates an App ready to run in MyGo or ui.Tester.
@@ -139,6 +141,7 @@ func New(opts Options) *App {
 		imgCache:       companionclient.NewMemoryImageCache(companionclient.DefaultImageCacheBytes),
 		backoff:        companionclient.NewReconnectSchedule(),
 	}
+	a.initUpdateManager()
 	a.pages = [5]pagekit.TabPage{
 		home.New(),
 		library.New(),
@@ -201,6 +204,7 @@ func (a *App) Run() error {
 			}
 		}
 		a.setupWindows()
+		a.startUpdaterInit()
 		if recv, err := shareintent.Open(func(text string) {
 			a.HandleSharedText(text)
 		}); err == nil {
@@ -263,10 +267,18 @@ func (a *App) View(c *ui.Context) {
 	}
 	host := a.tabHost(idx)
 	showDock := a.routers[idx] == nil || !a.routers[idx].CanGoBack()
+	updSnap := a.AppUpdateSnapshot()
+	showUpdateIndicator := updSnap.ShowUpdateIndicator()
+	showUpdateBanner := showUpdateIndicator && idx != int(pagekit.TabComputer) && showDock
 
 	ui.Box(c).Fill().Background(theme.ColorCanvas).Children(func() {
-		ui.Box(c.Key(idx)).Fill().Children(func() {
-			a.pages[idx].View(c, host)
+		ui.Column(c).Fill().Children(func() {
+			if showUpdateBanner {
+				a.renderGlobalUpdateBanner(c, updSnap)
+			}
+			ui.Box(c.Key(idx)).Grow(1).Basis(0).FillWidth().Children(func() {
+				a.pages[idx].View(c, host)
+			})
 		})
 
 		if showDock {
@@ -284,6 +296,9 @@ func (a *App) View(c *ui.Context) {
 				if i == int(pagekit.TabTasks) {
 					it.Badge = badgeStr
 				}
+				if i == int(pagekit.TabComputer) {
+					it.Dot = showUpdateIndicator
+				}
 				dockItems[i] = it
 			}
 			sel := idx
@@ -297,6 +312,63 @@ func (a *App) View(c *ui.Context) {
 		}
 
 		a.shareSheet.View(c, host)
+	})
+}
+
+func (a *App) renderGlobalUpdateBanner(c *ui.Context, snap pagekit.AppUpdateSnapshot) {
+	ver := pagekit.DisplayVersion(snap.Remote.VersionName)
+	ui.Box(c).FillWidth().Padding(8, 12, 2, 12).Shrink(0).ClipX().Children(func() {
+		ui.Row(c).
+			Label("手机端新版本提示条").
+			FillWidth().
+			Padding(7, 10, 7, 12).
+			Gap(8).
+			Radius(999).
+			Material(glass.Glass{Style: glass.Regular, Tint: theme.ColorAccentGlassTint(0.92)}).
+			Border(1, theme.ColorAccent.Alpha(0.24)).
+			Shadow(0, 4, 14, -2, theme.ColorAccent.Alpha(0.12)).
+			AlignItems(ui.Center).
+			ClipX().
+			Children(func() {
+				ui.Box(c).Size(8, 8).Radius(4).Background(theme.ColorAccent).Shrink(0)
+				ui.Text(c, fmt.Sprintf("发现手机端新版本 %s", ver)).
+					FontSize(12.5).
+					FontWeight(600).
+					TextColor(theme.ColorTextMain).
+					SingleLine().
+					Grow(1).
+					Shrink(1)
+				goBtn := ui.ButtonBase(c).
+					Label("去更新").
+					Padding(5, 11).
+					MinHeight(30).
+					Radius(999).
+					Background(theme.ColorAccent).
+					Shrink(0).
+					Center()
+				goBtn.Children(func() {
+					ui.Text(c, "去更新").FontSize(12).FontWeight(600).TextColor(theme.ColorWhite).SingleLine()
+				})
+				if goBtn.Clicked() {
+					a.closeActiveMediaAndChildren()
+					a.mu.Lock()
+					a.activeTab = int(pagekit.TabComputer)
+					a.mu.Unlock()
+				}
+				closeBtn := ui.ButtonBase(c).
+					Label("关闭新版本提示").
+					Size(30, 30).
+					Radius(15).
+					Background(theme.ColorHover).
+					Shrink(0).
+					Center()
+				closeBtn.Children(func() {
+					theme.DrawIcon(c, "close", 13, theme.ColorTextMuted, 1.9)
+				})
+				if closeBtn.Clicked() {
+					a.DismissAppUpdateBanner()
+				}
+			})
 	})
 }
 
@@ -326,14 +398,18 @@ func (a *App) OnResignActive() {
 }
 
 // OnBecomeActive notifies open media players that the app regained active focus
-// (Android Activity.onResume) without auto-restarting paused playback.
+// (Android Activity.onResume) without auto-restarting paused playback, and
+// re-checks unknown-sources install permission when an update is waiting for it.
 func (a *App) OnBecomeActive() {
 	mediaview.ResumeLifecycleActive()
+	a.onAppBecameActiveCheckUpdate()
 }
 
 // Shutdown stops all active playback, closes pushed windows, tears down the
 // companion connection and loopback media proxy, and releases receivers on app exit.
 func (a *App) Shutdown() {
+	a.CancelAppUpdateDownload()
+	a.closeRecoveryUpdateClient()
 	a.SetForeground(false)
 	a.closeActiveMediaAndChildren()
 	a.closeShareReceiver()
@@ -353,6 +429,8 @@ func (a *App) SetForeground(fg bool) {
 	a.mu.Unlock()
 
 	if !fg {
+		a.CancelAppUpdateDownload()
+		a.closeRecoveryUpdateClient()
 		a.stopConnectionLocked(nil)
 		a.Update(func() {
 			a.stopQRScanner()
@@ -545,6 +623,7 @@ func (a *App) runConnectionSession(ctx context.Context, rec companionclient.Pair
 	}
 
 	a.backoff.Reset()
+	a.closeRecoveryUpdateClient()
 	a.mu.Lock()
 	if ctx.Err() != nil {
 		a.mu.Unlock()
@@ -577,6 +656,7 @@ func (a *App) runConnectionSession(ctx context.Context, rec companionclient.Pair
 			a.shareSheet.SubmitShared(a.tabHost(activeIdx), pendingShare)
 		}
 	})
+	a.CheckAppUpdate(false)
 
 	// Read WebSocket events until disconnect, bye, heartbeat timeout, or suspend.
 	for {
@@ -596,8 +676,11 @@ func (a *App) runConnectionSession(ctx context.Context, rec companionclient.Pair
 }
 
 func (a *App) dispatchEvent(ev companionclient.EventFrame) {
-	if ev.Type == "auth:changed" {
+	if ev.Type == companionapi.EventAuthChanged {
 		a.RefreshStatus()
+	}
+	if ev.Type == companionapi.EventMobileUpdateChanged {
+		a.CheckAppUpdate(false)
 	}
 	a.Update(func() {
 		for i, pg := range a.pages {
@@ -611,6 +694,9 @@ func (a *App) handleDisconnect(sessionCtx context.Context, ce *companionclient.E
 		return
 	}
 	a.stopConnectionLocked(ce)
+	if ce != nil && ce.Kind == companionclient.KindProtocolMismatch && (ce.UpdateSide == "mobile" || ce.UpdateSide == "") {
+		a.CheckAppUpdate(false)
+	}
 
 	a.mu.Lock()
 	fg := a.foreground
@@ -900,6 +986,7 @@ func (a *App) Unpair() {
 		cancel()
 	}
 	_ = a.store.ClearAll()
+	a.resetUpdateOnUnpair()
 	a.Update(func() {
 		a.stopQRScanner()
 		a.shareSheet.Reset()

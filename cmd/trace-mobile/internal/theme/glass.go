@@ -20,6 +20,7 @@ type FloatingTabItem struct {
 	Label    string
 	IconName string
 	Badge    string
+	Dot      bool
 }
 
 // GlassFloatingTabBar renders the iOS 26 style floating Liquid Glass capsule
@@ -90,6 +91,7 @@ func GlassFloatingTabBar(c *ui.Context, selected *int, opaque bool, items ...Flo
 
 			iconName := it.IconName
 			badge := it.Badge
+			showDot := it.Dot
 			tab.Children(func() {
 				iconWrap := ui.Box(c).Size(28, 22).Center()
 				iconWrap.Children(func() {
@@ -108,6 +110,13 @@ func GlassFloatingTabBar(c *ui.Context, selected *int, opaque bool, items ...Flo
 							Children(func() {
 								ui.Text(c, badge).FontSize(9.5).FontWeight(700).TextColor(ColorWhite).SingleLine()
 							})
+					} else if showDot {
+						ui.Box(c).
+							Absolute().Top(-2).Right(-4).ZIndex(2).
+							Size(9, 9).
+							Radius(4.5).
+							Background(ColorAccent).
+							Border(1.5, ColorWhite)
 					}
 				})
 				ui.Text(c, it.Label).FontSize(10.5).FontWeight(weight).TextColor(col).SingleLine()

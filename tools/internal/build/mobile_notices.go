@@ -79,6 +79,13 @@ var expectedMobileNativeGradleCoords = []mobileNativeGradleNotice{
 		License:       "Apache-2.0",
 	},
 	{
+		GroupArtifact: "androidx.core:core",
+		Version:       "1.16.0",
+		Component:     "AndroidX Core (FileProvider & PackageInfoCompat)",
+		Upstream:      "https://developer.android.com/jetpack/androidx/releases/core",
+		License:       "Apache-2.0",
+	},
+	{
 		GroupArtifact: "com.google.zxing:core",
 		Version:       "3.5.4",
 		Component:     "ZXing Core",

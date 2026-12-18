@@ -32,6 +32,14 @@ func (m *mobileShotCompanion) RejectPairing(string) error        { return nil }
 func (m *mobileShotCompanion) RenameDevice(string, string) error { return nil }
 func (m *mobileShotCompanion) RevokeDevice(string) error         { return nil }
 func (m *mobileShotCompanion) ResetIdentity() error              { return nil }
+func (m *mobileShotCompanion) ImportMobileAPK(string) (companion.MobileAPKStatus, error) {
+	return companion.MobileAPKStatus{}, nil
+}
+func (m *mobileShotCompanion) RefreshMobileAPK() *companion.MobileAPKStatus { return m.snap.MobileAPK }
+func (m *mobileShotCompanion) RemoveImportedMobileAPK() error {
+	m.snap.MobileAPK = nil
+	return nil
+}
 
 func mobileShotBaseSnapshot(enabled bool) companion.StatusSnapshot {
 	snap := companion.StatusSnapshot{
@@ -126,6 +134,9 @@ func mobileShotScenes(app *ui.App) []sceneSpec {
 				"手机连接时阻止电脑睡眠开关",
 				"移动端监听端口",
 				"应用移动端端口",
+				"手机端安装包卡片",
+				"导入手机端 APK",
+				"刷新手机端安装包",
 				"添加手机",
 				"重置移动端身份",
 			},
@@ -133,6 +144,8 @@ func mobileShotScenes(app *ui.App) []sceneSpec {
 				"允许手机连接",
 				"手机连接时阻止电脑睡眠",
 				"监听端口",
+				"手机端安装包",
+				"尚未发现当前通道的手机端安装包",
 			},
 		},
 		{
@@ -143,12 +156,30 @@ func mobileShotScenes(app *ui.App) []sceneSpec {
 				snap.SleepInhibited = true
 				snap.MDNSActive = true
 				snap.Devices = mobileShotDevices()
+				snap.MobileAPK = &companion.MobileAPKStatus{
+					Source:      companion.APKSourceImported,
+					Channel:     companionapi.ChannelStable,
+					PackageName: companionapi.AndroidPackageStable,
+					VersionName: "0.1.1",
+					VersionCode: 1001,
+					MinSDK:      26,
+					ABIs:        []string{"arm64-v8a", "armeabi-v7a", "x86_64"},
+					SizeBytes:   39_500_000,
+					SHA256:      strings.Repeat("ab", 32),
+					CertSHA256:  strings.Repeat("cd", 32),
+					FileName:    "trace-0.1.1-1001-abababab.apk",
+					UpdatedAt:   time.Now().UTC().Format(time.RFC3339),
+				}
 				openMobile(snap)
 			},
 			RequiredLabels: []string{
 				"设置移动端面板",
 				"移动端监听状态",
 				"手机连接时阻止电脑睡眠开关",
+				"手机端安装包卡片",
+				"导入手机端 APK",
+				"刷新手机端安装包",
+				"移除已导入手机端安装包",
 				"添加手机",
 				"已配对手机：主力 Android 手机",
 				"已配对手机：平板（客厅）",
@@ -158,6 +189,9 @@ func mobileShotScenes(app *ui.App) []sceneSpec {
 			RequiredTexts: []string{
 				"正在监听 192.168.1.24:47381 · 100.64.0.12:47381",
 				"手机连接时阻止电脑睡眠",
+				"手机端安装包",
+				"v0.1.1（versionCode 1001）",
+				"已导入",
 				"在线 · 192.168.1.50",
 				"电脑身份码：A1B2-C3D4-E5F6-0718",
 			},

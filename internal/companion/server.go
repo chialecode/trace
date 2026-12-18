@@ -42,6 +42,7 @@ type Server struct {
 	pairing          *pairingManager
 	hub              *eventHub
 	thumbs           *thumbCache
+	mobileUpdates    *mobileUpdateRepo
 	limiter          *failureLimiter
 	channel          string
 	nodeName         string
@@ -65,6 +66,7 @@ type ServerOptions struct {
 	Pairing          *pairingManager
 	Hub              *eventHub
 	Thumbs           *thumbCache
+	MobileUpdates    *mobileUpdateRepo
 	Channel          string
 	NodeName         string
 	Version          string
@@ -119,6 +121,7 @@ func NewServer(opt ServerOptions) *Server {
 		pairing:          opt.Pairing,
 		hub:              opt.Hub,
 		thumbs:           opt.Thumbs,
+		mobileUpdates:    opt.MobileUpdates,
 		limiter:          newFailureLimiter(),
 		channel:          opt.Channel,
 		nodeName:         opt.NodeName,
@@ -175,22 +178,30 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 3. Protocol version check (design §5.1, NFR-MOB-VER-001).
-	if clientProto := strings.TrimSpace(r.Header.Get(companionapi.HeaderProtocol)); clientProto != companionapi.ProtocolVersion {
-		clientVer := strings.TrimSpace(r.Header.Get(companionapi.HeaderVersion))
-		clientCh := strings.TrimSpace(r.Header.Get(companionapi.HeaderChannel))
-		writeError(w, http.StatusConflict, companionapi.CodeProtocolMismatch, "手机端与电脑端的协议版本不兼容", func(b *companionapi.ErrorBody) {
-			b.Error.ServerVersion = s.version
-			b.Error.ServerProtocol = companionapi.ProtocolVersion
-			b.Error.ServerChannel = s.channel
-			b.Error.ClientVersion = clientVer
-			b.Error.ClientProtocol = clientProto
-			b.Error.ClientChannel = clientCh
-		})
-		return
-	}
-
 	rel := strings.TrimPrefix(r.URL.Path, companionapi.APIPrefix)
+	isMobileUpdateRoute := (rel == "mobile/update" || rel == "mobile/update/apk") &&
+		(r.Method == http.MethodGet || r.Method == http.MethodHead)
+
+	// 3. Protocol version check (design §5.1, NFR-MOB-VER-001, DEC-110).
+	// Mobile update endpoints are exempt from strict protocol equality so an
+	// older mobile client stuck in protocol_mismatch can still download the
+	// matching-channel APK; channel matching runs after Step 5 Bearer auth so
+	// unauthenticated requests unconditionally return 401 and count toward rate limits.
+	if !isMobileUpdateRoute {
+		if clientProto := strings.TrimSpace(r.Header.Get(companionapi.HeaderProtocol)); clientProto != companionapi.ProtocolVersion {
+			clientVer := strings.TrimSpace(r.Header.Get(companionapi.HeaderVersion))
+			clientCh := strings.TrimSpace(r.Header.Get(companionapi.HeaderChannel))
+			writeError(w, http.StatusConflict, companionapi.CodeProtocolMismatch, "手机端与电脑端的协议版本不兼容", func(b *companionapi.ErrorBody) {
+				b.Error.ServerVersion = s.version
+				b.Error.ServerProtocol = companionapi.ProtocolVersion
+				b.Error.ServerChannel = s.channel
+				b.Error.ClientVersion = clientVer
+				b.Error.ClientProtocol = clientProto
+				b.Error.ClientChannel = clientCh
+			})
+			return
+		}
+	}
 
 	// 4. Pairing endpoints (unauthenticated by default; POST /api/v1/pair also accepts
 	// an existing device Bearer token for design §4.7 QR re-scan address refresh).
@@ -212,7 +223,37 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, companionapi.CodeUnauthorized, "这台电脑已移除本机或访问令牌无效", nil)
 		return
 	}
+	if isMobileUpdateRoute {
+		if clientCh := strings.TrimSpace(r.Header.Get(companionapi.HeaderChannel)); clientCh != "" {
+			if normCh, ok := companionapi.NormalizeChannel(clientCh); !ok || normCh != s.channel {
+				writeError(w, http.StatusConflict, companionapi.CodeChannelMismatch, "通道不一致：正式版只能更新正式版，开发版只能更新开发版", func(b *companionapi.ErrorBody) {
+					b.Error.ServerChannel = s.channel
+					b.Error.ClientChannel = clientCh
+				})
+				return
+			}
+		}
+		if devCh, ok := companionapi.NormalizeChannel(dev.Channel); !ok || devCh != s.channel {
+			writeError(w, http.StatusConflict, companionapi.CodeChannelMismatch, "设备通道与当前电脑端不一致", func(b *companionapi.ErrorBody) {
+				b.Error.ServerChannel = s.channel
+				b.Error.ClientChannel = dev.Channel
+			})
+			return
+		}
+	}
 	s.store.TouchDevice(dev.ID, ipStr, now)
+
+	// 5b. Mobile app update metadata and APK download (DEC-110).
+	// Runs after LAN/VPN source filter, rate limiter, channel check, and Bearer
+	// auth; does not require desktop site login and explicitly skips gzip.
+	if isMobileUpdateRoute {
+		if rel == "mobile/update" {
+			s.handleMobileUpdateMeta(w, r)
+		} else {
+			s.handleMobileUpdateAPK(w, r)
+		}
+		return
+	}
 
 	// 6. WebSocket event stream (must hijack before reading body).
 	if rel == "events" && r.Method == http.MethodGet {

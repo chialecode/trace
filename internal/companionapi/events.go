@@ -2,18 +2,19 @@ package companionapi
 
 // WebSocket event types pushed on GET /api/v1/events (docs/design/mobile.md §5.4).
 const (
-	EventTaskChanged       = "task:changed"
-	EventCacheChanged      = "cache:changed"
-	EventCacheQueueUpdated = "cache_queue.updated"
-	EventFeedChanged       = "feed:changed"
-	EventSubsChanged       = "subs:changed"
-	EventSubsCheck         = "subs:check"
-	EventLiveChanged       = "live:changed"
-	EventAuthChanged       = "auth:changed"
-	EventConflictsChanged  = "conflicts:changed"
-	EventTransfersChanged  = "transfers:changed"
-	EventBye               = "bye"
-	EventResync            = "resync"
+	EventTaskChanged         = "task:changed"
+	EventCacheChanged        = "cache:changed"
+	EventCacheQueueUpdated   = "cache_queue.updated"
+	EventFeedChanged         = "feed:changed"
+	EventSubsChanged         = "subs:changed"
+	EventSubsCheck           = "subs:check"
+	EventLiveChanged         = "live:changed"
+	EventAuthChanged         = "auth:changed"
+	EventConflictsChanged    = "conflicts:changed"
+	EventTransfersChanged    = "transfers:changed"
+	EventMobileUpdateChanged = "mobile:update_changed"
+	EventBye                 = "bye"
+	EventResync              = "resync"
 )
 
 // Bye reasons sent in EventFrame.Reason when Type == EventBye (docs/design/mobile.md §3, §4.6, §8).

@@ -803,3 +803,29 @@ type ResolveConflictResponse struct {
 	Choice  string `json:"choice"`
 	Message string `json:"message,omitempty"`
 }
+
+// MobileUpdateCheckQuery carries optional client hints sent to GET /api/v1/mobile/update.
+type MobileUpdateCheckQuery struct {
+	ABI                string `json:"abi,omitempty"`
+	CurrentVersionCode int64  `json:"currentVersionCode,omitempty"`
+}
+
+// MobileUpdateResponse is GET|HEAD /api/v1/mobile/update (DEC-110, FR-MOB-031).
+// All fields are sanitized and never include local filesystem absolute paths (NFR-MOB-SEC-003).
+type MobileUpdateResponse struct {
+	Available      bool     `json:"available"`
+	Channel        string   `json:"channel"`
+	PackageName    string   `json:"packageName,omitempty"`
+	VersionName    string   `json:"versionName,omitempty"`
+	VersionCode    int64    `json:"versionCode,omitempty"`
+	MinSDK         int      `json:"minSdk,omitempty"`
+	ABIs           []string `json:"abis,omitempty"`
+	SizeBytes      int64    `json:"sizeBytes,omitempty"`
+	SHA256         string   `json:"sha256,omitempty"`
+	CertSHA256     string   `json:"certSha256,omitempty"`
+	FileName       string   `json:"fileName,omitempty"`
+	UpdatedAt      string   `json:"updatedAt,omitempty"`
+	MinProtocol    string   `json:"minProtocol,omitempty"`
+	TargetProtocol string   `json:"targetProtocol,omitempty"`
+	Notes          string   `json:"notes,omitempty"`
+}

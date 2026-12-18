@@ -47,6 +47,11 @@ var jsonFileDialogFilters = []FileDialogFilter{
 	{Name: "所有文件", Extensions: []string{"*"}},
 }
 
+var apkFileDialogFilters = []FileDialogFilter{
+	{Name: "Android 安装包", Extensions: []string{"apk"}},
+	{Name: "所有文件", Extensions: []string{"*"}},
+}
+
 var errFileDialogUnavailable = errors.New("当前环境暂不支持打开系统选择框，请手动输入路径")
 
 // BindFileDialog connects native OS file/folder pickers to the shell window.
@@ -256,5 +261,24 @@ func (a *App) pickSubImportFile() {
 		a.SubFile.Err = ""
 	}, func(err error) {
 		a.SubFile.Err = userErrorText(err)
+	})
+}
+
+func (a *App) pickMobileAPKFile() {
+	opts := FileDialogOptions{
+		Kind:    FileDialogOpenFile,
+		Title:   "选择手机端 APK 安装包",
+		Filters: apkFileDialogFilters,
+	}
+	current := func() bool {
+		return a.CurrentRoute == RouteSettings &&
+			a.SettingsCategory == "mobile" &&
+			!a.isPending("companion-apk-import")
+	}
+	a.pickFilePath(opts, current, func(picked string) {
+		a.importCompanionMobileAPK(picked)
+	}, func(err error) {
+		a.Mobile.APKErr = userErrorText(err)
+		a.Mobile.APKInfo = ""
 	})
 }

@@ -27,6 +27,9 @@ type CompanionAPI interface {
 	RenameDevice(deviceID, newName string) error
 	RevokeDevice(deviceID string) error
 	ResetIdentity() error
+	ImportMobileAPK(srcPath string) (companion.MobileAPKStatus, error)
+	RefreshMobileAPK() *companion.MobileAPKStatus
+	RemoveImportedMobileAPK() error
 }
 
 // MobileUIState holds ephemeral UI state for Settings › 移动端 (docs/ui.md §3.12).
@@ -36,6 +39,8 @@ type MobileUIState struct {
 	PortComposing    bool
 	Err              string
 	Info             string
+	APKErr           string
+	APKInfo          string
 	PairDialogOpen   bool
 	PairQRPayload    string
 	PairQRBitmap     *ui.Bitmap
@@ -165,6 +170,9 @@ func (a *App) renderMobileSettings(c *ui.Context) {
 			})
 		})
 
+		// 3b. Mobile APK package management card (DEC-110, docs/ui.md §3.12)
+		a.renderCompanionMobileAPKCard(c, snap)
+
 		// 4. Paired devices section: 手机 (max 5)
 		ui.Column(c).Label("已配对手机列表").FillWidth().Gap(8).ClipX().Children(func() {
 			ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(8).ClipX().Children(func() {
@@ -231,6 +239,124 @@ func (a *App) renderMobileSettings(c *ui.Context) {
 			}
 		})
 	})
+}
+
+func (a *App) renderCompanionMobileAPKCard(c *ui.Context, snap companion.StatusSnapshot) {
+	apk := snap.MobileAPK
+	apkBusy := a.isPending("companion-apk-import") ||
+		a.isPending("companion-apk-refresh") ||
+		a.isPending("companion-apk-remove") ||
+		a.fileDialogBusy()
+
+	ui.Column(c).Label("手机端安装包卡片").FillWidth().Padding(12, 14).Radius(12).Background(ColorBgMain).Border(1, ColorBorder).Gap(8).ClipX().Children(func() {
+		ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(8).Wrap().ClipX().Children(func() {
+			ui.Row(c).AlignItems(ui.Center).Gap(8).Wrap().ClipX().Children(func() {
+				ui.Text(c, "手机端安装包").FontSize(15).FontWeight(600).TextColor(ColorTextMain).SingleLine()
+				chLabel := mobileAPKChannelLabel(snap.Channel)
+				if apk != nil && apk.Channel != "" {
+					chLabel = mobileAPKChannelLabel(apk.Channel)
+				}
+				if chLabel != "" {
+					ui.Box(c).Padding(2, 8).Radius(999).Background(ColorBgSecondary).Children(func() {
+						ui.Text(c, chLabel).FontSize(11).FontWeight(500).TextColor(ColorTextMuted).SingleLine()
+					})
+				}
+				if apk != nil {
+					if srcLabel := mobileAPKSourceLabel(apk.Source); srcLabel != "" {
+						ui.Box(c).Padding(2, 8).Radius(999).Background(ColorAccentBg).Children(func() {
+							ui.Text(c, srcLabel).FontSize(11).FontWeight(500).TextColor(ColorAccent).SingleLine()
+						})
+					}
+				}
+			})
+			ui.Row(c).AlignItems(ui.Center).Gap(6).Wrap().Shrink(0).Children(func() {
+				if OutlinePillButton(c, "导入 APK…", "导入手机端 APK").Disabled(apkBusy).Clicked() && !apkBusy {
+					a.Mobile.APKErr = ""
+					a.Mobile.APKInfo = ""
+					a.pickMobileAPKFile()
+				}
+				if OutlinePillButton(c, "刷新", "刷新手机端安装包").Disabled(apkBusy).Clicked() && !apkBusy {
+					a.refreshCompanionMobileAPK()
+				}
+				if apk != nil && apk.Source == companion.APKSourceImported {
+					if DangerOutlinePillButton(c, "移除已导入", "移除已导入手机端安装包").Disabled(apkBusy).Clicked() && !apkBusy {
+						a.removeCompanionMobileAPK()
+					}
+				}
+			})
+		})
+
+		if apk != nil {
+			verText := strings.TrimPrefix(strings.TrimSpace(apk.VersionName), "v")
+			if verText == "" {
+				verText = "未知版本"
+			} else {
+				verText = "v" + verText
+			}
+			ui.Text(c, fmt.Sprintf("%s（versionCode %d）", verText, apk.VersionCode)).
+				FontSize(14).FontWeight(500).TextColor(ColorTextMain).MaxLines(2)
+
+			var details []string
+			if len(apk.ABIs) > 0 {
+				details = append(details, "架构："+strings.Join(apk.ABIs, " / "))
+			}
+			if apk.SizeBytes > 0 {
+				details = append(details, "大小："+FormatBytes(apk.SizeBytes))
+			}
+			if sha := shortAPKSHA256(apk.SHA256); sha != "" {
+				details = append(details, "SHA-256："+sha)
+			}
+			if len(details) > 0 {
+				ui.Text(c, strings.Join(details, " · ")).
+					FontSize(12).TextColor(ColorTextMuted).MaxLines(3)
+			}
+		} else {
+			ui.Text(c, "尚未发现当前通道的手机端安装包。可点击“导入 APK…”选择本地安装包，供同一局域网内已配对手机直接下载更新。").
+				FontSize(13).TextColor(ColorTextMuted).MaxLines(3)
+		}
+
+		if apkBusy {
+			ui.Text(c, "正在校验或刷新安装包…").FontSize(12).TextColor(ColorTextMuted).SingleLine()
+		}
+		if a.Mobile.APKErr != "" {
+			renderErrorBanner(c, "手机端安装包错误", a.Mobile.APKErr, nil)
+		}
+		if a.Mobile.APKInfo != "" {
+			ui.Text(c, a.Mobile.APKInfo).FontSize(12).TextColor(ColorInfoBlue).MaxLines(2)
+		}
+	})
+}
+
+func mobileAPKChannelLabel(channel string) string {
+	switch strings.ToLower(strings.TrimSpace(channel)) {
+	case companionapi.ChannelDev, "development", "source":
+		return "开发版"
+	case companionapi.ChannelStable, "release":
+		return "正式版"
+	default:
+		return ""
+	}
+}
+
+func mobileAPKSourceLabel(source string) string {
+	switch source {
+	case companion.APKSourceImported:
+		return "已导入"
+	case companion.APKSourceBundled:
+		return "随程序附带"
+	case companion.APKSourceEnv:
+		return "开发目录"
+	default:
+		return ""
+	}
+}
+
+func shortAPKSHA256(hexStr string) string {
+	s := strings.ToLower(strings.TrimSpace(hexStr))
+	if len(s) > 12 {
+		return s[:12] + "…"
+	}
+	return s
 }
 
 func (a *App) renderCompanionDeviceRow(c *ui.Context, dev companion.DeviceSummary) {
@@ -591,6 +717,66 @@ func (a *App) submitCompanionRename(deviceID string) {
 		a.Mobile.RenameInput = ""
 	}, func(err error) {
 		a.Mobile.Err = userErrorText(err)
+	})
+}
+
+func (a *App) importCompanionMobileAPK(srcPath string) {
+	if a.companion == nil {
+		return
+	}
+	comp := a.companion
+	a.Mobile.APKErr = ""
+	a.Mobile.APKInfo = ""
+	requestGuarded(a, "companion-apk-import", nil, func(context.Context) (companion.MobileAPKStatus, error) {
+		return comp.ImportMobileAPK(srcPath)
+	}, func(st companion.MobileAPKStatus) {
+		a.Mobile.APKErr = ""
+		a.Mobile.APKInfo = fmt.Sprintf("已导入手机端安装包 v%s（versionCode %d），已配对手机现在可以检查更新。",
+			strings.TrimPrefix(st.VersionName, "v"), st.VersionCode)
+	}, func(err error) {
+		a.Mobile.APKErr = userErrorText(err)
+		a.Mobile.APKInfo = ""
+	})
+}
+
+func (a *App) refreshCompanionMobileAPK() {
+	if a.companion == nil {
+		return
+	}
+	comp := a.companion
+	a.Mobile.APKErr = ""
+	a.Mobile.APKInfo = ""
+	requestGuarded(a, "companion-apk-refresh", nil, func(context.Context) (*companion.MobileAPKStatus, error) {
+		return comp.RefreshMobileAPK(), nil
+	}, func(st *companion.MobileAPKStatus) {
+		a.Mobile.APKErr = ""
+		if st != nil {
+			a.Mobile.APKInfo = fmt.Sprintf("已刷新：当前可用 v%s（versionCode %d）。",
+				strings.TrimPrefix(st.VersionName, "v"), st.VersionCode)
+		} else {
+			a.Mobile.APKInfo = "已刷新，当前未发现可用的手机端安装包。"
+		}
+	}, func(err error) {
+		a.Mobile.APKErr = userErrorText(err)
+		a.Mobile.APKInfo = ""
+	})
+}
+
+func (a *App) removeCompanionMobileAPK() {
+	if a.companion == nil {
+		return
+	}
+	comp := a.companion
+	a.Mobile.APKErr = ""
+	a.Mobile.APKInfo = ""
+	requestGuarded(a, "companion-apk-remove", nil, func(context.Context) (struct{}, error) {
+		return struct{}{}, comp.RemoveImportedMobileAPK()
+	}, func(struct{}) {
+		a.Mobile.APKErr = ""
+		a.Mobile.APKInfo = "已移除导入的手机端安装包。"
+	}, func(err error) {
+		a.Mobile.APKErr = userErrorText(err)
+		a.Mobile.APKInfo = ""
 	})
 }
 

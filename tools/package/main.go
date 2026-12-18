@@ -1,10 +1,17 @@
 // Command package builds the development package of TRACE into
 // dist/trace-dev/ and, when asked, installs it on this machine:
 //
-//	go run ./tools/package               # build only
-//	go run ./tools/package -install      # build, then install TRACE Dev here
-//	go run ./tools/package -install-only # install the package in dist/trace-dev
-//	go run ./tools/package -server       # build trace-server for Linux into dist/trace-server
+//	go run ./tools/package                      # build desktop dev only
+//	go run ./tools/package -install             # build desktop dev, then install TRACE Dev here
+//	go run ./tools/package -install-only        # install the desktop dev package in dist/trace-dev
+//	go run ./tools/package -server              # build trace-server for Linux into dist/trace-server
+//	go run ./tools/package -mobile              # build Android mobile APK into dist/trace-mobile/dev
+//	go run ./tools/package -mobile -abi amd64   # build single-ABI Android mobile APK
+//	go run ./tools/package -mobile -stage-dev=false # build Android APK without syncing it into dev DataDir/mobile-updates/
+//
+// -mobile (dev) syncs the verified APK into the dev DataDir/mobile-updates/ by
+// default, and -install also rebuilds and syncs it when mobile sources changed
+// since the hosted APK (-mobile-auto=false to skip; failures only warn).
 //
 // The agent installs from a clean PR branch before asking the user to review
 // or test a PR, and after every merge into main, so the person never installs
@@ -34,9 +41,25 @@ func main() {
 	install := flag.Bool("install", false, "after building, install the package on this machine (before handing over for the person's checks)")
 	installOnly := flag.Bool("install-only", false, "install the package already in dist/trace-dev without building")
 	server := flag.Bool("server", false, "build the trace-server packages for linux/amd64 and linux/arm64 into dist/trace-server")
+	mobile := flag.Bool("mobile", false, "build the Android mobile APK into dist/trace-mobile/dev")
+	abi := flag.String("abi", "all", "Android ABI target for -mobile: all, arm64, amd64, or arm")
+	stageDev := flag.Bool("stage-dev", true, "with -mobile (dev channel), copy the verified APK into dev DataDir/mobile-updates/ (never touches stable); -stage-dev=false to skip")
+	mobileAuto := flag.Bool("mobile-auto", true, "with -install, also rebuild and stage the dev Android APK when mobile sources changed since the hosted APK (failures only warn); -mobile-auto=false to skip")
 	flag.Parse()
 
 	started := time.Now()
+	if *mobile {
+		if *server || *install || *installOnly {
+			fmt.Fprintln(os.Stderr, "package: -mobile cannot be combined with -server, -install, or -install-only")
+			os.Exit(2)
+		}
+		if err := buildMobile(started, *abi, *stageDev); err != nil {
+			fmt.Fprintf(os.Stderr, "package -mobile failed: %v\n", err)
+			os.Exit(1)
+		}
+		fmt.Printf("package (mobile) built in %s\n", time.Since(started).Round(time.Millisecond))
+		return
+	}
 	if *server {
 		if *install || *installOnly {
 			fmt.Fprintln(os.Stderr, "package: -server cannot be combined with -install")
@@ -63,6 +86,9 @@ func main() {
 	if err := installDev(filepath.Join("dist", "trace-dev")); err != nil {
 		fmt.Fprintf(os.Stderr, "install-dev failed: %v\n", err)
 		os.Exit(1)
+	}
+	if *install && *mobileAuto {
+		autoStageDevMobile(started, *abi, os.Stdout)
 	}
 }
 

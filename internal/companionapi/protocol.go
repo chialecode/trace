@@ -13,12 +13,14 @@ import (
 const (
 	ProtocolVersion = "1"
 
-	HeaderProtocol   = "X-Trace-Companion-Protocol"
-	HeaderVersion    = "X-Trace-Version"
-	HeaderChannel    = "X-Trace-Channel"
-	HeaderPairSecret = "X-Trace-Pair-Secret"
-	HeaderLivePart   = "X-Trace-Live-Part"
-	HeaderLiveBytes  = "X-Trace-Live-Bytes"
+	HeaderProtocol       = "X-Trace-Companion-Protocol"
+	HeaderVersion        = "X-Trace-Version"
+	HeaderChannel        = "X-Trace-Channel"
+	HeaderPairSecret     = "X-Trace-Pair-Secret"
+	HeaderLivePart       = "X-Trace-Live-Part"
+	HeaderLiveBytes      = "X-Trace-Live-Bytes"
+	HeaderAPKSHA256      = "X-Trace-APK-SHA256"
+	HeaderAPKVersionCode = "X-Trace-APK-Version-Code"
 
 	DefaultStablePort = 47381
 	DefaultDevPort    = 47382
@@ -48,6 +50,11 @@ const (
 const (
 	ChannelStable = "stable"
 	ChannelDev    = "dev"
+
+	// AndroidPackageStable and AndroidPackageDev lock the per-channel Android
+	// applicationId (Android forbids hyphens, unlike desktop app.desktop.trace-dev).
+	AndroidPackageStable = "app.desktop.trace"
+	AndroidPackageDev    = "app.desktop.trace.dev"
 )
 
 // NormalizeChannel maps a channel identifier to its canonical companion value
@@ -70,6 +77,173 @@ func DefaultPortForChannel(channel string) int {
 		return DefaultDevPort
 	}
 	return DefaultStablePort
+}
+
+// AndroidPackageForChannel returns the canonical Android applicationId for a
+// companion channel ("stable" -> app.desktop.trace,
+// "dev" -> app.desktop.trace.dev). Any other channel is rejected.
+func AndroidPackageForChannel(channel string) (string, bool) {
+	ch, ok := NormalizeChannel(channel)
+	if !ok {
+		return "", false
+	}
+	if ch == ChannelDev {
+		return AndroidPackageDev, true
+	}
+	return AndroidPackageStable, true
+}
+
+// CompareAppVersion compares two TRACE application version strings (SemVer with
+// optional leading "v" and optional pre-release such as "-dev.202612171430")
+// returning -1 if a < b, 0 if a == b, or +1 if a > b.
+// Build metadata ("+...") is ignored per SemVer 2.0.0.
+func CompareAppVersion(a, b string) int {
+	pa, okA := parseAppVersion(a)
+	pb, okB := parseAppVersion(b)
+	if !okA && !okB {
+		return strings.Compare(strings.TrimSpace(a), strings.TrimSpace(b))
+	}
+	if okA != okB {
+		if okA {
+			return 1
+		}
+		return -1
+	}
+	maxCore := len(pa.core)
+	if len(pb.core) > maxCore {
+		maxCore = len(pb.core)
+	}
+	for i := 0; i < maxCore; i++ {
+		var va, vb string
+		if i < len(pa.core) {
+			va = pa.core[i]
+		} else {
+			va = "0"
+		}
+		if i < len(pb.core) {
+			vb = pb.core[i]
+		} else {
+			vb = "0"
+		}
+		if cmp := compareDecimalStrings(va, vb); cmp != 0 {
+			return cmp
+		}
+	}
+	// Release without pre-release sorts higher than pre-release of the same core.
+	if len(pa.pre) == 0 && len(pb.pre) == 0 {
+		return 0
+	}
+	if len(pa.pre) == 0 {
+		return 1
+	}
+	if len(pb.pre) == 0 {
+		return -1
+	}
+	minPre := len(pa.pre)
+	if len(pb.pre) < minPre {
+		minPre = len(pb.pre)
+	}
+	for i := 0; i < minPre; i++ {
+		ia, ib := pa.pre[i], pb.pre[i]
+		if ia == ib {
+			continue
+		}
+		numA, numB := isASCIIUnsignedInt(ia), isASCIIUnsignedInt(ib)
+		switch {
+		case numA && numB:
+			if cmp := compareDecimalStrings(ia, ib); cmp != 0 {
+				return cmp
+			}
+		case numA && !numB:
+			return -1
+		case !numA && numB:
+			return 1
+		default:
+			if ia < ib {
+				return -1
+			}
+			return 1
+		}
+	}
+	switch {
+	case len(pa.pre) < len(pb.pre):
+		return -1
+	case len(pa.pre) > len(pb.pre):
+		return 1
+	default:
+		return 0
+	}
+}
+
+type parsedAppVersion struct {
+	core []string
+	pre  []string
+}
+
+func parseAppVersion(raw string) (parsedAppVersion, bool) {
+	s := strings.TrimSpace(raw)
+	if len(s) > 1 && (s[0] == 'v' || s[0] == 'V') && s[1] >= '0' && s[1] <= '9' {
+		s = s[1:]
+	}
+	if s == "" {
+		return parsedAppVersion{}, false
+	}
+	// Strip SemVer build metadata (+...).
+	if idx := strings.IndexByte(s, '+'); idx >= 0 {
+		s = s[:idx]
+	}
+	coreStr, preStr, hasPre := strings.Cut(s, "-")
+	coreParts := strings.Split(coreStr, ".")
+	if len(coreParts) == 0 {
+		return parsedAppVersion{}, false
+	}
+	for _, p := range coreParts {
+		if !isASCIIUnsignedInt(p) {
+			return parsedAppVersion{}, false
+		}
+	}
+	var preParts []string
+	if hasPre && preStr != "" {
+		preParts = strings.Split(preStr, ".")
+	}
+	return parsedAppVersion{core: coreParts, pre: preParts}, true
+}
+
+func isASCIIUnsignedInt(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func compareDecimalStrings(a, b string) int {
+	a = strings.TrimLeft(a, "0")
+	b = strings.TrimLeft(b, "0")
+	if a == "" {
+		a = "0"
+	}
+	if b == "" {
+		b = "0"
+	}
+	if len(a) != len(b) {
+		if len(a) < len(b) {
+			return -1
+		}
+		return 1
+	}
+	switch {
+	case a < b:
+		return -1
+	case a > b:
+		return 1
+	default:
+		return 0
+	}
 }
 
 // Endpoint paths under /api/v1/ (docs/design/mobile.md §4, §5.2, §5.3).
@@ -116,9 +290,11 @@ const (
 	PathTransfers       = APIPrefix + "transfers"
 	PathDevicesSelf     = APIPrefix + "devices/self"
 	PathEvents          = APIPrefix + "events"
+	PathMobileUpdate    = APIPrefix + "mobile/update"
+	PathMobileUpdateAPK = APIPrefix + "mobile/update/apk"
 )
 
-// Additive v2 capability identifiers advertised in StatusResponse.Capabilities (FR-MOB-030).
+// Additive v2 capability identifiers advertised in StatusResponse.Capabilities (FR-MOB-030, DEC-110).
 // ProtocolVersion remains "1" for full backward compatibility with v1 clients.
 const (
 	CapParseAndCache    = "parse_and_cache"
@@ -128,6 +304,7 @@ const (
 	CapLivePreview      = "live_preview"
 	CapMDNS             = "mdns"
 	CapPreventSleep     = "prevent_sleep"
+	CapMobileUpdate     = "mobile_update"
 )
 
 // V2Capabilities returns the full list of additive v2 capabilities in stable order.
@@ -140,6 +317,7 @@ func V2Capabilities() []string {
 		CapLivePreview,
 		CapMDNS,
 		CapPreventSleep,
+		CapMobileUpdate,
 	}
 }
 
@@ -254,6 +432,16 @@ func LiveRecordingPreviewPath(id string) string {
 
 func LiveRecordingPreviewHLSPath(id string) string {
 	return PathLiveRecordingsPrefix + url.PathEscape(id) + "/preview.m3u8"
+}
+
+// MobileUpdateAPKPath returns the APK download endpoint path with an optional
+// expected SHA-256 query guard to prevent resuming across a replaced package.
+func MobileUpdateAPKPath(expectedSHA256 string) string {
+	sha := strings.ToLower(strings.TrimSpace(expectedSHA256))
+	if sha == "" {
+		return PathMobileUpdateAPK
+	}
+	return PathMobileUpdateAPK + "?sha256=" + url.QueryEscape(sha)
 }
 
 // Machine-readable error codes returned in ErrorBody.Error.Code.

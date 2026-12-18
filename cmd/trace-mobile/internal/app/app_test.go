@@ -552,9 +552,13 @@ func TestConnectedTabsComputerPageAndUnpair(t *testing.T) {
 	a.activeTab = int(pagekit.TabComputer)
 	tt.SetSize(412, 915)
 	tt.Frame()
+	tt.Scroll(200, 450, 0, 500)
+	tt.Frame()
 	if err := tt.Click("解除配对"); err != nil {
 		t.Fatal(err)
 	}
+	tt.Frame()
+	tt.Scroll(200, 450, 0, 500)
 	tt.Frame()
 	if err := tt.Click("确认解除配对"); err != nil {
 		t.Fatal(err)

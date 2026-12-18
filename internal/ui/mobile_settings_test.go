@@ -21,13 +21,19 @@ type fakeCompanionAPI struct {
 		enabled bool
 		port    int
 	}
-	startCalls  int
-	cancelCalls int
-	approvedIDs []string
-	rejectedIDs []string
-	renamed     map[string]string
-	revokedIDs  []string
-	resetCalls  int
+	startCalls      int
+	cancelCalls     int
+	approvedIDs     []string
+	rejectedIDs     []string
+	renamed         map[string]string
+	revokedIDs      []string
+	resetCalls      int
+	importedPaths   []string
+	importErr       error
+	refreshAPKCalls int
+	removeAPKCalls  int
+	removeAPKErr    error
+	fallbackBundled *companion.MobileAPKStatus
 }
 
 func newFakeCompanionAPI() *fakeCompanionAPI {
@@ -164,6 +170,43 @@ func (f *fakeCompanionAPI) ResetIdentity() error {
 	f.resetCalls++
 	f.snap.Devices = nil
 	f.snap.IdentityCode = "1111-2222-3333-4444"
+	return nil
+}
+
+func (f *fakeCompanionAPI) ImportMobileAPK(srcPath string) (companion.MobileAPKStatus, error) {
+	f.importedPaths = append(f.importedPaths, srcPath)
+	if f.importErr != nil {
+		return companion.MobileAPKStatus{}, f.importErr
+	}
+	st := companion.MobileAPKStatus{
+		Source:      companion.APKSourceImported,
+		Channel:     f.snap.Channel,
+		PackageName: companionapi.AndroidPackageStable,
+		VersionName: "0.1.2",
+		VersionCode: 1002,
+		MinSDK:      26,
+		ABIs:        []string{"arm64-v8a", "x86_64"},
+		SizeBytes:   18_400_000,
+		SHA256:      strings.Repeat("12", 32),
+		CertSHA256:  strings.Repeat("34", 32),
+		FileName:    "trace-0.1.2-1002-12121212.apk",
+		UpdatedAt:   time.Now().UTC().Format(time.RFC3339),
+	}
+	f.snap.MobileAPK = &st
+	return st, nil
+}
+
+func (f *fakeCompanionAPI) RefreshMobileAPK() *companion.MobileAPKStatus {
+	f.refreshAPKCalls++
+	return f.snap.MobileAPK
+}
+
+func (f *fakeCompanionAPI) RemoveImportedMobileAPK() error {
+	f.removeAPKCalls++
+	if f.removeAPKErr != nil {
+		return f.removeAPKErr
+	}
+	f.snap.MobileAPK = f.fallbackBundled
 	return nil
 }
 
@@ -396,6 +439,27 @@ func (b *blockingCompanionAPI) ApprovePairing(pairID string) (companion.DeviceSu
 	return b.fakeCompanionAPI.ApprovePairing(pairID)
 }
 
+func (b *blockingCompanionAPI) ImportMobileAPK(srcPath string) (companion.MobileAPKStatus, error) {
+	<-b.gate
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.fakeCompanionAPI.ImportMobileAPK(srcPath)
+}
+
+func (b *blockingCompanionAPI) RefreshMobileAPK() *companion.MobileAPKStatus {
+	<-b.gate
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.fakeCompanionAPI.RefreshMobileAPK()
+}
+
+func (b *blockingCompanionAPI) RemoveImportedMobileAPK() error {
+	<-b.gate
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.fakeCompanionAPI.RemoveImportedMobileAPK()
+}
+
 // TestMobileSettingsBlockingActionsNeverStallBoundUIThread verifies that
 // companion lifecycle actions (ApplySettings, RevokeDevice, ResetIdentity,
 // ApprovePairing) execute off the UI main thread when BindEventLoop is attached.
@@ -452,5 +516,157 @@ func TestMobileSettingsBlockingActionsNeverStallBoundUIThread(t *testing.T) {
 	if len(fake.applyCalls) != 1 || len(fake.revokedIDs) != 1 || fake.resetCalls != 1 || len(fake.approvedIDs) != 1 {
 		t.Fatalf("unexpected companion call counts: apply=%d revoke=%d reset=%d approve=%d",
 			len(fake.applyCalls), len(fake.revokedIDs), fake.resetCalls, len(fake.approvedIDs))
+	}
+}
+
+func TestMobileSettingsAPKCardImportRefreshRemoveAndAsync(t *testing.T) {
+	t.Parallel()
+	app, _, cleanup := newTestUIApp(t)
+	defer cleanup()
+	fake := newFakeCompanionAPI()
+	app.BindCompanion(fake)
+
+	var gotDialogOpts []FileDialogOptions
+	pickedPath := `C:\mock\trace-mobile.apk`
+	app.BindFileDialog(func(opts FileDialogOptions) (string, error) {
+		gotDialogOpts = append(gotDialogOpts, opts)
+		return pickedPath, nil
+	})
+	app.SettingsCategory = "mobile"
+	app.Navigate(RouteSettings)
+
+	tt := newTestTester(app.View, 1000, 860)
+	settle(tt, 2)
+	if _, ok := tt.Find("手机端安装包卡片"); !ok {
+		t.Fatal("expected 手机端安装包卡片")
+	}
+	if !tt.HasText("尚未发现当前通道的手机端安装包") {
+		t.Fatal("expected empty APK hint when no APK is hosted")
+	}
+	if _, ok := tt.Find("移除已导入手机端安装包"); ok {
+		t.Fatal("expected 移除已导入 button to be hidden when no APK is hosted")
+	}
+
+	// Click 导入 APK… -> opens .apk file dialog -> imports APK -> renders metadata & remove button.
+	if err := tt.Click("导入手机端 APK"); err != nil {
+		t.Fatalf("click import apk: %v", err)
+	}
+	settle(tt, 3)
+	if len(gotDialogOpts) != 1 || gotDialogOpts[0].Kind != FileDialogOpenFile || len(gotDialogOpts[0].Filters) == 0 || gotDialogOpts[0].Filters[0].Extensions[0] != "apk" {
+		t.Fatalf("unexpected APK file dialog opts: %+v", gotDialogOpts)
+	}
+	if len(fake.importedPaths) != 1 || fake.importedPaths[0] != pickedPath {
+		t.Fatalf("importedPaths = %v", fake.importedPaths)
+	}
+	if !tt.HasText("v0.1.2（versionCode 1002）") || !tt.HasText("已导入") {
+		t.Fatalf("expected imported APK metadata; texts=%v", tt.Texts())
+	}
+	if _, ok := tt.Find("移除已导入手机端安装包"); !ok {
+		t.Fatal("expected 移除已导入 button to appear for imported APK")
+	}
+
+	// Click 刷新.
+	if err := tt.Click("刷新手机端安装包"); err != nil {
+		t.Fatalf("click refresh apk: %v", err)
+	}
+	settle(tt, 2)
+	if fake.refreshAPKCalls != 1 {
+		t.Fatalf("refreshAPKCalls = %d, want 1", fake.refreshAPKCalls)
+	}
+
+	// Remove imported APK -> falls back to bundled APK -> hides 移除已导入 button.
+	fake.fallbackBundled = &companion.MobileAPKStatus{
+		Source:      companion.APKSourceBundled,
+		Channel:     companionapi.ChannelStable,
+		PackageName: companionapi.AndroidPackageStable,
+		VersionName: "0.1.1",
+		VersionCode: 1001,
+		ABIs:        []string{"arm64-v8a"},
+		SizeBytes:   14_000_000,
+		SHA256:      strings.Repeat("aa", 32),
+		CertSHA256:  strings.Repeat("bb", 32),
+		FileName:    "trace-0.1.1.apk",
+	}
+	if err := tt.Click("移除已导入手机端安装包"); err != nil {
+		t.Fatalf("click remove imported apk: %v", err)
+	}
+	settle(tt, 2)
+	if fake.removeAPKCalls != 1 {
+		t.Fatalf("removeAPKCalls = %d, want 1", fake.removeAPKCalls)
+	}
+	if !tt.HasText("v0.1.1（versionCode 1001）") || !tt.HasText("随程序附带") {
+		t.Fatalf("expected bundled fallback APK metadata; texts=%v", tt.Texts())
+	}
+	if _, ok := tt.Find("移除已导入手机端安装包"); ok {
+		t.Fatal("expected 移除已导入 button to be hidden when source is bundled")
+	}
+
+	// Error handling on cross-channel import.
+	fake.importErr = errors.New("通道不匹配：所选安装包为开发版")
+	if err := tt.Click("导入手机端 APK"); err != nil {
+		t.Fatalf("click import error case: %v", err)
+	}
+	settle(tt, 2)
+	if !strings.Contains(app.Mobile.APKErr, "通道不匹配") {
+		t.Fatalf("expected APKErr to show channel mismatch, got %q", app.Mobile.APKErr)
+	}
+
+	// Responsive width render check (720 / 1000 / 1280).
+	for _, w := range []int{720, 1000, 1280} {
+		rt := newTestTester(app.View, w, 860)
+		settle(rt, 2)
+		if _, ok := rt.Find("手机端安装包卡片"); !ok {
+			t.Fatalf("missing APK card at width %d", w)
+		}
+	}
+}
+
+func TestMobileSettingsAPKActionsNeverBlockUIThread(t *testing.T) {
+	t.Parallel()
+	app, _, cleanup := newTestUIApp(t)
+	defer cleanup()
+
+	gate := make(chan struct{})
+	closed := false
+	t.Cleanup(func() {
+		if !closed {
+			close(gate)
+		}
+	})
+	fake := newFakeCompanionAPI()
+	blocking := &blockingCompanionAPI{fakeCompanionAPI: fake, gate: gate}
+	app.BindCompanion(blocking)
+
+	mainQueue := make(chan func(), 32)
+	app.BindEventLoop(func(fn func()) { mainQueue <- fn })
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		app.importCompanionMobileAPK(`C:\mock\a.apk`)
+		app.refreshCompanionMobileAPK()
+		app.removeCompanionMobileAPK()
+	}()
+	select {
+	case <-done:
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("mobile APK actions blocked the UI main thread")
+	}
+	if app.hasForegroundPending() {
+		t.Fatal("companion-apk-* background actions must not trigger foreground top-bar loading banner")
+	}
+	closed = true
+	close(gate)
+	for i := 0; i < 3; i++ {
+		select {
+		case fn := <-mainQueue:
+			fn()
+		case <-time.After(2 * time.Second):
+			t.Fatalf("timed out waiting for APK action callback %d/3", i+1)
+		}
+	}
+	if len(fake.importedPaths) != 1 || fake.refreshAPKCalls != 1 || fake.removeAPKCalls != 1 {
+		t.Fatalf("unexpected APK call counts: import=%d refresh=%d remove=%d",
+			len(fake.importedPaths), fake.refreshAPKCalls, fake.removeAPKCalls)
 	}
 }

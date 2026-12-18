@@ -43,11 +43,13 @@ type StatusSnapshot struct {
 	ActivePairing  *PairingSessionInfo `json:"activePairing,omitempty"`
 	PendingPairs   []PendingPairInfo   `json:"pendingPairs,omitempty"`
 	CloseAction    string              `json:"closeAction,omitempty"`
+	MobileAPK      *MobileAPKStatus    `json:"mobileApk,omitempty"`
 }
 
 // ManagerOptions configures a desktop companion Manager.
 type ManagerOptions struct {
 	DataDir        string
+	InstallDir     string
 	Channel        string
 	NodeName       string
 	Version        string
@@ -95,11 +97,12 @@ type Manager struct {
 	sleepInhibitor     SleepInhibitor
 	mdnsFactory        MDNSFactory
 
-	store   *Store
-	pairing *pairingManager
-	hub     *eventHub
-	thumbs  *thumbCache
-	server  *Server
+	store         *Store
+	pairing       *pairingManager
+	hub           *eventHub
+	thumbs        *thumbCache
+	mobileUpdates *mobileUpdateRepo
+	server        *Server
 
 	sleepMu           sync.Mutex
 	sleepActive       atomic.Bool
@@ -208,12 +211,28 @@ func NewManager(opt ManagerOptions) (*Manager, error) {
 	}
 	m.pairing = newPairingManager(opt.Now, notify)
 	m.hub = newEventHub(opt.Now, onHubDiff)
+	m.mobileUpdates = newMobileUpdateRepo(mobileUpdateRepoOptions{
+		DataDir:    opt.DataDir,
+		InstallDir: opt.InstallDir,
+		Channel:    ch,
+		Logf:       opt.Logf,
+		OnChange:   notify,
+		OnBroadcast: func(sha256 string) {
+			if m.hub != nil {
+				m.hub.Publish(companionapi.EventFrame{
+					Type: companionapi.EventMobileUpdateChanged,
+					Key:  sha256,
+				})
+			}
+		},
+	})
 	m.server = NewServer(ServerOptions{
 		Backend:          opt.Backend,
 		Store:            store,
 		Pairing:          m.pairing,
 		Hub:              m.hub,
 		Thumbs:           m.thumbs,
+		MobileUpdates:    m.mobileUpdates,
 		Channel:          ch,
 		NodeName:         opt.NodeName,
 		Version:          opt.Version,
@@ -339,6 +358,7 @@ func (m *Manager) ApplySettings(enabled bool, port int) error {
 	}
 
 	m.reconcileSleepInhibitor()
+	m.mobileUpdates.TriggerScan()
 	m.logf("companion listening on %s (port %d)", strings.Join(boundAddrs, ", "), boundPort)
 	m.notifyChange()
 	return nil
@@ -557,6 +577,9 @@ func (m *Manager) Shutdown(reason string) {
 	}
 	m.stop(reason)
 	m.waitSleepReconcile(true)
+	if m.mobileUpdates != nil {
+		m.mobileUpdates.WaitClose()
+	}
 	if m.sleepInhibitor != nil {
 		m.sleepMu.Lock()
 		if m.sleepActive.Load() {
@@ -954,6 +977,34 @@ func (m *Manager) InvalidateItemThumbs(itemKey string) {
 	}
 }
 
+// ImportMobileAPK validates a local Android APK against the current channel's
+// Android package name and signing requirements, stores it atomically under
+// <DataDir>/mobile-updates/, refreshes the snapshot, and notifies connected phones.
+func (m *Manager) ImportMobileAPK(srcPath string) (MobileAPKStatus, error) {
+	if !m.supported || m.mobileUpdates == nil {
+		return MobileAPKStatus{}, errors.New("测试演练通道不提供移动端服务")
+	}
+	return m.mobileUpdates.Import(srcPath)
+}
+
+// RefreshMobileAPK rescans all configured APK sources using the cached
+// (path, size, mtime) table and returns the latest hosted APK summary, if any.
+func (m *Manager) RefreshMobileAPK() *MobileAPKStatus {
+	if !m.supported || m.mobileUpdates == nil {
+		return nil
+	}
+	return m.mobileUpdates.Refresh()
+}
+
+// RemoveImportedMobileAPK deletes APKs imported into <DataDir>/mobile-updates/,
+// falling back to bundled/env APKs if present, and notifies connected phones.
+func (m *Manager) RemoveImportedMobileAPK() error {
+	if !m.supported || m.mobileUpdates == nil {
+		return errors.New("测试演练通道不提供移动端服务")
+	}
+	return m.mobileUpdates.RemoveImported()
+}
+
 // Status returns a complete, sanitized snapshot for the desktop "设置 › 移动端" UI.
 func (m *Manager) Status() StatusSnapshot {
 	sleepInhibited := m.sleepActive.Load()
@@ -1001,6 +1052,9 @@ func (m *Manager) Status() StatusSnapshot {
 	}
 	snap.ActivePairing = m.pairing.ActiveSession()
 	snap.PendingPairs = m.pairing.PendingConfirmations()
+	if m.mobileUpdates != nil {
+		snap.MobileAPK = m.mobileUpdates.CachedStatus()
+	}
 	return snap
 }
 

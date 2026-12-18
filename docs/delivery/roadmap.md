@@ -38,7 +38,7 @@
 | X（粘贴 Cookie 登录与风险说明、链接与短链、单帖与用户页、缓存视频与图文、订阅与检查更新、全部缓存、关注导入、我的、远程版；只走网页协议） | FR-X-001～009、NFR-NET-005、NFR-SEC-005、FR-SITE-002、NFR-DATA-004 | AC-77～88 | 已实现（ACT-025 完成 1 次有界真实站点检查，22/32 次请求、零限流/风控：V-01、V-04 核心、`V-05`、`V-06`、`V-07` 与 `Following` 两页通过；`Bookmarks` 因懒加载分包缺 `queryId` 报 `schema_changed`、`t.co` 返回 HTTP 200 未展开、`Likes`/`BookmarkFoldersSlice` 与 V-09 未运行，详见 `artifacts/site-check/act025.json` 与 旧记录 18，实机见 H-001 第 40 步，默认值见 Q-024） |
 | 全部缓存更新复查与任务页内容冲突保护（四站点额度安全复查、四分类、单调保护、下载层冲突绊线、归档优先保留两版与失效降级硬拦截） | FR-CACHE-010、FR-CACHE-003、FR-USER-004、FR-SUBS-004、NFR-DATA-005、NFR-NET-002 | AC-89、90 | 已实现（[DEC-076](../decisions.md#dec-076)） |
 | 移动端（Android：扫码配对、连接状态、主页、媒体库、看图与弹幕/字幕/章节视频播放、订阅与标签管理、任务控制/冲突处理/录制实时预览、分享与粘贴链接让电脑缓存、局域网 mDNS 自动发现、连接时电脑防睡眠） | FR-MOB-001～007、010～017、020～022、025、030，NFR-MOB-SEC-001～003、NFR-MOB-DATA-001、NFR-MOB-NET-001、NFR-MOB-PERF-001、NFR-MOB-RES-001、NFR-MOB-VER-001、NFR-MOB-UI-001 | AC-91～98 | 已实现（[DEC-085](../decisions.md#dec-085)；准备 旧记录 115、旧记录 116，原型 旧记录 117，MVP 旧记录 118～旧记录 121，第二版 旧记录 122；自动化、回环集成、`ui.Tester` 与 Android ARM64 APK 构建通过；Android 真机实测待建 `needs-user` 检查） |
-| 在线播放、专栏全文与合集系列（含抖音合集与音乐）、直播弹幕、抖音、微博与 X 以外的其他站点、微博的扫码与直播、X 的官方 API 与直播（FR-X-010）、文字大小设置、同站多登录账号与扫码、移动端 iOS / 外网访问 / 通知 | FR-PLAY-001、FR-FEED-002、FR-LIVE-003、FR-SITE-001、FR-WB-010、FR-X-010、FR-RUN-002（文字大小设置）、FR-AUTH-006、FR-MOB-031 | 以后定义 | 待实现 |
+| 在线播放、专栏全文与合集系列（含抖音合集与音乐）、直播弹幕、抖音、微博与 X 以外的其他站点、微博的扫码与直播、X 的官方 API 与直播（FR-X-010）、文字大小设置、同站多登录账号与扫码、移动端 iOS / 外网访问 / 通知 | FR-PLAY-001、FR-FEED-002、FR-LIVE-003、FR-SITE-001、FR-WB-010、FR-X-010、FR-RUN-002（文字大小设置）、FR-AUTH-006、FR-MOB-032 | 以后定义 | 待实现 |
 
 <a id="mvp-loop"></a>
 ## 3. MVP 基线与反馈循环

@@ -295,12 +295,13 @@ func Run() error {
 		sh.updates.SetUpdatedNotice(decision.UpdatedTo, decision.UpdatedNotes)
 	}
 	if compMgr, cErr := companion.NewManager(companion.ManagerOptions{
-		DataDir:  loc.DataDir,
-		Channel:  loc.Channel,
-		Version:  build.Version,
-		Backend:  backend,
-		Logf:     backend.Logf,
-		OnChange: sh.redraw,
+		DataDir:    loc.DataDir,
+		InstallDir: loc.InstallDir,
+		Channel:    loc.Channel,
+		Version:    build.Version,
+		Backend:    backend,
+		Logf:       backend.Logf,
+		OnChange:   sh.redraw,
 	}); cErr != nil {
 		backend.Logf("companion init failed: %v", cErr)
 	} else {
