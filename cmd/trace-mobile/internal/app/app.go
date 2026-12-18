@@ -287,7 +287,7 @@ func (a *App) View(c *ui.Context) {
 				dockItems[i] = it
 			}
 			sel := idx
-			theme.GlassFloatingTabBar(c, &sel, dockItems...)
+			theme.GlassFloatingTabBar(c, &sel, idx == int(pagekit.TabComputer), dockItems...)
 			if sel != idx {
 				a.closeActiveMediaAndChildren()
 				a.mu.Lock()

@@ -530,6 +530,24 @@ func TestConnectedTabsComputerPageAndUnpair(t *testing.T) {
 		writeTestShot(t, tt, "tab-computer-"+itoa(sz[0])+"x"+itoa(sz[1]))
 	}
 
+	// A short viewport forces scrolling even without optional update rows.
+	tt.SetSize(360, 600)
+	tt.Frame()
+	left, leftOK := tt.Find("当前连接地址")
+	right, rightOK := tt.Find("128.0 GB / 512.0 GB 可用")
+	if !leftOK || !rightOK {
+		t.Fatal("missing computer details")
+	}
+	for i := 0; i < 12; i++ {
+		tt.Scroll(180, 400, 0, 8)
+		key, ok := tt.Find("当前连接地址")
+		value, found := tt.Find("128.0 GB / 512.0 GB 可用")
+		if !ok || !found || key.Y >= left.Y || key.X != left.X || value.X+value.W != right.X+right.W {
+			t.Fatalf("computer rows shifted while scrolling: %+v %+v -> %+v %+v", left, right, key, value)
+		}
+	}
+	tt.Scroll(180, 400, 0, -96)
+
 	// Confirm two-step Unpair clears store and returns to pairing guide.
 	a.activeTab = int(pagekit.TabComputer)
 	tt.SetSize(412, 915)

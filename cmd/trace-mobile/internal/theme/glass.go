@@ -25,31 +25,36 @@ type FloatingTabItem struct {
 // GlassFloatingTabBar renders the iOS 26 style floating Liquid Glass capsule
 // bottom tab bar above a progressive ScrollEdge, automatically hiding when the
 // on-screen IME keyboard is open.
-func GlassFloatingTabBar(c *ui.Context, selected *int, items ...FloatingTabItem) ui.Element {
+func GlassFloatingTabBar(c *ui.Context, selected *int, opaque bool, items ...FloatingTabItem) ui.Element {
 	_, _, bottom, _ := c.SafeArea()
 	if bottom > keyboardInsetThreshold {
 		return ui.Box(c).Hidden(true)
 	}
 
-	// Soft bottom scroll-edge pocket so scrolled cards and thumbnails glide
-	// smoothly beneath the floating capsule dock and refract through it.
-	ui.Box(c).
-		Absolute().Bottom(0).Left(0).Right(0).Height(96).ZIndex(24).
-		PassThrough().
-		Material(glass.ScrollEdge{Bottom: true, Background: ColorCanvas})
+	if !opaque {
+		// Soft bottom scroll-edge pocket so scrolled cards and thumbnails glide
+		// smoothly beneath the floating capsule dock and refract through it.
+		ui.Box(c).
+			Absolute().Bottom(0).Left(0).Right(0).Height(96).ZIndex(24).
+			PassThrough().
+			Material(glass.ScrollEdge{Bottom: true, Background: ColorCanvas})
+	}
 
 	dock := ui.Row(c).
 		Absolute().Bottom(10).Left(12).Right(12).ZIndex(30).
 		Padding(5, 6).
 		Gap(2).
 		Radius(32).
-		Material(glass.Glass{Style: glass.Regular, Tint: ColorGlassTintChrome}).
-		Border(1, ColorGlassRim).
 		Shadow(0, 10, 28, -4, ColorShadowFloat).
 		AlignItems(ui.Center).
 		Role(ui.RoleTabList).
 		Label("底部导航栏")
 
+	if opaque {
+		dock.Background(ColorBgMain)
+	} else {
+		dock.Material(glass.Glass{Style: glass.Regular, Tint: ColorGlassTintChrome}).Border(1, ColorGlassRim)
+	}
 	dock.Children(func() {
 		for i, it := range items {
 			on := i == *selected

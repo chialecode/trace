@@ -37,10 +37,10 @@ func (p *Page) View(c *ui.Context, h pagekit.Host) {
 		})
 		r.View(c, func(route *ui.Route) {
 			route.Title(p.Title())
-			ui.Scroll(c).Fill().Children(func() {
-				ui.Column(c).FillWidth().Padding(14, 16, theme.FloatingTabBarClearance+16, 16).Gap(16).ClipX().Children(func() {
+			ui.Scroll(c).Fill().ClipX().Scrollbars(false).Children(func() {
+				ui.Column(c).FillWidth().Shrink(0).Padding(14, 16, theme.FloatingTabBarClearance+16, 16).Gap(16).ClipX().Children(func() {
 					// Hero online computer status card
-					theme.GlassCard(c).Padding(16, 16).Gap(12).Children(func() {
+					computerCard(c).Padding(16, 16).Gap(12).Children(func() {
 						ui.Row(c).FillWidth().Gap(14).AlignItems(ui.Center).ClipX().Children(func() {
 							ui.Box(c).
 								Size(52, 52).
@@ -146,10 +146,15 @@ func (p *Page) View(c *ui.Context, h pagekit.Host) {
 	})
 }
 
+// Keep scrolling surfaces opaque and avoid re-blurring large card shadows.
+func computerCard(c *ui.Context) ui.Element {
+	return ui.Column(c).FillWidth().Radius(theme.CardRadius).Background(theme.ColorBgMain).ClipX()
+}
+
 func renderSectionCard(c *ui.Context, title string, content func()) {
 	ui.Column(c).FillWidth().Gap(8).Children(func() {
 		theme.GlassSectionTitle(c, title)
-		theme.GlassCard(c).Children(content)
+		computerCard(c).Children(content)
 	})
 }
 
@@ -167,7 +172,7 @@ func renderKVRow(c *ui.Context, key, val string) {
 		ClipX().
 		Children(func() {
 			ui.Text(c, key).FontSize(14).TextColor(theme.ColorTextMuted).Shrink(0)
-			ui.Text(c, val).FontSize(valSize).FontWeight(500).TextColor(theme.ColorTextMain).TextAlign(ui.End).SingleLine().Grow(1).Shrink(1)
+			ui.Text(c, val).FontSize(valSize).FontWeight(500).TextColor(theme.ColorTextMain).TextAlign(ui.End).SingleLine().Grow(1).Basis(0).Shrink(1)
 		})
 }
 

@@ -523,6 +523,21 @@ func TestListItemsAndMetaOnlySortingFilteringParity(t *testing.T) {
 	if len(pausedItems) != 1 || pausedItems[0].ItemKey != itemB.ItemKey {
 		t.Fatalf("ListItems(PausedAutoRecheckOnly) = %+v, want [%s]", pausedItems, itemB.ItemKey)
 	}
+
+	// Text posts and cover-only records must not consume slots in a media page.
+	for id, media := range map[string][]MediaFile{"5090000000001101": nil, "5090000000001102": {{Role: "cover", Path: "cover.jpg"}}} {
+		save("weibo/510002/posts/"+id, ItemMetadata{
+			Version: 1, Site: "weibo", Kind: "dynamic", ID: id, Text: "text",
+			PubTs: 1700000400, CachedAt: "2026-12-03T12:00:00Z", Status: "complete",
+			Author: itemA.Author, Media: media,
+		})
+	}
+	for offset, want := range []string{itemFwd.ItemKey, itemB.ItemKey} {
+		page, err := store.ListItems(FeedFilter{MediaOnly: true, MetaOnly: true, Limit: 1, Offset: offset})
+		if err != nil || len(page) != 1 || page[0].ItemKey != want {
+			t.Fatalf("media page %d = %+v, %v, want %s", offset, page, err, want)
+		}
+	}
 }
 
 // TestListDelayedQualityRecheckCandidatesBySitePreFilter verifies every SQL

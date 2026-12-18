@@ -222,6 +222,17 @@ func (s *Store) ListItems(filter FeedFilter) ([]ItemMetadata, error) {
 			args = append(args, string(rawJSON))
 		}
 	}
+	if filter.MediaOnly {
+		// Match desktop library tiles. A cover or avatar alone is not a media item.
+		roles := "'image', 'video', 'live_segment'"
+		switch filter.Kind {
+		case "image":
+			roles = "'image'"
+		case "video", "live":
+			roles = "'video', 'live_segment'"
+		}
+		clauses = append(clauses, "EXISTS (SELECT 1 FROM json_each(CASE WHEN json_valid(json_data) THEN json_data END, '$.media') WHERE json_extract(value, '$.role') IN ("+roles+"))")
+	}
 	switch filter.Kind {
 	case "image":
 		clauses = append(clauses, "(EXISTS (SELECT 1 FROM json_each(json_data, '$.media') WHERE json_extract(value, '$.role') = 'image' OR COALESCE(json_extract(value, '$.gif'), 0) = 1) OR EXISTS (SELECT 1 FROM json_each(json_data, '$.notePages') WHERE json_extract(value, '$.kind') IN ('image', 'motion') OR COALESCE(json_extract(value, '$.gif'), 0) = 1))")

@@ -468,8 +468,8 @@ func TestMobileConnectEndpointsAvoidFullScansAndRespectCancellation(t *testing.T
 			t.Fatalf("live filter[%d] = %+v, want Kind=live SincePubTs>0 MetaOnly=true", i, f)
 		}
 	}
-	if !filters[2].MetaOnly {
-		t.Fatalf("library list filter = %+v, want MetaOnly=true", filters[2])
+	if !filters[2].MetaOnly || !filters[2].MediaOnly {
+		t.Fatalf("library list filter = %+v, want MetaOnly=true MediaOnly=true", filters[2])
 	}
 
 	// 4. Pre-canceled requests bail before running heavy queries.

@@ -47,7 +47,7 @@ func TestGlassPrimitivesRenderAndInteractAcrossPreferences(t *testing.T) {
 							DangerOutlinePillButton(c, "危险按钮", "危险按钮").FillWidth()
 						})
 					})
-					GlassFloatingTabBar(c, &selTab,
+					GlassFloatingTabBar(c, &selTab, false,
 						FloatingTabItem{Label: "主页", IconName: "home"},
 						FloatingTabItem{Label: "媒体库", IconName: "library"},
 						FloatingTabItem{Label: "订阅", IconName: "subscriptions"},

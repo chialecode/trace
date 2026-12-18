@@ -737,6 +737,8 @@ type FeedFilter struct {
 	// SincePubTs restricts ListItems to rows with pub_ts >= SincePubTs when > 0,
 	// letting SQLite use idx_library_items_pub_ts for bounded time-window reads.
 	SincePubTs int64 `json:"sincePubTs,omitempty"`
+	// MediaOnly applies the media grid eligibility check before pagination.
+	MediaOnly bool `json:"mediaOnly,omitempty"`
 	// MetaOnly skips per-item disk os.Lstat verification (refreshItemFileState)
 	// in ListItems, returning indexed SQLite metadata directly.
 	MetaOnly   bool        `json:"metaOnly,omitempty"`

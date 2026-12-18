@@ -1029,12 +1029,13 @@ func (s *Server) handleLibraryList(w http.ResponseWriter, r *http.Request) {
 	siteFilter := strings.ToLower(strings.TrimSpace(q.Get("site")))
 
 	filter := library.FeedFilter{
-		Site:     siteFilter,
-		Kind:     kind,
-		Keyword:  strings.TrimSpace(q.Get("q")),
-		MetaOnly: true,
-		Limit:    limit + 1,
-		Offset:   offset,
+		Site:      siteFilter,
+		Kind:      kind,
+		Keyword:   strings.TrimSpace(q.Get("q")),
+		MetaOnly:  true,
+		MediaOnly: true,
+		Limit:     limit + 1,
+		Offset:    offset,
 	}
 	if kind == "image" || kind == "video" {
 		filter.ExcludeForward = true
