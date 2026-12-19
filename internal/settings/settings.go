@@ -285,7 +285,7 @@ func Default(defaultCacheDir string) Settings {
 				Bilibili: true,
 				Douyin:   true,
 				Weibo:    true,
-				X:        false,
+				X:        true,
 			},
 		},
 	}

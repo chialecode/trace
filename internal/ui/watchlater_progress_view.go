@@ -25,13 +25,17 @@ type watchLaterProgressRow struct {
 	entry service.WatchLaterTaskEntry
 }
 
-func filterWatchLaterTaskEntriesBySite(entries []service.WatchLaterTaskEntry, siteParam string) []service.WatchLaterTaskEntry {
+func (a *App) filterWatchLaterTaskEntries(entries []service.WatchLaterTaskEntry) []service.WatchLaterTaskEntry {
+	siteParam := watchLaterSiteParam(a.WatchLater.SiteFilter)
+	if a.WatchLater.AuthorFilter != "" {
+		siteParam = a.WatchLater.AuthorFilterSite
+	}
 	if siteParam == "" || len(entries) == 0 {
 		return entries
 	}
 	out := make([]service.WatchLaterTaskEntry, 0, len(entries))
 	for _, e := range entries {
-		if strings.EqualFold(strings.TrimSpace(e.Site), siteParam) {
+		if strings.EqualFold(strings.TrimSpace(e.Site), siteParam) && (a.WatchLater.AuthorFilter == "" || e.AuthorUID == a.WatchLater.AuthorFilter) {
 			out = append(out, e)
 		}
 	}
@@ -147,8 +151,8 @@ func (a *App) renderWatchLaterTaskThumb(c *ui.Context, entry service.WatchLaterT
 func (a *App) renderWatchLaterProgressView(c *ui.Context, width float32) {
 	snap := a.WatchLater.TasksSnapshot
 	siteParam := watchLaterSiteParam(a.WatchLater.SiteFilter)
-	active := filterWatchLaterTaskEntriesBySite(snap.Active, siteParam)
-	failed := filterWatchLaterTaskEntriesBySite(snap.Failed, siteParam)
+	active := a.filterWatchLaterTaskEntries(snap.Active)
+	failed := a.filterWatchLaterTaskEntries(snap.Failed)
 
 	downloadingN, queuedN, pausedN := 0, 0, 0
 	for _, e := range active {
@@ -184,13 +188,15 @@ func (a *App) renderWatchLaterProgressView(c *ui.Context, width float32) {
 							summary = fmt.Sprintf("下载中 %d · 排队中 %d · 已暂停 %d · 失败/部分完成 %d", downloadingN, queuedN, pausedN, failedN)
 						}
 						ui.Text(c, summary).FontSize(12).FontWeight(500).TextColor(ColorTextMuted).SingleLine().Shrink(1)
-						if siteParam != "" {
+						if a.WatchLater.AuthorFilter != "" {
+							a.renderWatchLaterSourceChip(c)
+						} else if siteParam != "" {
 							renderWatchLaterPillBadge(c, "站点："+siteDisplayNameUI(siteParam), ColorBgSecondary, ColorBorder, ColorTextMuted)
 						}
 					})
 
 					ui.Row(c).AlignItems(ui.Center).Gap(6).Wrap().Shrink(0).Children(func() {
-						if pausedN > 0 {
+						if pausedN > 0 && a.WatchLater.AuthorFilter == "" {
 							resuming := a.isPending("wl-resume-all-paused")
 							btnTxt := fmt.Sprintf("全部继续 (%d)", pausedN)
 							if resuming {
@@ -200,7 +206,7 @@ func (a *App) renderWatchLaterProgressView(c *ui.Context, width float32) {
 								a.resumeAllPausedWatchLater()
 							}
 						}
-						if failedN > 0 {
+						if failedN > 0 && a.WatchLater.AuthorFilter == "" {
 							retrying := a.isPending("wl-retry-all-failed")
 							btnTxt := fmt.Sprintf("全部重试失败 (%d)", failedN)
 							if retrying {
@@ -215,7 +221,7 @@ func (a *App) renderWatchLaterProgressView(c *ui.Context, width float32) {
 							if OutlinePillButton(c, "恢复自动让步", "恢复稍后再看自动让步").Padding(5, 12).Disabled(forcePending).Clicked() && !forcePending {
 								a.setWatchLaterForceContinue(false)
 							}
-						} else if len(active) > 0 {
+						} else if len(active) > 0 && a.WatchLater.AuthorFilter == "" {
 							if OutlinePillButton(c, "全部继续缓存", "全部继续缓存稍后再看（包括正在直播的站点）").Padding(5, 12).Disabled(forcePending).Clicked() && !forcePending {
 								a.WatchLater.ForceContinueConfirmOpen = true
 							}
@@ -268,7 +274,9 @@ func (a *App) renderWatchLaterProgressView(c *ui.Context, width float32) {
 				}
 				DrawIcon(c, "download", 34, ColorTextFaint, 1.5)
 				emptyTitle := "当前没有正在缓存或失败的稍后再看条目"
-				if siteParam != "" {
+				if a.WatchLater.AuthorFilter != "" {
+					emptyTitle = "该来源没有正在缓存或失败的稍后再看条目"
+				} else if siteParam != "" {
 					emptyTitle = fmt.Sprintf("当前站点（%s）没有正在缓存或失败的稍后再看条目", siteDisplayNameUI(siteParam))
 				}
 				ui.Text(c, emptyTitle).FontSize(15).FontWeight(600).TextColor(ColorTextMain).SingleLine()

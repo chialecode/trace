@@ -100,7 +100,7 @@ func (a *App) renderWatchLaterSettings(c *ui.Context) {
 
 		// Per-site read-only sources section (compact 4 rows)
 		ui.Column(c).FillWidth().Padding(8, 0).BorderWidth(0, 0, 1, 0).BorderColor(ColorBorder).Gap(2).ClipX().Children(func() {
-			ui.Text(c, "同步来源（100% 只读，绝不取消原平台收藏）").FontSize(13).FontWeight(600).TextColor(ColorTextMain).SingleLine()
+			ui.Text(c, "同步来源").FontSize(13).FontWeight(600).TextColor(ColorTextMain).SingleLine()
 
 			compactSiteSwitch := func(title, note, label string, val *bool) {
 				ui.Row(c).FillWidth().Padding(5, 0).AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(10).ClipX().Children(func() {
@@ -113,10 +113,10 @@ func (a *App) renderWatchLaterSettings(c *ui.Context) {
 					}
 				})
 			}
-			compactSiteSwitch("哔哩哔哩", "仅默认收藏夹", "稍后再看开关哔哩哔哩", &wl.Sites.Bilibili)
-			compactSiteSwitch("抖音", "仅「收藏」，不含「喜欢」", "稍后再看开关抖音", &wl.Sites.Douyin)
-			compactSiteSwitch("微博", "账号收藏列表", "稍后再看开关微博", &wl.Sites.Weibo)
-			compactSiteSwitch("X", "仅同步书签，后台同步默认关闭", "稍后再看开关X", &wl.Sites.X)
+			compactSiteSwitch("哔哩哔哩", "默认收藏夹", "稍后再看开关哔哩哔哩", &wl.Sites.Bilibili)
+			compactSiteSwitch("抖音", "收藏", "稍后再看开关抖音", &wl.Sites.Douyin)
+			compactSiteSwitch("微博", "收藏列表", "稍后再看开关微博", &wl.Sites.Weibo)
+			compactSiteSwitch("X", "书签", "稍后再看开关X", &wl.Sites.X)
 		})
 
 		// Sync intervals & playback behavior

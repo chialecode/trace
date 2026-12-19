@@ -28,7 +28,7 @@ func TestLibraryFiltersLiveInTheContextPanel(t *testing.T) {
 	if !ok || video.X+video.W > panel.X+panel.W {
 		t.Fatalf("the kind filter is not in the panel: %+v (%v), panel %+v", video, ok, panel)
 	}
-	if _, dup := tt.Find("媒体库作者筛选"); dup {
+	if _, dup := tt.Find("媒体库来源筛选"); dup {
 		t.Fatal("the page repeats the source filter the panel holds")
 	}
 	if _, leaked := tt.Find("筛选：已暂停自动补全"); leaked {
@@ -47,7 +47,7 @@ func TestLibraryFiltersLiveInTheContextPanel(t *testing.T) {
 	if _, ok := narrow.Find("上下文侧栏"); ok {
 		t.Fatal("a 720px window has no room for the panel")
 	}
-	for _, label := range []string{"筛选类型：图片", "媒体库作者筛选"} {
+	for _, label := range []string{"筛选类型：图片", "媒体库来源筛选"} {
 		if _, ok := narrow.Find(label); !ok {
 			t.Fatalf("without the panel the page lost %s", label)
 		}

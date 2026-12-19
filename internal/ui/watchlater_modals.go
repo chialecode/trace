@@ -137,7 +137,7 @@ func (a *App) renderWatchLaterCleanModal(c *ui.Context, w, _ float32) {
 		},
 		func() {
 			st := &a.WatchLater.CleanModal
-			title := "清理账号已取消收藏的条目"
+			title := "清理已取消收藏的条目"
 			desc := "清理已核验在原平台账号取消收藏的本机缓存副本，仅移除本机稍后再看列表与独立缓存文件，绝不向原平台发起取消收藏请求。"
 			scopeText := "全部站点"
 			if st.Site != "" {

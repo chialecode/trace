@@ -482,7 +482,6 @@ func watchLaterShotScenes(env *fixtureEnv, app *ui.App) []sceneSpec {
 			Name: "watchlater-time",
 			Setup: func() {
 				fb.watchLater = buildWatchLaterShotFixture(env)
-				app.WatchLater.ViewMode = ui.WatchLaterViewTime
 				app.WatchLater.Group = service.WatchLaterGroupTodo
 				app.WatchLater.SiteFilter = "all"
 				app.WatchLater.Sort = "bookmarked_desc"
@@ -505,38 +504,38 @@ func watchLaterShotScenes(env *fixtureEnv, app *ui.App) []sceneSpec {
 			PanelRequiredLabels: []string{
 				"稍后再看分组：待整理",
 				"稍后再看分组：仅本地可用",
-				"稍后再看分组：账号已取消收藏",
+				"稍后再看分组：已取消收藏",
 				"稍后再看分组：缓存中 / 失败",
-				"稍后再看切换：按作者",
-				"稍后再看切换：时间线",
+				"稍后再看全部来源",
+				"稍后再看来源列表",
 				"稍后再看占用空间",
 			},
 			NarrowRequiredLabels: []string{
 				"稍后再看窄窗筛选区",
 				"稍后再看分组：仅本地可用",
-				"稍后再看切换：按作者",
-				"稍后再看切换：时间线",
+				"稍后再看来源筛选",
 			},
 			ForbiddenLabels: []string{
 				"稍后再看分组：已看完",
 				"清理已看完",
-				"清理账号已取消收藏",
-				"账号已取消收藏操作栏",
-				"一键清理账号已取消收藏",
+				"清理已取消收藏",
+				"已取消收藏操作栏",
+				"一键清理已取消收藏",
 				"稍后再看视图切换",
+				"稍后再看切换：按作者", "稍后再看切换：时间线",
 				"稍后再看窄窗：按作者聚合",
 				"稍后再看侧栏：按作者聚合",
 			},
 			RequiredTexts: []string{
 				"正在逐条核验失效状态 (5/12)",
 				"源站已失效 · 仅本地可用",
-				"账号已取消收藏",
+				"已取消收藏",
 				"已在媒体库",
 			},
 			ForbiddenTexts: []string{
 				"已看完",
 				"清理已看完",
-				"一键清理账号已取消收藏",
+				"一键清理已取消收藏",
 			},
 		},
 		{
@@ -544,7 +543,6 @@ func watchLaterShotScenes(env *fixtureEnv, app *ui.App) []sceneSpec {
 			Setup: func() {
 				fb.watchLater = buildWatchLaterShotFixture(env)
 				fb.watchLater.verifyStatus = service.WatchLaterVerifyStatusDTO{State: service.WatchLaterVerifyIdle}
-				app.WatchLater.ViewMode = ui.WatchLaterViewTime
 				app.WatchLater.Group = service.WatchLaterGroupRemoved
 				app.WatchLater.SiteFilter = "all"
 				app.WatchLater.Sort = "bookmarked_desc"
@@ -557,37 +555,37 @@ func watchLaterShotScenes(env *fixtureEnv, app *ui.App) []sceneSpec {
 			RequiredLabels: []string{
 				"稍后再看",
 				"同步最新状态",
-				"账号已取消收藏操作栏",
-				"一键清理账号已取消收藏",
+				"已取消收藏操作栏",
+				"一键清理已取消收藏",
 				"稍后再看条目列表",
 			},
 			PanelRequiredLabels: []string{
 				"稍后再看分组：待整理",
 				"稍后再看分组：仅本地可用",
-				"稍后再看分组：账号已取消收藏",
+				"稍后再看分组：已取消收藏",
 				"稍后再看分组：缓存中 / 失败",
-				"稍后再看切换：按作者",
-				"稍后再看切换：时间线",
+				"稍后再看全部来源",
+				"稍后再看来源列表",
 				"稍后再看占用空间",
 			},
 			NarrowRequiredLabels: []string{
 				"稍后再看窄窗筛选区",
-				"稍后再看切换：按作者",
-				"稍后再看切换：时间线",
-				"账号已取消收藏操作栏",
-				"一键清理账号已取消收藏",
+				"稍后再看来源筛选",
+				"已取消收藏操作栏",
+				"一键清理已取消收藏",
 			},
 			ForbiddenLabels: []string{
 				"稍后再看分组：已看完",
 				"清理已看完",
-				"清理账号已取消收藏",
+				"清理已取消收藏",
 				"稍后再看视图切换",
+				"稍后再看切换：按作者", "稍后再看切换：时间线",
 				"稍后再看窄窗：按作者聚合",
 				"稍后再看侧栏：按作者聚合",
 			},
 			RequiredTexts: []string{
-				"一键清理账号已取消收藏",
-				"账号已取消收藏",
+				"一键清理已取消收藏",
+				"已取消收藏",
 				"雨夜霓虹延时摄影",
 			},
 			ForbiddenTexts: []string{
@@ -600,7 +598,6 @@ func watchLaterShotScenes(env *fixtureEnv, app *ui.App) []sceneSpec {
 			Setup: func() {
 				fb.watchLater = buildWatchLaterShotFixture(env)
 				fb.watchLater.verifyStatus = service.WatchLaterVerifyStatusDTO{State: service.WatchLaterVerifyIdle}
-				app.WatchLater.ViewMode = ui.WatchLaterViewTime
 				app.WatchLater.Group = service.WatchLaterGroupCaching
 				app.WatchLater.SiteFilter = "all"
 				app.WatchLater.AuthorFilter = ""
@@ -627,18 +624,18 @@ func watchLaterShotScenes(env *fixtureEnv, app *ui.App) []sceneSpec {
 			PanelRequiredLabels: []string{
 				"稍后再看分组：待整理",
 				"稍后再看分组：缓存中 / 失败",
-				"稍后再看切换：按作者",
-				"稍后再看切换：时间线",
+				"稍后再看全部来源",
+				"稍后再看来源列表",
 				"稍后再看占用空间",
 			},
 			NarrowRequiredLabels: []string{
 				"稍后再看窄窗筛选区",
-				"稍后再看切换：按作者",
-				"稍后再看切换：时间线",
+				"稍后再看来源筛选",
 			},
 			ForbiddenLabels: []string{
 				"稍后再看工具栏",
 				"稍后再看视图切换",
+				"稍后再看切换：按作者", "稍后再看切换：时间线",
 				"稍后再看窄窗：按作者聚合",
 				"稍后再看侧栏：按作者聚合",
 				"稍后再看排序",
@@ -661,35 +658,37 @@ func watchLaterShotScenes(env *fixtureEnv, app *ui.App) []sceneSpec {
 			Setup: func() {
 				fb.watchLater = buildWatchLaterShotFixture(env)
 				fb.watchLater.verifyStatus = service.WatchLaterVerifyStatusDTO{State: service.WatchLaterVerifyIdle}
-				app.WatchLater.ViewMode = ui.WatchLaterViewAuthors
 				app.WatchLater.SiteFilter = "all"
-				app.WatchLater.AuthorFilter = ""
+				app.WatchLater.Group = service.WatchLaterGroupTodo
+				app.WatchLater.AuthorFilter = "91001"
+				app.WatchLater.AuthorFilterSite = "bilibili"
+				app.WatchLater.AuthorFilterName = "深空影像志"
 				app.WatchLater.OrphanDelete.Open = false
 				app.Navigate(ui.RouteWatchLater)
 			},
 			RequiredLabels: []string{
-				"稍后再看作者聚合列表",
-				"稍后再看作者卡片：bilibili:91001",
+				"稍后再看条目列表",
+				"稍后再看来源操作：bilibili:91001",
 				"查看作者主页：bilibili:91001",
 				"订阅并转入作者：bilibili:91001",
 				"清空该作者：bilibili:91001",
 			},
 			PanelRequiredLabels: []string{
-				"稍后再看侧栏作者：bilibili:91001",
-				"稍后再看切换：按作者",
-				"稍后再看切换：时间线",
+				"稍后再看来源：bilibili:91001",
+				"稍后再看全部来源",
+				"稍后再看来源列表",
 			},
 			NarrowRequiredLabels: []string{
-				"稍后再看切换：按作者",
-				"稍后再看切换：时间线",
+				"稍后再看来源筛选",
 			},
 			ForbiddenLabels: []string{
 				"稍后再看视图切换",
+				"稍后再看切换：按作者", "稍后再看切换：时间线",
 				"稍后再看窄窗：按作者聚合",
 				"稍后再看侧栏：按作者聚合",
 			},
 			RequiredTexts: []string{
-				"深空影像志",
+				"来源：深空影像志",
 				"1 条仅本地可用",
 				"订阅并转入全部 4 条",
 				"查看作者主页",
@@ -701,7 +700,6 @@ func watchLaterShotScenes(env *fixtureEnv, app *ui.App) []sceneSpec {
 			Setup: func() {
 				fb.watchLater = buildWatchLaterShotFixture(env)
 				fb.watchLater.verifyStatus = service.WatchLaterVerifyStatusDTO{State: service.WatchLaterVerifyIdle}
-				app.WatchLater.ViewMode = ui.WatchLaterViewTime
 				app.WatchLater.Group = service.WatchLaterGroupRescued
 				app.WatchLater.SiteFilter = "all"
 				app.Navigate(ui.RouteWatchLater)
@@ -761,6 +759,7 @@ func watchLaterShotScenes(env *fixtureEnv, app *ui.App) []sceneSpec {
 				"选择稍后再看软上限",
 				"稍后再看缓存目录输入框",
 			},
+			RequiredTexts: []string{"同步来源", "默认收藏夹", "收藏", "收藏列表", "书签"},
 			ForbiddenLabels: []string{
 				"开关90%自动标为已看完",
 			},

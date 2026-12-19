@@ -151,7 +151,7 @@ func TestLibrarySidebarStorageUsageSortingFilteringAndOfflineZeroNetwork(t *test
 	app.selectLibraryFilter()
 	narrow := newTestTester(app.View, 720, 860)
 	narrow.Frame()
-	if err := narrow.Click("媒体库作者筛选"); err != nil {
+	if err := narrow.Click("媒体库来源筛选"); err != nil {
 		t.Fatalf("click narrow author filter: %v", err)
 	}
 	narrow.Frame()

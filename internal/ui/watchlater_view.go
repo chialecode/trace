@@ -19,7 +19,7 @@ type watchLaterGroupSpec struct {
 var watchLaterGroups = []watchLaterGroupSpec{
 	{Key: service.WatchLaterGroupTodo, Icon: "inbox", Label: "待整理"},
 	{Key: service.WatchLaterGroupRescued, Icon: "shield", Label: "仅本地可用"},
-	{Key: service.WatchLaterGroupRemoved, Icon: "alert-circle", Label: "账号已取消收藏"},
+	{Key: service.WatchLaterGroupRemoved, Icon: "alert-circle", Label: "已取消收藏"},
 	{Key: service.WatchLaterGroupCaching, Icon: "download", Label: "缓存中 / 失败"},
 }
 
@@ -74,7 +74,6 @@ func watchLaterGroupLabel(group string) string {
 
 func (a *App) renderWatchLaterPanel(c *ui.Context) {
 	stats := a.WatchLater.Stats
-	viewMode := normalizeWatchLaterViewMode(a.WatchLater.ViewMode)
 	activeGroup := normalizeWatchLaterGroup(a.WatchLater.Group)
 
 	ui.Column(c).Fill().ClipX().Children(func() {
@@ -84,7 +83,7 @@ func (a *App) renderWatchLaterPanel(c *ui.Context) {
 			for _, g := range watchLaterGroups {
 				grp := g
 				count := watchLaterGroupCount(stats, grp.Key)
-				active := viewMode == WatchLaterViewTime && a.WatchLater.AuthorFilter == "" && activeGroup == grp.Key
+				active := activeGroup == grp.Key
 				clicked := panelItem(c, "稍后再看分组："+grp.Label, active, func() {
 					col := ColorTextMuted
 					if active {
@@ -116,18 +115,11 @@ func (a *App) renderWatchLaterPanel(c *ui.Context) {
 
 			ui.Box(c).FillWidth().Height(1).Margin(6, 4).Background(ColorBorder)
 
-			a.renderWatchLaterSiteControls(c, true)
-			if a.WatchLater.AuthorFilter != "" {
-				if panelIconItem(c, "users", "全部作者", "稍后再看全部作者", false) {
-					a.setWatchLaterViewMode(WatchLaterViewAuthors)
-				}
-			}
+			panelSection(c, "来源")
+			renderThreeSegmentSiteFilter(c, "稍后再看站点筛选：", a.WatchLater.SiteFilter, a.setWatchLaterSiteFilter)
+			a.renderWatchLaterAllSources(c)
 		})
-		if a.WatchLater.showAuthorPanel() && len(a.WatchLater.Authors) > 0 {
-			a.renderWatchLaterPanelAuthors(c)
-		} else {
-			ui.Box(c).Grow(1)
-		}
+		a.renderWatchLaterPanelAuthors(c)
 
 		// Independent Watch-Later disk usage summary.
 		ui.Column(c).
@@ -231,25 +223,13 @@ func (a *App) renderWatchLaterHeaderActions(c *ui.Context) {
 
 func (a *App) renderWatchLaterRoute(c *ui.Context, width float32) {
 	ui.Column(c).Fill().Background(ColorBgMain).ClipX().Children(func() {
-		// Narrow window fallback (< 1000px): surface buckets, author view entry, 5-site filter, and disk usage cleanly.
+		// Narrow window fallback (< 1000px): surface buckets, source selector, 5-site filter, and disk usage cleanly.
 		if !a.panelShown {
 			a.renderWatchLaterNarrowControls(c)
 		}
 
 		// Live background paced verification task progress banner.
 		a.renderWatchLaterVerifyBanner(c)
-
-		// Dedicated caching progress view for "缓存中 / 失败" (no time/author/duration/media/sort toolbar).
-		if a.isWatchLaterCachingView() {
-			a.renderWatchLaterProgressView(c, width)
-			return
-		}
-
-		// Sort/filters & search bar (or compact header in author-grouped view).
-		a.renderWatchLaterToolbar(c)
-
-		// Contextual batch-cleanup action bar inside the "账号已取消收藏" bucket.
-		a.renderWatchLaterRemovedActionBar(c)
 
 		if a.WatchLater.LoadError != "" {
 			ui.Box(c).FillWidth().Padding(8, 16, 0, 16).Shrink(0).Children(func() {
@@ -261,48 +241,36 @@ func (a *App) renderWatchLaterRoute(c *ui.Context, width float32) {
 			})
 		}
 
-		if normalizeWatchLaterViewMode(a.WatchLater.ViewMode) == WatchLaterViewAuthors {
-			a.renderWatchLaterAuthorsView(c, width)
+		// Dedicated caching progress view for "缓存中 / 失败" (no time/author/duration/media/sort toolbar).
+		if a.isWatchLaterCachingView() {
+			a.renderWatchLaterProgressView(c, width)
 			return
 		}
+
+		// Sort, filters and search.
+		a.renderWatchLaterToolbar(c)
+
+		// Contextual batch-cleanup action bar inside the "已取消收藏" bucket.
+		a.renderWatchLaterRemovedActionBar(c)
+
 		a.renderWatchLaterTimeList(c, width)
 	})
 }
 
-func (a *App) renderWatchLaterSiteControls(c *ui.Context, sidebar bool) {
-	mode := WatchLaterViewTime
-	if a.WatchLater.showAuthorPanel() {
-		mode = WatchLaterViewAuthors
+func (a *App) renderWatchLaterAllSources(c *ui.Context) {
+	if panelIconItem(c, "subscriptions", "全部来源", "稍后再看全部来源", a.WatchLater.AuthorFilter == "") {
+		a.WatchLater.SourceMenuOpen = false
+		a.clearWatchLaterSource()
 	}
-	toggle := func() {
-		renderSegmentedPills(c, mode, []segmentedChoice{
-			{WatchLaterViewTime, "时间线", "稍后再看切换：时间线"},
-			{WatchLaterViewAuthors, "按作者", "稍后再看切换：按作者"},
-		}, a.setWatchLaterViewMode)
-	}
-	sites := func() {
-		renderThreeSegmentSiteFilter(c, "稍后再看站点筛选：", a.WatchLater.SiteFilter, a.setWatchLaterSiteFilter)
-	}
-	if sidebar {
-		ui.Row(c).FillWidth().Padding(2, 2, 2, 10).AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
-			ui.Text(c, "站点筛选").FontSize(12).TextColor(ColorTextMuted).SingleLine()
-			toggle()
-		})
-		sites()
-		return
-	}
-	ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-		ui.Box(c).Grow(1).Basis(0).Children(sites)
-		toggle()
-	})
 }
 
 func (a *App) renderWatchLaterPanelAuthors(c *ui.Context) {
 	authors := a.WatchLater.Authors
-	if a.WatchLater.PanelAuthorsListState == nil {
-		a.WatchLater.PanelAuthorsListState = &ui.ListState{}
+	if len(authors) == 0 {
+		ui.Box(c).Grow(1)
+		return
 	}
-	state := a.WatchLater.PanelAuthorsListState
+	state := a.WatchLater.ensureAuthorsListState()
 	state.Key = func(i int) any {
 		if i < 0 || i >= len(authors) {
 			return i
@@ -318,7 +286,7 @@ func (a *App) renderWatchLaterPanelAuthors(c *ui.Context) {
 		key := watchLaterAuthorCacheKey(author.Site, author.AuthorUID)
 		active := a.WatchLater.AuthorFilterSite == author.Site && a.WatchLater.AuthorFilter == author.AuthorUID
 		ui.Column(c).FillWidth().Padding(1, 8).Children(func() {
-			if panelItem(c, "稍后再看侧栏作者："+key, active, func() {
+			if panelItem(c, "稍后再看来源："+key, active, func() {
 				mid := parseBilibiliMidUI(author.Site, author.AuthorUID)
 				a.renderOfflineAccountAvatar(c, author.Site, name, author.AuthorUID, mid, 24, "", nil)
 				ui.Column(c).Grow(1).Gap(1).ClipX().Children(func() {
@@ -329,16 +297,18 @@ func (a *App) renderWatchLaterPanelAuthors(c *ui.Context) {
 					ui.Text(c, name).FontSize(13).FontWeight(500).TextColor(col).SingleLine()
 					ui.Text(c, librarySourceUsageText(author.TotalCount, author.TotalBytes)).FontSize(11).TextColor(ColorTextMuted).SingleLine()
 				})
-			}) && !active {
-				a.filterWatchLaterByAuthor(author.Site, author.AuthorUID, name)
+			}) {
+				a.WatchLater.SourceMenuOpen = false
+				if !active {
+					a.filterWatchLaterByAuthor(author.Site, author.AuthorUID, name)
+				}
 			}
 		})
-	}).Label("稍后再看侧栏作者列表").Grow(1).FillWidth()
+	}).Label("稍后再看来源列表").Grow(1).FillWidth()
 }
 
 func (a *App) renderWatchLaterNarrowControls(c *ui.Context) {
 	stats := a.WatchLater.Stats
-	viewMode := normalizeWatchLaterViewMode(a.WatchLater.ViewMode)
 	activeGroup := normalizeWatchLaterGroup(a.WatchLater.Group)
 
 	ui.Column(c).
@@ -352,13 +322,26 @@ func (a *App) renderWatchLaterNarrowControls(c *ui.Context) {
 		Shrink(0).
 		ClipX().
 		Children(func() {
-			a.renderWatchLaterSiteControls(c, false)
+			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
+				ui.Box(c).Grow(1).Basis(0).Children(func() {
+					renderThreeSegmentSiteFilter(c, "稍后再看站点筛选：", a.WatchLater.SiteFilter, a.setWatchLaterSiteFilter)
+				})
+				if OutlinePillButton(c, "来源筛选", "稍后再看来源筛选").Clicked() {
+					a.WatchLater.SourceMenuOpen = !a.WatchLater.SourceMenuOpen
+				}
+			})
+			if a.WatchLater.SourceMenuOpen {
+				ui.Column(c).FillWidth().Height(min(220, 36+48*float32(len(a.WatchLater.Authors)))).ClipX().Children(func() {
+					a.renderWatchLaterAllSources(c)
+					a.renderWatchLaterPanelAuthors(c)
+				})
+			}
 
 			ui.Row(c).FillWidth().Gap(6).Wrap().AlignItems(ui.Center).ClipX().Children(func() {
 				for _, g := range watchLaterGroups {
 					grp := g
 					count := watchLaterGroupCount(stats, grp.Key)
-					active := viewMode == WatchLaterViewTime && a.WatchLater.AuthorFilter == "" && activeGroup == grp.Key
+					active := activeGroup == grp.Key
 					txt := grp.Label
 					if count > 0 {
 						txt = fmt.Sprintf("%s (%d)", grp.Label, count)
@@ -509,29 +492,28 @@ func (a *App) renderWatchLaterVerifyBanner(c *ui.Context) {
 	})
 }
 
-func (a *App) renderWatchLaterToolbar(c *ui.Context) {
-	viewMode := normalizeWatchLaterViewMode(a.WatchLater.ViewMode)
-	if viewMode == WatchLaterViewAuthors {
-		ui.Row(c).
-			Label("稍后再看工具栏").
-			FillWidth().
-			Padding(10, 16).
-			AlignItems(ui.Center).
-			Justify(ui.SpaceBetween).
-			Gap(8).
-			BorderWidth(0, 0, 1, 0).
-			BorderColor(ColorBorder).
-			Background(ColorBgMain).
-			Shrink(0).
-			ClipX().
-			Children(func() {
-				ui.Text(c, "按作者聚合").FontSize(13).FontWeight(600).TextColor(ColorTextMain).SingleLine()
-				ui.Text(c, fmt.Sprintf("共 %d 位创作者", len(a.WatchLater.Authors))).
-					FontSize(12).TextColor(ColorTextMuted).SingleLine()
-			})
-		return
+func (a *App) renderWatchLaterSourceChip(c *ui.Context) {
+	if a.WatchLater.AuthorFilter != "" {
+		chip := ui.ButtonBase(c).
+			Label("清除来源筛选").MaxWidth(240).ClipX().
+			Padding(4, 10).
+			Radius(999).
+			Background(ColorAccentBg).
+			Border(1, ColorAccent.Alpha(0.35)).
+			Gap(4).
+			AlignItems(ui.Center)
+		chip.Children(func() {
+			ui.Text(c, "来源："+firstNonEmptyStrUI(a.WatchLater.AuthorFilterName, a.WatchLater.AuthorFilter)).Shrink(1).
+				FontSize(12).FontWeight(600).TextColor(ColorAccent).SingleLine()
+			DrawIcon(c, "close", 12, ColorAccent, 1.8)
+		})
+		if chip.Clicked() {
+			a.clearWatchLaterSource()
+		}
 	}
+}
 
+func (a *App) renderWatchLaterToolbar(c *ui.Context) {
 	ui.Column(c).
 		Label("稍后再看工具栏").
 		FillWidth().
@@ -545,24 +527,7 @@ func (a *App) renderWatchLaterToolbar(c *ui.Context) {
 		Children(func() {
 			// Row 1: Optional author filter chip + Sort & Filters.
 			ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(8).Wrap().ClipX().Children(func() {
-				if a.WatchLater.AuthorFilter != "" {
-					chip := ui.ButtonBase(c).
-						Label("清除作者筛选").
-						Padding(4, 10).
-						Radius(999).
-						Background(ColorAccentBg).
-						Border(1, ColorAccent.Alpha(0.35)).
-						Gap(4).
-						AlignItems(ui.Center)
-					chip.Children(func() {
-						ui.Text(c, "作者："+firstNonEmptyStrUI(a.WatchLater.AuthorFilterName, a.WatchLater.AuthorFilter)).
-							FontSize(12).FontWeight(600).TextColor(ColorAccent).SingleLine()
-						DrawIcon(c, "close", 12, ColorAccent, 1.8)
-					})
-					if chip.Clicked() {
-						a.setWatchLaterViewMode(WatchLaterViewAuthors)
-					}
-				}
+				a.renderWatchLaterSourceChip(c)
 
 				ui.Row(c).AlignItems(ui.Center).Gap(6).Wrap().ClipX().Children(func() {
 					sortVal := normalizeWatchLaterSort(a.WatchLater.Sort)
@@ -580,7 +545,10 @@ func (a *App) renderWatchLaterToolbar(c *ui.Context) {
 				})
 			})
 
-			// Row 2: Search input + total count.
+			if a.WatchLater.AuthorFilter != "" && a.WatchLater.Group == service.WatchLaterGroupTodo {
+				a.renderWatchLaterSourceActions(c)
+			}
+			// Search input + total count.
 			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).ClipX().Children(func() {
 				inp := ui.TextInput(c, &a.WatchLater.SearchInput).
 					Placeholder("搜索标题、作者或备注…").
@@ -600,17 +568,13 @@ func (a *App) renderWatchLaterToolbar(c *ui.Context) {
 					}
 				}
 				summary := fmt.Sprintf("%s · %d 条", watchLaterGroupLabel(normalizeWatchLaterGroup(a.WatchLater.Group)), a.WatchLater.Total)
-				if a.WatchLater.AuthorFilter != "" {
-					summary = fmt.Sprintf("共 %d 条", a.WatchLater.Total)
-				}
 				ui.Text(c, summary).FontSize(12).TextColor(ColorTextMuted).SingleLine().Shrink(0)
 			})
 		})
 }
 
 func (a *App) renderWatchLaterRemovedActionBar(c *ui.Context) {
-	if normalizeWatchLaterViewMode(a.WatchLater.ViewMode) != WatchLaterViewTime ||
-		normalizeWatchLaterGroup(a.WatchLater.Group) != service.WatchLaterGroupRemoved ||
+	if normalizeWatchLaterGroup(a.WatchLater.Group) != service.WatchLaterGroupRemoved ||
 		a.WatchLater.AuthorFilter != "" {
 		return
 	}
@@ -620,7 +584,7 @@ func (a *App) renderWatchLaterRemovedActionBar(c *ui.Context) {
 	}
 	canClean := a.WatchLater.Total > 0 || a.WatchLater.Stats.RemovedFromAccountCount > 0
 	ui.Row(c).
-		Label("账号已取消收藏操作栏").
+		Label("已取消收藏操作栏").
 		FillWidth().
 		Padding(8, 16).
 		Gap(8).
@@ -638,7 +602,7 @@ func (a *App) renderWatchLaterRemovedActionBar(c *ui.Context) {
 				ui.Text(c, fmt.Sprintf("仅清理本机已取消收藏的缓存副本（范围：%s），默认跳过孤本，不改动原平台收藏。", scopeText)).
 					FontSize(12).LineHeight(LineHeightCompact).TextColor(ColorTextMuted).MaxLines(2).Grow(1).Shrink(1)
 			})
-			if DangerOutlinePillButton(c, "一键清理账号已取消收藏", "一键清理账号已取消收藏").Padding(5, 12).Shrink(0).Disabled(!canClean).Clicked() && canClean {
+			if DangerOutlinePillButton(c, "一键清理已取消收藏", "一键清理已取消收藏").Padding(5, 12).Shrink(0).Disabled(!canClean).Clicked() && canClean {
 				a.openWatchLaterCleanModal(service.WatchLaterCleanModeRemovedFromAccount)
 			}
 		})
@@ -736,7 +700,7 @@ func watchLaterEmptyStateCopy(group string, filtered bool) (string, string) {
 	case service.WatchLaterGroupRescued:
 		return "暂无仅本地可用的内容", "原平台已删除或设为私密、但本机仍有缓存的收藏会显示在这里。"
 	case service.WatchLaterGroupRemoved:
-		return "暂无账号已取消收藏的条目", "点击右上角「同步最新状态」进行全量对账后，在原平台取消收藏的条目会出现在这里方便批量清理。"
+		return "暂无已取消收藏的条目", "点击右上角「同步最新状态」进行全量对账后，在原平台取消收藏的条目会出现在这里方便批量清理。"
 	case service.WatchLaterGroupCaching:
 		return "当前没有缓存中或失败的条目", "新同步或手动添加的收藏会在后台低优先级自动缓存到本地。"
 	default:
@@ -967,7 +931,7 @@ func (a *App) renderWatchLaterItemBadges(c *ui.Context, item service.WatchLaterI
 				})
 		}
 		if item.RemoteState == service.WatchLaterRemoteRemovedFromAccount {
-			renderWatchLaterPillBadge(c, "账号已取消收藏", ColorBgSecondary, ColorBorderStrong, ColorTextMuted)
+			renderWatchLaterPillBadge(c, "已取消收藏", ColorBgSecondary, ColorBorderStrong, ColorTextMuted)
 		}
 		if item.RemoteState == service.WatchLaterRemoteMissingUnconfirmed {
 			renderWatchLaterPillBadge(c, "待逐条核验", ColorInfoBlueBg, ColorAccent.Alpha(0.25), ColorAccent)
@@ -1013,167 +977,50 @@ func formatWatchLaterResume(item service.WatchLaterItemDTO) string {
 	return ""
 }
 
-// ============================================================================
-// Author-Grouped Discovery Triage View ("按作者聚合")
-// ============================================================================
-
-func (a *App) renderWatchLaterAuthorsView(c *ui.Context, _ float32) {
-	authors := a.WatchLater.Authors
-	if len(authors) == 0 {
-		ui.Column(c).Grow(1).FillWidth().Center().Padding(32, 20).Gap(10).ClipX().Children(func() {
-			if a.WatchLater.Loading {
-				ui.Spinner(c).Size(20, 20)
-				ui.Text(c, "正在按作者聚合稍后再看…").FontSize(13).TextColor(ColorTextMuted).SingleLine()
-				return
+func (a *App) renderWatchLaterSourceActions(c *ui.Context) {
+	for _, author := range a.WatchLater.Authors {
+		if author.Site != a.WatchLater.AuthorFilterSite || author.AuthorUID != a.WatchLater.AuthorFilter {
+			continue
+		}
+		name := firstNonEmptyStrUI(author.AuthorName, author.AuthorUniqueID, author.AuthorUID)
+		authorKey := watchLaterAuthorCacheKey(author.Site, author.AuthorUID)
+		ui.Row(c).Label("稍后再看来源操作：" + authorKey).FillWidth().AlignItems(ui.Center).Gap(8).Wrap().ClipX().Children(func() {
+			if author.RescuedCount > 0 {
+				renderWatchLaterPillBadge(c, fmt.Sprintf("%d 条仅本地可用", author.RescuedCount), ColorWarnBg, ColorWarnBorder, ColorWarnText)
 			}
-			DrawIcon(c, "users", 34, ColorTextFaint, 1.5)
-			ui.Text(c, "暂无可聚合的创作者").FontSize(15).FontWeight(600).TextColor(ColorTextMain).SingleLine()
-			ui.Text(c, "同步收藏或添加内容后，这里会按作者自动汇总条数、体积与孤本，帮你决定是否一键订阅并转入媒体库。").
-				FontSize(13).LineHeight(LineHeightCompact).TextColor(ColorTextMuted).MaxLines(3)
+			if OutlinePillButton(c, "查看作者主页", "查看作者主页："+authorKey).Clicked() {
+				a.openWatchLaterAuthorProfile(author.Site, author.AuthorUID, author.AuthorUniqueID, name)
+			}
+			if DangerOutlinePillButton(c, "清空该作者", "清空该作者："+authorKey).Clicked() {
+				a.openWatchLaterAuthorCleanModal(author)
+			}
+			if author.Subscribed {
+				promoteLabel := "暂无可转入缓存"
+				if author.CachedCount > 0 {
+					promoteLabel = fmt.Sprintf("转入媒体库全部 %d 条", author.CachedCount)
+				}
+				if AccentPillButton(c, promoteLabel, "转入作者全部缓存："+authorKey).Disabled(author.CachedCount == 0).Clicked() && author.CachedCount > 0 {
+					a.promoteWatchLaterByAuthor(author)
+				}
+			} else {
+				adoptCount := author.CachedCount
+				if adoptCount <= 0 {
+					adoptCount = author.TotalCount
+				}
+				subLabel := fmt.Sprintf("订阅并转入全部 %d 条", adoptCount)
+				if AccentPillButton(c, subLabel, "订阅并转入作者："+authorKey).Clicked() {
+					preset := service.WatchLaterAuthorCountDTO{
+						Site:         author.Site,
+						AuthorUID:    author.AuthorUID,
+						TotalCount:   author.TotalCount,
+						CachedCount:  author.CachedCount,
+						RescuedCount: author.RescuedCount,
+						TotalBytes:   author.TotalBytes,
+					}
+					a.openWatchLaterSubscribeForAuthor(author.Site, author.AuthorUID, author.AuthorUniqueID, name, &preset)
+				}
+			}
 		})
 		return
 	}
-
-	authorsListState := a.WatchLater.ensureAuthorsListState()
-	authorsListState.Key = func(i int) any {
-		if i >= 0 && i < len(authors) {
-			return watchLaterAuthorCacheKey(authors[i].Site, authors[i].AuthorUID)
-		}
-		return i
-	}
-
-	ui.List(c, authorsListState, len(authors), func(i int) {
-		if i < 0 || i >= len(authors) {
-			return
-		}
-		a.renderWatchLaterAuthorCard(c, authors[i])
-	}).Label("稍后再看作者聚合列表").Grow(1).FillWidth()
-}
-
-func (a *App) renderWatchLaterAuthorCard(c *ui.Context, author service.WatchLaterAuthorDTO) {
-	authorKey := watchLaterAuthorCacheKey(author.Site, author.AuthorUID)
-	name := firstNonEmptyStrUI(author.AuthorName, author.AuthorUniqueID, author.AuthorUID, "未知作者")
-	mid := parseBilibiliMidUI(author.Site, author.AuthorUID)
-	previews := a.watchLaterAuthorPreviewItems(author.Site, author.AuthorUID)
-
-	borderCol := ColorBorder
-	if author.RescuedCount > 0 {
-		borderCol = ColorWarnBorder
-	}
-
-	ui.Box(c).FillWidth().Padding(6, 16).ClipX().Children(func() {
-		ui.Column(c).
-			Label("稍后再看作者卡片："+authorKey).
-			FillWidth().
-			Padding(14).
-			Radius(12).
-			Background(ColorBgMain).
-			Border(1, borderCol).
-			Gap(10).
-			ClipX().
-			Children(func() {
-				// Header: Avatar, Name, Site badge, counts & disk usage.
-				ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(10).Wrap().ClipX().Children(func() {
-					ui.Row(c).AlignItems(ui.Center).Gap(10).Grow(1).Shrink(1).ClipX().Children(func() {
-						a.renderOfflineAccountAvatar(c, author.Site, name, author.AuthorUID, mid, 42, "", nil)
-						ui.Column(c).Grow(1).Shrink(1).Gap(2).ClipX().Children(func() {
-							ui.Row(c).AlignItems(ui.Center).Gap(6).Wrap().ClipX().Children(func() {
-								ui.Text(c, name).FontSize(15).FontWeight(600).TextColor(ColorTextMain).SingleLine().Shrink(1)
-								renderSiteSmallBadgeWithDot(c, author.Site, "")
-								if author.Subscribed {
-									subTag := "已订阅"
-									if author.OwnerSubName != "" {
-										subTag = "订阅：" + author.OwnerSubName
-									}
-									renderWatchLaterPillBadge(c, subTag, ColorAccentBg, ColorAccent.Alpha(0.25), ColorAccent)
-								}
-								if author.RescuedCount > 0 {
-									renderWatchLaterPillBadge(c, fmt.Sprintf("%d 条仅本地可用", author.RescuedCount), ColorWarnBg, ColorWarnBorder, ColorWarnText)
-								}
-							})
-							meta := fmt.Sprintf("共 %d 条（已缓存 %d 条）· 占用 %s", author.TotalCount, author.CachedCount, FormatBytes(author.TotalBytes))
-							if author.LatestBookmarkedAt > 0 {
-								meta += " · 最近收藏 " + FormatRelativeTime(author.LatestBookmarkedAt)
-							}
-							ui.Text(c, meta).FontSize(12).TextColor(ColorTextMuted).SingleLine()
-						})
-					})
-					if OutlinePillButton(c, fmt.Sprintf("查看全部 %d 条", author.TotalCount), "按作者筛选查看："+authorKey).Padding(4, 10).Shrink(0).Clicked() {
-						a.filterWatchLaterByAuthor(author.Site, author.AuthorUID, name)
-					}
-				})
-
-				// Preview thumbnails strip (up to 3 items).
-				if len(previews) > 0 {
-					ui.Row(c).FillWidth().Gap(8).Wrap().ClipX().Children(func() {
-						for _, pv := range previews {
-							item := pv
-							pTitle := firstNonEmptyStrUI(item.Title, item.RawID)
-							bmp := a.lookupWatchLaterBitmapEdge(item.ItemKey, item.CoverRel, avatarThumbEdge)
-							durText := ""
-							if item.DurationSec > 0 {
-								durText = FormatDuration(item.DurationSec)
-							}
-							card := ui.ButtonBase(c).
-								Label("作者预览条目："+item.ItemKey).
-								Tooltip(pTitle).
-								Width(180).
-								Padding(6).
-								Radius(8).
-								Background(ColorBgPanel).
-								Border(1, ColorBorder).
-								Column().
-								Gap(4).
-								ClipX()
-							if card.Hovered() {
-								card.Border(1, ColorAccent)
-							}
-							card.Children(func() {
-								a.renderMediaThumbWithBitmap(c, bmp, item.ItemKey, "", pTitle, durText, "", item.DurationSec > 0, 166, 92)
-								ui.Text(c, pTitle).FontSize(12).FontWeight(500).TextColor(ColorTextMain).SingleLine()
-							})
-							if card.Clicked() {
-								a.openWatchLaterMedia(item)
-							}
-						}
-					})
-				}
-
-				// 3 crisp Discovery Triage actions (max 1 accent button per card).
-				ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.End).Gap(8).Wrap().ClipX().Children(func() {
-					if OutlinePillButton(c, "查看作者主页", "查看作者主页："+authorKey).Clicked() {
-						a.openWatchLaterAuthorProfile(author.Site, author.AuthorUID, author.AuthorUniqueID, name)
-					}
-					if DangerOutlinePillButton(c, "清空该作者", "清空该作者："+authorKey).Clicked() {
-						a.openWatchLaterAuthorCleanModal(author)
-					}
-					if author.Subscribed {
-						promoteLabel := "暂无可转入缓存"
-						if author.CachedCount > 0 {
-							promoteLabel = fmt.Sprintf("转入媒体库全部 %d 条", author.CachedCount)
-						}
-						if AccentPillButton(c, promoteLabel, "转入作者全部缓存："+authorKey).Disabled(author.CachedCount == 0).Clicked() && author.CachedCount > 0 {
-							a.promoteWatchLaterByAuthor(author)
-						}
-					} else {
-						adoptCount := author.CachedCount
-						if adoptCount <= 0 {
-							adoptCount = author.TotalCount
-						}
-						subLabel := fmt.Sprintf("订阅并转入全部 %d 条", adoptCount)
-						if AccentPillButton(c, subLabel, "订阅并转入作者："+authorKey).Clicked() {
-							preset := service.WatchLaterAuthorCountDTO{
-								Site:         author.Site,
-								AuthorUID:    author.AuthorUID,
-								TotalCount:   author.TotalCount,
-								CachedCount:  author.CachedCount,
-								RescuedCount: author.RescuedCount,
-								TotalBytes:   author.TotalBytes,
-							}
-							a.openWatchLaterSubscribeForAuthor(author.Site, author.AuthorUID, author.AuthorUniqueID, name, &preset)
-						}
-					}
-				})
-			})
-	})
 }

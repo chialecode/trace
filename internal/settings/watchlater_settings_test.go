@@ -40,7 +40,7 @@ func TestWatchLaterSettingsBackwardCompatV1AndValidation(t *testing.T) {
 	if cfg.WatchLater.AutoMarkDoneAt90 {
 		t.Fatal("AutoMarkDoneAt90 default should be false (deprecated)")
 	}
-	if !cfg.WatchLater.Sites.Bilibili || !cfg.WatchLater.Sites.Douyin || !cfg.WatchLater.Sites.Weibo || cfg.WatchLater.Sites.X {
+	if !cfg.WatchLater.Sites.Bilibili || !cfg.WatchLater.Sites.Douyin || !cfg.WatchLater.Sites.Weibo || !cfg.WatchLater.Sites.X {
 		t.Fatalf("unexpected default WatchLater.Sites = %+v", cfg.WatchLater.Sites)
 	}
 
@@ -50,12 +50,12 @@ func TestWatchLaterSettingsBackwardCompatV1AndValidation(t *testing.T) {
 	cfg.WatchLater.AutoSyncIntervalMin = 30
 	cfg.WatchLater.XAutoSyncIntervalMin = 180
 	cfg.WatchLater.SoftLimitGB = 50
-	cfg.WatchLater.Sites.X = true
+	cfg.WatchLater.Sites.X = false
 	saved, err := st.Update(cfg)
 	if err != nil {
 		t.Fatalf("Update WatchLater settings: %v", err)
 	}
-	if saved.Version != 1 || !saved.WatchLater.Enabled || saved.WatchLater.SoftLimitGB != 50 || !saved.WatchLater.Sites.X {
+	if saved.Version != 1 || !saved.WatchLater.Enabled || saved.WatchLater.SoftLimitGB != 50 || saved.WatchLater.Sites.X {
 		t.Fatalf("saved WatchLater settings = %+v", saved.WatchLater)
 	}
 
@@ -64,7 +64,7 @@ func TestWatchLaterSettingsBackwardCompatV1AndValidation(t *testing.T) {
 		t.Fatalf("Reopen settings: %v", err)
 	}
 	got := reopened.Get()
-	if !got.WatchLater.Enabled || got.WatchLater.SoftLimitGB != 50 || !got.WatchLater.Sites.X {
+	if !got.WatchLater.Enabled || got.WatchLater.SoftLimitGB != 50 || got.WatchLater.Sites.X {
 		t.Fatalf("reopened WatchLater settings = %+v", got.WatchLater)
 	}
 

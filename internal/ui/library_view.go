@@ -273,7 +273,7 @@ func (a *App) renderLibraryRoute(c *ui.Context) {
 				a.reloadLibraryItems()
 			}
 			a.renderLibraryRefreshButton(c)
-			if !a.panelShown && OutlinePillButton(c, "作者筛选", "媒体库作者筛选").Clicked() {
+			if !a.panelShown && OutlinePillButton(c, "来源筛选", "媒体库来源筛选").Clicked() {
 				a.LibraryAuthorMenu = !a.LibraryAuthorMenu
 			}
 		})
@@ -281,7 +281,7 @@ func (a *App) renderLibraryRoute(c *ui.Context) {
 			panelRows := a.libraryPanelRows()
 			ui.Column(c).FillWidth().Gap(6).ClipX().Children(func() {
 				ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(8).ClipX().Children(func() {
-					if OutlinePillButton(c, "全部作者", "清除UP主筛选").Clicked() {
+					if OutlinePillButton(c, "全部来源", "清除UP主筛选").Clicked() {
 						a.LibraryCreatorMid = 0
 						a.LibraryAuthorKey = ""
 						a.LibrarySubFilter = ""

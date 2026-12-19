@@ -575,7 +575,7 @@ func (a *App) libraryPanelRows() []libraryPanelRow {
 }
 
 var libraryPanelKinds = [5]struct{ key, icon, text, label string }{
-	{"", "library", "全部", "筛选类型：全部类型"},
+	{"", "grid", "全部", "筛选类型：全部类型"},
 	{"video", "video", "视频", "筛选类型：视频"},
 	{"image", "image", "图片", "筛选类型：图片"},
 	{"live", "live", "直播录像", "筛选类型：直播录制"},

@@ -25,7 +25,6 @@ type bgRefreshSpec struct {
 	wlDirtyGen           uint64
 	wlFilter             service.WatchLaterListFilter
 	wlSiteFilter         string
-	wlViewMode           string
 	wlStatsOnly          bool
 	wantWatchLaterTasks  bool
 	wlTasksDirtyGen      uint64
@@ -56,7 +55,6 @@ type bgRefreshResult struct {
 	hasWatchLater        bool
 	wlDirtyGen           uint64
 	wlStatsOnly          bool
-	wlViewMode           string
 	wlFilter             service.WatchLaterListFilter
 	wlSiteFilter         string
 	wlStats              service.WatchLaterStatsDTO
@@ -299,7 +297,6 @@ func (a *App) markWatchLaterTasksDirty() {
 func (a *App) invalidateWatchLaterCache() {
 	a.watchLaterRev++
 	a.wlAuthorCountCache = nil
-	a.WatchLater.AuthorPreviews = nil
 }
 
 func (a *App) currentWatchLaterBgSpec(gen uint64) bgRefreshSpec {
@@ -309,7 +306,6 @@ func (a *App) currentWatchLaterBgSpec(gen uint64) bgRefreshSpec {
 		wlDirtyGen:     gen,
 		wlFilter:       a.currentWatchLaterFilter(a.watchLaterInPlaceLimit(), 0),
 		wlSiteFilter:   normalizeSiteFilter(a.WatchLater.SiteFilter),
-		wlViewMode:     normalizeWatchLaterViewMode(a.WatchLater.ViewMode),
 		wlStatsOnly:    statsOnly,
 	}
 	if !statsOnly && a.isWatchLaterCachingView() {
@@ -768,7 +764,6 @@ func mergeBgRefreshSpec(dst *bgRefreshSpec, src bgRefreshSpec) {
 			dst.wlDirtyGen = src.wlDirtyGen
 			dst.wlFilter = src.wlFilter
 			dst.wlSiteFilter = src.wlSiteFilter
-			dst.wlViewMode = src.wlViewMode
 			dst.wlStatsOnly = src.wlStatsOnly
 		}
 	}
@@ -821,7 +816,6 @@ func mergeBgRefreshResult(dst *bgRefreshResult, src bgRefreshResult) {
 		dst.hasWatchLater = true
 		dst.wlDirtyGen = src.wlDirtyGen
 		dst.wlStatsOnly = src.wlStatsOnly
-		dst.wlViewMode = src.wlViewMode
 		dst.wlFilter = src.wlFilter
 		dst.wlSiteFilter = src.wlSiteFilter
 		dst.wlStats = src.wlStats
@@ -951,7 +945,6 @@ func executeBgRefresh(ctx context.Context, spec bgRefreshSpec) bgRefreshResult {
 		res.hasWatchLater = true
 		res.wlDirtyGen = spec.wlDirtyGen
 		res.wlStatsOnly = spec.wlStatsOnly
-		res.wlViewMode = spec.wlViewMode
 		res.wlFilter = spec.wlFilter
 		res.wlSiteFilter = spec.wlSiteFilter
 		res.wlStats, res.wlStatsErr = spec.backend.WatchLaterStats()
@@ -960,10 +953,8 @@ func executeBgRefresh(ctx context.Context, spec bgRefreshSpec) bgRefreshResult {
 		}
 		res.wlVerify = spec.backend.WatchLaterVerifyStatus()
 		if !spec.wlStatsOnly {
-			if spec.wlViewMode == WatchLaterViewAuthors || spec.wlFilter.AuthorUID != "" {
-				res.wlAuthors, res.wlAuthorsErr = spec.backend.ListWatchLaterAuthors(watchLaterSiteParam(spec.wlSiteFilter))
-			}
-			if spec.wlViewMode != WatchLaterViewAuthors && (spec.wlFilter.Group != service.WatchLaterGroupCaching || spec.wlFilter.AuthorUID != "") {
+			res.wlAuthors, res.wlAuthorsErr = spec.backend.ListWatchLaterAuthors(watchLaterSiteParam(spec.wlSiteFilter))
+			if spec.wlFilter.Group != service.WatchLaterGroupCaching {
 				res.wlItems, res.wlItemsErr = spec.backend.ListWatchLater(spec.wlFilter)
 			}
 		}

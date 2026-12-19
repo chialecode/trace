@@ -69,9 +69,7 @@ func watchLaterListFilterEqual(x, y service.WatchLaterListFilter) bool {
 }
 
 func (a *App) isWatchLaterCachingView() bool {
-	return normalizeWatchLaterViewMode(a.WatchLater.ViewMode) == WatchLaterViewTime &&
-		a.WatchLater.AuthorFilter == "" &&
-		normalizeWatchLaterGroup(a.WatchLater.Group) == service.WatchLaterGroupCaching
+	return normalizeWatchLaterGroup(a.WatchLater.Group) == service.WatchLaterGroupCaching
 }
 
 func watchLaterSnapshotHasTaskID(snap service.WatchLaterTasksSnapshot, taskID string) bool {
@@ -173,25 +171,18 @@ func (a *App) applyWatchLaterBgRefreshResult(res bgRefreshResult) {
 }
 
 func (a *App) applyWatchLaterLists(res bgRefreshResult) {
-	mode := normalizeWatchLaterViewMode(a.WatchLater.ViewMode)
-	if res.wlViewMode != mode || normalizeSiteFilter(res.wlSiteFilter) != normalizeSiteFilter(a.WatchLater.SiteFilter) || a.isWatchLaterCachingView() {
+	limit := a.watchLaterInPlaceLimit()
+	if normalizeSiteFilter(res.wlSiteFilter) != normalizeSiteFilter(a.WatchLater.SiteFilter) ||
+		!watchLaterListFilterEqual(a.currentWatchLaterFilter(limit, 0), res.wlFilter) || res.wlFilter.Limit < limit {
 		return
 	}
-	if mode == WatchLaterViewTime {
-		limit := a.watchLaterInPlaceLimit()
-		if res.wlFilter.Limit < limit || !watchLaterListFilterEqual(a.currentWatchLaterFilter(limit, 0), res.wlFilter) {
-			return
-		}
-	}
 	a.WatchLater.LoadError = ""
-	if a.WatchLater.showAuthorPanel() {
-		if res.wlAuthorsErr != nil {
-			a.WatchLater.LoadError = "作者列表加载失败：" + userErrorText(res.wlAuthorsErr)
-		} else {
-			a.WatchLater.Authors = res.wlAuthors
-		}
+	if res.wlAuthorsErr != nil {
+		a.WatchLater.LoadError = "来源加载失败：" + userErrorText(res.wlAuthorsErr)
+	} else {
+		a.WatchLater.Authors = res.wlAuthors
 	}
-	if mode == WatchLaterViewAuthors {
+	if a.isWatchLaterCachingView() {
 		return
 	}
 	if res.wlItemsErr != nil {
@@ -244,7 +235,6 @@ func (a *App) loadMoreWatchLaterItems() {
 	backend := a.backend
 	current := func() bool {
 		return a.CurrentRoute == RouteWatchLater &&
-			normalizeWatchLaterViewMode(a.WatchLater.ViewMode) == WatchLaterViewTime &&
 			watchLaterListFilterEqual(a.currentWatchLaterFilter(watchLaterPageSize, offset), filter)
 	}
 	requestGuarded(a, "wl-load-more", current, func(context.Context) (service.WatchLaterListResult, error) {
@@ -273,7 +263,6 @@ func (a *App) reloadWatchLaterForFilterChange() {
 	// handlers inside ui.List (e.g. author filter buttons) execute while
 	// mygo/ui.buildList still holds f := &s.frame for remaining rows and layout.
 	a.WatchLater.ListState = &ui.ListState{}
-	a.WatchLater.AuthorsListState = &ui.ListState{}
 	a.WatchLater.ProgressListState = &ui.ListState{}
 	a.WatchLater.SelectedKey = ""
 	a.scheduleWatchLaterRefresh()
@@ -281,13 +270,8 @@ func (a *App) reloadWatchLaterForFilterChange() {
 
 func (a *App) setWatchLaterGroup(group string) {
 	norm := normalizeWatchLaterGroup(group)
-	changed := a.WatchLater.Group != norm || a.WatchLater.ViewMode != WatchLaterViewTime || a.WatchLater.AuthorFilter != ""
-	a.WatchLater.Group = norm
-	a.WatchLater.ViewMode = WatchLaterViewTime
-	a.WatchLater.AuthorFilter = ""
-	a.WatchLater.AuthorFilterSite = ""
-	a.WatchLater.AuthorFilterName = ""
-	if changed {
+	if a.WatchLater.Group != norm {
+		a.WatchLater.Group = norm
 		a.reloadWatchLaterForFilterChange()
 	}
 }
@@ -299,31 +283,20 @@ func (a *App) setWatchLaterSiteFilter(siteFilter string) {
 	}
 	a.WatchLater.SiteFilter = norm
 	a.WatchLater.Authors = nil
-	a.WatchLater.PanelAuthorsListState = nil
-	if a.WatchLater.showAuthorPanel() {
-		a.WatchLater.ViewMode = WatchLaterViewAuthors
-	}
+	a.WatchLater.AuthorsListState = &ui.ListState{}
 	a.WatchLater.AuthorFilter = ""
 	a.WatchLater.AuthorFilterSite = ""
 	a.WatchLater.AuthorFilterName = ""
 	a.reloadWatchLaterForFilterChange()
 }
 
-func (a *App) setWatchLaterViewMode(mode string) {
-	norm := normalizeWatchLaterViewMode(mode)
-	if a.WatchLater.ViewMode == norm && a.WatchLater.AuthorFilter == "" {
-		return
-	}
-	a.WatchLater.ViewMode = norm
-	if a.WatchLater.Group == service.WatchLaterGroupAll {
-		a.WatchLater.Group = service.WatchLaterGroupTodo
-	}
+func (a *App) clearWatchLaterSource() {
 	if a.WatchLater.AuthorFilter != "" {
 		a.WatchLater.AuthorFilter = ""
 		a.WatchLater.AuthorFilterSite = ""
 		a.WatchLater.AuthorFilterName = ""
+		a.reloadWatchLaterForFilterChange()
 	}
-	a.reloadWatchLaterForFilterChange()
 }
 
 func (a *App) setWatchLaterSort(sortKey string) {
@@ -354,8 +327,6 @@ func (a *App) setWatchLaterDurationBucket(bucket string) {
 }
 
 func (a *App) filterWatchLaterByAuthor(siteID, authorUID, authorName string) {
-	a.WatchLater.ViewMode = WatchLaterViewTime
-	a.WatchLater.Group = service.WatchLaterGroupAll
 	a.WatchLater.AuthorFilterSite = normalizeSiteIDUI(siteID)
 	a.WatchLater.AuthorFilter = strings.TrimSpace(authorUID)
 	a.WatchLater.AuthorFilterName = firstNonEmptyStrUI(authorName, authorUID)
@@ -456,74 +427,6 @@ func (a *App) watchLaterAuthorCountCached(siteID, authorUID string) (service.Wat
 	})
 	dto, ok := a.wlAuthorCountCache[key]
 	return dto, ok
-}
-
-// watchLaterAuthorPreviewItems returns up to 3 preview Watch-Later items for an
-// author card, loaded off the UI thread when a dispatcher is bound (L53).
-func (a *App) watchLaterAuthorPreviewItems(siteID, authorUID string) []service.WatchLaterItemDTO {
-	siteID = normalizeSiteIDUI(siteID)
-	authorUID = strings.TrimSpace(authorUID)
-	if a.backend == nil || siteID == "" || authorUID == "" {
-		return nil
-	}
-	key := watchLaterAuthorCacheKey(siteID, authorUID)
-	if a.WatchLater.AuthorPreviews != nil {
-		if items, ok := a.WatchLater.AuthorPreviews[key]; ok {
-			return items
-		}
-	}
-	if !a.hasAsyncRefreshLoop() {
-		res, err := a.backend.ListWatchLater(service.WatchLaterListFilter{
-			Group:     service.WatchLaterGroupAll,
-			Site:      siteID,
-			AuthorUID: authorUID,
-			Sort:      "bookmarked_desc",
-			Limit:     3,
-		})
-		if a.WatchLater.AuthorPreviews == nil {
-			a.WatchLater.AuthorPreviews = make(map[string][]service.WatchLaterItemDTO)
-		}
-		items := []service.WatchLaterItemDTO{}
-		if err == nil && len(res.Items) > 0 {
-			items = res.Items
-		}
-		a.WatchLater.AuthorPreviews[key] = items
-		return items
-	}
-	rev := a.watchLaterRev
-	backend := a.backend
-	requestGuarded(a, "wl-author-preview:"+key, func() bool {
-		return a.watchLaterRev == rev && a.CurrentRoute == RouteWatchLater
-	}, func(context.Context) ([]service.WatchLaterItemDTO, error) {
-		res, err := backend.ListWatchLater(service.WatchLaterListFilter{
-			Group:     service.WatchLaterGroupAll,
-			Site:      siteID,
-			AuthorUID: authorUID,
-			Sort:      "bookmarked_desc",
-			Limit:     3,
-		})
-		if err != nil {
-			return nil, err
-		}
-		return res.Items, nil
-	}, func(items []service.WatchLaterItemDTO) {
-		if a.WatchLater.AuthorPreviews == nil {
-			a.WatchLater.AuthorPreviews = make(map[string][]service.WatchLaterItemDTO)
-		}
-		if items == nil {
-			items = []service.WatchLaterItemDTO{}
-		}
-		a.WatchLater.AuthorPreviews[key] = items
-	}, func(error) {
-		if a.WatchLater.AuthorPreviews == nil {
-			a.WatchLater.AuthorPreviews = make(map[string][]service.WatchLaterItemDTO)
-		}
-		a.WatchLater.AuthorPreviews[key] = []service.WatchLaterItemDTO{}
-	})
-	if a.WatchLater.AuthorPreviews != nil {
-		return a.WatchLater.AuthorPreviews[key]
-	}
-	return nil
 }
 
 // syncWatchLaterNow runs manual Watch-Later sync (full=true for full reconciliation +

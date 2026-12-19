@@ -183,7 +183,7 @@ type WatchLaterListResult struct {
 }
 
 // WatchLaterAuthorDTO aggregates active Watch-Later entries per (site, authorUid)
-// for the "按作者聚合" view and subscription promotion picker.
+// for the source filter and subscription promotion picker.
 type WatchLaterAuthorDTO struct {
 	Site               string `json:"site"`
 	AuthorUID          string `json:"authorUid"`
@@ -318,7 +318,7 @@ type WatchLaterDeleteResult struct {
 	BlockedOrphans []WatchLaterItemDTO `json:"blockedOrphans,omitempty"`
 }
 
-// WatchLaterCleanBatchOptions configures batch cleanup ("清理账号已取消收藏").
+// WatchLaterCleanBatchOptions configures batch cleanup ("清理已取消收藏").
 type WatchLaterCleanBatchOptions struct {
 	Mode           string `json:"mode"`
 	Site           string `json:"site,omitempty"`

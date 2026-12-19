@@ -9,11 +9,6 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-const (
-	WatchLaterViewTime    = "time"
-	WatchLaterViewAuthors = "authors"
-)
-
 // WatchLaterOrphanDeleteState holds state for the rescued-orphan delete protection modal.
 type WatchLaterOrphanDeleteState struct {
 	Open    bool
@@ -68,7 +63,6 @@ type WatchLaterReaderModalState struct {
 
 // WatchLaterUIState holds UI state for the Watch Later ("稍后再看") route and modals.
 type WatchLaterUIState struct {
-	ViewMode         string // WatchLaterViewTime | WatchLaterViewAuthors
 	Group            string // service.WatchLaterGroupTodo, Rescued, Removed, Caching, All
 	SiteFilter       string // "all" | "bilibili" | "douyin" | "weibo" | "x"
 	MediaKind        string // "" | "video" | "image" | "text"
@@ -76,6 +70,7 @@ type WatchLaterUIState struct {
 	AuthorFilter     string
 	AuthorFilterSite string
 	AuthorFilterName string
+	SourceMenuOpen   bool
 	Sort             string // "bookmarked_desc" | "size_desc" | "duration_desc" | "duration_asc"
 	SearchInput      string
 	CommittedQuery   string
@@ -87,20 +82,17 @@ type WatchLaterUIState struct {
 	Loading               bool
 	LoadError             string
 	Authors               []service.WatchLaterAuthorDTO
-	AuthorPreviews        map[string][]service.WatchLaterItemDTO
-	ExpandedAuthor        string
 	Stats                 service.WatchLaterStatsDTO
 	SyncStates            []service.WatchLaterSyncSiteState
 	VerifyStatus          service.WatchLaterVerifyStatusDTO
 	VerifyDismissedTaskID string
 
-	SelectedKey           string
-	ItemMenuKey           string
-	HeaderMenuOpen        bool
-	ListState             *ui.ListState
-	AuthorsListState      *ui.ListState
-	PanelAuthorsListState *ui.ListState
-	ProgressListState     *ui.ListState
+	SelectedKey       string
+	ItemMenuKey       string
+	HeaderMenuOpen    bool
+	ListState         *ui.ListState
+	AuthorsListState  *ui.ListState
+	ProgressListState *ui.ListState
 
 	// Dedicated Watch-Later caching progress view ("缓存中 / 失败") state.
 	TasksSnapshot     service.WatchLaterTasksSnapshot
@@ -134,7 +126,6 @@ type WatchLaterUIState struct {
 
 func defaultWatchLaterUIState(dir string) WatchLaterUIState {
 	return WatchLaterUIState{
-		ViewMode:          WatchLaterViewTime,
 		Group:             service.WatchLaterGroupTodo,
 		SiteFilter:        "all",
 		Sort:              "bookmarked_desc",
@@ -164,13 +155,6 @@ func (s *WatchLaterUIState) ensureProgressListState() *ui.ListState {
 		s.ProgressListState = &ui.ListState{}
 	}
 	return s.ProgressListState
-}
-
-func normalizeWatchLaterViewMode(v string) string {
-	if strings.EqualFold(strings.TrimSpace(v), WatchLaterViewAuthors) {
-		return WatchLaterViewAuthors
-	}
-	return WatchLaterViewTime
 }
 
 func normalizeWatchLaterGroup(v string) string {
@@ -229,8 +213,4 @@ func (s *WatchLaterUIState) closeAllModals() {
 func (s *WatchLaterUIState) closeMenus() {
 	s.HeaderMenuOpen = false
 	s.ItemMenuKey = ""
-}
-
-func (s *WatchLaterUIState) showAuthorPanel() bool {
-	return normalizeWatchLaterViewMode(s.ViewMode) == WatchLaterViewAuthors || s.AuthorFilter != ""
 }

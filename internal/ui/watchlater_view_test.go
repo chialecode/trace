@@ -807,10 +807,10 @@ func TestWatchLaterRailIconZeroBadgeAndResponsive(t *testing.T) {
 	for _, lbl := range []string{
 		"稍后再看分组：待整理",
 		"稍后再看分组：仅本地可用",
-		"稍后再看分组：账号已取消收藏",
+		"稍后再看分组：已取消收藏",
 		"稍后再看分组：缓存中 / 失败",
-		"稍后再看切换：按作者",
-		"稍后再看切换：时间线",
+		"稍后再看全部来源",
+		"稍后再看来源：bilibili:88001",
 		"稍后再看占用空间",
 		"同步最新状态",
 		"拉取新收藏",
@@ -824,9 +824,9 @@ func TestWatchLaterRailIconZeroBadgeAndResponsive(t *testing.T) {
 	for _, absent := range []string{
 		"稍后再看分组：已看完",
 		"清理已看完",
-		"清理账号已取消收藏",
-		"账号已取消收藏操作栏",
-		"一键清理账号已取消收藏",
+		"清理已取消收藏",
+		"已取消收藏操作栏",
+		"一键清理已取消收藏",
 		"稍后再看视图切换",
 		"稍后再看窄窗：按作者聚合",
 		"稍后再看侧栏：按作者聚合",
@@ -835,22 +835,22 @@ func TestWatchLaterRailIconZeroBadgeAndResponsive(t *testing.T) {
 			t.Fatalf("1280px Watch-Later default view must not show %q", absent)
 		}
 	}
-	if !tt.HasText("源站已失效 · 仅本地可用") || !tt.HasText("账号已取消收藏") || !tt.HasText("已在媒体库") {
+	if !tt.HasText("源站已失效 · 仅本地可用") || !tt.HasText("已取消收藏") || !tt.HasText("已在媒体库") {
 		t.Fatal("expected Watch-Later semantic status badges to render")
 	}
 
-	// Switching to "账号已取消收藏" reveals the contextual action bar & "一键清理账号已取消收藏" button.
-	if err := tt.Click("稍后再看分组：账号已取消收藏"); err != nil {
+	// Switching to "已取消收藏" reveals the contextual action bar & "一键清理已取消收藏" button.
+	if err := tt.Click("稍后再看分组：已取消收藏"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	for _, lbl := range []string{"账号已取消收藏操作栏", "一键清理账号已取消收藏"} {
+	for _, lbl := range []string{"已取消收藏操作栏", "一键清理已取消收藏"} {
 		if _, ok := tt.Find(lbl); !ok {
 			t.Fatalf("1280px removed_from_account view missing %q", lbl)
 		}
 	}
 
-	// Narrow 720px on "账号已取消收藏": no context panel, zero horizontal overflow, clean button visible.
+	// Narrow 720px on "已取消收藏": no context panel, zero horizontal overflow, clean button visible.
 	narrow := newTestTester(app.View, 720, 860)
 	narrow.Frame()
 	if _, ok := narrow.Find("上下文侧栏"); ok {
@@ -860,25 +860,25 @@ func TestWatchLaterRailIconZeroBadgeAndResponsive(t *testing.T) {
 	if !okC || center.X+center.W > 720.5 {
 		t.Fatalf("720px Watch-Later overflowed horizontally: %+v", center)
 	}
-	for _, lbl := range []string{"稍后再看窄窗筛选区", "稍后再看分组：仅本地可用", "稍后再看切换：按作者", "账号已取消收藏操作栏", "一键清理账号已取消收藏", "同步最新状态"} {
+	for _, lbl := range []string{"稍后再看窄窗筛选区", "稍后再看分组：仅本地可用", "稍后再看来源筛选", "已取消收藏操作栏", "一键清理已取消收藏", "同步最新状态"} {
 		r, ok := narrow.Find(lbl)
 		if !ok || r.X+r.W > 720.5 {
 			t.Fatalf("720px narrow Watch-Later missing or clipped %q: ok=%v rect=%+v", lbl, ok, r)
 		}
 	}
-	for _, absent := range []string{"稍后再看分组：已看完", "清理已看完", "清理账号已取消收藏", "稍后再看视图切换", "稍后再看窄窗：按作者聚合", "稍后再看侧栏：按作者聚合"} {
+	for _, absent := range []string{"稍后再看分组：已看完", "清理已看完", "清理已取消收藏", "稍后再看视图切换", "稍后再看窄窗：按作者聚合", "稍后再看侧栏：按作者聚合"} {
 		if _, ok := narrow.Find(absent); ok {
 			t.Fatalf("720px narrow Watch-Later must not show %q", absent)
 		}
 	}
 
-	// Returning to "待整理" hides "一键清理账号已取消收藏".
+	// Returning to "待整理" hides "一键清理已取消收藏".
 	if err := tt.Click("稍后再看分组：待整理"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if _, ok := tt.Find("一键清理账号已取消收藏"); ok {
-		t.Fatal("一键清理账号已取消收藏 must be hidden outside 账号已取消收藏 bucket")
+	if _, ok := tt.Find("一键清理已取消收藏"); ok {
+		t.Fatal("一键清理已取消收藏 must be hidden outside 已取消收藏 bucket")
 	}
 }
 
@@ -891,7 +891,7 @@ func TestWatchLaterAuthorPanelRetryPreservesItems(t *testing.T) {
 	app.filterWatchLaterByAuthor("bilibili", "88001", "")
 	tt := newTestTester(app.View, 1280, 860)
 	tt.Frame()
-	if len(app.WatchLater.Items) != 1 || !strings.Contains(app.WatchLater.LoadError, "作者列表加载失败") {
+	if len(app.WatchLater.Items) != 1 || !strings.Contains(app.WatchLater.LoadError, "来源加载失败") {
 		t.Fatal("expected author error alongside loaded items")
 	}
 	stub.authorsErr = nil
@@ -899,12 +899,12 @@ func TestWatchLaterAuthorPanelRetryPreservesItems(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if _, ok := tt.Find("稍后再看侧栏作者：bilibili:88001"); !ok || app.WatchLater.LoadError != "" {
+	if _, ok := tt.Find("稍后再看来源：bilibili:88001"); !ok || app.WatchLater.LoadError != "" {
 		t.Fatal("retry did not restore author list")
 	}
 }
 
-func TestWatchLaterSiteViewSwitch(t *testing.T) {
+func TestWatchLaterSiteAndSourceFilters(t *testing.T) {
 	t.Parallel()
 	for _, width := range []int{720, 1000, 1280} {
 		app, _, cleanup := newWatchLaterTestApp(t)
@@ -919,27 +919,47 @@ func TestWatchLaterSiteViewSwitch(t *testing.T) {
 			}
 			tt.Frame()
 		}
-		click("稍后再看站点筛选：B 站")
-		click("稍后再看切换：按作者")
-		if _, ok := tt.Find("稍后再看作者卡片：bilibili:88001"); !ok {
-			t.Fatal("missing author card")
-		}
 		if width >= 1000 {
-			click("稍后再看侧栏作者：bilibili:88001")
-			if app.WatchLater.AuthorFilter != "88001" || app.WatchLater.AuthorFilterSite != "bilibili" {
-				t.Fatal("sidebar did not filter author")
+			if _, ok := tt.Find("稍后再看来源：weibo:55002"); !ok {
+				t.Fatal("missing permanent source list")
 			}
-			click("稍后再看全部作者")
-			click("稍后再看侧栏作者：bilibili:88001")
 		}
-		click("稍后再看切换：时间线")
-		if app.WatchLater.AuthorFilter != "" || app.WatchLater.SiteFilter != "bilibili" || app.WatchLater.ViewMode != WatchLaterViewTime {
-			t.Fatal("timeline should retain only the site filter")
+		click("稍后再看站点筛选：B 站")
+		if _, ok := tt.Find("稍后再看来源：weibo:55002"); ok {
+			t.Fatal("other site still visible")
+		}
+		for _, label := range []string{"稍后再看切换：按作者", "稍后再看切换：时间线"} {
+			if _, ok := tt.Find(label); ok {
+				t.Fatalf("unexpected view toggle %s", label)
+			}
+		}
+		if width < 1000 {
+			click("稍后再看来源筛选")
+		}
+		click("稍后再看来源：bilibili:88001")
+		if app.WatchLater.AuthorFilter != "88001" || app.WatchLater.AuthorFilterSite != "bilibili" {
+			t.Fatal("source did not filter author")
+		}
+		click("稍后再看分组：缓存中 / 失败")
+		if _, ok := tt.Find("稍后再看活跃任务卡片：dl-wl-active-1"); !ok {
+			t.Fatal("missing matching task")
+		}
+		if _, ok := tt.Find("全部重试失败的稍后再看"); ok {
+			t.Fatal("site-wide retry shown in source filter")
+		}
+		click("稍后再看分组：待整理")
+		if width >= 1000 {
+			click("稍后再看全部来源")
+		} else {
+			click("清除来源筛选")
+		}
+		if app.WatchLater.AuthorFilter != "" || app.WatchLater.SiteFilter != "bilibili" {
+			t.Fatal("clearing source should retain site")
 		}
 	}
 }
 
-func TestWatchLaterAuthorGroupedViewAndActions(t *testing.T) {
+func TestWatchLaterSourceActions(t *testing.T) {
 	t.Parallel()
 	app, stub, cleanup := newWatchLaterTestApp(t)
 	defer cleanup()
@@ -947,29 +967,29 @@ func TestWatchLaterAuthorGroupedViewAndActions(t *testing.T) {
 
 	tt := newTestTester(app.View, 1280, 860)
 	tt.Frame()
-	if err := tt.Click("稍后再看切换：按作者"); err != nil {
+	if err := tt.Click("稍后再看来源：bilibili:88001"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
 	for _, absent := range []string{"稍后再看视图切换", "稍后再看窄窗：按作者聚合", "稍后再看侧栏：按作者聚合"} {
 		if _, ok := tt.Find(absent); ok {
-			t.Fatalf("author grouped view toolbar must not show %q", absent)
+			t.Fatalf("source filter toolbar must not show %q", absent)
 		}
 	}
 
 	authorKey := "bilibili:88001"
 	for _, lbl := range []string{
-		"稍后再看作者卡片：" + authorKey,
+		"稍后再看来源操作：" + authorKey,
 		"查看作者主页：" + authorKey,
 		"订阅并转入作者：" + authorKey,
 		"清空该作者：" + authorKey,
 	} {
 		if _, ok := tt.Find(lbl); !ok {
-			t.Fatalf("author grouped view missing %q", lbl)
+			t.Fatalf("source filter missing %q", lbl)
 		}
 	}
 	if !tt.HasText("1 条仅本地可用") {
-		t.Fatal("expected orphan count pill on author card")
+		t.Fatal("expected orphan count pill for filtered source")
 	}
 
 	// Clicking "订阅并转入全部 N 条" opens Subscribe Picker pre-checked for Watch-Later import.
@@ -1091,20 +1111,20 @@ func TestWatchLaterBatchCleanAndVerifyBanner(t *testing.T) {
 		t.Fatalf("cancelCalls=%d, want 1", stub.cancelCalls)
 	}
 
-	// Switch to "账号已取消收藏" and open batch clean modal ("一键清理账号已取消收藏"):
+	// Switch to "已取消收藏" and open batch clean modal ("一键清理已取消收藏"):
 	// dry-run preview skips orphans by default.
-	if err := tt.Click("稍后再看分组：账号已取消收藏"); err != nil {
+	if err := tt.Click("稍后再看分组：已取消收藏"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if err := tt.Click("一键清理账号已取消收藏"); err != nil {
+	if err := tt.Click("一键清理已取消收藏"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
 	if !app.WatchLater.CleanModal.Open || app.WatchLater.CleanModal.IncludeOrphans {
 		t.Fatalf("clean modal state = %+v", app.WatchLater.CleanModal)
 	}
-	if !tt.HasText("清理账号已取消收藏的条目") {
+	if !tt.HasText("清理已取消收藏的条目") {
 		t.Fatal("expected clean modal title for removed_from_account")
 	}
 	if !tt.HasText("自动跳过 1 条源站已失效的本机孤本") {
@@ -1635,7 +1655,7 @@ func TestWatchLaterPromotePartialAndFullFailureHandling(t *testing.T) {
 func TestWatchLaterAuthorFilterClickDoesNotPanicMidList(t *testing.T) {
 	t.Parallel()
 
-	t.Run("authors view multi-row click builds remaining rows without panic", func(t *testing.T) {
+	t.Run("source sidebar multi-row click builds remaining rows without panic", func(t *testing.T) {
 		t.Parallel()
 		app, stub, cleanup := newWatchLaterTestApp(t)
 		defer cleanup()
@@ -1661,26 +1681,22 @@ func TestWatchLaterAuthorFilterClickDoesNotPanicMidList(t *testing.T) {
 		stub.mu.Unlock()
 
 		app.Navigate(RouteWatchLater)
-		app.setWatchLaterViewMode(WatchLaterViewAuthors)
 
 		tt := newTestTester(app.View, 1280, 900)
 		tt.Frame()
 		prevAuthorsList := app.WatchLater.AuthorsListState
 		prevList := app.WatchLater.ListState
 
-		if err := tt.Click("按作者筛选查看：bilibili:88001"); err != nil {
-			t.Fatalf("click author view-all button failed: %v", err)
+		if err := tt.Click("稍后再看来源：bilibili:88001"); err != nil {
+			t.Fatalf("click source row failed: %v", err)
 		}
 		tt.Frame()
 
-		if app.WatchLater.AuthorsListState == nil || app.WatchLater.AuthorsListState == prevAuthorsList {
-			t.Fatalf("expected AuthorsListState to be replaced by a fresh pointer")
+		if app.WatchLater.AuthorsListState == nil || app.WatchLater.AuthorsListState != prevAuthorsList {
+			t.Fatalf("expected sidebar to keep its scroll state")
 		}
 		if app.WatchLater.ListState == nil || app.WatchLater.ListState == prevList {
 			t.Fatalf("expected ListState to be replaced by a fresh pointer")
-		}
-		if normalizeWatchLaterViewMode(app.WatchLater.ViewMode) != WatchLaterViewTime {
-			t.Fatalf("expected switch to time view, got %q", app.WatchLater.ViewMode)
 		}
 		if app.WatchLater.AuthorFilter != "88001" || app.WatchLater.AuthorFilterSite != "bilibili" {
 			t.Fatalf("unexpected author filter: site=%q uid=%q", app.WatchLater.AuthorFilterSite, app.WatchLater.AuthorFilter)
@@ -1690,7 +1706,7 @@ func TestWatchLaterAuthorFilterClickDoesNotPanicMidList(t *testing.T) {
 		}
 	})
 
-	t.Run("authors view single-row click finishes layout without panic", func(t *testing.T) {
+	t.Run("source sidebar single-row click finishes layout without panic", func(t *testing.T) {
 		t.Parallel()
 		app, stub, cleanup := newWatchLaterTestApp(t)
 		defer cleanup()
@@ -1700,13 +1716,12 @@ func TestWatchLaterAuthorFilterClickDoesNotPanicMidList(t *testing.T) {
 		stub.mu.Unlock()
 
 		app.Navigate(RouteWatchLater)
-		app.setWatchLaterViewMode(WatchLaterViewAuthors)
 
 		tt := newTestTester(app.View, 1280, 900)
 		tt.Frame()
 
-		if err := tt.Click("按作者筛选查看：bilibili:88001"); err != nil {
-			t.Fatalf("click sole author view-all button failed: %v", err)
+		if err := tt.Click("稍后再看来源：bilibili:88001"); err != nil {
+			t.Fatalf("click sole source row failed: %v", err)
 		}
 		tt.Frame()
 
@@ -1801,15 +1816,13 @@ func TestWatchLaterAuthorFilterClickDoesNotPanicMidList(t *testing.T) {
 			t.Fatal("expected ListState to initialize lazily in time view")
 		}
 
-		app.WatchLater.ViewMode = WatchLaterViewAuthors
 		app.WatchLater.AuthorsListState = nil
 		app.refreshWatchLaterSync()
 		tt.Frame()
 		if app.WatchLater.AuthorsListState == nil {
-			t.Fatal("expected AuthorsListState to initialize lazily in authors view")
+			t.Fatal("expected AuthorsListState to initialize lazily in source sidebar")
 		}
 
-		app.WatchLater.ViewMode = WatchLaterViewTime
 		app.WatchLater.Group = service.WatchLaterGroupCaching
 		app.WatchLater.ProgressListState = nil
 		app.refreshWatchLaterSync()
@@ -2096,10 +2109,12 @@ func TestWatchLaterCachingProgressResponsiveAndMidFrameSafety(t *testing.T) {
 				t.Fatalf("width %d missing or clipped %q: ok=%v rect=%+v", w, lbl, ok, r)
 			}
 		}
-		for _, label := range []string{"稍后再看切换：按作者", "稍后再看切换：时间线"} {
-			if _, ok := tt.Find(label); !ok {
-				t.Fatalf("width %d missing %s", w, label)
-			}
+		label := "稍后再看全部来源"
+		if w < 1000 {
+			label = "稍后再看来源筛选"
+		}
+		if _, ok := tt.Find(label); !ok {
+			t.Fatalf("width %d missing %s", w, label)
 		}
 	}
 

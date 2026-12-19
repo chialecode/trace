@@ -116,7 +116,6 @@ func resetWorkerAppState(env *fixtureEnv, app *ui.App) {
 	app.PlayerOverlay = ui.PlayerOverlayState{}
 	app.Mine = ui.MineState{}
 	app.WatchLater = ui.WatchLaterUIState{
-		ViewMode:   ui.WatchLaterViewTime,
 		Group:      service.WatchLaterGroupTodo,
 		SiteFilter: "all",
 		Sort:       "bookmarked_desc",
