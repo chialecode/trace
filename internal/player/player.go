@@ -331,7 +331,7 @@ func (c *Controller) SetSubtitles(tracks []SubtitleTrack) {
 	c.subtitles = make(map[string]SubtitleTrack, len(tracks))
 	c.subOrder = make([]string, 0, len(tracks))
 	for _, t := range tracks {
-		t.buildIndex()
+		t.BuildIndex()
 		c.subtitles[t.Lang] = t
 		c.subOrder = append(c.subOrder, t.Lang)
 	}
@@ -737,7 +737,7 @@ func (c *Controller) Snapshot(viewportW, viewportH float32) StateSnapshot {
 		}
 		if c.activeSubLang != "" {
 			if track, ok := c.subtitles[c.activeSubLang]; ok {
-				activeSub = track.activeCueAt(posSec)
+				activeSub = track.ActiveCueAt(posSec)
 			}
 		}
 		subOpts = append([]string(nil), c.subOrder...)

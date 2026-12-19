@@ -11,6 +11,8 @@ import (
 	"time"
 
 	_ "modernc.org/sqlite"
+
+	"trace.invalid/trace/internal/testutil"
 )
 
 // TestStatisticsAndCountCachedWorksChunkYieldAndCaching verifies that:
@@ -34,9 +36,7 @@ func TestStatisticsAndCountCachedWorksChunkYieldAndCaching(t *testing.T) {
 	// Seed an active live recording so we can test concurrent checkpoint commits
 	// and cache warmth across SaveRecordingCheckpointIndexOnly.
 	liveDir := filepath.Join(cacheDir, "bilibili", "9001", "lives", "9001-1797400000")
-	if err := os.MkdirAll(liveDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(liveDir, 0o700))
 	liveInit, err := store.SaveLiveItem(liveDir, ItemMetadata{
 		Version:      1,
 		Site:         "bilibili",
@@ -62,12 +62,8 @@ func TestStatisticsAndCountCachedWorksChunkYieldAndCaching(t *testing.T) {
 	saveSynthetic := func(subDir string, meta ItemMetadata, payload string) ItemMetadata {
 		t.Helper()
 		dir := filepath.Join(cacheDir, subDir)
-		if err := os.MkdirAll(dir, 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(dir, "media.bin"), []byte(payload), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.MkdirAll(dir, 0o700))
+		testutil.NoError(t, os.WriteFile(filepath.Join(dir, "media.bin"), []byte(payload), 0o600))
 		meta.Media = []MediaFile{{Role: "image", Path: "media.bin"}}
 		saved, sErr := store.SaveItem(dir, meta)
 		if sErr != nil {
@@ -452,13 +448,9 @@ func TestListItemsSincePubTsAndMetaOnly(t *testing.T) {
 
 	saveLive := func(dirName, id string, pubTs int64) (ItemMetadata, string) {
 		dir := filepath.Join(cacheDir, "bilibili", "777", "lives", dirName)
-		if err := os.MkdirAll(dir, 0o700); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.MkdirAll(dir, 0o700))
 		segPath := filepath.Join(dir, "part-001.mp4")
-		if err := os.WriteFile(segPath, []byte("synthetic-mp4"), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.WriteFile(segPath, []byte("synthetic-mp4"), 0o600))
 		saved, err := store.SaveLiveItem(dir, ItemMetadata{
 			Version:  1,
 			Site:     "bilibili",
@@ -482,9 +474,7 @@ func TestListItemsSincePubTsAndMetaOnly(t *testing.T) {
 	recentItem, recentSeg := saveLive("777-recent", "live:777:recent", recentTs)
 
 	// Remove segment on disk so refreshItemFileState would flip Status to "missing".
-	if err := os.Remove(recentSeg); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.Remove(recentSeg))
 
 	metaOnlyItems, err := store.ListItems(FeedFilter{
 		Kind:       "live",

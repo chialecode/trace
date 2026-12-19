@@ -7,6 +7,7 @@ import (
 
 	"trace.invalid/trace/internal/settings"
 	"trace.invalid/trace/internal/site"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func TestNetworkSettingsSitePolicies(t *testing.T) {
@@ -26,18 +27,14 @@ func TestNetworkSettingsSitePolicies(t *testing.T) {
 	if !tt.HasText("每小时自动额度：B 站 200 · 抖音 120 · 微博 180 · X 150 次") {
 		t.Fatalf("subscription settings missing per-site hourly quota summary: %v", tt.Texts())
 	}
-	if err := tt.Click("跳转站点请求策略"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("跳转站点请求策略"))
 	settle(tt, 2)
 	if app.SettingsCategory != "network" {
 		t.Fatalf("clicking jump button went to %q, want network", app.SettingsCategory)
 	}
 
 	// 2. Switch active site to X and verify default 150/hr quota is displayed.
-	if err := tt.Click("请求策略站点：x"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("请求策略站点：x"))
 	settle(tt, 2)
 	if app.SitePolicy.Site != "x" || app.SitePolicy.HourlyQuota != "150" {
 		t.Fatalf("expected X default draft 150, got site=%q quota=%q", app.SitePolicy.Site, app.SitePolicy.HourlyQuota)
@@ -47,13 +44,9 @@ func TestNetworkSettingsSitePolicies(t *testing.T) {
 	}
 
 	// 3. Switch X to "积极（更快同步）" preset: saves immediately and updates inputs.
-	if err := tt.Click("请求策略预设选择：x"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("请求策略预设选择：x"))
 	tt.Frame()
-	if err := tt.Click("积极（更快同步）"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("积极（更快同步）"))
 	settle(tt, 2)
 	gotX := app.backend.GetSettings().SitePolicy(site.X)
 	if gotX.Preset != settings.SitePolicyPresetFast || gotX.HourlyQuota != 240 || gotX.RoundAccountCap != 30 || gotX.BackoffStrategy != settings.BackoffStrategyGentle {
@@ -64,13 +57,9 @@ func TestNetworkSettingsSitePolicies(t *testing.T) {
 	}
 
 	// 4. Switch backoff strategy when inputs are clean: saves immediately and marks preset custom.
-	if err := tt.Click("退避策略选择：x"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("退避策略选择：x"))
 	tt.Frame()
-	if err := tt.Click("紧凑阶梯（15 分起，上限 1 小时）"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("紧凑阶梯（15 分起，上限 1 小时）"))
 	settle(tt, 2)
 	gotX = app.backend.GetSettings().SitePolicy(site.X)
 	if gotX.BackoffStrategy != settings.BackoffStrategyShort || gotX.Preset != settings.SitePolicyPresetCustom {
@@ -86,9 +75,7 @@ func TestNetworkSettingsSitePolicies(t *testing.T) {
 	}
 	app.SitePolicy.HourlyQuota = "0"
 	tt.Frame()
-	if err := tt.Click("保存站点策略：x"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("保存站点策略：x"))
 	settle(tt, 2)
 	if _, ok := tt.Find("站点策略错误"); !ok {
 		t.Fatalf("expected inline error for hourly quota 0, got error=%q", app.SitePolicy.Error)
@@ -100,9 +87,7 @@ func TestNetworkSettingsSitePolicies(t *testing.T) {
 	// 6. Save valid custom values + advanced queue pacing, and verify Check Plan reflects new round cap.
 	app.SitePolicy.HourlyQuota = "320"
 	app.SitePolicy.RoundAccountCap = "28"
-	if err := tt.Click("展开队列节奏高级设置：x"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("展开队列节奏高级设置：x"))
 	settle(tt, 2)
 	if !app.SitePolicy.AdvancedOpen {
 		t.Fatal("advanced queue pacing did not expand")
@@ -113,9 +98,7 @@ func TestNetworkSettingsSitePolicies(t *testing.T) {
 	app.SitePolicy.QueueItemMinSec = "25"
 	app.SitePolicy.QueueItemMaxSec = "60"
 	tt.Frame()
-	if err := tt.Click("保存站点策略：x"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("保存站点策略：x"))
 	settle(tt, 2)
 	if app.SitePolicy.Error != "" {
 		t.Fatalf("unexpected validation error on valid save: %q", app.SitePolicy.Error)
@@ -143,9 +126,7 @@ func TestNetworkSettingsSitePolicies(t *testing.T) {
 	app.Navigate(RouteSettings)
 	app.SettingsCategory = "network"
 	settle(tt, 2)
-	if err := tt.Click("恢复站点默认策略：x"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("恢复站点默认策略：x"))
 	settle(tt, 2)
 	gotX = app.backend.GetSettings().SitePolicy(site.X)
 	if gotX.Preset != settings.SitePolicyPresetBalanced || gotX.HourlyQuota != 150 || gotX.RoundAccountCap != 15 {
@@ -153,24 +134,16 @@ func TestNetworkSettingsSitePolicies(t *testing.T) {
 	}
 
 	// Customize Weibo, then reset all sites.
-	if err := tt.Click("请求策略站点：weibo"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("请求策略站点：weibo"))
 	settle(tt, 2)
-	if err := tt.Click("请求策略预设选择：weibo"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("请求策略预设选择：weibo"))
 	tt.Frame()
-	if err := tt.Click("保守（护号优先）"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("保守（护号优先）"))
 	settle(tt, 2)
 	if app.backend.GetSettings().AllSitePoliciesDefault() {
 		t.Fatal("expected AllSitePoliciesDefault=false after customizing weibo")
 	}
-	if err := tt.Click("恢复全部站点默认策略"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("恢复全部站点默认策略"))
 	settle(tt, 2)
 	if !app.backend.GetSettings().AllSitePoliciesDefault() {
 		t.Fatalf("reset all sites failed: %+v", app.backend.GetSettings().SitePolicies)

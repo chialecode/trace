@@ -21,6 +21,7 @@ import (
 	"trace.invalid/trace/internal/site/weibo"
 	"trace.invalid/trace/internal/storage"
 	"trace.invalid/trace/internal/subscription"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func fastTestQueuePacing() *CacheQueuePacing {
@@ -71,9 +72,7 @@ func TestCacheQueueSchemaV1ToV2MigrationBackupIdempotencyAndNewerRejection(t *te
 	// 1. v1 -> v2 migration with .premigrate-1 backup, preserving existing Bilibili/Douyin tasks,
 	//    plus idempotent reload and Weibo task/cursor persistence.
 	loc := testLocations(t)
-	if err := os.MkdirAll(loc.DataDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(loc.DataDir, 0o700))
 	queuePath := filepath.Join(loc.DataDir, cacheQueueFileName)
 	v1JSON := []byte(`{
   "version": 1,
@@ -105,9 +104,7 @@ func TestCacheQueueSchemaV1ToV2MigrationBackupIdempotencyAndNewerRejection(t *te
   ]
 }
 `)
-	if err := os.WriteFile(queuePath, v1JSON, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(queuePath, v1JSON, 0o600))
 
 	b1, err := NewBackend(Options{Locations: loc, Desktop: NewMockDesktop(), DisableBgWorkers: true})
 	if err != nil {
@@ -128,9 +125,7 @@ func TestCacheQueueSchemaV1ToV2MigrationBackupIdempotencyAndNewerRejection(t *te
 		t.Fatalf(".premigrate-1 content mismatch")
 	}
 	migratedBytes, err := os.ReadFile(queuePath)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	var doc cacheQueueFile
 	if err := json.Unmarshal(migratedBytes, &doc); err != nil {
 		t.Fatalf("unmarshal migrated cache-queue.json: %v", err)
@@ -192,15 +187,11 @@ func TestCacheQueueSchemaV1ToV2MigrationBackupIdempotencyAndNewerRejection(t *te
 
 	// 2. Newer schema version (> cacheQueueSchemaVersion) must be rejected with storage.NewerDataError before opening DBs or mutating disk.
 	locNewer := testLocations(t)
-	if err := os.MkdirAll(locNewer.DataDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(locNewer.DataDir, 0o700))
 	newerPath := filepath.Join(locNewer.DataDir, cacheQueueFileName)
 	futureVer := cacheQueueSchemaVersion + 1
 	newerBytes := []byte(fmt.Sprintf(`{"version":%d,"tasks":[]}`, futureVer))
-	if err := os.WriteFile(newerPath, newerBytes, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(newerPath, newerBytes, 0o600))
 	if _, err := NewBackend(Options{Locations: locNewer, Desktop: NewMockDesktop(), DisableBgWorkers: true}); err == nil {
 		t.Fatalf("NewBackend accepted cache-queue.json version %d", futureVer)
 	} else {
@@ -219,13 +210,9 @@ func TestCacheQueueSchemaV1ToV2MigrationBackupIdempotencyAndNewerRejection(t *te
 
 	// 3. Fail closed if .premigrate-1 backup path is blocked by a directory.
 	locBlocked := testLocations(t)
-	if err := os.MkdirAll(filepath.Join(locBlocked.DataDir, cacheQueueFileName+".premigrate-1"), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(filepath.Join(locBlocked.DataDir, cacheQueueFileName+".premigrate-1"), 0o700))
 	blockedPath := filepath.Join(locBlocked.DataDir, cacheQueueFileName)
-	if err := os.WriteFile(blockedPath, v1JSON, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(blockedPath, v1JSON, 0o600))
 	if _, err := NewBackend(Options{Locations: locBlocked, Desktop: NewMockDesktop(), DisableBgWorkers: true}); err == nil {
 		t.Fatal("NewBackend migrated despite directory blocking .premigrate-1")
 	}
@@ -256,9 +243,7 @@ func TestWeiboFullCacheQueueOriginalOnlyReuseBottomTipsAndSweep(t *testing.T) {
 
 	// Pre-populate synthWeiboMidHost as a partial (yellow-dot) item to verify full cache re-queues partial originals.
 	partialDir := filepath.Join(h.loc.DefaultCacheDir, "weibo", synthWeiboUID+"_"+synthWeiboName, "posts", synthWeiboMidHost)
-	if err := os.MkdirAll(partialDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(partialDir, 0o700))
 	if _, err := h.backend.LibraryStore().SaveItem(partialDir, library.ItemMetadata{
 		ID:          synthWeiboMidHost,
 		Site:        "weibo",
@@ -791,9 +776,7 @@ func TestWeiboFavoritesAccountPageMediaRetweetCacheStateAndPlanReuseGuard(t *tes
 
 	// Pre-populate item 1 in LibraryStore to verify mapWeiboAccountPostsPage populates CacheState.Dot.
 	savedDir := filepath.Join(h.loc.DefaultCacheDir, "weibo", "5100000011_creator", "posts", "5090000000000101")
-	if err := os.MkdirAll(savedDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(savedDir, 0o700))
 	if _, err := h.backend.LibraryStore().SaveItem(savedDir, library.ItemMetadata{
 		ID:     "5090000000000101",
 		Site:   "weibo",

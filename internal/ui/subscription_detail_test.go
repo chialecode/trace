@@ -25,6 +25,7 @@ import (
 	"trace.invalid/trace/internal/site"
 	"trace.invalid/trace/internal/site/bilibili"
 	"trace.invalid/trace/internal/subscription"
+	"trace.invalid/trace/internal/testutil"
 	"trace.invalid/trace/internal/uistate"
 	"github.com/egoist/mygo/ui"
 )
@@ -261,10 +262,10 @@ func TestSubscriptionDetailContentTabCrossSiteZeroRequestsAndEmptyState(t *testi
 
 	root := t.TempDir()
 	loc := appdirs.Locations{
-		Channel:         "dev",
-		Mode:            "dev",
-		AppName:         "trace-dev",
-		DisplayName:     "TRACE Dev",
+		Channel:         "test",
+		Mode:            "installed",
+		AppName:         "trace-test",
+		DisplayName:     "TRACE Test",
 		DataDir:         filepath.Join(root, "data"),
 		DefaultCacheDir: filepath.Join(root, "cache"),
 		CredentialsDir:  filepath.Join(root, "data", "credentials"),
@@ -288,9 +289,7 @@ func TestSubscriptionDetailContentTabCrossSiteZeroRequestsAndEmptyState(t *testi
 		},
 		Desktop: service.NewMockDesktop(),
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer rawBackend.Close()
 
 	if _, err := rawBackend.ImportCookie(context.Background(), "SESSDATA=fixture; DedeUserID=12345", ""); err != nil {
@@ -313,31 +312,21 @@ func TestSubscriptionDetailContentTabCrossSiteZeroRequestsAndEmptyState(t *testi
 		{Site: "bilibili", UID: "5001", Name: "B站甲", Face: srv.URL + "/remote-bili-face.jpg"},
 		{Site: "douyin", UID: "MS4wLjABAAAA_s1_dy", UniqueID: "dy_alpha", Name: "抖音甲", Face: srv.URL + "/remote-dy-face.jpg"},
 	}, subscription.SubRules{ScheduledCheck: true})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	subEmpty, err := rawBackend.CreateSubscription("暂无缓存创作者", "", []subscription.AccountRef{
 		{Site: "bilibili", UID: "5002", Name: "空内容UP"},
 	}, subscription.SubRules{ScheduledCheck: true})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	subNoAcc, err := rawBackend.CreateSubscription("未关联账号订阅", "", nil, subscription.SubRules{ScheduledCheck: true})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	lib := rawBackend.LibraryStore()
 	savePNG := func(dir, name string) {
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.MkdirAll(dir, 0o755))
 		img := image.NewRGBA(image.Rect(0, 0, 64, 64))
 		img.Set(10, 10, color.RGBA{40, 120, 200, 255})
 		f, err := os.Create(filepath.Join(dir, name))
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		if err := png.Encode(f, img); err != nil {
 			f.Close()
 			t.Fatal(err)
@@ -598,9 +587,7 @@ func TestSubscriptionDetailContentTabCrossSiteZeroRequestsAndEmptyState(t *testi
 	if !app.DeleteConfirm.Open || !tt.HasText("动态：甲的B站图文动态") {
 		t.Fatalf("expected delete confirmation naming the dynamic, open=%v", app.DeleteConfirm.Open)
 	}
-	if err := tt.Click("确认删除"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("确认删除"))
 	tt.Frame()
 	drainPosted(posted)
 	tt.Frame()
@@ -697,9 +684,7 @@ func TestSubscriptionDetailAccountsTabLiveRecordingAndMoreMenu(t *testing.T) {
 		{Site: "bilibili", UID: "6004", Name: "无画质UP"},
 		{Site: "douyin", UID: "MS4wLjABAAAA_dy_live", UniqueID: "dy_singer", Name: "抖音主播"},
 	}, subscription.SubRules{ScheduledCheck: true})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	// Save a recorded live item for 6003 to confirm it is NOT listed under "账号" tab.
 	recDir := filepath.Join(rawBackend.LibraryStore().CacheDir(), "bilibili", "6003", "rec_1")
@@ -726,9 +711,7 @@ func TestSubscriptionDetailAccountsTabLiveRecordingAndMoreMenu(t *testing.T) {
 	tt.Frame()
 
 	// Switch to "账号" tab.
-	if err := tt.Click("订阅标签：账号"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("订阅标签：账号"))
 	tt.Frame()
 	if app.SubDetailTab != "accounts" {
 		t.Fatalf("expected SubDetailTab=accounts, got %q", app.SubDetailTab)
@@ -819,75 +802,51 @@ func TestSubscriptionDetailAccountsTabLiveRecordingAndMoreMenu(t *testing.T) {
 
 	// Row "⋯" menu actions: "刷新直播状态", "在浏览器中观看", "用作头像", "解除关联", "打开主页".
 	beforeRefresh := tracker.liveQueryCalls.Load()
-	if err := tt.Click("订阅账号更多：bilibili:6003"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("订阅账号更多：bilibili:6003"))
 	tt.Frame()
-	if err := tt.ChooseMenuItem("刷新直播状态"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.ChooseMenuItem("刷新直播状态"))
 	tt.Frame()
 	if tracker.liveQueryCalls.Load() <= beforeRefresh {
 		t.Fatal("expected row 刷新直播状态 to trigger live status query")
 	}
 
 	beforeSecRefresh := tracker.liveQueryCalls.Load()
-	if err := tt.Click("订阅直播更多"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("订阅直播更多"))
 	tt.Frame()
-	if err := tt.ChooseMenuItem("刷新直播状态"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.ChooseMenuItem("刷新直播状态"))
 	tt.Frame()
 	if tracker.liveQueryCalls.Load() <= beforeSecRefresh {
 		t.Fatal("expected section 刷新直播状态 to trigger live status query")
 	}
 
-	if err := tt.Click("订阅账号更多：bilibili:6003"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("订阅账号更多：bilibili:6003"))
 	tt.Frame()
-	if err := tt.ChooseMenuItem("在浏览器中观看"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.ChooseMenuItem("在浏览器中观看"))
 	tt.Frame()
 	if len(tracker.openedLiveURLs) != 1 || tracker.openedLiveURLs[0] != "bilibili:9003" {
 		t.Fatalf("openedLiveURLs = %v, want [bilibili:9003]", tracker.openedLiveURLs)
 	}
 
-	if err := tt.Click("订阅账号更多：douyin:MS4wLjABAAAA_dy_live"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("订阅账号更多：douyin:MS4wLjABAAAA_dy_live"))
 	tt.Frame()
-	if err := tt.ChooseMenuItem("用作头像"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.ChooseMenuItem("用作头像"))
 	tt.Frame()
 	subsNow, _ := rawBackend.ListSubscriptions()
 	if len(subsNow) != 1 || subsNow[0].Avatar.Site != "douyin" || subsNow[0].Avatar.UID != "MS4wLjABAAAA_dy_live" {
 		t.Fatalf("expected avatar switched to douyin account, got %+v", subsNow[0].Avatar)
 	}
 
-	if err := tt.Click("订阅账号更多：bilibili:6004"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("订阅账号更多：bilibili:6004"))
 	tt.Frame()
-	if err := tt.ChooseMenuItem("解除关联"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.ChooseMenuItem("解除关联"))
 	tt.Frame()
 	if !tt.HasText("关联账号（4 个）") {
 		t.Fatal("expected 关联账号（4 个） after unlinking bilibili:6004")
 	}
 
-	if err := tt.Click("订阅账号更多：douyin:MS4wLjABAAAA_dy_live"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("订阅账号更多：douyin:MS4wLjABAAAA_dy_live"))
 	tt.Frame()
-	if err := tt.ChooseMenuItem("打开账号主页"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.ChooseMenuItem("打开账号主页"))
 	tt.Frame()
 	if app.CurrentRoute != RouteDouyinUser {
 		t.Fatalf("expected 打开账号主页 to navigate to RouteDouyinUser, got %q", app.CurrentRoute)
@@ -912,18 +871,14 @@ func TestLegacyLiveTabNormalizesToAccounts(t *testing.T) {
 	sub, err := rawBackend.CreateSubscription("兼容测试订阅", "", []subscription.AccountRef{
 		{Site: "bilibili", UID: "7001", Name: "测试UP"},
 	}, subscription.SubRules{ScheduledCheck: true})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	app.RefreshData()
 
 	// 1. Persisted legacy subDetailTab="live" in ui-state.json (schema version stays 2).
 	st := rawBackend.GetUIState()
 	st.SubDetailTab = "live"
 	updated, err := rawBackend.UpdateUIState(st)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if uistate.CurrentSchemaVersion != 4 {
 		t.Fatalf("uistate.CurrentSchemaVersion = %d, want 4", uistate.CurrentSchemaVersion)
 	}
@@ -990,9 +945,7 @@ func TestSubscriptionDetailThreeWidthsAndLocalAvatars(t *testing.T) {
 		img := image.NewRGBA(image.Rect(0, 0, 64, 64))
 		img.Set(8, 8, color.RGBA{30, 140, 210, 255})
 		f, err := os.Create(avatarFile)
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		if err := png.Encode(f, img); err != nil {
 			f.Close()
 			t.Fatal(err)
@@ -1029,9 +982,7 @@ func TestSubscriptionDetailThreeWidthsAndLocalAvatars(t *testing.T) {
 		{Site: "bilibili", UID: "8001", Name: "本机头像UP", Face: "http://127.0.0.1:1/never_fetch_bili.png"},
 		{Site: "douyin", UID: "MS4wLjABAAAA_local_av", UniqueID: "local_dy_id", Name: "本机头像抖音号", Face: "http://127.0.0.1:1/never_fetch_dy.png"},
 	}, subscription.SubRules{ScheduledCheck: true})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	itemDir := filepath.Join(rawBackend.LibraryStore().CacheDir(), "bilibili", "8001", "BV1WidthTest")
 	_ = os.MkdirAll(itemDir, 0o755)
 	_ = os.WriteFile(filepath.Join(itemDir, "video.mp4"), []byte("synth"), 0o600)

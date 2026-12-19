@@ -26,6 +26,7 @@ import (
 	"trace.invalid/trace/cmd/trace-mobile/internal/theme"
 	"trace.invalid/trace/internal/companionapi"
 	"trace.invalid/trace/internal/companionclient"
+	"trace.invalid/trace/internal/testutil"
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/plugins/videoplayer"
 	"github.com/egoist/mygo/ui"
@@ -102,7 +103,7 @@ func newTestApp(store Store) *App {
 	}
 	return New(Options{
 		Store:       store,
-		Channel:     "dev",
+		Channel:     "stable",
 		AppVersion:  "0.1.0-dev",
 		DeviceName:  "Pixel Test",
 		DeviceModel: "Pixel 9",
@@ -130,17 +131,11 @@ func writeTestShot(t *testing.T, tt *ui.Tester, name string) {
 	}
 	// Write under repo-root/artifacts/mobile-uishots/ (gitignored).
 	dir := filepath.Join("..", "..", "..", "..", "artifacts", "mobile-uishots")
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(dir, 0o755))
 	f, err := os.Create(filepath.Join(dir, name+".png"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer f.Close()
-	if err := png.Encode(f, tt.Image()); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, png.Encode(f, tt.Image()))
 }
 
 type testUpdateQueue struct {
@@ -197,7 +192,7 @@ func TestPairingGuideManualIdentityConfirmAndIMEGuard(t *testing.T) {
 				Token:   "tok-32-bytes-secret-abcdef123456",
 				Node:    "node-pc-1",
 				Name:    "Desk-PC",
-				Channel: "dev",
+				Channel: "stable",
 			})
 		}
 	}))
@@ -233,12 +228,13 @@ func TestPairingGuideManualIdentityConfirmAndIMEGuard(t *testing.T) {
 		t.Fatal("expected pairing guide title")
 	}
 	assertNoHorizontalOverflow(t, tt, 412)
+	if logo, ok := tt.Find("TRACE 标志"); !ok || logo.W != 74 || logo.H != 74 {
+		t.Fatalf("missing pairing logo: %+v", logo)
+	}
 	writeTestShot(t, tt, "pairing-guide-412x915")
 
 	// Open manual input form.
-	if err := tt.Click("手动输入"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("手动输入"))
 	tt.Frame()
 	if !tt.HasText("8 位配对码") {
 		t.Fatal("expected manual pairing form")
@@ -261,9 +257,7 @@ func TestPairingGuideManualIdentityConfirmAndIMEGuard(t *testing.T) {
 	writeTestShot(t, tt, "pairing-manual-412x915")
 
 	// Click 下一步 -> probes identity WITHOUT sending POST /api/v1/pair.
-	if err := tt.Click("下一步核对身份码"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("下一步核对身份码"))
 	pumpUntil(func() bool { return a.pair.step == pairStepIdentityConfirm })
 	if a.pair.step != pairStepIdentityConfirm {
 		t.Fatalf("expected identity confirm step, got %v (err=%q)", a.pair.step, a.pair.errMsg)
@@ -277,22 +271,16 @@ func TestPairingGuideManualIdentityConfirmAndIMEGuard(t *testing.T) {
 	writeTestShot(t, tt, "pairing-identity-confirm-412x915")
 
 	// Abort on mismatch ("不一致，取消") -> zero /pair hits.
-	if err := tt.Click("不一致，取消配对"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("不一致，取消配对"))
 	tt.Frame()
 	if a.pair.step != pairStepManualForm || pairHits.Load() != 0 {
 		t.Fatalf("abort should return to manual form with 0 pair hits; step=%v hits=%d", a.pair.step, pairHits.Load())
 	}
 
 	// Re-probe and confirm ("一致，继续").
-	if err := tt.Click("下一步核对身份码"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("下一步核对身份码"))
 	pumpUntil(func() bool { return a.pair.step == pairStepIdentityConfirm })
-	if err := tt.Click("一致，继续配对"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("一致，继续配对"))
 	pumpUntil(func() bool {
 		_, ok := store.LoadPairing()
 		return ok
@@ -317,7 +305,7 @@ func TestConnectionGateAllReasonsAndResponsiveSizes(t *testing.T) {
 	_ = store.SavePairing(companionclient.PairingRecord{
 		Node:     "node-1",
 		Name:     "Studio-PC",
-		Channel:  "dev",
+		Channel:  "stable",
 		FP:       strings.Repeat("a", 64),
 		Addrs:    []string{"192.168.1.20:47382"},
 		LastAddr: "192.168.1.20:47382",
@@ -477,7 +465,7 @@ func TestConnectedTabsComputerPageAndUnpair(t *testing.T) {
 	_ = store.SavePairing(companionclient.PairingRecord{
 		Node:     "node-1",
 		Name:     "Workstation-PC",
-		Channel:  "dev",
+		Channel:  "stable",
 		FP:       strings.Repeat("b", 64),
 		Addrs:    []string{"192.168.1.20:47382"},
 		LastAddr: "192.168.1.20:47382",
@@ -491,8 +479,8 @@ func TestConnectedTabsComputerPageAndUnpair(t *testing.T) {
 		NodeID:       "node-1",
 		ComputerName: "Workstation-PC",
 		Version:      "0.1.0-dev",
-		Channel:      "dev",
-		ChannelLabel: "开发版",
+		Channel:      "stable",
+		ChannelLabel: "正式版",
 		UptimeText:   "2 小时 15 分钟",
 		CurrentAddr:  "192.168.1.20:47382",
 		DiskFree:     128 << 30,
@@ -521,7 +509,7 @@ func TestConnectedTabsComputerPageAndUnpair(t *testing.T) {
 		// Switch to 我的电脑 tab
 		a.activeTab = int(pagekit.TabComputer)
 		tt.Frame()
-		for _, want := range []string{"Workstation-PC", "0.1.0-dev（开发版）", "2 小时 15 分钟", "192.168.1.20:47382", "B 站", "抖音", "微博", "X", "已登录 · Alice", "未登录", "已失效 · Bob", "解除配对"} {
+		for _, want := range []string{"Workstation-PC", "0.1.0-dev（正式版）", "2 小时 15 分钟", "192.168.1.20:47382", "B 站", "抖音", "微博", "X", "已登录 · Alice", "未登录", "已失效 · Bob", "解除配对"} {
 			if !tt.HasText(want) {
 				t.Fatalf("%dx%d 我的电脑 missing %q", sz[0], sz[1], want)
 			}
@@ -554,15 +542,11 @@ func TestConnectedTabsComputerPageAndUnpair(t *testing.T) {
 	tt.Frame()
 	tt.Scroll(200, 450, 0, 500)
 	tt.Frame()
-	if err := tt.Click("解除配对"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("解除配对"))
 	tt.Frame()
 	tt.Scroll(200, 450, 0, 500)
 	tt.Frame()
-	if err := tt.Click("确认解除配对"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("确认解除配对"))
 	tt.Frame()
 	if a.connState != pagekit.ConnUnpaired {
 		t.Fatalf("expected ConnUnpaired after unpair, got %v", a.connState)
@@ -581,7 +565,7 @@ func TestForegroundBackgroundAndNetworkLifecycle(t *testing.T) {
 	_ = store.SavePairing(companionclient.PairingRecord{
 		Node:     "node-1",
 		Name:     "Desk-PC",
-		Channel:  "dev",
+		Channel:  "stable",
 		FP:       strings.Repeat("c", 64),
 		Addrs:    []string{"127.0.0.1:47382"},
 		LastAddr: "127.0.0.1:47382",
@@ -591,7 +575,7 @@ func TestForegroundBackgroundAndNetworkLifecycle(t *testing.T) {
 	online := true
 	a := New(Options{
 		Store:      store,
-		Channel:    "dev",
+		Channel:    "stable",
 		AppVersion: "0.1.0-dev",
 		OnlineFn:   func() bool { return online },
 	})
@@ -657,7 +641,7 @@ func TestMDNSAutoDiscoveryPinnedCertSuccessAndRogueRejection(t *testing.T) {
 				Node:     "node-mdns-1",
 				Name:     "Moved-PC",
 				Version:  "0.1.0-dev",
-				Channel:  "dev",
+				Channel:  "stable",
 				Protocol: companionapi.ProtocolVersion,
 				LoggedIn: true,
 			})
@@ -670,9 +654,7 @@ func TestMDNSAutoDiscoveryPinnedCertSuccessAndRogueRejection(t *testing.T) {
 	// Spin up a decoy TCP listener representing the stale pre-IP-change LastAddr
 	// so we can assert tryMDNSReconnect NEVER re-dials the stale LastAddr first.
 	oldLn, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer oldLn.Close()
 	var oldDialHits atomic.Int32
 	go func() {
@@ -691,7 +673,7 @@ func TestMDNSAutoDiscoveryPinnedCertSuccessAndRogueRejection(t *testing.T) {
 	_ = store.SavePairing(companionclient.PairingRecord{
 		Node:     "node-mdns-1",
 		Name:     "Moved-PC",
-		Channel:  "dev",
+		Channel:  "stable",
 		FP:       goodFP,
 		Addrs:    []string{oldAddr}, // stale old IP/port
 		LastAddr: oldAddr,
@@ -700,7 +682,7 @@ func TestMDNSAutoDiscoveryPinnedCertSuccessAndRogueRejection(t *testing.T) {
 
 	a := newTestApp(store)
 	a.mdnsDiscoverFn = func(_ context.Context, nodeID, channel string) ([]string, error) {
-		if nodeID != "node-mdns-1" || channel != "dev" {
+		if nodeID != "node-mdns-1" || channel != "stable" {
 			t.Fatalf("unexpected mDNS query: node=%q channel=%q", nodeID, channel)
 		}
 		return []string{goodAddr}, nil
@@ -731,7 +713,7 @@ func TestMDNSAutoDiscoveryPinnedCertSuccessAndRogueRejection(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(companionapi.StatusResponse{
 			Node:     "node-mdns-1",
 			Name:     "Evil-PC",
-			Channel:  "dev",
+			Channel:  "stable",
 			Protocol: companionapi.ProtocolVersion,
 			LoggedIn: true,
 		})
@@ -786,7 +768,7 @@ func TestShareIntentDisconnectedBannerAndConnectedAutoSubmit(t *testing.T) {
 
 	store := NewMemoryStore()
 	rec := companionclient.PairingRecord{
-		Node: "node-share", Name: "Desk-PC", Channel: "dev", FP: fp, Addrs: []string{addr}, LastAddr: addr,
+		Node: "node-share", Name: "Desk-PC", Channel: "stable", FP: fp, Addrs: []string{addr}, LastAddr: addr,
 	}
 	_ = store.SavePairing(rec)
 	_ = store.SaveToken("tok-share-secret-123456789012345")
@@ -804,19 +786,15 @@ func TestShareIntentDisconnectedBannerAndConnectedAutoSubmit(t *testing.T) {
 	assertNoHorizontalOverflow(t, tt, 360)
 
 	// Dismiss pending share banner.
-	if err := tt.Click("取消待发送的分享链接"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("取消待发送的分享链接"))
 	tt.Frame()
 	if a.pendingShareSnapshot() != "" {
 		t.Fatal("expected pending share text cleared after dismiss")
 	}
 
 	// 2. Connected state -> HandleSharedText immediately submits to POST /api/v1/parse-and-cache!
-	cli, err := companionclient.NewClient(rec, "tok-share-secret-123456789012345", "0.1.0-dev", "dev")
-	if err != nil {
-		t.Fatal(err)
-	}
+	cli, err := companionclient.NewClient(rec, "tok-share-secret-123456789012345", "0.1.0-dev", "stable")
+	testutil.NoError(t, err)
 	defer cli.Close()
 	a.client = cli
 	a.connState = pagekit.ConnConnected
@@ -919,11 +897,9 @@ func TestAppLifecycleRoutesAndTabsStopActiveMedia(t *testing.T) {
 	newProxy := func() *companionclient.MediaProxy {
 		t.Helper()
 		p, err := companionclient.NewMediaProxy(mediaSrv.Client(), func() (string, string, string, string, bool) {
-			return mediaSrv.URL, "tok-app-media", "0.1.0-dev", "dev", true
+			return mediaSrv.URL, "tok-app-media", "0.1.0-dev", "stable", true
 		})
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		t.Cleanup(func() { _ = p.Close() })
 		return p
 	}

@@ -15,6 +15,7 @@ import (
 	"trace.invalid/trace/internal/settings"
 	"trace.invalid/trace/internal/site"
 	"trace.invalid/trace/internal/storage"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func openFixesTestManager(t *testing.T, client site.CreatorFeedClient) (*Manager, string) {
@@ -458,21 +459,15 @@ func TestBilibiliBaselineAllPinnedCursorStallAndSanitizedSnapshot(t *testing.T) 
 
 	tmp := t.TempDir()
 	db, _, _, err := storage.OpenSQLite(filepath.Join(tmp, "library.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer db.Close()
 	lib, _ := library.Open(db, filepath.Join(tmp, "cache"))
 	mgr, err := NewManager(db, lib, nil, client, settings.Default(filepath.Join(tmp, "cache")).Subscription, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	mgr.SetAccountInterval(0)
 
 	sub, err := mgr.Upsert(Subscription{Mid: 7001, Uname: "UP7001", Enabled: true, Scope: "dynamic"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	// Phase 1: all-pinned baseline must establish fallback watermark and record pinned baseline ID.
 	phase.Store(1)

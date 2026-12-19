@@ -16,6 +16,7 @@ import (
 
 	"trace.invalid/trace/internal/library"
 	"trace.invalid/trace/internal/site"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func TestBilibiliDynamicImageKeyAndSupersetPureDeletionReconciliation(t *testing.T) {
@@ -112,12 +113,8 @@ func TestBilibiliDynamicImageKeyAndSupersetPureDeletionReconciliation(t *testing
 	// 5. classifyBilibiliDynamicVsLocal honors both rules consistently.
 	dir := t.TempDir()
 	imgBytes := buildSynthJPEG(t, 32, 32)
-	if err := os.MkdirAll(filepath.Join(dir, "images"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "images", "01.jpg"), imgBytes, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(filepath.Join(dir, "images"), 0o700))
+	testutil.NoError(t, os.WriteFile(filepath.Join(dir, "images", "01.jpg"), imgBytes, 0o600))
 	localShardMeta := library.ItemMetadata{
 		Site: "bilibili", Kind: "dynamic", ID: "dynamic:997101", Status: "complete",
 		Title: "动态", Text: "正文", ItemDir: dir,
@@ -176,23 +173,15 @@ func TestBilibiliDynamicStagedShardRotationReusesStillAndPreservesMotion(t *test
 
 	runCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	if err := mgr.Start(runCtx); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, mgr.Start(runCtx))
 	defer mgr.Stop()
 
 	// Seed existing complete Bilibili dynamic on disk with http://i0.hdslb.com source + local LivePhoto motion clip.
 	const dynID = "997201"
 	itemDir := filepath.Join(lib.CacheDir(), "bilibili", "5104", "dynamics", dynID)
-	if err := os.MkdirAll(filepath.Join(itemDir, "images"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(itemDir, "images", "01.jpg"), imgA, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(itemDir, "images", "01_live.mp4"), motionBytes, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(filepath.Join(itemDir, "images"), 0o700))
+	testutil.NoError(t, os.WriteFile(filepath.Join(itemDir, "images", "01.jpg"), imgA, 0o600))
+	testutil.NoError(t, os.WriteFile(filepath.Join(itemDir, "images", "01_live.mp4"), motionBytes, 0o600))
 	sumImgA := sha256.Sum256(imgA)
 	sumMotion := sha256.Sum256(motionBytes)
 	if _, err := lib.SaveItem(itemDir, library.ItemMetadata{
@@ -243,9 +232,7 @@ func TestBilibiliDynamicStagedShardRotationReusesStillAndPreservesMotion(t *test
 			CanonicalURL: "https://t.bilibili.com/" + dynID,
 		},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if err := mgr.WaitTasks(runCtx, tk.TaskID); err != nil {
 		t.Fatalf("staged shard-rotated superset WaitTasks: %v", err)
 	}
@@ -336,9 +323,7 @@ func TestCompareWeiboVideoQualityPure(t *testing.T) {
 	// On-disk MP4 probe overrides inflated manifest bitrate.
 	dir := t.TempDir()
 	mp4Bytes := buildSynthSingleMP4ForTest(t, 60)
-	if err := os.WriteFile(filepath.Join(dir, "video.mp4"), mp4Bytes, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(filepath.Join(dir, "video.mp4"), mp4Bytes, 0o600))
 	probed, _, ok := ProbeWeiboLocalVideoInfo(dir, library.DouyinVideoInfo{File: "video.mp4"})
 	if !ok || probed.Bitrate <= 0 {
 		t.Fatalf("ProbeWeiboLocalVideoInfo failed: ok=%v probed=%+v", ok, probed)
@@ -363,16 +348,10 @@ func TestCompareWeiboVideoQualityPure(t *testing.T) {
 func TestWeiboHasLocalPlaceholderGIFAndLazyVerifier(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(dir, "images"), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(filepath.Join(dir, "images"), 0o700))
 	placeholderGIF := syntheticWeiboPlaceholderGIF480x360(t)
-	if err := os.WriteFile(filepath.Join(dir, "images", "01.gif"), placeholderGIF, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "images", "02.jpg"), buildSynthJPEG(t, 64, 64), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(filepath.Join(dir, "images", "01.gif"), placeholderGIF, 0o600))
+	testutil.NoError(t, os.WriteFile(filepath.Join(dir, "images", "02.jpg"), buildSynthJPEG(t, 64, 64), 0o600))
 
 	// Build a genuine 2-frame animated GIF (must NOT trigger placeholder detection).
 	var animBuf bytes.Buffer
@@ -382,12 +361,8 @@ func TestWeiboHasLocalPlaceholderGIFAndLazyVerifier(t *testing.T) {
 	for i := range f2.Pix {
 		f2.Pix[i] = 1
 	}
-	if err := gif.EncodeAll(&animBuf, &gif.GIF{Image: []*image.Paletted{f1, f2}, Delay: []int{10, 10}}); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "images", "03.gif"), animBuf.Bytes(), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, gif.EncodeAll(&animBuf, &gif.GIF{Image: []*image.Paletted{f1, f2}, Delay: []int{10, 10}}))
+	testutil.NoError(t, os.WriteFile(filepath.Join(dir, "images", "03.gif"), animBuf.Bytes(), 0o600))
 
 	// 1. Non-GIF item invokes verifier 0 times.
 	nonGIF := library.ItemMetadata{

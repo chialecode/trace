@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"trace.invalid/trace/internal/testutil"
 )
 
 func TestComputeAndVerifySourceFingerprint(t *testing.T) {
@@ -18,12 +20,8 @@ func TestComputeAndVerifySourceFingerprint(t *testing.T) {
 	mustWrite := func(rel, body string) {
 		t.Helper()
 		full := filepath.Join(dir, filepath.FromSlash(rel))
-		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(full, []byte(body), 0o644); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.MkdirAll(filepath.Dir(full), 0o755))
+		testutil.NoError(t, os.WriteFile(full, []byte(body), 0o644))
 	}
 
 	mustGit("init")
@@ -48,9 +46,7 @@ func TestComputeAndVerifySourceFingerprint(t *testing.T) {
 
 	// Deterministic across repeated invocations.
 	b2, err := ComputeSourceFingerprint(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if b1 != b2 {
 		t.Fatalf("non-deterministic binding: %+v vs %+v", b1, b2)
 	}
@@ -61,9 +57,7 @@ func TestComputeAndVerifySourceFingerprint(t *testing.T) {
 		t.Fatalf("expected sourceFingerprint mismatch after edit, got: %v", err)
 	}
 	bDirty, err := ComputeSourceFingerprint(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if !bDirty.Dirty {
 		t.Fatal("expected Dirty=true after uncommitted edit")
 	}

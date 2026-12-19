@@ -21,18 +21,15 @@ import (
 	"trace.invalid/trace/internal/site/bilibili"
 	"trace.invalid/trace/internal/site/weibo"
 	"trace.invalid/trace/internal/site/x"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func TestFullPipelineConflictKeepBothArchiveMixedReuseAndUpgradeProtection(t *testing.T) {
 	t.Parallel()
 	vBytes, err := download.BuildSyntheticVideoM4S(60, 30)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	aBytes, err := download.BuildSyntheticAudioM4S(94)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	var (
 		mu          sync.Mutex
@@ -134,17 +131,13 @@ func TestFullPipelineConflictKeepBothArchiveMixedReuseAndUpgradeProtection(t *te
 			AllowLocalhost: true,
 		},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer func() {
 		cancel()
 		_ = b.Close()
 	}()
-	if err := b.dl.Start(ctx); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, b.dl.Start(ctx))
 	if _, err := b.ImportCookie(ctx, "SESSDATA=synth_e2e; bili_jct=csrf_e2e; DedeUserID=778899", ""); err != nil {
 		t.Fatal(err)
 	}
@@ -203,9 +196,7 @@ func TestFullPipelineConflictKeepBothArchiveMixedReuseAndUpgradeProtection(t *te
 
 	// Verify V2 live item AND independent archived V1 item!
 	allItems, err := b.ListLibraryItems(library.FeedFilter{Site: "bilibili", CachedOnly: true, Limit: 20})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	var archivedKey string
 	for _, it := range allItems {
 		if it.ArchivedOf == "bilibili:video:BV1e2eArch001" {
@@ -220,9 +211,7 @@ func TestFullPipelineConflictKeepBothArchiveMixedReuseAndUpgradeProtection(t *te
 		t.Fatalf("expected archived V1 snapshot item with ArchivedOf=bilibili:video:BV1e2eArch001, items=%+v", allItems)
 	}
 	counts, err := b.lib.CountCachedWorks([]library.AuthorRef{{Site: "bilibili", UID: "2002"}})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if counts["bilibili:2002"] != 1 {
 		t.Fatalf("CountCachedWorks double-counted archived V1: got %d, want 1", counts["bilibili:2002"])
 	}
@@ -403,17 +392,13 @@ func TestCrossLayerFingerprintKeepLocalSuppressionLongTextEnrichmentAndQueueSupp
 			AllowLocalhost: true,
 		},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer func() {
 		cancel()
 		_ = b.Close()
 	}()
-	if err := b.dl.Start(ctx); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, b.dl.Start(ctx))
 	if _, err := b.ImportCookie(ctx, "SESSDATA=synth_fp; bili_jct=csrf_fp; DedeUserID=778899", ""); err != nil {
 		t.Fatal(err)
 	}
@@ -437,9 +422,7 @@ func TestCrossLayerFingerprintKeepLocalSuppressionLongTextEnrichmentAndQueueSupp
 	}
 
 	tasks, err := b.EnqueueVideoCache(ctx, download.VideoEnqueueRequest{BVID: "BV1fpSync0001", Source: "manual"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if wErr := b.dl.WaitTasks(ctx, tasks[0].TaskID); !errors.Is(wErr, download.ErrConflictDetected) {
 		t.Fatalf("expected ErrConflictDetected from tripwire, got %v", wErr)
 	}
@@ -454,9 +437,7 @@ func TestCrossLayerFingerprintKeepLocalSuppressionLongTextEnrichmentAndQueueSupp
 	// Run fullCache sweep over unchanged V2: Gate A triggers probeBilibiliCachedVideo, which MUST match ignoredRevisions!
 	b.queue.Start(ctx)
 	qTask, err := b.EnqueueCacheQueue(ctx, CacheQueueRequest{Site: "bilibili", List: "videos", User: "1001", Origin: QueueOriginFullCache})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	waitQueuePredicate(t, b, qTask.ID, "fullCache V2 suppressed", func(qt CacheQueueTask) bool {
 		return qt.Status == CacheQueueCompleted
 	})
@@ -470,9 +451,7 @@ func TestCrossLayerFingerprintKeepLocalSuppressionLongTextEnrichmentAndQueueSupp
 	curCID = 50003
 	mu.Unlock()
 	qTaskV3, err := b.EnqueueCacheQueue(ctx, CacheQueueRequest{Site: "bilibili", List: "videos", User: "1001", Origin: QueueOriginFullCache})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	waitQueuePredicate(t, b, qTaskV3.ID, "fullCache V3 reopened", func(qt CacheQueueTask) bool {
 		return qt.Status == CacheQueueCompleted
 	})
@@ -491,9 +470,7 @@ func TestCrossLayerFingerprintKeepLocalSuppressionLongTextEnrichmentAndQueueSupp
 		AssetIDs:  []string{"005XpicLong1"},
 		NotePages: []library.NotePageRecord{{Index: 1, Kind: "image", MediaID: "005XpicLong1", Image: "images/01.jpg", Width: 800, Height: 600}},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	wbLongPost := weibo.Post{
 		Mid:             "5099001",
 		IsLongText:      true,
@@ -514,9 +491,7 @@ func TestCrossLayerFingerprintKeepLocalSuppressionLongTextEnrichmentAndQueueSupp
 		CacheStandardVersion: library.CurrentCacheStandardVersion,
 		Author:               library.ItemAuthor{Site: "x", UID: "9001", Name: "XUser"},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	xSamePost := x.Post{
 		ID:     "1899001",
 		Text:   "Hello X post https://video.twimg.com/ext_tw_video/1/pu/vid/v.mp4?tag=12",

@@ -24,6 +24,7 @@ import (
 	"trace.invalid/trace/internal/site/x"
 	"trace.invalid/trace/internal/sitecheck"
 	"trace.invalid/trace/internal/subscription"
+	"trace.invalid/trace/internal/testutil"
 )
 
 const (
@@ -369,9 +370,7 @@ func TestRemoteXCredentialPushTwoStepVerifyRejectDeleteAndFourSiteStatus(t *test
 	t.Parallel()
 	dataDir, res := initServer(t)
 	cfg, err := LoadConfig(dataDir)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	fx := newFakeXRemote(t)
 	var logBuf syncBuffer
 	bo := service.Options{
@@ -555,9 +554,7 @@ func TestRemoteXSubscriptionSyncWatermarksScheduledCheckAutoCacheNoFullCacheAndE
 	t.Parallel()
 	dataDir, _ := initServer(t)
 	cfg, err := LoadConfig(dataDir)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	bili := newFakeBili(t)
 	dy := newFakeDouyinRemote(t)
 	wb := newFakeWeiboRemote(t)
@@ -796,9 +793,7 @@ func TestDesktopToRemoteXNoAutoPushAndExplicitManualPush(t *testing.T) {
 	t.Parallel()
 	dataDir, res := initServer(t)
 	cfg, err := LoadConfig(dataDir)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	bili := newFakeBili(t)
 	fx := newFakeXRemote(t)
 
@@ -821,9 +816,7 @@ func TestDesktopToRemoteXNoAutoPushAndExplicitManualPush(t *testing.T) {
 
 	srv := New(Options{DataDir: dataDir, TokenHash: cfg.TokenHash, Service: remBackend})
 	tlsCfg, err := TLSConfig(dataDir)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	var down atomic.Bool
 	var xPutReqs atomic.Int64
@@ -851,14 +844,12 @@ func TestDesktopToRemoteXNoAutoPushAndExplicitManualPush(t *testing.T) {
 
 	desktopTmp := t.TempDir()
 	desktopLoc, err := appdirs.ResolveWithOptions(appdirs.Options{
-		Channel:   "dev",
+		Channel:   "test",
 		ForceMode: "portable",
 		DataDir:   filepath.Join(desktopTmp, "data"),
 		CacheDir:  filepath.Join(desktopTmp, "cache"),
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	var desktopLogBuf syncBuffer
 	deskBO := service.Options{
 		Locations:        desktopLoc,

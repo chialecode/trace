@@ -21,6 +21,7 @@ import (
 	"unicode/utf16"
 
 	"trace.invalid/trace/internal/companionapi"
+	"trace.invalid/trace/internal/testutil"
 )
 
 type syntheticAPKOptions struct {
@@ -66,7 +67,7 @@ func makeTestX509CertDER(t *testing.T, cn string) ([]byte, string) {
 func buildSyntheticAPKFile(t *testing.T, path string, opt syntheticAPKOptions) (certSHA string) {
 	t.Helper()
 	if opt.PackageName == "" {
-		opt.PackageName = companionapi.AndroidPackageDev
+		opt.PackageName = companionapi.AndroidPackageStable
 	}
 	if opt.VersionName == "" {
 		opt.VersionName = "0.1.1-dev.202612171200"
@@ -82,9 +83,7 @@ func buildSyntheticAPKFile(t *testing.T, path string, opt syntheticAPKOptions) (
 	zw := zip.NewWriter(&zipBuf)
 	if !opt.OmitClassesDex {
 		w, err := zw.Create("classes.dex")
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		_, _ = w.Write([]byte("dex\n035\x00synthetic-dex-payload"))
 	}
 	if !opt.OmitManifest {
@@ -93,28 +92,20 @@ func buildSyntheticAPKFile(t *testing.T, path string, opt syntheticAPKOptions) (
 			manifest = encodeSyntheticAXML(opt)
 		}
 		w, err := zw.Create("AndroidManifest.xml")
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		_, _ = w.Write(manifest)
 	}
 	for _, abi := range opt.ABIs {
 		w, err := zw.Create("lib/" + abi + "/libmygoapp.so")
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		_, _ = w.Write([]byte("\x7fELFsynthetic-so-" + abi))
 	}
 	for name, content := range opt.ExtraEntries {
 		w, err := zw.Create(name)
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		_, _ = w.Write(content)
 	}
-	if err := zw.Close(); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, zw.Close())
 	raw := zipBuf.Bytes()
 
 	if opt.SigSchemeID != 0 {
@@ -130,12 +121,8 @@ func buildSyntheticAPKFile(t *testing.T, path string, opt syntheticAPKOptions) (
 		raw = injectAPKSigningBlock(t, raw, opt.SigSchemeID, certDER)
 	}
 
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(path, raw, 0o644); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
+	testutil.NoError(t, os.WriteFile(path, raw, 0o644))
 	return certSHA
 }
 
@@ -370,9 +357,9 @@ func buildAXMLResourceMapChunk(ids []uint32) []byte {
 }
 
 func TestInspectAPKValidUTF8AndV2(t *testing.T) {
-	apkPath := filepath.Join(t.TempDir(), "trace-dev.apk")
+	apkPath := filepath.Join(t.TempDir(), "trace.apk")
 	wantCertSHA := buildSyntheticAPKFile(t, apkPath, syntheticAPKOptions{
-		PackageName: companionapi.AndroidPackageDev,
+		PackageName: companionapi.AndroidPackageStable,
 		VersionName: "0.1.1-dev.202612171400",
 		VersionCode: 179751600,
 		MinSDK:      26,
@@ -385,8 +372,8 @@ func TestInspectAPKValidUTF8AndV2(t *testing.T) {
 	if err != nil {
 		t.Fatalf("InspectAPK failed: %v", err)
 	}
-	if meta.PackageName != companionapi.AndroidPackageDev {
-		t.Fatalf("PackageName = %q, want %q", meta.PackageName, companionapi.AndroidPackageDev)
+	if meta.PackageName != companionapi.AndroidPackageStable {
+		t.Fatalf("PackageName = %q, want %q", meta.PackageName, companionapi.AndroidPackageStable)
 	}
 	if meta.VersionName != "0.1.1-dev.202612171400" {
 		t.Fatalf("VersionName = %q", meta.VersionName)
@@ -516,9 +503,7 @@ func TestInspectAPKRejectsMalformedUnsignedZipBombOversizeAndSymlink(t *testing.
 
 	// 7. Random non-ZIP file.
 	garbagePath := filepath.Join(dir, "garbage.apk")
-	if err := os.WriteFile(garbagePath, []byte("not a zip archive at all"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(garbagePath, []byte("not a zip archive at all"), 0o644))
 	if _, err := InspectAPK(garbagePath); err == nil {
 		t.Fatal("expected non-ZIP file to be rejected")
 	}
@@ -531,9 +516,7 @@ func TestInspectAPKRejectsMalformedUnsignedZipBombOversizeAndSymlink(t *testing.
 	// 9. Oversized (> 150 MiB).
 	hugePath := filepath.Join(dir, "huge.apk")
 	hf, err := os.Create(hugePath)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if err := hf.Truncate(MaxAPKBytes + 1); err != nil {
 		_ = hf.Close()
 		t.Fatal(err)

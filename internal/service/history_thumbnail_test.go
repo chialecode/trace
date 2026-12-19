@@ -16,6 +16,7 @@ import (
 
 	"trace.invalid/trace/internal/appdirs"
 	"trace.invalid/trace/internal/site/bilibili"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func historyThumbnailPNG(t *testing.T, width, height int) []byte {
@@ -27,9 +28,7 @@ func historyThumbnailPNG(t *testing.T, width, height int) []byte {
 		}
 	}
 	var out bytes.Buffer
-	if err := png.Encode(&out, img); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, png.Encode(&out, img))
 	// A valid PNG text chunk must disappear when converted to a thumbnail.
 	text := []byte("Comment\x00synthetic-metadata")
 	chunk := make([]byte, 12+len(text))
@@ -67,17 +66,13 @@ func TestHistoryThumbnailsAreBoundedDecodedAndReencoded(t *testing.T) {
 	}))
 	defer srv.Close()
 	root := t.TempDir()
-	loc, err := appdirs.ResolveWithOptions(appdirs.Options{Channel: "dev", DataDir: filepath.Join(root, "data"), CacheDir: filepath.Join(root, "cache")})
-	if err != nil {
-		t.Fatal(err)
-	}
+	loc, err := appdirs.ResolveWithOptions(appdirs.Options{Channel: "test", DataDir: filepath.Join(root, "data"), CacheDir: filepath.Join(root, "cache")})
+	testutil.NoError(t, err)
 	b, err := NewBackend(Options{
 		Locations: loc, Desktop: NewMockDesktop(), DisableBgWorkers: true,
 		BilibiliOpts: bilibili.ClientOptions{AllowLocalhost: true, PacingInterval: -1, Endpoints: bilibili.Endpoints{APIBase: srv.URL}},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer b.Close()
 	if _, err := b.ImportCookie(context.Background(), "SESSDATA=synthetic; DedeUserID=10001", ""); err != nil {
 		t.Fatal(err)

@@ -17,6 +17,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"trace.invalid/trace/internal/testutil"
 )
 
 func buildSyntheticGrayPlaceholderGIF480x360(t *testing.T, frames int) []byte {
@@ -238,25 +240,19 @@ func TestPlaceholderDetectionAndExistingImageValidation(t *testing.T) {
 
 	tmpDir := t.TempDir()
 	validPath := filepath.Join(tmpDir, "valid.png")
-	if err := os.WriteFile(validPath, realPNG, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(validPath, realPNG, 0o600))
 	if ext, sz, shaHex, ok := ValidateExistingImageFile(validPath, "", 64, 64, false); !ok || shaHex == "" || ext != ".png" || sz != int64(len(realPNG)) {
 		t.Fatalf("ValidateExistingImageFile(valid.png) = (%q, %d, %q, %v)", ext, sz, shaHex, ok)
 	}
 
 	phPath := filepath.Join(tmpDir, "placeholder.gif")
-	if err := os.WriteFile(phPath, placeholder480, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(phPath, placeholder480, 0o600))
 	if _, _, _, ok := ValidateExistingImageFile(phPath, "https://wx1.sinaimg.cn/large/001.jpg", 1080, 1440, false); ok {
 		t.Fatal("ValidateExistingImageFile(placeholder.gif) = ok, want false")
 	}
 
 	htmlPath := filepath.Join(tmpDir, "fake.jpg")
-	if err := os.WriteFile(htmlPath, []byte("<!DOCTYPE html><html>404</html>"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(htmlPath, []byte("<!DOCTYPE html><html>404</html>"), 0o600))
 	if _, _, _, ok := ValidateExistingImageFile(htmlPath, "", 0, 0, false); ok {
 		t.Fatal("ValidateExistingImageFile accepted disguised HTML")
 	}

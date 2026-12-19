@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"trace.invalid/trace/internal/storage"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func writePendingDeletesFixture(t *testing.T, dataDir string, records []pendingDeleteRecord) string {
@@ -338,28 +339,18 @@ func TestPendingDeleteDeferredUntilAfterRebuildOnRecoveredDB(t *testing.T) {
 		// Record B: genuinely pending delete (no item.json) -> must stay untouched before RebuildIndex,
 		// then be deleted along with its empty parent folders once RebuildIndex completes.
 		dirB := filepath.Join(cacheDir, "bilibili", "20002", "videos", "BV1staleB")
-		if err := os.MkdirAll(dirB, 0o700); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.MkdirAll(dirB, 0o700))
 		staleBFile := filepath.Join(dirB, "P01.mp4")
-		if err := os.WriteFile(staleBFile, []byte("stale-B-bytes"), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.WriteFile(staleBFile, []byte("stale-B-bytes"), 0o600))
 
 		// Record C: uncertain item.json (corrupt JSON) -> RebuildIndex must NOT rename it away,
 		// and deferred cleanup must retain Record C without deleting P01.mp4 or item.json.
 		dirC := filepath.Join(cacheDir, "bilibili", "20003", "videos", "BV1uncertainC")
-		if err := os.MkdirAll(dirC, 0o700); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.MkdirAll(dirC, 0o700))
 		uncertainMedia := filepath.Join(dirC, "P01.mp4")
 		uncertainManifest := filepath.Join(dirC, "item.json")
-		if err := os.WriteFile(uncertainMedia, []byte("uncertain-C-bytes"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(uncertainManifest, []byte("{truncated-manifest"), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.WriteFile(uncertainMedia, []byte("uncertain-C-bytes"), 0o600))
+		testutil.NoError(t, os.WriteFile(uncertainManifest, []byte("{truncated-manifest"), 0o600))
 
 		writePendingDeletesFixture(t, tmp, []pendingDeleteRecord{
 			{
@@ -459,13 +450,9 @@ func TestPendingDeleteDeferredUntilAfterRebuildOnRecoveredDB(t *testing.T) {
 		tmp := t.TempDir()
 		cacheDir := filepath.Join(tmp, "cache")
 		staleDir := filepath.Join(cacheDir, "bilibili", "20010", "videos", "BV1onlyStale")
-		if err := os.MkdirAll(staleDir, 0o700); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.MkdirAll(staleDir, 0o700))
 		staleFile := filepath.Join(staleDir, "P01.mp4")
-		if err := os.WriteFile(staleFile, []byte("stale-only"), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.WriteFile(staleFile, []byte("stale-only"), 0o600))
 		writePendingDeletesFixture(t, tmp, []pendingDeleteRecord{
 			{
 				ItemKey:         "bilibili:video:BV1onlyStale",
@@ -475,9 +462,7 @@ func TestPendingDeleteDeferredUntilAfterRebuildOnRecoveredDB(t *testing.T) {
 		})
 
 		db, _, _, err := storage.OpenSQLite(filepath.Join(tmp, "library.db"))
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		defer db.Close()
 
 		store, err := OpenWithOptions(db, cacheDir, tmp, OpenOptions{DeferPendingDeletes: true})
@@ -505,13 +490,9 @@ func TestPendingDeleteDeferredUntilAfterRebuildOnRecoveredDB(t *testing.T) {
 		tmp := t.TempDir()
 		cacheDir := filepath.Join(tmp, "cache")
 		staleDir := filepath.Join(cacheDir, "bilibili", "20011", "videos", "BV1deferFail")
-		if err := os.MkdirAll(staleDir, 0o700); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.MkdirAll(staleDir, 0o700))
 		staleFile := filepath.Join(staleDir, "P01.mp4")
-		if err := os.WriteFile(staleFile, []byte("keep-until-rebuild-ok"), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.WriteFile(staleFile, []byte("keep-until-rebuild-ok"), 0o600))
 		writePendingDeletesFixture(t, tmp, []pendingDeleteRecord{
 			{
 				ItemKey:         "bilibili:video:BV1deferFail",
@@ -526,14 +507,10 @@ func TestPendingDeleteDeferredUntilAfterRebuildOnRecoveredDB(t *testing.T) {
 			Version int      `json:"version"`
 			Roots   []string `json:"roots"`
 		}{Version: 1, Roots: []string{cacheDir, missingRoot}})
-		if err := os.WriteFile(filepath.Join(tmp, "library-roots.json"), rootsRaw, 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.WriteFile(filepath.Join(tmp, "library-roots.json"), rootsRaw, 0o600))
 
 		db, _, _, err := storage.OpenSQLite(filepath.Join(tmp, "library.db"))
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		defer db.Close()
 
 		store, err := OpenWithOptions(db, cacheDir, tmp, OpenOptions{DeferPendingDeletes: true})
@@ -550,9 +527,7 @@ func TestPendingDeleteDeferredUntilAfterRebuildOnRecoveredDB(t *testing.T) {
 		}
 
 		// Once missingRoot is back online, RebuildIndex succeeds and runs deferred cleanup.
-		if err := os.MkdirAll(missingRoot, 0o700); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.MkdirAll(missingRoot, 0o700))
 		if _, err := store.RebuildIndex(); err != nil {
 			t.Fatalf("second RebuildIndex: %v", err)
 		}
@@ -568,13 +543,9 @@ func TestPendingDeleteNormalCleanupRemovesStaleFilesAndEmptyDirsPreservingUserFi
 		tmp := t.TempDir()
 		cacheDir := filepath.Join(tmp, "cache")
 		itemDir := filepath.Join(cacheDir, "bilibili", "30001", "dynamics", "550001")
-		if err := os.MkdirAll(filepath.Join(itemDir, "images"), 0o700); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.MkdirAll(filepath.Join(itemDir, "images"), 0o700))
 		imgPath := filepath.Join(itemDir, "images", "01.jpg")
-		if err := os.WriteFile(imgPath, []byte("stale-img"), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.WriteFile(imgPath, []byte("stale-img"), 0o600))
 		writePendingDeletesFixture(t, tmp, []pendingDeleteRecord{
 			{
 				ItemKey: "bilibili:dynamic:550001",
@@ -587,9 +558,7 @@ func TestPendingDeleteNormalCleanupRemovesStaleFilesAndEmptyDirsPreservingUserFi
 		})
 
 		db, _, _, err := storage.OpenSQLite(filepath.Join(tmp, "library.db"))
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		defer db.Close()
 
 		if _, err := OpenWithDataDir(db, cacheDir, tmp); err != nil {
@@ -613,17 +582,11 @@ func TestPendingDeleteNormalCleanupRemovesStaleFilesAndEmptyDirsPreservingUserFi
 		tmp := t.TempDir()
 		cacheDir := filepath.Join(tmp, "cache")
 		itemDir := filepath.Join(cacheDir, "bilibili", "30002", "videos", "BV1userKeep")
-		if err := os.MkdirAll(itemDir, 0o700); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.MkdirAll(itemDir, 0o700))
 		staleMP4 := filepath.Join(itemDir, "P01.mp4")
 		userNote := filepath.Join(itemDir, "personal.txt")
-		if err := os.WriteFile(staleMP4, []byte("stale-mp4"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(userNote, []byte("keep-user-file"), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.WriteFile(staleMP4, []byte("stale-mp4"), 0o600))
+		testutil.NoError(t, os.WriteFile(userNote, []byte("keep-user-file"), 0o600))
 		writePendingDeletesFixture(t, tmp, []pendingDeleteRecord{
 			{
 				ItemKey:         "bilibili:video:BV1userKeep",
@@ -633,9 +596,7 @@ func TestPendingDeleteNormalCleanupRemovesStaleFilesAndEmptyDirsPreservingUserFi
 		})
 
 		db, _, _, err := storage.OpenSQLite(filepath.Join(tmp, "library.db"))
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		defer db.Close()
 
 		if _, err := OpenWithDataDir(db, cacheDir, tmp); err != nil {
@@ -658,18 +619,12 @@ func TestPendingDeleteNormalCleanupRemovesStaleFilesAndEmptyDirsPreservingUserFi
 		goneAuthor := filepath.Join(cacheDir, "bilibili", "30003")
 		goneKind := filepath.Join(goneAuthor, "videos")
 		goneDir := filepath.Join(goneKind, "BV1alreadyGone")
-		if err := os.MkdirAll(goneKind, 0o700); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.MkdirAll(goneKind, 0o700))
 
 		outside := filepath.Join(tmp, "outside-secret.txt")
-		if err := os.WriteFile(outside, []byte("must-not-delete"), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.WriteFile(outside, []byte("must-not-delete"), 0o600))
 		unsafeDir := filepath.Join(cacheDir, "bilibili", "30004", "videos", "BV1unsafe")
-		if err := os.MkdirAll(unsafeDir, 0o700); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.MkdirAll(unsafeDir, 0o700))
 
 		writePendingDeletesFixture(t, tmp, []pendingDeleteRecord{
 			{
@@ -685,9 +640,7 @@ func TestPendingDeleteNormalCleanupRemovesStaleFilesAndEmptyDirsPreservingUserFi
 		})
 
 		db, _, _, err := storage.OpenSQLite(filepath.Join(tmp, "library.db"))
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		defer db.Close()
 
 		if _, err := OpenWithDataDir(db, cacheDir, tmp); err != nil {
@@ -715,33 +668,25 @@ func TestPendingDeleteUncertainItemJSONRetainedWithoutDeletingFiles(t *testing.T
 		{
 			name: "corrupt_json",
 			setup: func(t *testing.T, itemDir string) {
-				if err := os.WriteFile(filepath.Join(itemDir, "item.json"), []byte("{corrupt"), 0o600); err != nil {
-					t.Fatal(err)
-				}
+				testutil.NoError(t, os.WriteFile(filepath.Join(itemDir, "item.json"), []byte("{corrupt"), 0o600))
 			},
 		},
 		{
 			name: "empty_item_json",
 			setup: func(t *testing.T, itemDir string) {
-				if err := os.WriteFile(filepath.Join(itemDir, "item.json"), nil, 0o600); err != nil {
-					t.Fatal(err)
-				}
+				testutil.NoError(t, os.WriteFile(filepath.Join(itemDir, "item.json"), nil, 0o600))
 			},
 		},
 		{
 			name: "missing_required_kind_and_id",
 			setup: func(t *testing.T, itemDir string) {
-				if err := os.WriteFile(filepath.Join(itemDir, "item.json"), []byte(`{"version":1}`), 0o600); err != nil {
-					t.Fatal(err)
-				}
+				testutil.NoError(t, os.WriteFile(filepath.Join(itemDir, "item.json"), []byte(`{"version":1}`), 0o600))
 			},
 		},
 		{
 			name: "item_json_is_directory",
 			setup: func(t *testing.T, itemDir string) {
-				if err := os.MkdirAll(filepath.Join(itemDir, "item.json"), 0o700); err != nil {
-					t.Fatal(err)
-				}
+				testutil.NoError(t, os.MkdirAll(filepath.Join(itemDir, "item.json"), 0o700))
 			},
 		},
 		{
@@ -770,12 +715,8 @@ func TestPendingDeleteUncertainItemJSONRetainedWithoutDeletingFiles(t *testing.T
 			name: "unreadable_permissions_unix",
 			setup: func(t *testing.T, itemDir string) {
 				p := filepath.Join(itemDir, "item.json")
-				if err := os.WriteFile(p, []byte(`{"version":1,"site":"bilibili","kind":"video","id":"BV1uncertain"}`), 0o600); err != nil {
-					t.Fatal(err)
-				}
-				if err := os.Chmod(p, 0o000); err != nil {
-					t.Fatal(err)
-				}
+				testutil.NoError(t, os.WriteFile(p, []byte(`{"version":1,"site":"bilibili","kind":"video","id":"BV1uncertain"}`), 0o600))
+				testutil.NoError(t, os.Chmod(p, 0o000))
 				t.Cleanup(func() { _ = os.Chmod(p, 0o600) })
 			},
 		})
@@ -786,13 +727,9 @@ func TestPendingDeleteUncertainItemJSONRetainedWithoutDeletingFiles(t *testing.T
 			tmp := t.TempDir()
 			cacheDir := filepath.Join(tmp, "cache")
 			itemDir := filepath.Join(cacheDir, "bilibili", "40001", "videos", "BV1uncertain")
-			if err := os.MkdirAll(itemDir, 0o700); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, os.MkdirAll(itemDir, 0o700))
 			mediaPath := filepath.Join(itemDir, "P01.mp4")
-			if err := os.WriteFile(mediaPath, []byte("must-survive"), 0o600); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, os.WriteFile(mediaPath, []byte("must-survive"), 0o600))
 			tc.setup(t, itemDir)
 
 			writePendingDeletesFixture(t, tmp, []pendingDeleteRecord{
@@ -807,9 +744,7 @@ func TestPendingDeleteUncertainItemJSONRetainedWithoutDeletingFiles(t *testing.T
 			})
 
 			db, _, _, err := storage.OpenSQLite(filepath.Join(tmp, "library.db"))
-			if err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, err)
 			defer db.Close()
 
 			if _, err := OpenWithDataDir(db, cacheDir, tmp); err != nil {
@@ -841,23 +776,15 @@ func TestPendingDeleteCorruptLedgerRefusesOpenAndPreservesFiles(t *testing.T) {
 			tmp := t.TempDir()
 			cacheDir := filepath.Join(tmp, "cache")
 			itemDir := filepath.Join(cacheDir, "bilibili", "50001", "videos", "BV1corruptLedger")
-			if err := os.MkdirAll(itemDir, 0o700); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, os.MkdirAll(itemDir, 0o700))
 			mediaPath := filepath.Join(itemDir, "P01.mp4")
-			if err := os.WriteFile(mediaPath, []byte("keep-media"), 0o600); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, os.WriteFile(mediaPath, []byte("keep-media"), 0o600))
 			ledgerPath := filepath.Join(tmp, "pending-deletes.json")
 			broken := []byte("{not-valid-pending-deletes-json")
-			if err := os.WriteFile(ledgerPath, broken, 0o600); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, os.WriteFile(ledgerPath, broken, 0o600))
 
 			db, _, _, err := storage.OpenSQLite(filepath.Join(tmp, "library.db"))
-			if err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, err)
 			defer db.Close()
 
 			store, err := OpenWithOptions(db, cacheDir, tmp, OpenOptions{DeferPendingDeletes: deferCleanup})
@@ -901,9 +828,7 @@ func TestPendingDeleteMigratedLeftoverProtection(t *testing.T) {
 			Version int      `json:"version"`
 			Roots   []string `json:"roots"`
 		}{Version: 1, Roots: []string{newRoot, oldRoot}})
-		if err := os.WriteFile(filepath.Join(tmp, "library-roots.json"), rootsRaw, 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.WriteFile(filepath.Join(tmp, "library-roots.json"), rootsRaw, 0o600))
 		writePendingDeletesFixture(t, tmp, []pendingDeleteRecord{
 			{
 				ItemKey: "bilibili:video:BV1mig01:migrated",
@@ -916,9 +841,7 @@ func TestPendingDeleteMigratedLeftoverProtection(t *testing.T) {
 		})
 
 		db, _, _, err := storage.OpenSQLite(filepath.Join(tmp, "library.db"))
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		defer db.Close()
 
 		store, err := OpenWithOptions(db, newRoot, tmp, OpenOptions{DeferPendingDeletes: true})
@@ -949,9 +872,7 @@ func TestPendingDeleteMigratedLeftoverProtection(t *testing.T) {
 		tmp := t.TempDir()
 		oldRoot := filepath.Join(tmp, "cache-old")
 		newRoot := filepath.Join(tmp, "cache-new")
-		if err := os.MkdirAll(newRoot, 0o700); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.MkdirAll(newRoot, 0o700))
 
 		oldDir := filepath.Join(oldRoot, "bilibili", "60002", "videos", "BV1migOnlyOld")
 		writeDiskManifestFixture(t, oldDir, ItemMetadata{
@@ -970,9 +891,7 @@ func TestPendingDeleteMigratedLeftoverProtection(t *testing.T) {
 			Version int      `json:"version"`
 			Roots   []string `json:"roots"`
 		}{Version: 1, Roots: []string{newRoot, oldRoot}})
-		if err := os.WriteFile(filepath.Join(tmp, "library-roots.json"), rootsRaw, 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.WriteFile(filepath.Join(tmp, "library-roots.json"), rootsRaw, 0o600))
 		writePendingDeletesFixture(t, tmp, []pendingDeleteRecord{
 			{
 				ItemKey: "bilibili:video:BV1migOnlyOld:migrated",
@@ -985,9 +904,7 @@ func TestPendingDeleteMigratedLeftoverProtection(t *testing.T) {
 		})
 
 		db, _, _, err := storage.OpenSQLite(filepath.Join(tmp, "library.db"))
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		defer db.Close()
 
 		if _, err := OpenWithDataDir(db, newRoot, tmp); err != nil {

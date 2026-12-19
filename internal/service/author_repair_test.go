@@ -11,6 +11,7 @@ import (
 	"trace.invalid/trace/internal/library"
 	"trace.invalid/trace/internal/site/bilibili"
 	"trace.invalid/trace/internal/subscription"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func TestBackendRepairPlaceholderAuthorNamesAndStartupHook(t *testing.T) {
@@ -29,12 +30,8 @@ func TestBackendRepairPlaceholderAuthorNamesAndStartupHook(t *testing.T) {
 
 	// Seed a completed Bilibili live recording with placeholder "UID 610002".
 	compDir := filepath.Join(h.backend.LibraryStore().CacheDir(), "bilibili", "610002", "lives", "61020-1794050000")
-	if err := os.MkdirAll(compDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(compDir, "part-001.mp4"), []byte("synth-live"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(compDir, 0o700))
+	testutil.NoError(t, os.WriteFile(filepath.Join(compDir, "part-001.mp4"), []byte("synth-live"), 0o600))
 	compSaved, err := h.backend.LibraryStore().SaveLiveItem(compDir, library.ItemMetadata{
 		Version: 1, ID: "live:61020:1794050000", Site: "bilibili", Kind: "live", Status: "complete",
 		Title: "占位符历史录像", PubTs: 1794050000,
@@ -48,12 +45,8 @@ func TestBackendRepairPlaceholderAuthorNamesAndStartupHook(t *testing.T) {
 
 	// Seed an active recording live item for 610002 that must NOT be rewritten on disk.
 	recDir := filepath.Join(h.backend.LibraryStore().CacheDir(), "bilibili", "610002", "lives", "61020-1794053600")
-	if err := os.MkdirAll(recDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(recDir, "part-001.mp4"), []byte("synth-live"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(recDir, 0o700))
+	testutil.NoError(t, os.WriteFile(filepath.Join(recDir, "part-001.mp4"), []byte("synth-live"), 0o600))
 	if _, err := h.backend.LibraryStore().SaveLiveItem(recDir, library.ItemMetadata{
 		Version: 1, ID: "live:61020:1794053600", Site: "bilibili", Kind: "live", Status: "recording",
 		Title: "录制中直播", PubTs: 1794053600,
@@ -103,13 +96,9 @@ func TestBackendRepairPlaceholderAuthorNamesAndStartupHook(t *testing.T) {
 
 	// Verify active recording item.json on disk stayed untouched.
 	rawRec, err := os.ReadFile(filepath.Join(recDir, "item.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	diskRec, err := library.ParseItemMetadata(rawRec)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if diskRec.Author.Name != "UID 610002" {
 		t.Fatalf("active recording item.json changed to %q, want UID 610002", diskRec.Author.Name)
 	}
@@ -126,12 +115,8 @@ func TestBackendRepairPlaceholderAuthorNamesAndStartupHook(t *testing.T) {
 	// Verify startup async hook runs cleanly on NewBackend with DisableBgWorkers=false.
 	// Seed another placeholder live item, close harness backend, and reopen with bg workers enabled.
 	startupDir := filepath.Join(h.backend.LibraryStore().CacheDir(), "bilibili", "610001", "lives", "61010-1794059000")
-	if err := os.MkdirAll(startupDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(startupDir, "part-001.mp4"), []byte("synth-live"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(startupDir, 0o700))
+	testutil.NoError(t, os.WriteFile(filepath.Join(startupDir, "part-001.mp4"), []byte("synth-live"), 0o600))
 	startupSaved, err := h.backend.LibraryStore().SaveLiveItem(startupDir, library.ItemMetadata{
 		Version: 1, ID: "live:61010:1794059000", Site: "bilibili", Kind: "live", Status: "complete",
 		Title: "启动修复录像", PubTs: 1794059000,

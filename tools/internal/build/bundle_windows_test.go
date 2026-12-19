@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"golang.org/x/sys/windows"
+
+	"trace.invalid/trace/internal/testutil"
 )
 
 func TestLockedBundleFileRestoresPreviousPackage(t *testing.T) {
@@ -26,14 +28,10 @@ func TestLockedBundleFileRestoresPreviousPackage(t *testing.T) {
 				names = []string{"VERSION.txt", "SHA256SUMS.txt"}
 			}
 			path, err := windows.UTF16PtrFromString(filepath.Join(dest, name))
-			if err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, err)
 			// Deny deletion/rename while allowing reads, like a file in use.
 			handle, err := windows.CreateFile(path, windows.GENERIC_READ, windows.FILE_SHARE_READ, nil, windows.OPEN_EXISTING, windows.FILE_ATTRIBUTE_NORMAL, 0)
-			if err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, err)
 			t.Cleanup(func() { _ = windows.CloseHandle(handle) })
 			err = PublishBundle(src, dest, names, prune)
 			if err == nil || !strings.Contains(err.Error(), "previous package restored") {
@@ -53,9 +51,7 @@ func TestRunQuietContextTimesOut(t *testing.T) {
 		return
 	}
 	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
 	defer cancel()
 	start := time.Now()

@@ -14,6 +14,7 @@ import (
 
 	"trace.invalid/trace/internal/library"
 	"trace.invalid/trace/internal/site"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func TestAsyncPartWriterCheckpointDoesNotStallBehindSlowSessionSave(t *testing.T) {
@@ -143,13 +144,9 @@ func TestIndexOnlyCheckpointCrashRecoveryTruncatesTailAndCompletesItem(t *testin
 
 	sess := regressionLiveSession(t, lib)
 	stagedPath := mgr.stagingPartPath(sess.itemMeta.ItemKey, "part-001.mp4.part")
-	if err := os.MkdirAll(filepath.Dir(stagedPath), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(filepath.Dir(stagedPath), 0o700))
 	f, err := os.OpenFile(stagedPath, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0o600)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	// Write valid fMP4 via asyncPartWriter so checkpoint is persisted ONLY to
 	// local SQLite (not item.json), then append unwritten crash-tail bytes past
@@ -172,22 +169,16 @@ func TestIndexOnlyCheckpointCrashRecoveryTruncatesTailAndCompletesItem(t *testin
 
 	// Confirm item.json on disk never received PendingBytes, while SQLite did.
 	rawDisk, err := os.ReadFile(filepath.Join(sess.itemDir, "item.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	var diskMeta library.ItemMetadata
-	if err := json.Unmarshal(rawDisk, &diskMeta); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, json.Unmarshal(rawDisk, &diskMeta))
 	if diskMeta.Live != nil && diskMeta.Live.PendingBytes != 0 {
 		t.Fatalf("expected item.json PendingBytes == 0 before session save, got %d", diskMeta.Live.PendingBytes)
 	}
 
 	// Append corrupted crash tail past checkpointed PendingBytes.
 	appendFile, err := os.OpenFile(stagedPath, os.O_WRONLY|os.O_APPEND, 0o600)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if _, err := appendFile.Write([]byte("corrupt-uncheckpointed-crash-tail")); err != nil {
 		_ = appendFile.Close()
 		t.Fatal(err)

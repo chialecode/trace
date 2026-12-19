@@ -21,6 +21,7 @@ import (
 	"trace.invalid/trace/internal/site"
 	"trace.invalid/trace/internal/site/bilibili"
 	"trace.invalid/trace/internal/storage"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func serveSyntheticBiliMedia(w http.ResponseWriter, r *http.Request, contentType string, data []byte) {
@@ -43,13 +44,9 @@ func TestBilibiliFullCacheDay15ProbesEarlyCachedVideoAndSkipsPost72hCeiling(t *t
 	clock := newFakeQueueClock(nowStart)
 
 	videoM4S, err := download.BuildSyntheticVideoM4S(60, 30)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	audioM4S, err := download.BuildSyntheticAudioM4S(94)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	pubDay15 := nowStart.Add(-15 * 24 * time.Hour)
 	pubDay5 := nowStart.Add(-5 * 24 * time.Hour)
@@ -181,17 +178,13 @@ func TestBilibiliFullCacheDay15ProbesEarlyCachedVideoAndSkipsPost72hCeiling(t *t
 			NowFunc:        clock.Now,
 		},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer func() {
 		cancel()
 		_ = b.Close()
 	}()
-	if err := b.dl.Start(ctx); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, b.dl.Start(ctx))
 	if _, err := b.ImportCookie(ctx, "SESSDATA=synth_298; bili_jct=csrf_298; DedeUserID=29810", ""); err != nil {
 		t.Fatal(err)
 	}
@@ -415,9 +408,7 @@ func TestBilibiliRecheckWindowMultiPartAndGateCGenuineRecheckOnly(t *testing.T) 
 			NowFunc:        clock.Now,
 		},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	ctx := context.Background()
 	defer func() { _ = b.Close() }()
 	if _, err := b.ImportCookie(ctx, "SESSDATA=synth_mp; bili_jct=csrf_mp; DedeUserID=29811", ""); err != nil {
@@ -468,9 +459,7 @@ func TestBilibiliRecheckWindowMultiPartAndGateCGenuineRecheckOnly(t *testing.T) 
 			},
 		},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	vItem := bilibili.UserVideoItem{BVID: "BV1mp29800001", Title: "多P部分早期探测", Description: "简介", DurationSec: 120}
 	dec1 := b.inspectBilibiliCachedVideo(vItem, mpMeta, QueueOriginFullCache, 29811)
@@ -496,9 +485,7 @@ func TestBilibiliRecheckWindowMultiPartAndGateCGenuineRecheckOnly(t *testing.T) 
 		t.Fatalf("expected only P2 (CID 298202) with pre-72h ProbedAt to be probed (P1 already >=72h at ceiling), got cids=%v", playURLCIDs)
 	}
 	afterMP, _, err := b.GetLibraryItem(mpMeta.ItemKey)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if !library.BilibiliAllPartsProbedAfterPublishWindow(afterMP) {
 		t.Fatalf("expected all parts ProbedAt >= PubTs+72h after probe, got %+v", afterMP.Parts)
 	}
@@ -532,9 +519,7 @@ func TestBilibiliRecheckWindowMultiPartAndGateCGenuineRecheckOnly(t *testing.T) 
 			Available: library.PartAvailableInfo{BestVideo: 80, BestAudio: 30280, ProbedAt: pubDay15.Add(1 * time.Hour).Format(time.RFC3339)},
 		}},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	deadV := bilibili.UserVideoItem{BVID: "BV1dead298001", Title: "已下架视频", Description: "简介", DurationSec: 60}
 	if _, err := b.probeBilibiliCachedVideo(ctx, deadV, deadMeta, QueueOriginFullCache, 29811); err != nil {
 		t.Fatalf("probeBilibiliCachedVideo(-404): %v", err)
@@ -643,17 +628,13 @@ func TestBilibiliRecheckCoordinationWithDelayedQualityRecheckZeroDuplicateProbes
 			NowFunc:        clock.Now,
 		},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer func() {
 		cancel()
 		_ = b.Close()
 	}()
-	if err := b.dl.Start(ctx); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, b.dl.Start(ctx))
 	if _, err := b.ImportCookie(ctx, "SESSDATA=synth_crd; bili_jct=csrf_crd; DedeUserID=29812", ""); err != nil {
 		t.Fatal(err)
 	}
@@ -763,28 +744,18 @@ func TestBilibiliStockSelfHealSelectionGateReleaseAndExecution(t *testing.T) {
 	clock := newFakeQueueClock(nowStart)
 
 	videoM4S, err := download.BuildSyntheticVideoM4S(60, 30)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	audioM4S, err := download.BuildSyntheticAudioM4S(94)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	loc := testLocations(t)
-	if err := os.MkdirAll(loc.DataDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(loc.DefaultCacheDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(loc.DataDir, 0o700))
+	testutil.NoError(t, os.MkdirAll(loc.DefaultCacheDir, 0o700))
 
 	// Disable DelayedQualityRecheck in settings.json AND mark #297's stock seed already completed
 	// to prove #298's stock_bili_probed_recheck_seed_v1 runs independently and offline!
 	setStore, _, _, err := settings.Open(filepath.Join(loc.DataDir, "settings.json"), loc.DefaultCacheDir)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	initSet := setStore.Get()
 	initSet.DelayedQualityRecheck = false
 	initSet.Download.VideoQuality = "best"
@@ -809,15 +780,11 @@ func TestBilibiliStockSelfHealSelectionGateReleaseAndExecution(t *testing.T) {
 			selfHealMarkerVideoQualityMetadataBackfillV1: {CompletedAt: nowStart.Add(-48 * time.Hour).Format(time.RFC3339)},
 		},
 	}
-	if err := storage.WriteJSONAtomic(filepath.Join(loc.DataDir, selfHealFileName), preMarkers, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, storage.WriteJSONAtomic(filepath.Join(loc.DataDir, selfHealFileName), preMarkers, 0o600))
 
 	// Pre-seed stock items directly into library.db + item.json BEFORE Backend startup.
 	db, _, _, err := storage.OpenSQLite(filepath.Join(loc.DataDir, "library.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	libStore, err := library.OpenWithDataDir(db, loc.DefaultCacheDir, loc.DataDir)
 	if err != nil {
 		_ = db.Close()
@@ -983,9 +950,7 @@ func TestBilibiliStockSelfHealSelectionGateReleaseAndExecution(t *testing.T) {
 
 	// Excluded #7: Bilibili dynamic (not video).
 	dynDir := filepath.Join(loc.DefaultCacheDir, "bilibili", "29820", "dynamics", "92980001")
-	if err := os.MkdirAll(dynDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(dynDir, 0o700))
 	if _, err := libStore.SaveItem(dynDir, library.ItemMetadata{
 		Version: 1, ID: "dynamic:92980001", Site: "bilibili", Kind: "dynamic", Status: "complete",
 		Title: "排除-B站动态", Text: "正文", PubTs: pubDay20.Unix(),
@@ -1003,9 +968,7 @@ func TestBilibiliStockSelfHealSelectionGateReleaseAndExecution(t *testing.T) {
 		CacheQueueClock:  clock,
 		CacheQueueRand:   func(int) int { return 0 },
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	b1Closed := false
 	defer func() {
 		if !b1Closed {
@@ -1077,9 +1040,7 @@ func TestBilibiliStockSelfHealSelectionGateReleaseAndExecution(t *testing.T) {
 		t.Fatalf("seeded origin = %q, want %q", qFile.Tasks[0].Origin, CacheQueueOriginStockRecheck)
 	}
 	b1Closed = true
-	if err := b1.Close(); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, b1.Close())
 
 	// Step 2: Reboot with loopback server -> verify marker prevents duplicate seeding,
 	// and running the seeded queue upgrades #1 (1080P->4K), preserves V1 on degraded #2,
@@ -1220,17 +1181,13 @@ func TestBilibiliStockSelfHealSelectionGateReleaseAndExecution(t *testing.T) {
 			NowFunc:        clock.Now,
 		},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer func() {
 		cancel()
 		_ = b2.Close()
 	}()
-	if err := b2.dl.Start(ctx); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, b2.dl.Start(ctx))
 	if _, err := b2.ImportCookie(ctx, "SESSDATA=synth_sh2; bili_jct=csrf_sh2; DedeUserID=29820", ""); err != nil {
 		t.Fatal(err)
 	}

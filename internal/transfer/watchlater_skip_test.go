@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"trace.invalid/trace/internal/library"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func TestScanSkipsRootLevelWatchLaterDir(t *testing.T) {
@@ -26,9 +27,7 @@ func TestScanSkipsRootLevelWatchLaterDir(t *testing.T) {
 		video("BV1scanWL0001", "稍后再看隔离条目"),
 		file{path: "P01.mp4", role: "video", data: []byte("wl-video-data")},
 	)
-	if err := os.WriteFile(filepath.Join(wlItemDir, library.WatchLaterManifestName), []byte(`{"version":1}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(filepath.Join(wlItemDir, library.WatchLaterManifestName), []byte(`{"version":1}`), 0o600))
 
 	plan, err := Scan(context.Background(), src, lib, nil)
 	if err != nil {

@@ -1,6 +1,8 @@
 package live
 
 import (
+	"trace.invalid/trace/internal/diskspace"
+
 	"errors"
 	"fmt"
 	"math"
@@ -581,7 +583,7 @@ func isDiskFullError(err error) bool {
 	if err == nil {
 		return false
 	}
-	if errors.Is(err, syscall.ENOSPC) || isPlatformDiskFullError(err) {
+	if errors.Is(err, syscall.ENOSPC) || diskspace.IsFull(err) {
 		return true
 	}
 	msg := err.Error()

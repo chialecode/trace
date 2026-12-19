@@ -16,6 +16,7 @@ import (
 	"trace.invalid/trace/internal/download"
 	"trace.invalid/trace/internal/library"
 	"trace.invalid/trace/internal/site"
+	"trace.invalid/trace/internal/testutil"
 )
 
 // remuxAudioOnlyPart writes flvBytes through the audio-only remuxer into one
@@ -60,9 +61,7 @@ func TestFLVAudioOnlyRemuxProducesAudioOnlyMP4(t *testing.T) {
 	}
 	dir := t.TempDir()
 	partPath := filepath.Join(dir, "part-001.mp4.part")
-	if err := os.WriteFile(partPath, part, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(partPath, part, 0o600))
 
 	// Without the audio-only mode the part has no video samples and is rejected
 	// exactly like a video-less part of a video session.
@@ -97,13 +96,9 @@ func TestFLVAudioOnlyRemuxIgnoresVideoAndVideoModeStillRejectsAudioOnly(t *testi
 	}
 	dir := t.TempDir()
 	partPath := filepath.Join(dir, "part-001.mp4.part")
-	if err := os.WriteFile(partPath, part, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(partPath, part, 0o600))
 	summary, err := finalizeLivePart(withAudioOnlyFinalize(context.Background(), true), partPath, filepath.Join(dir, "part-001.mp4"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if video, audio := handlerSet(summary); video || !audio {
 		t.Fatalf("handlers = %v, want audio only", summary.Handlers)
 	}
@@ -264,9 +259,7 @@ func TestAudioOnlyPartsFinalizeAndRecoverOnlyWhenMarked(t *testing.T) {
 				t.Fatal(err)
 			}
 			partPath := filepath.Join(sess.itemDir, "part-002.mp4.part")
-			if err := os.WriteFile(partPath, audioPart, 0o600); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, os.WriteFile(partPath, audioPart, 0o600))
 			if err := mgr.finishPartWithGate(sess, partJob{
 				path: partPath, partRel: "part-002.mp4", pending: "part-002.mp4.part",
 				codec: "aac", qualityName: site.LiveAudioOnlyQualityName, audioOnly: audioOnly,
@@ -294,13 +287,9 @@ func TestAudioOnlyPartsFinalizeAndRecoverOnlyWhenMarked(t *testing.T) {
 		for _, audioOnly := range []bool{true, false} {
 			mgr, lib, _ := regressionRecorder(t, http.NotFoundHandler())
 			dir := filepath.Join(lib.CacheDir(), "douyin", "author", "lives", "7400000000000000402")
-			if err := os.MkdirAll(dir, 0o700); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, os.MkdirAll(dir, 0o700))
 			partPath := filepath.Join(dir, "part-001.mp4.part")
-			if err := os.WriteFile(partPath, audioPart, 0o600); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, os.WriteFile(partPath, audioPart, 0o600))
 			in := library.ItemMetadata{
 				Site: "douyin", Kind: "live", ID: "live:7400000000000000402", Title: "语音电台",
 				Status: "partial", PendingParts: []string{"part-001.mp4.part"},
@@ -311,9 +300,7 @@ func TestAudioOnlyPartsFinalizeAndRecoverOnlyWhenMarked(t *testing.T) {
 			}
 			setLiveAudioOnlyPending(&in, "part-001.mp4.part", audioOnly)
 			saved, err := lib.SaveLiveItem(dir, in)
-			if err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, err)
 			mgr.recoverSingleLiveItem(context.Background(), saved, saved.PendingParts)
 
 			meta, _, _ := lib.GetItem(saved.ItemKey)

@@ -14,6 +14,7 @@ import (
 	"strings"
 	"testing"
 
+	"trace.invalid/trace/internal/testutil"
 	"trace.invalid/trace/internal/update"
 	"trace.invalid/trace/tools/internal/build"
 )
@@ -40,7 +41,7 @@ func TestRecordInstalledOldSetsDirBeforeVersionCheck(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "DisplayVersion") {
 		t.Fatalf("expected DisplayVersion mismatch error, got %v", err)
 	}
-	if r.dir != `C:\Users\u\AppData\Local\Programs\trace-test` || r.exe != filepath.Join(r.dir, "trace.exe") {
+	if r.dir != `C:\Users\u\AppData\Local\Programs\trace-test` || r.exe != filepath.Join(r.dir, "TRACE.exe") {
 		t.Fatalf("r.dir=%q r.exe=%q not set before version failure", r.dir, r.exe)
 	}
 	if r.res.InstallDir != r.dir {
@@ -82,63 +83,43 @@ func TestRehearsalChecksOthersSameAfterCleanup(t *testing.T) {
 func TestLocalReleaseServesAndTampers(t *testing.T) {
 	t.Parallel()
 	srv, err := startLocalRelease()
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer srv.close()
 
 	dir := t.TempDir()
 	pub, key, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	archiveName := "trace-test-0.1.2-rehearsal.2-windows-amd64.tar.gz"
 	origArchive := []byte("0123456789abcdef")
-	if err := os.WriteFile(filepath.Join(dir, archiveName), origArchive, 0o644); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(filepath.Join(dir, archiveName), origArchive, 0o644))
 	manifestRaw, _ := json.Marshal(map[string]any{
 		"version":   "0.1.2-rehearsal.2",
 		"signature": "c2ln",
 		"url":       "https://rehearsal.invalid/trace-test/" + archiveName,
 	})
-	if err := os.WriteFile(filepath.Join(dir, manifestName), manifestRaw, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := srv.serveDir(dir); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(filepath.Join(dir, manifestName), manifestRaw, 0o644))
+	testutil.NoError(t, srv.serveDir(dir))
 	resp, err := http.Get(srv.base + "/" + archiveName)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	body, _ := io.ReadAll(resp.Body)
 	resp.Body.Close()
 	if string(body) != string(origArchive) || !srv.served(archiveName) {
 		t.Fatalf("served archive mismatch: body=%q served=%v", body, srv.served(archiveName))
 	}
 
-	if err := srv.serveTampered(dir, "0.1.2-rehearsal.2", "0.1.2-rehearsal.3", key); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, srv.serveTampered(dir, "0.1.2-rehearsal.2", "0.1.2-rehearsal.3", key))
 	mResp, err := http.Get(srv.base + "/" + manifestName)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	mRaw, _ := io.ReadAll(mResp.Body)
 	mResp.Body.Close()
 	var m map[string]any
-	if err := json.Unmarshal(mRaw, &m); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, json.Unmarshal(mRaw, &m))
 	att, _ := base64.StdEncoding.DecodeString(m[update.AttestationField].(string))
 	if !ed25519.Verify(pub, update.AttestationMessage("0.1.2-rehearsal.3", "c2ln"), att) {
 		t.Fatal("tampered manifest attestation invalid")
 	}
 	tResp, err := http.Get(srv.base + "/" + srv.tamperedArchive)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	tBody, _ := io.ReadAll(tResp.Body)
 	tResp.Body.Close()
 	if string(tBody) == string(origArchive) {
@@ -156,27 +137,19 @@ func TestInstallerRehearsal(t *testing.T) {
 		t.Skip("set TRACE_RUN_INSTALLER_TEST=1 to install, update and uninstall TRACE Test")
 	}
 	root, err := filepath.Abs(filepath.Join("..", ".."))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	base, err := os.ReadFile(filepath.Join(root, "mygo.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	commit, dirty, err := build.HeadInfo(root)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if dirty {
 		commit += "-dirty"
 	}
 	tags, err := build.LocalTags(root)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	cfgVersion, _ := build.ConfigVersion(base)
 	line, _ := build.VersionLine(cfgVersion)
-	res, err := runRehearsal(rehearsalInput{Root: root, Base: base, Version: build.NextStable(line, tags), Commit: commit, Build: build.MygoBuild, Logf: t.Logf})
+	res, err := runRehearsal(rehearsalInput{Root: root, Base: base, Version: build.StableVersion(cfgVersion, line, tags), Commit: commit, Build: build.MygoBuild, Logf: t.Logf})
 	if werr := writeJSON(filepath.Join(root, "artifacts", "release", "rehearsal.json"), res); werr != nil {
 		t.Error(werr)
 	}

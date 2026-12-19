@@ -11,6 +11,7 @@ import (
 
 	"trace.invalid/trace/internal/appdirs"
 	"trace.invalid/trace/internal/service"
+	"trace.invalid/trace/internal/testutil"
 	"github.com/egoist/mygo"
 )
 
@@ -19,9 +20,9 @@ func newTestShellBackend(t *testing.T, channel string) (appdirs.Locations, *serv
 	root := t.TempDir()
 	loc := appdirs.Locations{
 		Channel:         channel,
-		Mode:            "dev",
-		AppName:         "trace-dev",
-		DisplayName:     "TRACE Dev",
+		Mode:            "test",
+		AppName:         "trace-test",
+		DisplayName:     "TRACE Test",
 		DataDir:         filepath.Join(root, "data"),
 		DefaultCacheDir: filepath.Join(root, "cache"),
 		CredentialsDir:  filepath.Join(root, "data", "credentials"),
@@ -33,15 +34,13 @@ func newTestShellBackend(t *testing.T, channel string) (appdirs.Locations, *serv
 		Desktop:          service.NewMockDesktop(),
 		DisableBgWorkers: true,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	t.Cleanup(func() { _ = b.Close() })
 	return loc, b
 }
 
 func TestTrayNotifiedPersistsAcrossShellRestarts(t *testing.T) {
-	loc, b := newTestShellBackend(t, "dev")
+	loc, b := newTestShellBackend(t, "test")
 
 	s1 := NewShell(loc, b)
 	if !s1.persistCloseToTrayState("settings", 1200, 800, true, true) {
@@ -69,7 +68,7 @@ func TestSmokeDirDisabledOnReleaseChannels(t *testing.T) {
 			t.Fatalf("smokeDirForChannel(%q) = %q, want empty on release channel", ch, got)
 		}
 	}
-	for _, ch := range []string{"dev", "source", "test"} {
+	for _, ch := range []string{"test"} {
 		if got := smokeDirForChannel(ch); got == "" {
 			t.Fatalf("smokeDirForChannel(%q) = empty, want smoke dir on non-release channel", ch)
 		}
@@ -137,7 +136,7 @@ func TestTrayRefreshStrictSerializationAndStopDrain(t *testing.T) {
 }
 
 func TestTeardownIsIdempotentAndBlocksWindowRestoreWhileQuitting(t *testing.T) {
-	loc, b := newTestShellBackend(t, "dev")
+	loc, b := newTestShellBackend(t, "test")
 	s := NewShell(loc, b)
 
 	winOpen, already := s.teardown()
@@ -178,16 +177,10 @@ func TestCrashOutputPreservesExistingWhenBackupNameCollides(t *testing.T) {
 	when := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
 	stamp := when.UTC().Format(crashLogStamp)
 	firstBackup := filepath.Join(dir, "crash-"+stamp+".log")
-	if err := os.WriteFile(firstBackup, []byte("older crash\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(firstBackup, []byte("older crash\n"), 0o600))
 	crashPath := filepath.Join(dir, crashLogName)
-	if err := os.WriteFile(crashPath, []byte("newer crash\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chtimes(crashPath, when, when); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(crashPath, []byte("newer crash\n"), 0o600))
+	testutil.NoError(t, os.Chtimes(crashPath, when, when))
 
 	prev := setupCrashOutput(dir)
 	if prev != "crash-"+stamp+"-1.log" {
@@ -214,7 +207,7 @@ func TestRenderTrayIconPNGCachingReturnsIndependentCopies(t *testing.T) {
 }
 
 func TestStopTrayRefreshDoesNotDeadlockWhenMainThreadIsUnpumped(t *testing.T) {
-	loc, b := newTestShellBackend(t, "dev")
+	loc, b := newTestShellBackend(t, "test")
 	s := NewShell(loc, b)
 	s.tray = &mygo.Tray{}
 

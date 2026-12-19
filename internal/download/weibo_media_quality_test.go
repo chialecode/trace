@@ -17,6 +17,7 @@ import (
 	"github.com/Eyevinn/mp4ff/mp4"
 	"trace.invalid/trace/internal/library"
 	"trace.invalid/trace/internal/site"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func buildProgressiveMP4WithDims(t *testing.T, w, h int) []byte {
@@ -210,9 +211,7 @@ func TestWeiboGIFStampsFlagAndFallsBackToGIFVideoURLWithoutConflict(t *testing.T
 	})
 	upgradePlanV1.Pages[0].MediaID = "gif_up_01"
 	tu1, err := mgr.EnqueueWeiboWork(context.Background(), WeiboWorkEnqueueRequest{TargetID: upgradePlanV1.TargetID, Kind: "dynamic", Plan: &upgradePlanV1})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if ft := waitForTaskTerminal(t, mgr, tu1.TaskID, 10*time.Second); ft.Status != "completed" {
 		t.Fatalf("seed non-gif GIF slot failed: %+v", ft)
 	}
@@ -231,9 +230,7 @@ func TestWeiboGIFStampsFlagAndFallsBackToGIFVideoURLWithoutConflict(t *testing.T
 		ImageURLs: []string{"https://wx1.sinaimg.cn/large/real_anim.gif"},
 	}}
 	tu2, err := mgr.EnqueueWeiboWork(context.Background(), WeiboWorkEnqueueRequest{TargetID: upgradePlanV2.TargetID, Kind: "dynamic", Plan: &upgradePlanV2})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if ft := waitForTaskTerminal(t, mgr, tu2.TaskID, 10*time.Second); ft.Status != "completed" {
 		t.Fatalf("upgrade non-gif GIF slot failed: %+v", ft)
 	}
@@ -298,9 +295,7 @@ func TestWeiboReuseGuardUpgradesCardCoverAndStaticImageWithoutDowngrade(t *testi
 		Kind:     "dynamic",
 		Plan:     &cardPlan,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if ft := waitForTaskTerminal(t, mgr, t1.TaskID, 10*time.Second); ft.Status != "completed" {
 		t.Fatalf("seed card task: %+v", ft)
 	}
@@ -321,9 +316,7 @@ func TestWeiboReuseGuardUpgradesCardCoverAndStaticImageWithoutDowngrade(t *testi
 		Kind:     "dynamic",
 		Plan:     &cardPlan,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if ft := waitForTaskTerminal(t, mgr, tDown.TaskID, 10*time.Second); ft.Status != "completed" {
 		t.Fatalf("downgrade-guard task: %+v", ft)
 	}
@@ -344,9 +337,7 @@ func TestWeiboReuseGuardUpgradesCardCoverAndStaticImageWithoutDowngrade(t *testi
 		Kind:     "dynamic",
 		Plan:     &cardPlan,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if ft := waitForTaskTerminal(t, mgr, tUp.TaskID, 10*time.Second); ft.Status != "completed" {
 		t.Fatalf("upgrade cover task: %+v", ft)
 	}
@@ -378,9 +369,7 @@ func TestWeiboReuseGuardUpgradesCardCoverAndStaticImageWithoutDowngrade(t *testi
 	imgPlanV1.Pages[0].MediaID = "img_up"
 	mode.Store(0)
 	ti1, err := mgr.EnqueueWeiboWork(context.Background(), WeiboWorkEnqueueRequest{TargetID: imgPlanV1.TargetID, Kind: "dynamic", Plan: &imgPlanV1})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if ft := waitForTaskTerminal(t, mgr, ti1.TaskID, 10*time.Second); ft.Status != "completed" {
 		t.Fatalf("static seed task: %+v", ft)
 	}
@@ -396,9 +385,7 @@ func TestWeiboReuseGuardUpgradesCardCoverAndStaticImageWithoutDowngrade(t *testi
 	}}
 	mode.Store(1)
 	ti2, err := mgr.EnqueueWeiboWork(context.Background(), WeiboWorkEnqueueRequest{TargetID: imgPlanV2.TargetID, Kind: "dynamic", Plan: &imgPlanV2})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if ft := waitForTaskTerminal(t, mgr, ti2.TaskID, 10*time.Second); ft.Status != "completed" {
 		t.Fatalf("static upgrade task: %+v", ft)
 	}
@@ -471,9 +458,7 @@ func TestWeiboDimensionlessComponentVideoUpgradeAndPostDownloadPixelNonDowngrade
 	})
 	seed720.MediaID = "1034:5099100000000011"
 	t1, err := mgr.EnqueueWeiboWork(context.Background(), WeiboWorkEnqueueRequest{TargetID: seed720.TargetID, Kind: "dynamic", Plan: &seed720})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if ft := waitForTaskTerminal(t, mgr, t1.TaskID, 10*time.Second); ft.Status != "completed" {
 		t.Fatalf("seed 720p failed: %+v", ft)
 	}
@@ -495,9 +480,7 @@ func TestWeiboDimensionlessComponentVideoUpgradeAndPostDownloadPixelNonDowngrade
 
 	fake1080Downgrade.Store(true)
 	tBad, err := mgr.EnqueueWeiboWork(context.Background(), WeiboWorkEnqueueRequest{TargetID: comp1080.TargetID, Kind: "dynamic", Plan: &comp1080})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if ft := waitForTaskTerminal(t, mgr, tBad.TaskID, 10*time.Second); ft.Status != "completed" {
 		t.Fatalf("mislabeled 1080p guard task failed: %+v", ft)
 	}
@@ -509,9 +492,7 @@ func TestWeiboDimensionlessComponentVideoUpgradeAndPostDownloadPixelNonDowngrade
 	// 3. Now serve real 1920x1080 MP4 for dimension-less "高清 1080P" -> MUST upgrade video.mp4 to 1920x1080 and converge!
 	fake1080Downgrade.Store(false)
 	tGood, err := mgr.EnqueueWeiboWork(context.Background(), WeiboWorkEnqueueRequest{TargetID: comp1080.TargetID, Kind: "dynamic", Plan: &comp1080})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if ft := waitForTaskTerminal(t, mgr, tGood.TaskID, 10*time.Second); ft.Status != "completed" {
 		t.Fatalf("dimension-less 1080p upgrade task failed: %+v", ft)
 	}
@@ -535,9 +516,7 @@ func TestWeiboDimensionlessComponentVideoUpgradeAndPostDownloadPixelNonDowngrade
 	seed2K30.VideoGear = "超清 2K"
 	seed2K30.VideoURLs = []string{"https://f.video.weibocdn.com/v_2k30.mp4"}
 	t2k1, err := mgr.EnqueueWeiboWork(context.Background(), WeiboWorkEnqueueRequest{TargetID: seed2K30.TargetID, Kind: "dynamic", Plan: &seed2K30})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if ft := waitForTaskTerminal(t, mgr, t2k1.TaskID, 10*time.Second); ft.Status != "completed" {
 		t.Fatalf("seed 2K30 failed: %+v", ft)
 	}
@@ -549,9 +528,7 @@ func TestWeiboDimensionlessComponentVideoUpgradeAndPostDownloadPixelNonDowngrade
 	comp2K60.VideoGear = "超清 2K60"
 	comp2K60.VideoURLs = []string{"https://f.video.weibocdn.com/v_2k60.mp4"}
 	t2k2, err := mgr.EnqueueWeiboWork(context.Background(), WeiboWorkEnqueueRequest{TargetID: comp2K60.TargetID, Kind: "dynamic", Plan: &comp2K60})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if ft := waitForTaskTerminal(t, mgr, t2k2.TaskID, 10*time.Second); ft.Status != "completed" {
 		t.Fatalf("dimension-less 2K60 FPS upgrade failed: %+v", ft)
 	}
@@ -617,9 +594,7 @@ func TestWeiboGIFUpgradeSiteStopErrorPropagatesWithoutSwallowingOrStampingV5(t *
 	})
 	planV1.Pages[0].MediaID = "gif_429_01"
 	t1, err := mgr.EnqueueWeiboWork(context.Background(), WeiboWorkEnqueueRequest{TargetID: planV1.TargetID, Kind: "dynamic", Plan: &planV1})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if ft := waitForTaskTerminal(t, mgr, t1.TaskID, 10*time.Second); ft.Status != "completed" {
 		t.Fatalf("seed gif task failed: %+v", ft)
 	}
@@ -641,9 +616,7 @@ func TestWeiboGIFUpgradeSiteStopErrorPropagatesWithoutSwallowingOrStampingV5(t *
 		ImageURLs: []string{"https://wx1.sinaimg.cn/large/gif_429_real.gif"},
 	}}
 	t2, err := mgr.EnqueueWeiboWork(context.Background(), WeiboWorkEnqueueRequest{TargetID: planV2.TargetID, Kind: "dynamic", Plan: &planV2})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	ft2 := waitForTaskTerminal(t, mgr, t2.TaskID, 10*time.Second)
 	if ft2.Status == "completed" {
 		t.Fatalf("429 SiteStopError during GIF upgrade MUST NOT be swallowed as completed: %+v", ft2)
@@ -754,9 +727,7 @@ func TestWeiboV6DiskImageDimsAntiLoopMixedCoverAndVideoMetricGuards(t *testing.T
 	wb1Plan.Pages[0].MediaID = "wb1_pic_01"
 	serveFull.Store(false)
 	t1, err := mgr.EnqueueWeiboWork(context.Background(), WeiboWorkEnqueueRequest{TargetID: wb1Plan.TargetID, Kind: "dynamic", Plan: &wb1Plan})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if ft := waitForTaskTerminal(t, mgr, t1.TaskID, 10*time.Second); ft.Status != "completed" {
 		t.Fatalf("seed wb1 failed: %+v", ft)
 	}
@@ -784,9 +755,7 @@ func TestWeiboV6DiskImageDimsAntiLoopMixedCoverAndVideoMetricGuards(t *testing.T
 	// Now serve full 1080x1920 JPEG and re-cache -> MUST bypass manifest lie and upgrade!
 	serveFull.Store(true)
 	t1Up, err := mgr.EnqueueWeiboWork(context.Background(), WeiboWorkEnqueueRequest{TargetID: wb1Plan.TargetID, Kind: "dynamic", Source: "queue", Plan: &wb1Plan})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if ft := waitForTaskTerminal(t, mgr, t1Up.TaskID, 10*time.Second); ft.Status != "completed" {
 		t.Fatalf("wb1 upgrade failed: %+v", ft)
 	}
@@ -811,9 +780,7 @@ func TestWeiboV6DiskImageDimsAntiLoopMixedCoverAndVideoMetricGuards(t *testing.T
 		ImageURLs: []string{"https://wx1.sinaimg.cn/large/wb1_locked.jpg"},
 	}}
 	tLock1, err := mgr.EnqueueWeiboWork(context.Background(), WeiboWorkEnqueueRequest{TargetID: lockedPlan.TargetID, Kind: "dynamic", Source: "queue", Plan: &lockedPlan})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if ft := waitForTaskTerminal(t, mgr, tLock1.TaskID, 10*time.Second); ft.Status != "completed" {
 		t.Fatalf("locked pass 1 failed: %+v", ft)
 	}
@@ -821,9 +788,7 @@ func TestWeiboV6DiskImageDimsAntiLoopMixedCoverAndVideoMetricGuards(t *testing.T
 	hits = nil
 	mu.Unlock()
 	tLock2, err := mgr.EnqueueWeiboWork(context.Background(), WeiboWorkEnqueueRequest{TargetID: lockedPlan.TargetID, Kind: "dynamic", Source: "queue", Plan: &lockedPlan})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if ft := waitForTaskTerminal(t, mgr, tLock2.TaskID, 10*time.Second); ft.Status != "completed" {
 		t.Fatalf("locked pass 2 failed: %+v", ft)
 	}
@@ -865,9 +830,7 @@ func TestWeiboV6DiskImageDimsAntiLoopMixedCoverAndVideoMetricGuards(t *testing.T
 		VideoURLs:   []string{"https://f.video.weibocdn.com/wb5_low.mp4"},
 	}}
 	tMix, err := mgr.EnqueueWeiboWork(context.Background(), WeiboWorkEnqueueRequest{TargetID: mixPlan.TargetID, Kind: "dynamic", Plan: &mixPlan})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if ft := waitForTaskTerminal(t, mgr, tMix.TaskID, 10*time.Second); ft.Status != "completed" {
 		t.Fatalf("mixed video failed: %+v", ft)
 	}
@@ -890,9 +853,7 @@ func TestWeiboV6DiskImageDimsAntiLoopMixedCoverAndVideoMetricGuards(t *testing.T
 	mixPlanHD.Pages = append([]PlannedNotePage(nil), mixPlan.Pages...)
 	mixPlanHD.Pages[0].ImageURLs = []string{"https://wx1.sinaimg.cn/large/wb3_hd_cover.jpg"}
 	tMixUp, err := mgr.EnqueueWeiboWork(context.Background(), WeiboWorkEnqueueRequest{TargetID: mixPlanHD.TargetID, Kind: "dynamic", Source: "queue", Plan: &mixPlanHD})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if ft := waitForTaskTerminal(t, mgr, tMixUp.TaskID, 10*time.Second); ft.Status != "completed" {
 		t.Fatalf("mixed video cover upgrade failed: %+v", ft)
 	}
@@ -934,9 +895,7 @@ func TestWeiboV6DiskImageDimsAntiLoopMixedCoverAndVideoMetricGuards(t *testing.T
 	vidPlan.MediaID = "1034:5099600000000004"
 	serveBadFPS.Store(false)
 	tVid, err := mgr.EnqueueWeiboWork(context.Background(), WeiboWorkEnqueueRequest{TargetID: vidPlan.TargetID, Kind: "dynamic", Plan: &vidPlan})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if ft := waitForTaskTerminal(t, mgr, tVid.TaskID, 10*time.Second); ft.Status != "completed" {
 		t.Fatalf("wb5 seed failed: %+v", ft)
 	}
@@ -959,9 +918,7 @@ func TestWeiboV6DiskImageDimsAntiLoopMixedCoverAndVideoMetricGuards(t *testing.T
 	badFPSPlan.Bitrate = 9000000
 	serveBadFPS.Store(true)
 	tBadFPS, err := mgr.EnqueueWeiboWork(context.Background(), WeiboWorkEnqueueRequest{TargetID: badFPSPlan.TargetID, Kind: "dynamic", Source: "queue", Plan: &badFPSPlan})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if ft := waitForTaskTerminal(t, mgr, tBadFPS.TaskID, 10*time.Second); ft.Status != "completed" {
 		t.Fatalf("badFPS task failed: %+v", ft)
 	}
@@ -983,9 +940,7 @@ func TestWeiboV6DiskImageDimsAntiLoopMixedCoverAndVideoMetricGuards(t *testing.T
 	brPlanLow.Bitrate = 0
 	brPlanLow.VideoURLs = []string{"https://f.video.weibocdn.com/wb5_low.mp4"}
 	tBRLow, err := mgr.EnqueueWeiboWork(context.Background(), WeiboWorkEnqueueRequest{TargetID: brPlanLow.TargetID, Kind: "dynamic", Plan: &brPlanLow})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if ft := waitForTaskTerminal(t, mgr, tBRLow.TaskID, 10*time.Second); ft.Status != "completed" {
 		t.Fatalf("wb5 low-br seed failed: %+v", ft)
 	}
@@ -1006,9 +961,7 @@ func TestWeiboV6DiskImageDimsAntiLoopMixedCoverAndVideoMetricGuards(t *testing.T
 	}
 	serveLowBR.Store(false)
 	tBRHigh, err := mgr.EnqueueWeiboWork(context.Background(), WeiboWorkEnqueueRequest{TargetID: brPlanHigh.TargetID, Kind: "dynamic", Source: "queue", Plan: &brPlanHigh})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if ft := waitForTaskTerminal(t, mgr, tBRHigh.TaskID, 10*time.Second); ft.Status != "completed" {
 		t.Fatalf("wb5 high-br upgrade failed: %+v", ft)
 	}
@@ -1023,9 +976,7 @@ func TestWeiboV6DiskImageDimsAntiLoopMixedCoverAndVideoMetricGuards(t *testing.T
 	brPlanFake.Bitrate = highDiskBR * 4
 	serveLowBR.Store(true)
 	tBRFake, err := mgr.EnqueueWeiboWork(context.Background(), WeiboWorkEnqueueRequest{TargetID: brPlanFake.TargetID, Kind: "dynamic", Source: "queue", Plan: &brPlanFake})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if ft := waitForTaskTerminal(t, mgr, tBRFake.TaskID, 10*time.Second); ft.Status != "completed" {
 		t.Fatalf("wb5 fake-br guard task failed: %+v", ft)
 	}
@@ -1053,12 +1004,8 @@ func TestBackfillWeiboNoWMCompanionsCapsAtV3OverUnresolvedV6Defects(t *testing.T
 	previewJPG := makeWatermarkTestJPEG(t, 720, 1280, color.RGBA{R: 120, G: 110, B: 100, A: 255})
 	itemDir := filepath.Join(cacheDir, "weibo", "100001", "posts", "5099600000000099")
 	imgDir := filepath.Join(itemDir, "images")
-	if err := os.MkdirAll(imgDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(imgDir, "01.jpg"), previewJPG, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(imgDir, 0o700))
+	testutil.NoError(t, os.WriteFile(filepath.Join(imgDir, "01.jpg"), previewJPG, 0o600))
 	saved, err := libStore.SaveItem(itemDir, library.ItemMetadata{
 		Site:                 "weibo",
 		Kind:                 "dynamic",
@@ -1077,9 +1024,7 @@ func TestBackfillWeiboNoWMCompanionsCapsAtV3OverUnresolvedV6Defects(t *testing.T
 			{Index: 1, Kind: "image", Image: "images/01.jpg", MediaID: "001defectPic", Width: 2048, Height: 3640},
 		},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	res, err := mgr.BackfillWeiboNoWMCompanions(context.Background(), saved.ItemKey, site.WeiboMediaTransport("Mozilla/5.0 Test", false), nil, nil)
 	if err != nil {
@@ -1149,9 +1094,7 @@ func TestWeiboNoWMStateDecoupledStampingAndV6PendingFastCDNBackfill(t *testing.T
 	})
 	planOff.Pages[0].MediaID = "nowm_ok_pic"
 	t1, err := mgr.EnqueueWeiboWork(context.Background(), WeiboWorkEnqueueRequest{TargetID: planOff.TargetID, Kind: "dynamic", Plan: &planOff})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if ft := waitForTaskTerminal(t, mgr, t1.TaskID, 10*time.Second); ft.Status != "completed" {
 		t.Fatalf("planOff task failed: %+v", ft)
 	}
@@ -1181,15 +1124,9 @@ func TestWeiboNoWMStateDecoupledStampingAndV6PendingFastCDNBackfill(t *testing.T
 	// 3. BackfillWeiboNoWMCompanions on a v6+pending mixed post (static image + video) whose /oslarge/ is 404:
 	//    must NOT skip due to std==v6 and must NOT downgrade v6 to v3; marks WeiboNoWMState="checked" and converges!
 	mixDir := filepath.Join(cacheDir, "weibo", "100001", "posts", "5099800000000012")
-	if err := os.MkdirAll(filepath.Join(mixDir, "images"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(mixDir, "images", "01.jpg"), fullJPG, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(mixDir, "images", "02.mp4"), vidMP4, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(filepath.Join(mixDir, "images"), 0o700))
+	testutil.NoError(t, os.WriteFile(filepath.Join(mixDir, "images", "01.jpg"), fullJPG, 0o600))
+	testutil.NoError(t, os.WriteFile(filepath.Join(mixDir, "images", "02.mp4"), vidMP4, 0o600))
 	savedMix, err := libStore.SaveItem(mixDir, library.ItemMetadata{
 		Site: "weibo", Kind: "dynamic", ID: "5099800000000012", RawID: "5099800000000012",
 		Title: "混排v6待补无水印404", Text: "混排v6待补无水印404", Status: "complete",
@@ -1206,9 +1143,7 @@ func TestWeiboNoWMStateDecoupledStampingAndV6PendingFastCDNBackfill(t *testing.T
 			{Index: 2, Kind: "video", Video: "images/02.mp4", MediaID: "1034:5099800000000012", Width: 1280, Height: 720, Duration: 2},
 		},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	res404, err := mgr.BackfillWeiboNoWMCompanions(context.Background(), savedMix.ItemKey, site.WeiboMediaTransport("Mozilla/5.0 Test", false), nil, nil)
 	if err != nil {
 		t.Fatalf("BackfillWeiboNoWMCompanions(v6+pending 404): %v", err)
@@ -1229,13 +1164,9 @@ func TestWeiboNoWMStateDecoupledStampingAndV6PendingFastCDNBackfill(t *testing.T
 
 	// 4. Legacy v5 (WeiboNoWMState=="", prior 404) upgraded while removeWM=false preserves "checked" (never flips to "pending").
 	legDir := filepath.Join(cacheDir, "weibo", "100001", "posts", "5099800000000013")
-	if err := os.MkdirAll(filepath.Join(legDir, "images"), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(filepath.Join(legDir, "images"), 0o700))
 	lowJPG := makeWatermarkTestJPEG(t, 720, 960, color.RGBA{R: 90, G: 90, B: 90, A: 255})
-	if err := os.WriteFile(filepath.Join(legDir, "images", "01.jpg"), lowJPG, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(filepath.Join(legDir, "images", "01.jpg"), lowJPG, 0o600))
 	if _, err := libStore.SaveItem(legDir, library.ItemMetadata{
 		Site: "weibo", Kind: "dynamic", ID: "5099800000000013", RawID: "5099800000000013",
 		Title: "旧v5静图404兼容", Text: "旧v5静图404兼容", Status: "complete",
@@ -1266,9 +1197,7 @@ func TestWeiboNoWMStateDecoupledStampingAndV6PendingFastCDNBackfill(t *testing.T
 		ImageURLs: []string{"https://wx1.sinaimg.cn/large/legacy_v5_404.jpg"},
 	}}
 	tLeg, err := mgr.EnqueueWeiboWork(context.Background(), WeiboWorkEnqueueRequest{TargetID: legUpgradePlan.TargetID, Kind: "dynamic", Source: "queue", Plan: &legUpgradePlan})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if ft := waitForTaskTerminal(t, mgr, tLeg.TaskID, 10*time.Second); ft.Status != "completed" {
 		t.Fatalf("legacy v5 upgrade failed: %+v", ft)
 	}
@@ -1344,9 +1273,7 @@ func TestWeiboNoWMPartialStubsNeverFabricateCheckedState(t *testing.T) {
 	})
 	planA.Pages[0].MediaID = "transient_503_a"
 	tA, err := mgr.EnqueueWeiboWork(context.Background(), WeiboWorkEnqueueRequest{TargetID: planA.TargetID, Kind: "dynamic", Plan: &planA})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if ft := waitForTaskTerminal(t, mgr, tA.TaskID, 10*time.Second); ft.Status != "partial" {
 		t.Fatalf("Subcase A expected partial task, got %+v", ft)
 	}
@@ -1369,15 +1296,9 @@ func TestWeiboNoWMPartialStubsNeverFabricateCheckedState(t *testing.T) {
 	// B. removeWM=false: 2-page post where page 1 already has NoWM companion on disk and page 2 transiently fails (503).
 	// Even though missingSlots==0 on disk, post is partial with a transient static-page failure -> WeiboNoWMState MUST stay "".
 	dirB := filepath.Join(cacheDir, "weibo", "100001", "posts", "5099800000000022")
-	if err := os.MkdirAll(filepath.Join(dirB, "images"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dirB, "images", "01.jpg"), fullJPG, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dirB, "images", "01_nowm.jpg"), nowmJPG, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(filepath.Join(dirB, "images"), 0o700))
+	testutil.NoError(t, os.WriteFile(filepath.Join(dirB, "images", "01.jpg"), fullJPG, 0o600))
+	testutil.NoError(t, os.WriteFile(filepath.Join(dirB, "images", "01_nowm.jpg"), nowmJPG, 0o600))
 	if _, err := libStore.SaveItem(dirB, library.ItemMetadata{
 		Site: "weibo", Kind: "dynamic", ID: "5099800000000022", RawID: "5099800000000022",
 		Title: "双图局部瞬时失败", Text: "双图局部瞬时失败", Status: "partial",
@@ -1413,9 +1334,7 @@ func TestWeiboNoWMPartialStubsNeverFabricateCheckedState(t *testing.T) {
 	planB.Pages[0].MediaID = "ok_page_01"
 	planB.Pages[1].MediaID = "transient_503_b2"
 	tB, err := mgr.EnqueueWeiboWork(context.Background(), WeiboWorkEnqueueRequest{TargetID: planB.TargetID, Kind: "dynamic", Source: "queue", Plan: &planB})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if ft := waitForTaskTerminal(t, mgr, tB.TaskID, 10*time.Second); ft.Status != "partial" {
 		t.Fatalf("Subcase B expected partial task, got %+v", ft)
 	}
@@ -1445,9 +1364,7 @@ func TestWeiboNoWMPartialStubsNeverFabricateCheckedState(t *testing.T) {
 	planC.Pages[0].MediaID = "ok_page_c1"
 	planC.Pages[1].MediaID = "transient_503_c2"
 	tC, err := mgr.EnqueueWeiboWork(context.Background(), WeiboWorkEnqueueRequest{TargetID: planC.TargetID, Kind: "dynamic", Plan: &planC})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if ft := waitForTaskTerminal(t, mgr, tC.TaskID, 10*time.Second); ft.Status != "partial" {
 		t.Fatalf("Subcase C expected partial task, got %+v", ft)
 	}
@@ -1478,9 +1395,7 @@ func TestWeiboNoWMPartialStubsNeverFabricateCheckedState(t *testing.T) {
 	planD.Pages[0].MediaID = "ok_page_d1"
 	planD.Pages[1].MediaID = "dead_placeholder_d2"
 	tD, err := mgr.EnqueueWeiboWork(context.Background(), WeiboWorkEnqueueRequest{TargetID: planD.TargetID, Kind: "dynamic", Plan: &planD})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if ft := waitForTaskTerminal(t, mgr, tD.TaskID, 10*time.Second); ft.Status != "partial" {
 		t.Fatalf("Subcase D expected partial task, got %+v", ft)
 	}

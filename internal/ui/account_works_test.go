@@ -5,6 +5,7 @@ import (
 
 	"trace.invalid/trace/internal/service"
 	"trace.invalid/trace/internal/subscription"
+	"trace.invalid/trace/internal/testutil"
 )
 
 type fixedAccountWorksBackend struct {
@@ -29,9 +30,7 @@ func TestSubscribedAccountsShowWorksNumbers(t *testing.T) {
 		{Site: "bilibili", UID: "4001", Name: "成员一"},
 		{Site: "bilibili", UID: "4002", Name: "成员二"},
 	}, subscription.DefaultSubRules())
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	backend := &fixedAccountWorksBackend{BackendAPI: app.backend, works: map[string]service.AccountWorks{
 		"bilibili:4001": {Total: 12, TotalAt: "2026-11-18T12:00:00Z", Cached: 3},
 		"bilibili:4002": {Total: -1, Cached: 5},

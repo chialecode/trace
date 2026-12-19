@@ -17,6 +17,7 @@ import (
 	"trace.invalid/trace/internal/library"
 	"trace.invalid/trace/internal/site"
 	"trace.invalid/trace/internal/sitecheck"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func TestDispatchActSkeletonGuards(t *testing.T) {
@@ -89,9 +90,7 @@ func TestCategoryAllowlistBlocksDisallowedEndpointsBeforeGate(t *testing.T) {
 		gate, err := sitecheck.OpenGate(t.TempDir(), sitecheck.Limits{
 			ActID: "act-allowlist", MaxRuns: 1, MaxAPICalls: 2, MaxByCategory: limits,
 		})
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		var upstream atomic.Int64
 		ck := &checker{
 			gate:      gate,
@@ -144,9 +143,7 @@ func TestCategoryAllowlistBlocksDisallowedEndpointsBeforeGate(t *testing.T) {
 		gate, err := sitecheck.OpenGate(t.TempDir(), sitecheck.Limits{
 			ActID: "act-stop412", MaxRuns: 1, MaxAPICalls: 4, MaxByCategory: map[string]int{"nav": 4},
 		})
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		var upstream atomic.Int64
 		ck := &checker{
 			gate:      gate,

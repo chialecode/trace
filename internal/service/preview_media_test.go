@@ -24,6 +24,7 @@ import (
 	"trace.invalid/trace/internal/site/weibo"
 	"trace.invalid/trace/internal/site/x"
 	"trace.invalid/trace/internal/storage"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func TestStagePreviewMediaCacheHitReuseAndStartupSweep(t *testing.T) {
@@ -34,8 +35,8 @@ func TestStagePreviewMediaCacheHitReuseAndStartupSweep(t *testing.T) {
 
 	tmp := t.TempDir()
 	loc := appdirs.Locations{
-		AppName:         "trace-dev",
-		Channel:         "dev",
+		AppName:         "trace-test",
+		Channel:         "test",
 		Mode:            "test",
 		DataDir:         filepath.Join(tmp, "data"),
 		CredentialsDir:  filepath.Join(tmp, "data", "credentials"),
@@ -45,17 +46,11 @@ func TestStagePreviewMediaCacheHitReuseAndStartupSweep(t *testing.T) {
 
 	// Pre-populate stale preview and crashed temp files before NewBackend starts.
 	previewDir := filepath.Join(loc.DataDir, "cache", "preview")
-	if err := os.MkdirAll(previewDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(previewDir, 0o700))
 	staleFile := filepath.Join(previewDir, "preview_douyin_stale000000000001.mp4")
 	crashedTmp := filepath.Join(previewDir, storage.TempPrefix+"preview_douyin_crash.123-deadbeef.tmp")
-	if err := os.WriteFile(staleFile, []byte("stale-leftover"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(crashedTmp, []byte("crashed-partial"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(staleFile, []byte("stale-leftover"), 0o600))
+	testutil.NoError(t, os.WriteFile(crashedTmp, []byte("crashed-partial"), 0o600))
 
 	var cdnHits atomic.Int32
 	mp4Payload := append([]byte{0x00, 0x00, 0x00, 0x18, 'f', 't', 'y', 'p', 'i', 's', 'o', 'm'}, bytes.Repeat([]byte("A"), 2048)...)
@@ -240,8 +235,8 @@ func TestStagePreviewMediaStreamingLimitCancelAndVideoFriendlyErrors(t *testing.
 	tmp := t.TempDir()
 	b, err := NewBackend(Options{
 		Locations: appdirs.Locations{
-			AppName:         "trace-dev",
-			Channel:         "dev",
+			AppName:         "trace-test",
+			Channel:         "test",
 			Mode:            "test",
 			DataDir:         filepath.Join(tmp, "data"),
 			CredentialsDir:  filepath.Join(tmp, "data", "credentials"),
@@ -395,8 +390,8 @@ func TestStagePreviewMediaDouyinPlayRedirectCookielessAndAllowlist(t *testing.T)
 	tmp := t.TempDir()
 	b, err := NewBackend(Options{
 		Locations: appdirs.Locations{
-			AppName:         "trace-dev",
-			Channel:         "dev",
+			AppName:         "trace-test",
+			Channel:         "test",
 			Mode:            "test",
 			DataDir:         filepath.Join(tmp, "data"),
 			CredentialsDir:  filepath.Join(tmp, "data", "credentials"),
@@ -523,8 +518,8 @@ func TestStagePreviewMediaCredentialAndSignedURLSentinelRedaction(t *testing.T) 
 
 	tmp := t.TempDir()
 	loc := appdirs.Locations{
-		AppName:         "trace-dev",
-		Channel:         "dev",
+		AppName:         "trace-test",
+		Channel:         "test",
 		Mode:            "test",
 		DataDir:         filepath.Join(tmp, "data"),
 		CredentialsDir:  filepath.Join(tmp, "data", "credentials"),

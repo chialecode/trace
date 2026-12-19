@@ -27,6 +27,7 @@ import (
 	"trace.invalid/trace/internal/site/x"
 	"trace.invalid/trace/internal/storage"
 	"trace.invalid/trace/internal/subscription"
+	"trace.invalid/trace/internal/testutil"
 )
 
 type failOnHTTPTransport struct {
@@ -52,9 +53,7 @@ func newSelfHealTestLocations(t *testing.T) (appdirs.Locations, string) {
 		CredentialsDir:  filepath.Join(dataDir, "credentials"),
 		LogsDir:         filepath.Join(dataDir, "logs"),
 	}
-	if err := appdirs.EnsureDirectories(loc); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, appdirs.EnsureDirectories(loc))
 	if _, _, _, err := settings.Open(filepath.Join(dataDir, "settings.json"), cacheDir); err != nil {
 		t.Fatal(err)
 	}
@@ -69,9 +68,7 @@ func TestSelfHealNonBlockingStartupAndLiveMgrNotBlocked(t *testing.T) {
 	// Seed synthetic Bilibili credential & auto-record subscription so liveMgr.Start(bgCtx)
 	// immediately polls our local httptest server once NewBackend reaches worker startup.
 	credMgr, _, err := credential.OpenManager(loc.CredentialsDir)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if _, err := credMgr.Store(credential.SiteBilibili).SaveManual(
 		"SESSDATA=synth_nonblock; bili_jct=synth_csrf; DedeUserID=55100",
 		"",
@@ -80,9 +77,7 @@ func TestSelfHealNonBlockingStartupAndLiveMgrNotBlocked(t *testing.T) {
 	}
 
 	db, _, _, err := storage.OpenSQLite(filepath.Join(dataDir, "library.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	updatesDB, _, _, err := storage.OpenSQLite(filepath.Join(dataDir, "updates.db"))
 	if err != nil {
 		db.Close()
@@ -369,9 +364,7 @@ func TestSelfHealBackgroundSinglePassCancelResumeLockAndOffline(t *testing.T) {
 	cacheDir := loc.DefaultCacheDir
 
 	db, _, _, err := storage.OpenSQLite(filepath.Join(dataDir, "library.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	libStore, err := library.OpenWithOptions(db, cacheDir, dataDir, library.OpenOptions{DeferSwapRecovery: true})
 	if err != nil {
 		db.Close()
@@ -771,9 +764,7 @@ func TestSelfHealOnlyLiveLibrarySkipsBackgroundScanAndMarksComplete(t *testing.T
 	cacheDir := loc.DefaultCacheDir
 
 	db, _, _, err := storage.OpenSQLite(filepath.Join(dataDir, "library.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	libStore, err := library.OpenWithOptions(db, cacheDir, dataDir, library.OpenOptions{DeferSwapRecovery: true})
 	if err != nil {
 		db.Close()
@@ -841,9 +832,7 @@ func TestStartupSelfHealPhase1NonBlockingLiveAndGatesOnlyDownloads(t *testing.T)
 	cacheDir := loc.DefaultCacheDir
 
 	credMgr, _, err := credential.OpenManager(loc.CredentialsDir)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if _, err := credMgr.Store(credential.SiteBilibili).SaveManual(
 		"SESSDATA=synth_p1gate; bili_jct=synth_csrf; DedeUserID=55200",
 		"",
@@ -852,9 +841,7 @@ func TestStartupSelfHealPhase1NonBlockingLiveAndGatesOnlyDownloads(t *testing.T)
 	}
 
 	db, _, _, err := storage.OpenSQLite(filepath.Join(dataDir, "library.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	updatesDB, _, _, err := storage.OpenSQLite(filepath.Join(dataDir, "updates.db"))
 	if err != nil {
 		db.Close()
@@ -1090,9 +1077,7 @@ func TestStartupSelfHealMetadataPhase2NonBlockingAndCancelSafe(t *testing.T) {
 	cacheDir := loc.DefaultCacheDir
 
 	credMgr, _, err := credential.OpenManager(loc.CredentialsDir)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if _, err := credMgr.Store(credential.SiteBilibili).SaveManual(
 		"SESSDATA=synth_meta2; bili_jct=synth_csrf; DedeUserID=55300",
 		"",
@@ -1117,9 +1102,7 @@ func TestStartupSelfHealMetadataPhase2NonBlockingAndCancelSafe(t *testing.T) {
 	writeTestBytes(t, filepath.Join(dataDir, selfHealFileName), seedSHBytes)
 
 	db, _, _, err := storage.OpenSQLite(filepath.Join(dataDir, "library.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	updatesDB, _, _, err := storage.OpenSQLite(filepath.Join(dataDir, "updates.db"))
 	if err != nil {
 		db.Close()

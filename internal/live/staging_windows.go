@@ -3,6 +3,8 @@
 package live
 
 import (
+	"trace.invalid/trace/internal/diskspace"
+
 	"encoding/binary"
 	"os"
 	"strings"
@@ -18,7 +20,7 @@ const (
 )
 
 func probeVolumeStorage(dir string) VolumeStorageInfo {
-	target := nearestExistingDir(dir)
+	target := diskspace.NearestExistingDir(dir)
 	targetPtr, err := windows.UTF16PtrFromString(target)
 	if err != nil {
 		return VolumeStorageInfo{}

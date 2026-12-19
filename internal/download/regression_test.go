@@ -13,6 +13,7 @@ import (
 
 	"trace.invalid/trace/internal/library"
 	"trace.invalid/trace/internal/site"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func TestSupplementFailurePreservesMissingState(t *testing.T) {
@@ -22,17 +23,11 @@ func TestSupplementFailurePreservesMissingState(t *testing.T) {
 	_ = os.MkdirAll(dir, 0700)
 	_ = os.WriteFile(filepath.Join(dir, "video.mp4"), []byte("existing validated video"), 0600)
 	item, err := lib.SaveItem(dir, library.ItemMetadata{Site: "bilibili", Kind: "video", ID: "BV1xx411c7mD", Status: "partial", Parts: []library.VideoPartRecord{{CID: 1, Page: 1, Duration: 1, File: "video.mp4"}}, Media: []library.MediaFile{{Role: "video", Path: "video.mp4"}}, Missing: []library.MissingRecord{{Item: "P01.danmaku.xml", Reason: "network"}}})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	task := Task{TaskID: "supplement", TargetID: item.RawID}
-	if err := manager.executeSupplementTask(context.Background(), &task); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, manager.executeSupplementTask(context.Background(), &task))
 	after, _, err := lib.GetItem(item.ItemKey)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if after.Status != "partial" || len(after.Missing) == 0 {
 		t.Fatalf("failed supplement reported complete: %+v", after)
 	}
@@ -43,18 +38,14 @@ func TestCancelOnlyRemovesTaskOwnedParts(t *testing.T) {
 	mgr, _, _ := setupDownloadEnv(t, http.NotFoundHandler(), 1)
 	dir := t.TempDir()
 	for _, name := range []string{"stream.m4s.part", "unclaimed.mp4.part", "personal-draft.part", "finished.mp4"} {
-		if err := os.WriteFile(filepath.Join(dir, name), []byte("keep"), 0600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte("keep"), 0600))
 	}
 	task, err := mgr.enqueueSingleTask(Task{Kind: "video", TargetID: "BV1xx411c7mD", ItemDir: dir, Files: []TaskFileProgress{
 		{Path: "stream.m4s", Status: "downloading", Owned: true},
 		{Path: "unclaimed.mp4", Status: "waiting"},
 		{Path: "finished.mp4", Status: "completed"},
 	}})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if _, err := mgr.Cancel(task.TaskID); err != nil {
 		t.Fatal(err)
 	}
@@ -74,9 +65,7 @@ func TestStoppedTasksRejectLateWorkerProgress(t *testing.T) {
 		t.Run(action, func(t *testing.T) {
 			mgr, _, _ := setupDownloadEnv(t, http.NotFoundHandler(), 1)
 			task, err := mgr.enqueueSingleTask(Task{Kind: "video", TargetID: "BV1xx411c7mD"})
-			if err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, err)
 			if _, err := mgr.db.Exec("UPDATE download_tasks SET status = 'running' WHERE task_id = ?", task.TaskID); err != nil {
 				t.Fatal(err)
 			}
@@ -88,9 +77,7 @@ func TestStoppedTasksRejectLateWorkerProgress(t *testing.T) {
 				wantStatus = "canceled"
 				_, err = mgr.Cancel(task.TaskID)
 			}
-			if err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, err)
 			// A body reader can finish its current read after cancellation and publish
 			// the snapshot it took while the task was still running.
 			stale.BytesDownloaded = 1024
@@ -110,9 +97,7 @@ func TestShutdownPersistsPausedWork(t *testing.T) {
 		close(started)
 		<-r.Context().Done()
 	}), 1)
-	if err := mgr.Start(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, mgr.Start(context.Background()))
 	task, err := mgr.EnqueueDynamic(context.Background(), DynamicEnqueueRequest{Item: &site.DynamicItem{ID: "100", Author: site.AuthorInfo{Mid: 1}}})
 	if err != nil {
 		mgr.Stop()
@@ -134,9 +119,7 @@ func TestShutdownPersistsPausedWork(t *testing.T) {
 func TestMultiPartCachePreservesOtherPartFailures(t *testing.T) {
 	t.Parallel()
 	video, err := BuildSyntheticVideoM4S(30, 30)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	var base string
 	mgr, lib, server := setupDownloadEnv(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -161,22 +144,14 @@ func TestMultiPartCachePreservesOtherPartFailures(t *testing.T) {
 	cfg.SaveCover, cfg.SaveDanmaku, cfg.SaveSubtitles = false, false, false
 	mgr.UpdateSettings(cfg)
 	dir := filepath.Join(lib.CacheDir(), "bilibili", library.CreatorDirName(1, "synthetic"), library.ItemDirName("video", "BV1xx411c7mD"))
-	if err := os.MkdirAll(dir, 0700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "P01.mp4"), video, 0600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(dir, 0700))
+	testutil.NoError(t, os.WriteFile(filepath.Join(dir, "P01.mp4"), video, 0600))
 	_, err = lib.SaveItem(dir, library.ItemMetadata{Site: "bilibili", Kind: "video", ID: "BV1xx411c7mD", Status: "partial",
 		Parts: []library.VideoPartRecord{{CID: 1, Page: 1, File: "P01.mp4"}},
 		Media: []library.MediaFile{{Role: "video", Path: "P01.mp4"}}, Missing: []library.MissingRecord{{Item: "P01.danmaku.xml", Reason: "network"}}})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	task := Task{Kind: "video", TargetID: "BV1xx411c7mD", CID: 2, Page: 2}
-	if err := mgr.executeVideoTask(context.Background(), &task); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, mgr.executeVideoTask(context.Background(), &task))
 	after, _, err := lib.GetItem("BV1xx411c7mD")
 	if err != nil || len(after.Parts) != 2 || len(after.Missing) != 1 || library.ComputeDotState(after).Dot != "yellow" {
 		t.Fatalf("second part erased first part's failure: %+v %v", after, err)
@@ -242,9 +217,7 @@ func TestStorageFaultCanResumeAfterDatabaseRecovers(t *testing.T) {
 	t.Parallel()
 	mgr, _, _ := setupDownloadEnv(t, http.NotFoundHandler(), 1)
 	task, err := mgr.enqueueSingleTask(Task{Kind: "video", TargetID: "BV1xx411c7mD"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if _, err := mgr.db.Exec(`UPDATE download_tasks SET status = 'running' WHERE task_id = ?`, task.TaskID); err != nil {
 		t.Fatal(err)
 	}
@@ -270,13 +243,9 @@ func TestOwnershipUsesDirectoryAndSupportsValidatedMP4Staging(t *testing.T) {
 	t.Parallel()
 	mgr, _, _ := setupDownloadEnv(t, http.NotFoundHandler(), 1)
 	dir := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(dir, "personal"), 0700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(filepath.Join(dir, "personal"), 0700))
 	path := filepath.Join(dir, "personal", "P01.mp4")
-	if err := os.WriteFile(path, []byte("user file"), 0600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(path, []byte("user file"), 0600))
 	task := Task{ItemDir: dir, Files: []TaskFileProgress{{Path: "P01.mp4", Owned: true}}}
 	if err := mgr.claimTaskFile(&task, dir, "personal/P01.mp4", path); err == nil {
 		t.Fatal("same basename in another directory was treated as task-owned")
@@ -285,9 +254,7 @@ func TestOwnershipUsesDirectoryAndSupportsValidatedMP4Staging(t *testing.T) {
 		t.Fatal("user file was changed")
 	}
 	stage := filepath.Join(dir, "P01.mp4.part")
-	if err := os.WriteFile(stage, []byte("validated stage"), 0600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(stage, []byte("validated stage"), 0600))
 	if err := mgr.claimTaskFile(&task, dir, "P01.mp4.part", stage); err != nil {
 		t.Fatalf("an owned MP4 staging file cannot resume: %v", err)
 	}
@@ -328,13 +295,9 @@ func TestDynamicRiskStopRetainsCompletedImageAndHash(t *testing.T) {
 func TestHighAudioWithoutPlayableFallbackNeverCreatesSilentMainVideo(t *testing.T) {
 	t.Parallel()
 	video, err := BuildSyntheticVideoM4S(30, 30)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	losslessM4S, err := BuildSyntheticAudioM4S(47)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	// 1. When dash.audio is absent (FallbackAudio == nil), mux the selected high-tier
 	// audio directly into P01.mp4 AND save the defragmented verified sidecar (non-silent MP4!).
 	t.Run("missing_fallback_muxes_primary_audio", func(t *testing.T) {
@@ -453,25 +416,17 @@ func TestUpgradeValidationFailureRetainsOriginalMP4(t *testing.T) {
 	cfg.SaveCover, cfg.SaveDanmaku, cfg.SaveSubtitles = false, false, false
 	mgr.UpdateSettings(cfg)
 	dir := filepath.Join(lib.CacheDir(), "video")
-	if err := os.MkdirAll(dir, 0700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(dir, 0700))
 	video, err := BuildSyntheticVideoM4S(30, 30)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	path := filepath.Join(dir, "P01.mp4")
 	if _, err := DefragmentFMP4Bytes(video, path); err != nil {
 		t.Fatal(err)
 	}
 	original, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	_, err = lib.SaveItem(dir, library.ItemMetadata{Site: "bilibili", Kind: "video", ID: "BV1xx411c7mD", Parts: []library.VideoPartRecord{{CID: 1, Page: 1, File: "P01.mp4", Video: library.PartVideoInfo{Quality: 80}}}, Media: []library.MediaFile{{Role: "video", Path: "P01.mp4", Bytes: int64(len(original))}}})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	task := Task{Kind: "upgrade", TargetID: "BV1xx411c7mD"}
 	if err := mgr.executeUpgradeTask(context.Background(), &task); err == nil {
 		t.Fatal("invalid upgraded output was accepted")
@@ -496,17 +451,13 @@ func TestTaskListKeepsActiveAndRecentlyChangedTasksFirst(t *testing.T) {
 		{"queued", "2026-11-08T10:00:00Z"},
 	} {
 		created, err := mgr.enqueueSingleTask(Task{Kind: "video", TargetID: "fixture-" + strconv.Itoa(i)})
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		if _, err := mgr.db.Exec("UPDATE download_tasks SET status=?, updated_at=? WHERE task_id=?", task.status, task.updated, created.TaskID); err != nil {
 			t.Fatal(err)
 		}
 	}
 	tasks, err := mgr.ListTasks()
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	want := []string{"queued", "running", "failed", "paused", "completed"}
 	if len(tasks) != len(want) {
 		t.Fatalf("listed %d tasks, want %d", len(tasks), len(want))
@@ -522,9 +473,7 @@ func TestMigrationWaitsForPausedWorkerToExit(t *testing.T) {
 	t.Parallel()
 	mgr, _, _ := setupDownloadEnv(t, http.NotFoundHandler(), 1)
 	task, err := mgr.enqueueSingleTask(Task{Kind: "video", TargetID: "fixture-migration"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	ran := false
 	migrate := func() error { ran = true; return nil }
 	if err := mgr.WithIdleTasks(migrate); err == nil || ran {
@@ -593,15 +542,11 @@ func TestFinishedTasksCanBeRemovedButNotCanceled(t *testing.T) {
 	mgr, _, _ := setupDownloadEnv(t, http.NotFoundHandler(), 1)
 	dir := t.TempDir()
 	kept := filepath.Join(dir, "P01.mp4")
-	if err := os.WriteFile(kept, []byte("cached"), 0600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(kept, []byte("cached"), 0600))
 	ids := map[string]string{}
 	for _, status := range []string{"completed", "failed", "queued"} {
 		task, err := mgr.enqueueSingleTask(Task{Kind: "video", TargetID: "BV1" + status, ItemDir: dir})
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		if _, err := mgr.db.Exec("UPDATE download_tasks SET status = ? WHERE task_id = ?", status, task.TaskID); err != nil {
 			t.Fatal(err)
 		}
@@ -616,9 +561,7 @@ func TestFinishedTasksCanBeRemovedButNotCanceled(t *testing.T) {
 	if err := mgr.Remove(ids["queued"]); err == nil {
 		t.Fatal("an unfinished task must not be removable")
 	}
-	if err := mgr.Remove(ids["failed"]); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, mgr.Remove(ids["failed"]))
 	if n, err := mgr.RemoveFinished(); err != nil || n != 1 {
 		t.Fatalf("RemoveFinished = %d, %v", n, err)
 	}

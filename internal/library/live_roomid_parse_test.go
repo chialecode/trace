@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"trace.invalid/trace/internal/testutil"
 )
 
 func TestParseItemMetadataPreservesInt64LiveRoomIDAndAuthorIDs(t *testing.T) {
@@ -221,9 +223,7 @@ func TestLiveRoomIDSelfHealsAcrossStoreLoadAndSave(t *testing.T) {
 
 	store, cacheDir := openSavePerfStore(t)
 	liveDir := filepath.Join(cacheDir, "douyin", "synth_sec_uid", "lives", exactRoomStr)
-	if err := os.MkdirAll(liveDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(liveDir, 0o700))
 
 	// Simulate an existing corrupted row already saved with a float64-rounded roomId
 	// alongside the exact roomIdStr.

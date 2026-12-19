@@ -21,8 +21,8 @@ var (
 )
 
 // RenderTrayIconPNG returns the cached 32x32 PNG tray icon: the application
-// icon's mark (internal/brandicon), so the development and test identities
-// show the same amber "DEV" badge in the lower right as their application
+// icon's mark (internal/brandicon), so the isolated test identity
+// show the same amber "TEST" badge in the lower right as their application
 // icon (badge). Active cache tasks and live recordings never add an upper-right
 // amber activity dot on the tray icon.
 func RenderTrayIconPNG(badge, _ bool) []byte {
@@ -41,10 +41,10 @@ func RenderTrayIconPNG(badge, _ bool) []byte {
 	return bytes.Clone(trayIcons[0])
 }
 
-// trayBadge reports whether the channel's tray icon carries the "DEV" badge:
-// the development and test identities, whose application icon has it too.
+// trayBadge reports whether the channel's tray icon carries the "TEST" badge:
+// the isolated test identity, whose application icon has it too.
 func trayBadge(channel string) bool {
-	return channel == "dev" || channel == "test"
+	return channel == "test"
 }
 
 // trayMenuEntry is one item of the tray menu.

@@ -7,6 +7,8 @@ import (
 	"net/url"
 	"testing"
 	"time"
+
+	"trace.invalid/trace/internal/testutil"
 )
 
 func newTestGuard(t *testing.T, proxy string, hostIPs map[string]string) *GuardedMediaDialer {
@@ -35,9 +37,7 @@ func newTestGuard(t *testing.T, proxy string, hostIPs map[string]string) *Guarde
 // before the fix every Douyin media download through it failed as "blocked".
 func TestGuardedMediaDialerTrustsConfiguredLocalProxy(t *testing.T) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer ln.Close()
 	go func() {
 		if c, err := ln.Accept(); err == nil {

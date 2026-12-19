@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"trace.invalid/trace/internal/site/douyin"
+	"trace.invalid/trace/internal/testutil"
 )
 
 // 2026-11-16 feedback: a private Douyin account shows its works to the
@@ -56,9 +57,7 @@ func TestDouyinPrivateAccountShowsWorksVisibleToTheSignedInAccount(t *testing.T)
 			},
 			MinInterval: -1, JitterMax: -1, AllowLocalhost: true,
 		}})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer b.Close()
 	ctx := context.Background()
 	if _, err := b.LoginWithCookie(ctx, "douyin", "sessionid=synth_dy_private; ttwid=synth", ""); err != nil {
@@ -89,9 +88,7 @@ func TestDouyinPrivateAccountShowsWorksVisibleToTheSignedInAccount(t *testing.T)
 	// A rate limit is not "cannot see the works": it is reported, with the
 	// account still private until a retry shows its works.
 	uv, err := b.DouyinUser(ctx, limited)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	wp, errText := b.firstDouyinUserWorks(ctx, uv)
 	if wp != nil || errText == "" || !uv.IsPrivate || uv.PrivateVisible {
 		t.Fatalf("rate-limited private account: works=%v err=%q private=%v visible=%v, want the error reported", wp, errText, uv.IsPrivate, uv.PrivateVisible)

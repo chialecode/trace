@@ -13,6 +13,7 @@ import (
 	"trace.invalid/trace/internal/service"
 	"trace.invalid/trace/internal/site"
 	"trace.invalid/trace/internal/subscription"
+	"trace.invalid/trace/internal/testutil"
 )
 
 // mineStub answers 我的 from memory and counts every request.
@@ -252,9 +253,7 @@ func TestMineFoldedPanelAndFirstChoiceRequests(t *testing.T) {
 	if stub.callCount() != 0 {
 		t.Fatal("entering 我的 sent a request")
 	}
-	if err := tt.Click("我的站点：哔哩哔哩"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("我的站点：哔哩哔哩"))
 	tt.Frame()
 	for _, l := range []string{"关注", "收藏夹", "稍后再看", "历史记录"} {
 		if _, ok := tt.Find("我的功能：哔哩哔哩 " + l); !ok {
@@ -410,9 +409,7 @@ func TestMineItemsOpenThroughOpenLink(t *testing.T) {
 	if got := menuItems(t, tt, "我的条目更多：BV1fav02"); strings.Join(got, ",") != "缓存,复制链接,在浏览器中打开" {
 		t.Fatalf("video menu = %v", got)
 	}
-	if err := tt.Click("我的条目：视频 BV1fav00"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("我的条目：视频 BV1fav00"))
 	tt.Frame()
 	if app.CurrentRoute != RouteVideo || len(stub.opened) != 1 || stub.opened[0] != "BV1xx411c7mD" {
 		t.Fatalf("video open: route=%s opened=%v", app.CurrentRoute, stub.opened)
@@ -435,9 +432,7 @@ func TestMineItemsOpenThroughOpenLink(t *testing.T) {
 	if _, ok := tt.Find("加入订阅对话框"); !ok {
 		t.Fatal("加入订阅 did not ask which subscription to join")
 	}
-	if err := tt.Click("新建订阅"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("新建订阅"))
 	tt.Frame()
 	if _, ok := tt.Find("所属订阅：关注甲"); !ok {
 		t.Fatal("owner not shown after 加入订阅")
@@ -525,9 +520,7 @@ func TestMineNarrowWindowChooserAndBack(t *testing.T) {
 	if _, ok := tt.Find("我的虚拟列表"); !ok {
 		t.Fatal("choosing a function did not show the list")
 	}
-	if err := tt.Click("返回我的功能列表"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("返回我的功能列表"))
 	tt.Frame()
 	if _, ok := tt.Find("我的选择列表"); !ok || app.CurrentRoute != RouteMine {
 		t.Fatal("back did not return to the chooser")
@@ -816,18 +809,14 @@ func TestMineDouyinWatchHistoryGridPaginationDetailBackAndSignOut(t *testing.T) 
 	app.Navigate(RouteMine)
 	tt := newTestTester(app.View, 1280, 860)
 	tt.Frame()
-	if err := tt.Click("我的站点：抖音"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("我的站点：抖音"))
 	tt.Frame()
 	for _, label := range []string{"关注", "喜欢", "收藏", "观看历史"} {
 		if _, ok := tt.Find("我的功能：抖音 " + label); !ok {
 			t.Fatalf("expanded 抖音 lacks %s", label)
 		}
 	}
-	if err := tt.Click("我的功能：抖音 观看历史"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("我的功能：抖音 观看历史"))
 	tt.Frame()
 	tt.Frame()
 	if got := app.routeTitle(); got != "观看历史 · 抖音" {
@@ -893,17 +882,13 @@ func TestMineDouyinWatchHistoryGridPaginationDetailBackAndSignOut(t *testing.T) 
 	if _, ok := ttNarrow.Find("我的功能：抖音 观看历史"); !ok {
 		t.Fatal("narrow chooser lacks 观看历史")
 	}
-	if err := ttNarrow.Click("我的功能：抖音 观看历史"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, ttNarrow.Click("我的功能：抖音 观看历史"))
 	ttNarrow.Frame()
 	centerRect, ok := ttNarrow.Find("中栏内容")
 	if !ok || centerRect.X+centerRect.W > 720.5 {
 		t.Fatalf("narrow watch history overflow: %+v", centerRect)
 	}
-	if err := ttNarrow.Click("返回我的功能列表"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, ttNarrow.Click("返回我的功能列表"))
 	ttNarrow.Frame()
 	if _, ok := ttNarrow.Find("我的选择列表"); !ok {
 		t.Fatal("back from narrow watch history did not return to chooser")
@@ -923,9 +908,7 @@ func TestMineDouyinWatchHistoryGridPaginationDetailBackAndSignOut(t *testing.T) 
 	}
 	delete(stub.errs, "douyin/watch_history//")
 	stub.pages["douyin/watch_history//"] = service.AccountPage{Items: []service.AccountItem{}, HasMore: false}
-	if err := ttErr.Click("我的重试"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, ttErr.Click("我的重试"))
 	ttErr.Frame()
 	if _, ok := ttErr.Find("我的列表为空"); !ok {
 		t.Fatal("genuine empty watch history not shown")

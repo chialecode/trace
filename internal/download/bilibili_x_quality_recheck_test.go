@@ -15,6 +15,7 @@ import (
 
 	"trace.invalid/trace/internal/library"
 	"trace.invalid/trace/internal/site"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func TestBilibiliDurlAndZeroFieldSummaryBackfill(t *testing.T) {
@@ -442,16 +443,12 @@ func TestXDimensionlessHighBitrateUpgradeAndPixelNonDowngradeGuard(t *testing.T)
 		})
 
 		t1, err := mgr.EnqueueXWork(context.Background(), XWorkEnqueueRequest{TargetID: upID, Source: "manual"})
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		if g := waitForTaskTerminal(t, mgr, t1.TaskID, 10*time.Second); g.Status != "completed" {
 			t.Fatalf("v1 status=%q err=%q", g.Status, g.ErrorMessage)
 		}
 		t2, err := mgr.EnqueueXWork(context.Background(), XWorkEnqueueRequest{TargetID: upID, Source: "queue"})
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		if g := waitForTaskTerminal(t, mgr, t2.TaskID, 10*time.Second); g.Status != "completed" {
 			t.Fatalf("upgrade status=%q err=%q", g.Status, g.ErrorMessage)
 		}
@@ -527,22 +524,16 @@ func TestXDimensionlessHighBitrateUpgradeAndPixelNonDowngradeGuard(t *testing.T)
 		})
 
 		tg1, err := mgr.EnqueueXWork(context.Background(), XWorkEnqueueRequest{TargetID: guardID, Source: "manual"})
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		if g := waitForTaskTerminal(t, mgr, tg1.TaskID, 10*time.Second); g.Status != "completed" {
 			t.Fatalf("guard v1 status=%q err=%q", g.Status, g.ErrorMessage)
 		}
 		v1GuardItem, _, _ := libStore.GetItem("x:dynamic:" + guardID)
 		v1Bytes, err := os.ReadFile(filepath.Join(v1GuardItem.ItemDir, "video.mp4"))
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 
 		tg2, err := mgr.EnqueueXWork(context.Background(), XWorkEnqueueRequest{TargetID: guardID, Source: "queue"})
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		if g := waitForTaskTerminal(t, mgr, tg2.TaskID, 10*time.Second); g.Status != "completed" {
 			t.Fatalf("guard v2 status=%q err=%q", g.Status, g.ErrorMessage)
 		}
@@ -615,9 +606,7 @@ func TestXHLSOnlySkipRecordsFailedFileErrorAndPartialProgress(t *testing.T) {
 		}, nil
 	})
 	t1, err := mgr.EnqueueXWork(context.Background(), XWorkEnqueueRequest{TargetID: singleWithCoverID, Source: "manual"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	got1 := waitForTaskTerminal(t, mgr, t1.TaskID, 10*time.Second)
 	if got1.Status != "partial" {
 		t.Fatalf("single HLS-only status = %q, want partial", got1.Status)
@@ -650,9 +639,7 @@ func TestXHLSOnlySkipRecordsFailedFileErrorAndPartialProgress(t *testing.T) {
 		}, nil
 	})
 	t2, err := mgr.EnqueueXWork(context.Background(), XWorkEnqueueRequest{TargetID: singleNoCoverID, Source: "manual"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	got2 := waitForTaskTerminal(t, mgr, t2.TaskID, 10*time.Second)
 	if got2.Status != "partial" || got2.Progress != 0 {
 		t.Fatalf("no-cover HLS-only status=%q progress=%v, want partial/0", got2.Status, got2.Progress)
@@ -685,9 +672,7 @@ func TestXHLSOnlySkipRecordsFailedFileErrorAndPartialProgress(t *testing.T) {
 		}, nil
 	})
 	t3, err := mgr.EnqueueXWork(context.Background(), XWorkEnqueueRequest{TargetID: mixedHLSID, Source: "manual"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	got3 := waitForTaskTerminal(t, mgr, t3.TaskID, 10*time.Second)
 	if got3.Status != "partial" {
 		t.Fatalf("mixed HLS-only status = %q, want partial", got3.Status)
@@ -705,12 +690,8 @@ func TestXHLSOnlySkipRecordsFailedFileErrorAndPartialProgress(t *testing.T) {
 	// 4. Protected local partial item (cover exists, video.mp4 missing) re-cached with HLS-only -> records failed video.mp4.
 	const protHLSID = "1791257321273799304"
 	itemDir := filepath.Join(libStore.CacheDir(), "x", "930001", "posts", protHLSID)
-	if err := os.MkdirAll(itemDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(itemDir, "cover.jpg"), coverJPEG, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(itemDir, 0o700))
+	testutil.NoError(t, os.WriteFile(filepath.Join(itemDir, "cover.jpg"), coverJPEG, 0o600))
 	if _, err := libStore.SaveItem(itemDir, library.ItemMetadata{
 		Version: 1,
 		Site:    string(site.X),
@@ -746,9 +727,7 @@ func TestXHLSOnlySkipRecordsFailedFileErrorAndPartialProgress(t *testing.T) {
 		}, nil
 	})
 	t4, err := mgr.EnqueueXWork(context.Background(), XWorkEnqueueRequest{TargetID: protHLSID, Source: "queue"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	got4 := waitForTaskTerminal(t, mgr, t4.TaskID, 10*time.Second)
 	if got4.Status != "partial" {
 		t.Fatalf("protected HLS-only status = %q, want partial", got4.Status)

@@ -17,6 +17,7 @@ import (
 
 	"trace.invalid/trace/internal/library"
 	"trace.invalid/trace/internal/site"
+	"trace.invalid/trace/internal/testutil"
 )
 
 type fakeGenericWorkPlanner struct {
@@ -103,21 +104,13 @@ func localhostTransport(s site.ID) site.MediaTransportSpec {
 func TestBilibiliConflictTripwireKeepBothAndUseRemoteWithWatchNames(t *testing.T) {
 	t.Parallel()
 	v1Bytes, err := BuildSyntheticVideoM4S(60, 30)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	v2Bytes, err := BuildSyntheticVideoM4S(90, 30) // 3s
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	a1Bytes, err := BuildSyntheticAudioM4S(94)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	a2Bytes, err := BuildSyntheticAudioM4S(141)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	var version atomic.Int32
 	version.Store(1)
@@ -227,9 +220,7 @@ func TestBilibiliConflictTripwireKeepBothAndUseRemoteWithWatchNames(t *testing.T
 
 	mgr, libStore, srv := setupDownloadEnv(t, mux, 2)
 	srvURL = srv.URL
-	if err := mgr.Start(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, mgr.Start(context.Background()))
 	defer mgr.Stop()
 
 	ctx := context.Background()
@@ -255,17 +246,11 @@ func TestBilibiliConflictTripwireKeepBothAndUseRemoteWithWatchNames(t *testing.T
 		t.Fatalf("expected CacheStandardVersion=%d, got %d", library.BilibiliVideoStandardVersion, v1Item.CacheStandardVersion)
 	}
 	userNotePath := filepath.Join(v1Item.ItemDir, "my-notes.txt")
-	if err := os.WriteFile(userNotePath, []byte("keep-me"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(userNotePath, []byte("keep-me"), 0o600))
 	origManifestBytes, err := os.ReadFile(filepath.Join(v1Item.ItemDir, "item.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	origP1Bytes, err := os.ReadFile(filepath.Join(v1Item.ItemDir, "P01.mp4"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	// Step 2: Switch remote to V2 (CIDs changed 1001->2001, 1002->2002) and re-enqueue WITHOUT resolution -> Tripwire!
 	var conflictMu sync.Mutex
@@ -335,9 +320,7 @@ func TestBilibiliConflictTripwireKeepBothAndUseRemoteWithWatchNames(t *testing.T
 	}
 	// Find archived V1 item in library!
 	allItems, err := libStore.ListItems(library.FeedFilter{Site: "bilibili"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	var foundArchive *library.ItemMetadata
 	for i := range allItems {
 		if allItems[i].ArchivedOf == "bilibili:video:BV17x411w7KC" {
@@ -413,9 +396,7 @@ func TestDegradedRemoteRefusedEvenOnUseRemoteAcrossSites(t *testing.T) {
 	mgr.RegisterWorkPlanner(weiboPlanner)
 	mgr.RegisterWorkPlanner(xPlanner)
 
-	if err := mgr.Start(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, mgr.Start(context.Background()))
 	defer mgr.Stop()
 
 	ctx := context.Background()
@@ -436,17 +417,13 @@ func TestDegradedRemoteRefusedEvenOnUseRemoteAcrossSites(t *testing.T) {
 		}, nil
 	})
 	tWB1, err := mgr.EnqueueWeiboWork(ctx, WeiboWorkEnqueueRequest{TargetID: "5010000000000001"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if err := mgr.WaitTasks(ctx, tWB1.TaskID); err != nil {
 		t.Fatalf("WaitTasks Weibo V1: %v", err)
 	}
 	wbBefore, _, _ := libStore.GetItem("weibo:dynamic:5010000000000001")
 	wbImgBefore, err := os.ReadFile(filepath.Join(wbBefore.ItemDir, "images", "01.jpg"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	// Case A: Remote Weibo post deleted (404 / ErrKindUnavailable) even with ConflictResolveUseRemote!
 	weiboPlanner.setPlan("5010000000000001", func(_ context.Context, _ int) (WorkDownloadPlan, error) {
@@ -475,9 +452,7 @@ func TestDegradedRemoteRefusedEvenOnUseRemoteAcrossSites(t *testing.T) {
 		}, nil
 	})
 	tWB2, err := mgr.EnqueueWeiboWork(WithConflictResolution(ctx, ConflictResolveUseRemote), WeiboWorkEnqueueRequest{TargetID: "5010000000000001"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	phErr := mgr.WaitTasks(ctx, tWB2.TaskID)
 	if !errors.Is(phErr, ErrRemoteDegradedRefused) {
 		t.Fatalf("expected ErrRemoteDegradedRefused on Sina placeholder GIF, got %v", phErr)
@@ -508,9 +483,7 @@ func TestDegradedRemoteRefusedEvenOnUseRemoteAcrossSites(t *testing.T) {
 		}, nil
 	})
 	tX1, err := mgr.EnqueueXWork(ctx, XWorkEnqueueRequest{TargetID: "1800000000000000001"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if err := mgr.WaitTasks(ctx, tX1.TaskID); err != nil {
 		t.Fatalf("WaitTasks X V1: %v", err)
 	}
@@ -532,9 +505,7 @@ func TestDegradedRemoteRefusedEvenOnUseRemoteAcrossSites(t *testing.T) {
 		}, nil
 	})
 	tXHLS, err := mgr.EnqueueXWork(WithConflictResolution(ctx, ConflictResolveKeepBoth), XWorkEnqueueRequest{TargetID: "1800000000000000001"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	hlsErr := mgr.WaitTasks(ctx, tXHLS.TaskID)
 	if !errors.Is(hlsErr, ErrRemoteDegradedRefused) {
 		t.Fatalf("expected ErrRemoteDegradedRefused on X HLS-only downgrade, got %v", hlsErr)
@@ -559,9 +530,7 @@ func TestDegradedRemoteRefusedEvenOnUseRemoteAcrossSites(t *testing.T) {
 		}, nil
 	})
 	tXLow, err := mgr.EnqueueXWork(WithConflictResolution(ctx, ConflictResolveUseRemote), XWorkEnqueueRequest{TargetID: "1800000000000000001"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	lowErr := mgr.WaitTasks(ctx, tXLow.TaskID)
 	if !errors.Is(lowErr, ErrRemoteDegradedRefused) {
 		t.Fatalf("expected ErrRemoteDegradedRefused on stream quality downgrade, got %v", lowErr)
@@ -601,9 +570,7 @@ func TestMixedV2AssetReuseAndMonotonicOriginLongTextProtection(t *testing.T) {
 	srvURL = srv.URL
 	weiboPlanner := newFakeGenericWorkPlanner(site.Weibo)
 	mgr.RegisterWorkPlanner(weiboPlanner)
-	if err := mgr.Start(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, mgr.Start(context.Background()))
 	defer mgr.Stop()
 
 	ctx := context.Background()
@@ -626,12 +593,8 @@ func TestMixedV2AssetReuseAndMonotonicOriginLongTextProtection(t *testing.T) {
 		}, nil
 	})
 	tk1, err := mgr.EnqueueWeiboWork(ctx, WeiboWorkEnqueueRequest{TargetID: "5020000000000002"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := mgr.WaitTasks(ctx, tk1.TaskID); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
+	testutil.NoError(t, mgr.WaitTasks(ctx, tk1.TaskID))
 
 	// 2. Safe re-check (mode == "") with truncated snippet "...全文" must NOT trip conflict and MUST keep fullLongText!
 	weiboPlanner.setPlan("5020000000000002", func(_ context.Context, _ int) (WorkDownloadPlan, error) {
@@ -650,9 +613,7 @@ func TestMixedV2AssetReuseAndMonotonicOriginLongTextProtection(t *testing.T) {
 		}, nil
 	})
 	tkTrunc, err := mgr.EnqueueWeiboWork(ctx, WeiboWorkEnqueueRequest{TargetID: "5020000000000002"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if err := mgr.WaitTasks(ctx, tkTrunc.TaskID); err != nil {
 		t.Fatalf("truncated snippet should be treated as safe no-op, got %v", err)
 	}
@@ -680,9 +641,7 @@ func TestMixedV2AssetReuseAndMonotonicOriginLongTextProtection(t *testing.T) {
 		}, nil
 	})
 	tkMixed, err := mgr.EnqueueWeiboWork(WithConflictResolution(ctx, ConflictResolveKeepBoth), WeiboWorkEnqueueRequest{TargetID: "5020000000000002"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if err := mgr.WaitTasks(ctx, tkMixed.TaskID); err != nil {
 		t.Fatalf("mixed V2 edit should reuse local pic_keep_1 and succeed, got %v", err)
 	}
@@ -713,12 +672,8 @@ func TestMixedV2AssetReuseAndMonotonicOriginLongTextProtection(t *testing.T) {
 		}, nil
 	})
 	tkFwd1, err := mgr.EnqueueWeiboWork(ctx, WeiboWorkEnqueueRequest{TargetID: "5030000000000003"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := mgr.WaitTasks(ctx, tkFwd1.TaskID); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
+	testutil.NoError(t, mgr.WaitTasks(ctx, tkFwd1.TaskID))
 
 	// Now Origin is deleted upstream (OriginUnavailable: true, 0 pages). Safe re-cache (mode == "") must preserve Origin + fromOrigin image!
 	weiboPlanner.setPlan("5030000000000003", func(_ context.Context, _ int) (WorkDownloadPlan, error) {
@@ -737,9 +692,7 @@ func TestMixedV2AssetReuseAndMonotonicOriginLongTextProtection(t *testing.T) {
 		}, nil
 	})
 	tkFwd2, err := mgr.EnqueueWeiboWork(ctx, WeiboWorkEnqueueRequest{TargetID: "5030000000000003"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if err := mgr.WaitTasks(ctx, tkFwd2.TaskID); err != nil {
 		t.Fatalf("safe re-cache with vanished origin failed: %v", err)
 	}
@@ -755,17 +708,11 @@ func TestMixedV2AssetReuseAndMonotonicOriginLongTextProtection(t *testing.T) {
 // Invariants #4 (Bilibili supplements) & #6 (Windows open-file lock rollback + fault-injection rollback + queue quota + UpgradeWithSource):
 func TestMonotonicBilibiliUpgradeWindowsFileLockRollbackAndQueueQuota(t *testing.T) {
 	v720, err := BuildSyntheticVideoM4S(60, 30)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	v1080, err := BuildSyntheticVideoM4S(60, 30)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	aBytes, err := BuildSyntheticAudioM4S(94)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	var maxQn atomic.Int32
 	maxQn.Store(64) // initially 720P, later 80 (1080P) on same CID
@@ -873,44 +820,32 @@ func TestMonotonicBilibiliUpgradeWindowsFileLockRollbackAndQueueQuota(t *testing
 	srvURL = srv.URL
 	dyPlanner := newFakeGenericWorkPlanner(site.Douyin)
 	mgr.RegisterWorkPlanner(dyPlanner)
-	if err := mgr.Start(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, mgr.Start(context.Background()))
 	defer mgr.Stop()
 
 	ctx := context.Background()
 
 	// 1. Cache 720P V1 with valid danmaku & subtitles.
 	tV1, err := mgr.EnqueueVideo(ctx, VideoEnqueueRequest{BVID: "BV19x411w7UP", Source: "manual"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	var ids []string
 	for _, tk := range tV1 {
 		ids = append(ids, tk.TaskID)
 	}
-	if err := mgr.WaitTasks(ctx, ids...); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, mgr.WaitTasks(ctx, ids...))
 
 	v1Meta, _, _ := libStore.GetItem("bilibili:video:BV19x411w7UP")
 	origDM, err := os.ReadFile(filepath.Join(v1Meta.ItemDir, "P01.danmaku.xml"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	origVTT, err := os.ReadFile(filepath.Join(v1Meta.ItemDir, "P01.zh-CN.vtt"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	// 2a. Test Windows open-file lock rollback during ConflictResolveKeepBoth!
 	// Hold an OS handle on P02.mp4 (without FILE_SHARE_DELETE on Windows) so P01.mp4 moves into .trace-prev-*
 	// and P02.mp4 fails os.Rename -> rollback() must restore P01.mp4 AND delete the archived snapshot!
 	if runtime.GOOS == "windows" {
 		lockedP2, err := os.Open(filepath.Join(v1Meta.ItemDir, "P02.mp4"))
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		tLock, err := mgr.EnqueueVideo(WithConflictResolution(ctx, ConflictResolveKeepBoth), VideoEnqueueRequest{BVID: "BV19x411w7UP", Source: "manual"})
 		if err != nil {
 			lockedP2.Close()

@@ -6,6 +6,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+
+	"trace.invalid/trace/internal/testutil"
 )
 
 func TestCanKeepLocalMetaAndOnDiskAcrossKindsAndSites(t *testing.T) {
@@ -14,12 +16,8 @@ func TestCanKeepLocalMetaAndOnDiskAcrossKindsAndSites(t *testing.T) {
 	writeFile := func(dir, rel string, data []byte) {
 		t.Helper()
 		full := filepath.Join(dir, filepath.FromSlash(rel))
-		if err := os.MkdirAll(filepath.Dir(full), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(full, data, 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.MkdirAll(filepath.Dir(full), 0o700))
+		testutil.NoError(t, os.WriteFile(full, data, 0o600))
 	}
 
 	t.Run("BilibiliVideoCoverAndStagingOnlyRejected", func(t *testing.T) {
@@ -205,9 +203,7 @@ func TestCanKeepLocalOnDiskSkipsSHA256AndRejectsInvalidFiles(t *testing.T) {
 	dir := t.TempDir()
 	payload := []byte("verified-mp4-bytes!")
 	validPath := filepath.Join(dir, "P01.mp4")
-	if err := os.WriteFile(validPath, payload, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(validPath, payload, 0o600))
 	validMeta := ItemMetadata{
 		Site:    "bilibili",
 		Kind:    "video",
@@ -238,9 +234,7 @@ func TestCanKeepLocalOnDiskSkipsSHA256AndRejectsInvalidFiles(t *testing.T) {
 
 	// Zero-byte file on disk.
 	zeroPath := filepath.Join(dir, "P03.mp4")
-	if err := os.WriteFile(zeroPath, nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(zeroPath, nil, 0o600))
 	zeroMeta := validMeta
 	zeroMeta.Parts = []VideoPartRecord{{Page: 1, File: "P03.mp4"}}
 	zeroMeta.Media = []MediaFile{{Role: "video", Path: "P03.mp4", Bytes: 0}}
@@ -250,9 +244,7 @@ func TestCanKeepLocalOnDiskSkipsSHA256AndRejectsInvalidFiles(t *testing.T) {
 
 	// Size mismatch without LocallyModified.
 	mismatchPath := filepath.Join(dir, "P04.mp4")
-	if err := os.WriteFile(mismatchPath, []byte("short"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(mismatchPath, []byte("short"), 0o600))
 	mismatchMeta := validMeta
 	mismatchMeta.Parts = []VideoPartRecord{{Page: 1, File: "P04.mp4"}}
 	mismatchMeta.Media = []MediaFile{{Role: "video", Path: "P04.mp4", Bytes: int64(len(payload)), SHA256: strings.Repeat("a", 64)}}
@@ -262,9 +254,7 @@ func TestCanKeepLocalOnDiskSkipsSHA256AndRejectsInvalidFiles(t *testing.T) {
 
 	// Temp file names (.part / .trace-*).
 	tempPath := filepath.Join(dir, ".trace-P05.mp4")
-	if err := os.WriteFile(tempPath, payload, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(tempPath, payload, 0o600))
 	tempMeta := validMeta
 	tempMeta.Parts = []VideoPartRecord{{Page: 1, File: ".trace-P05.mp4"}}
 	tempMeta.Media = []MediaFile{{Role: "video", Path: ".trace-P05.mp4", Bytes: int64(len(payload))}}
@@ -275,9 +265,7 @@ func TestCanKeepLocalOnDiskSkipsSHA256AndRejectsInvalidFiles(t *testing.T) {
 	// Symlink inside itemDir pointing to a valid external file of matching size.
 	outsideDir := t.TempDir()
 	outsideFile := filepath.Join(outsideDir, "outside.mp4")
-	if err := os.WriteFile(outsideFile, payload, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(outsideFile, payload, 0o600))
 	symlinkPath := filepath.Join(dir, "P06.mp4")
 	if err := os.Symlink(outsideFile, symlinkPath); err == nil {
 		symMeta := validMeta

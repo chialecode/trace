@@ -12,6 +12,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"trace.invalid/trace/internal/testutil"
 )
 
 // The user's own `rclone move` takes a finished part and
@@ -21,13 +23,9 @@ import (
 func TestCachingContinuesWhenFinishedFilesAreMovedAway(t *testing.T) {
 	t.Parallel()
 	vBytes, err := BuildSyntheticVideoM4S(30, 30)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	aBytes, err := BuildSyntheticAudioM4S(47)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	var srvURL string
 	var firstTask atomic.Value // func() string: P1's item folder
 	var videoHits [3]atomic.Int32
@@ -89,9 +87,7 @@ func TestCachingContinuesWhenFinishedFilesAreMovedAway(t *testing.T) {
 	mgr.UpdateSettings(cfg)
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	if err := mgr.Start(ctx); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, mgr.Start(ctx))
 	defer mgr.Stop()
 	tasks, err := mgr.EnqueueVideo(ctx, VideoEnqueueRequest{BVID: "BV1Mv411w7KC"})
 	if err != nil || len(tasks) != 2 {
@@ -137,13 +133,9 @@ func TestCachingContinuesWhenFinishedFilesAreMovedAway(t *testing.T) {
 func TestLegacyStreamPartResumesUnderTemporaryName(t *testing.T) {
 	t.Parallel()
 	vBytes, err := BuildSyntheticVideoM4S(60, 30)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	aBytes, err := BuildSyntheticAudioM4S(94)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	var srvURL string
 	var hold atomic.Bool
 	hold.Store(true)
@@ -209,9 +201,7 @@ func TestLegacyStreamPartResumesUnderTemporaryName(t *testing.T) {
 	mgr.UpdateSettings(cfg)
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	if err := mgr.Start(ctx); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, mgr.Start(ctx))
 	defer mgr.Stop()
 	defer close(release)
 	tasks, err := mgr.EnqueueVideo(ctx, VideoEnqueueRequest{BVID: "BV1Lg411w7KC"})

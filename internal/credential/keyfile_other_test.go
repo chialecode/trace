@@ -7,6 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"trace.invalid/trace/internal/testutil"
 )
 
 // On Linux the credential file is sealed under a random key file
@@ -16,9 +18,7 @@ func TestLinuxCredentialKeyFile(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "bilibili.bin")
 	store, _, err := Open(path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	const sess = "SENTINEL_LINUX_SESS_5d2e"
 	if _, err := store.SaveManual("SESSDATA="+sess+"; bili_jct=SENTINEL_LINUX_CSRF", "SENTINEL_LINUX_RT"); err != nil {
 		t.Fatal(err)
@@ -28,9 +28,7 @@ func TestLinuxCredentialKeyFile(t *testing.T) {
 		t.Fatalf("key file = %v %v", st, err)
 	}
 	raw, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	for _, s := range []string{sess, "SENTINEL_LINUX_CSRF", "SENTINEL_LINUX_RT"} {
 		if bytes.Contains(raw, []byte(s)) {
 			t.Fatalf("the credential file holds %s in plain text", s)
@@ -46,9 +44,7 @@ func TestLinuxCredentialKeyFile(t *testing.T) {
 		t.Fatal("sealed data opened with another site's entropy")
 	}
 
-	if err := os.Remove(filepath.Join(dir, KeyFileName)); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.Remove(filepath.Join(dir, KeyFileName)))
 	lost, _, err := Open(path)
 	if err != nil {
 		t.Fatalf("Open after the key file was lost: %v", err)
@@ -65,9 +61,7 @@ func TestLinuxCredentialKeyFile(t *testing.T) {
 
 	// The remote's token is sealed the same way.
 	tok := filepath.Join(dir, "remote-x.bin")
-	if err := SaveSecret(tok, RemoteTokenEntropy, []byte("SENTINEL_TOKEN_77")); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, SaveSecret(tok, RemoteTokenEntropy, []byte("SENTINEL_TOKEN_77")))
 	if b, _ := os.ReadFile(tok); bytes.Contains(b, []byte("SENTINEL_TOKEN_77")) {
 		t.Fatal("the token file holds the token in plain text")
 	}
@@ -78,12 +72,8 @@ func TestLinuxCredentialKeyFile(t *testing.T) {
 	// Symlink keyfile must be rejected.
 	symDir := t.TempDir()
 	target := filepath.Join(symDir, "other.key")
-	if err := os.WriteFile(target, bytes.Repeat([]byte("a"), 32), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(target, filepath.Join(symDir, KeyFileName)); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(target, bytes.Repeat([]byte("a"), 32), 0o600))
+	testutil.NoError(t, os.Symlink(target, filepath.Join(symDir, KeyFileName)))
 	if err := EnsureKeyFile(symDir); err == nil {
 		t.Fatal("EnsureKeyFile accepted symlink key file")
 	}

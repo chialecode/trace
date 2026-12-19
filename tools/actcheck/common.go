@@ -439,7 +439,7 @@ func parseHLSPlaylistSummary(status int, contentType string, raw []byte, include
 
 // resolveReceiptCommit returns the current source commit (with -dirty when the
 // working tree has modifications) via tools/internal/build.HeadInfo, falling back
-// to dist/trace-dev/VERSION.txt when git metadata is unavailable.
+// to dist/trace-local/VERSION.txt when git metadata is unavailable.
 func resolveReceiptCommit(root string) string {
 	if short, dirty, err := build.HeadInfo(root); err == nil && short != "" {
 		if dirty {
@@ -447,7 +447,7 @@ func resolveReceiptCommit(root string) string {
 		}
 		return short
 	}
-	raw, err := os.ReadFile(filepath.Join(root, "dist", "trace-dev", "VERSION.txt"))
+	raw, err := os.ReadFile(filepath.Join(root, "dist", "trace-local", "VERSION.txt"))
 	if err != nil {
 		return ""
 	}

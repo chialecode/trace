@@ -1,9 +1,9 @@
 {
   "$schema": "node_modules/@mygo/schema/mygo.schema.json",
-  "name": "trace",
+  "name": "TRACE",
   "slug": "trace",
   "identifier": "app.desktop.trace",
-  "version": "0.1.0",
+  "version": "0.1.5",
   "icon": "assets/icon.png",
   "publisher": "TRACE",
   "copyright": "© 2026 TRACE",
@@ -21,7 +21,7 @@
   },
   "windows": {
     "displayName": "TRACE",
-    "installDirName": "trace"
+    "installDirName": "TRACE"
   },
   "linux": {
     "webview": false

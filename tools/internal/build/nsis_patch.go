@@ -31,11 +31,13 @@ var (
 )
 
 // PatchInstallerScript rewrites MyGo's generated installer.nsi so that:
-//  1. The unconditional Start Menu CreateShortCut in the install Section
+//  1. tracePrepareFiles runs before SetOutPath, and uninstall removes only
+//     TRACE's installed files. Portable and custom data can live beside them.
+//  2. The unconditional Start Menu CreateShortCut in the install Section
 //     delegates to customStartMenuShortcut when defined by installerInclude.
-//  2. On non-stable channels (shortcut != "<exeStem>.lnk"), MyGo's automatic
+//  3. On non-stable channels (shortcut != "<exeStem>.lnk"), MyGo's automatic
 //     nsisRenamedShortcuts block that deletes "$SMPROGRAMS\<exeStem>.lnk" and
-//     "$DESKTOP\<exeStem>.lnk" is stripped so dev/test channels never disturb
+//     "$DESKTOP\<exeStem>.lnk" is stripped so test builds never disturb
 //     the stable channel's shortcuts.
 //
 // It preserves UTF-8 BOM and line endings, and fails loudly if the expected
@@ -65,22 +67,28 @@ func PatchInstallerScript(raw []byte) ([]byte, error) {
 	}
 	var matches []match
 	inInstallSection := false
-	installSectionStart := -1
-	installSectionEnd := -1
+	prepareAt, cleanupAt := -1, -1
+	inUninstallSection := false
 
 	for i, line := range lines {
 		trimmed := strings.TrimSpace(line)
 		switch {
 		case trimmed == "Section" || (strings.HasPrefix(trimmed, "Section ") && !strings.Contains(strings.ToLower(trimmed), "uninstall")):
 			inInstallSection = true
-			if installSectionStart < 0 {
-				installSectionStart = i
-			}
+		case trimmed == "Section \"Uninstall\"":
+			inUninstallSection = true
 		case trimmed == "SectionEnd":
-			if inInstallSection && installSectionEnd < 0 {
-				installSectionEnd = i
+			inInstallSection, inUninstallSection = false, false
+		case inInstallSection && trimmed == "SetOutPath \"$INSTDIR\"":
+			if prepareAt >= 0 {
+				return nil, errors.New("ambiguous installer.nsi SetOutPath")
 			}
-			inInstallSection = false
+			prepareAt = i
+		case inUninstallSection && trimmed == "RMDir /r \"$INSTDIR\"":
+			if cleanupAt >= 0 {
+				return nil, errors.New("ambiguous installer.nsi uninstall cleanup")
+			}
+			cleanupAt = i
 		}
 		if !inInstallSection {
 			continue
@@ -103,6 +111,9 @@ func PatchInstallerScript(raw []byte) ([]byte, error) {
 	}
 
 	m := matches[0]
+	if prepareAt < 0 || prepareAt >= m.idx || cleanupAt < 0 {
+		return nil, errors.New("installer.nsi missing install or uninstall directory hook")
+	}
 	exeStem := strings.TrimSuffix(m.exeName, filepath.Ext(m.exeName))
 	oldLnk := exeStem + ".lnk"
 	stripStart := -1
@@ -135,6 +146,13 @@ func PatchInstallerScript(raw []byte) ([]byte, error) {
 			out = append(out, m.indent+"; Stripped cross-channel "+oldLnk+" cleanup so this channel never touches another channel's shortcuts.")
 			i = stripEnd - 1
 			continue
+		}
+		if i == cleanupAt {
+			out = append(out, "  RMDir \"$INSTDIR\"")
+			continue
+		}
+		if i == prepareAt {
+			out = append(out, "  !ifmacrodef tracePrepareFiles", "    !insertmacro tracePrepareFiles", "  !endif")
 		}
 		if i == m.idx {
 			out = append(out,

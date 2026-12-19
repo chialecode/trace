@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"trace.invalid/trace/internal/storage"
+	"trace.invalid/trace/internal/testutil"
 )
 
 // Windows junctions report ModeIrregular rather than ModeSymlink. A
@@ -29,17 +30,11 @@ func TestJunctionInsideItemIsNeitherServedNorDeleted(t *testing.T) {
 	}
 
 	outside := filepath.Join(tmp, "outside")
-	if err := os.MkdirAll(outside, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(outside, 0o700))
 	victim := filepath.Join(outside, "01.jpg")
-	if err := os.WriteFile(victim, []byte("user image"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(victim, []byte("user image"), 0o600))
 	itemDir := filepath.Join(cacheDir, "bilibili", "1001", "dynamics", "900")
-	if err := os.MkdirAll(itemDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(itemDir, 0o700))
 	cmd := exec.Command("cmd", "/c", "mklink", "/J", filepath.Join(itemDir, "images"), outside)
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000}
 	if out, err := cmd.CombinedOutput(); err != nil {
@@ -101,19 +96,13 @@ func TestRebuildAndAddRootIgnoreWindowsJunction(t *testing.T) {
 	if err != nil {
 		t.Fatalf("OpenWithDataDir: %v", err)
 	}
-	if err := os.MkdirAll(cacheDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(cacheDir, 0o700))
 	outside := filepath.Join(tmp, "outside")
-	if err := os.MkdirAll(outside, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(outside, 0o700))
 	// Put a non-TRACE item.json outside: if WalkDir traversed the junction,
 	// RebuildIndex would rename it via BackupCorruptFile!
 	outsideJSON := filepath.Join(outside, "item.json")
-	if err := os.WriteFile(outsideJSON, []byte(`{"not":"trace"}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(outsideJSON, []byte(`{"not":"trace"}`), 0o600))
 	junc := filepath.Join(cacheDir, "linked_outside")
 	cmd := exec.Command("cmd", "/c", "mklink", "/J", junc, outside)
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000}
@@ -148,15 +137,11 @@ func TestRebuildAndAddRootIgnoreWindowsJunction(t *testing.T) {
 	// Swapping an itemDir to a junction within the 3s read-cache TTL must be
 	// caught immediately by ResolveItemPath (no TTL cache on writes/deletes).
 	swapDir := filepath.Join(cacheDir, "swap_item")
-	if err := os.MkdirAll(swapDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(swapDir, 0o700))
 	if !safeRegisteredPathRead(swapDir, "a.mp4") {
 		t.Fatal("expected real swapDir to pass read check")
 	}
-	if err := os.Remove(swapDir); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.Remove(swapDir))
 	cmd2 := exec.Command("cmd", "/c", "mklink", "/J", swapDir, outside)
 	cmd2.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000}
 	if out, err := cmd2.CombinedOutput(); err != nil {
@@ -180,15 +165,11 @@ func TestPruneEmptyMigratedExtraRootsSkipsWindowsJunctions(t *testing.T) {
 	t.Parallel()
 	tmp := t.TempDir()
 	activeDir := filepath.Join(tmp, "active-cache")
-	if err := os.MkdirAll(activeDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(activeDir, 0o700))
 
 	// 1. Extra root itself is a junction pointing to a real empty migration shell.
 	juncRootTarget := filepath.Join(tmp, "target-shell")
-	if err := os.MkdirAll(filepath.Join(juncRootTarget, "bilibili"), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(filepath.Join(juncRootTarget, "bilibili"), 0o700))
 	juncRoot := filepath.Join(tmp, "junction-extra-root")
 	cmd1 := exec.Command("cmd", "/c", "mklink", "/J", juncRoot, juncRootTarget)
 	cmd1.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000}
@@ -198,13 +179,9 @@ func TestPruneEmptyMigratedExtraRootsSkipsWindowsJunctions(t *testing.T) {
 
 	// 2. Real extra root whose bilibili subdir is a junction pointing to an empty dir.
 	realRootWithSiteJunc := filepath.Join(tmp, "root-with-site-junction")
-	if err := os.MkdirAll(realRootWithSiteJunc, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(realRootWithSiteJunc, 0o700))
 	siteJuncTarget := filepath.Join(tmp, "target-empty-site")
-	if err := os.MkdirAll(siteJuncTarget, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(siteJuncTarget, 0o700))
 	siteJunc := filepath.Join(realRootWithSiteJunc, "bilibili")
 	cmd2 := exec.Command("cmd", "/c", "mklink", "/J", siteJunc, siteJuncTarget)
 	cmd2.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000}
@@ -215,9 +192,7 @@ func TestPruneEmptyMigratedExtraRootsSkipsWindowsJunctions(t *testing.T) {
 	writeRootsLedgerFixture(t, tmp, []string{activeDir, juncRoot, realRootWithSiteJunc})
 
 	db, _, _, err := storage.OpenSQLite(filepath.Join(tmp, "library.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer db.Close()
 
 	store, err := OpenWithDataDir(db, activeDir, tmp)
@@ -246,19 +221,13 @@ func TestPruneAndMigrationSkipNestedAuthorAndKindWindowsJunctions(t *testing.T) 
 	t.Parallel()
 	tmp := t.TempDir()
 	activeDir := filepath.Join(tmp, "active-cache")
-	if err := os.MkdirAll(activeDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(activeDir, 0o700))
 
 	// 1. Extra root with a junction at the <author> level pointing to a real dir containing empty lives/.
 	authorJuncTarget := filepath.Join(tmp, "target-author-with-lives")
-	if err := os.MkdirAll(filepath.Join(authorJuncTarget, "lives"), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(filepath.Join(authorJuncTarget, "lives"), 0o700))
 	rootWithAuthorJunc := filepath.Join(tmp, "root-with-author-junction")
-	if err := os.MkdirAll(filepath.Join(rootWithAuthorJunc, "bilibili"), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(filepath.Join(rootWithAuthorJunc, "bilibili"), 0o700))
 	authorJunc := filepath.Join(rootWithAuthorJunc, "bilibili", "95001")
 	cmd1 := exec.Command("cmd", "/c", "mklink", "/J", authorJunc, authorJuncTarget)
 	cmd1.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000}
@@ -268,13 +237,9 @@ func TestPruneAndMigrationSkipNestedAuthorAndKindWindowsJunctions(t *testing.T) 
 
 	// 2. Extra root with a junction at the <kind> level (<site>/<author>/lives -> empty target).
 	kindJuncTarget := filepath.Join(tmp, "target-kind-empty")
-	if err := os.MkdirAll(kindJuncTarget, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(kindJuncTarget, 0o700))
 	rootWithKindJunc := filepath.Join(tmp, "root-with-kind-junction")
-	if err := os.MkdirAll(filepath.Join(rootWithKindJunc, "bilibili", "95002"), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(filepath.Join(rootWithKindJunc, "bilibili", "95002"), 0o700))
 	kindJunc := filepath.Join(rootWithKindJunc, "bilibili", "95002", "lives")
 	cmd2 := exec.Command("cmd", "/c", "mklink", "/J", kindJunc, kindJuncTarget)
 	cmd2.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000}
@@ -285,9 +250,7 @@ func TestPruneAndMigrationSkipNestedAuthorAndKindWindowsJunctions(t *testing.T) 
 	writeRootsLedgerFixture(t, tmp, []string{activeDir, rootWithAuthorJunc, rootWithKindJunc})
 
 	db, _, _, err := storage.OpenSQLite(filepath.Join(tmp, "library.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer db.Close()
 
 	store, err := OpenWithDataDir(db, activeDir, tmp)
@@ -318,21 +281,15 @@ func TestPruneAndMigrationSkipNestedAuthorAndKindWindowsJunctions(t *testing.T) 
 	migOld := filepath.Join(tmp, "mig-old-with-junctions")
 	migNew := filepath.Join(tmp, "mig-new-dest")
 	dbMig, _, _, err := storage.OpenSQLite(filepath.Join(tmp, "mig-junc.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer dbMig.Close()
 	migStore, err := OpenWithDataDir(dbMig, migOld, filepath.Join(tmp, "mig-data"))
 	if err != nil {
 		t.Fatalf("OpenWithDataDir mig: %v", err)
 	}
 	vidDir := filepath.Join(migOld, "bilibili", "1001", "videos", "BV1juncMig01")
-	if err := os.MkdirAll(vidDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(vidDir, "P01.mp4"), []byte("synthetic-mp4"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(vidDir, 0o700))
+	testutil.NoError(t, os.WriteFile(filepath.Join(vidDir, "P01.mp4"), []byte("synthetic-mp4"), 0o600))
 	if _, err := migStore.SaveItem(vidDir, ItemMetadata{
 		Version: 1, Site: "bilibili", Kind: "video", ID: "BV1juncMig01", Status: "complete",
 		Author: ItemAuthor{Site: "bilibili", Mid: 1001, UID: "1001", Name: "合成UP"},
@@ -347,9 +304,7 @@ func TestPruneAndMigrationSkipNestedAuthorAndKindWindowsJunctions(t *testing.T) 
 	if out, err := cmd3.CombinedOutput(); err != nil {
 		t.Skipf("cannot create migration author junction: %v %s", err, out)
 	}
-	if err := os.MkdirAll(filepath.Join(migOld, "bilibili", "95012"), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(filepath.Join(migOld, "bilibili", "95012"), 0o700))
 	migKindJunc := filepath.Join(migOld, "bilibili", "95012", "lives")
 	cmd4 := exec.Command("cmd", "/c", "mklink", "/J", migKindJunc, kindJuncTarget)
 	cmd4.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000}

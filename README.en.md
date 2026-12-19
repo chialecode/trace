@@ -38,12 +38,12 @@ Runs on Windows 10/11 desktop, with an optional headless Linux server and a LAN 
 
 ## Quick Start
 
-**1 · Clone and run**. Public installers are not published yet—launch from source on Windows with an isolated data folder so your system directories stay untouched:
+**1 · Clone and run**. Public installers are not published yet—launch from source on Windows in a separate PowerShell session with isolated data and cache folders:
 
 ```powershell
 git clone 本地工程记录
 cd trace
-$env:TRACE_DATA_DIR='tmp/dev-data'; go tool mygo dev
+$env:TRACE_CHANNEL='test'; $env:TRACE_DATA_DIR='tmp/dev-data'; $env:TRACE_CACHE_DIR='tmp/dev-cache'; go tool mygo dev
 ```
 
 <sub>Requires Windows 10/11 (x64) and Go 1.27.5 (pinned in `go.mod`, native rendering via MyGo v0.11 without Node.js, CGO, or WebView2). To build and install a local per-user package, run `go run ./tools/package -install`. Place an empty `portable.flag` beside the binary or set `TRACE_PORTABLE=1` for portable mode; uninstalling via Windows "Installed apps" keeps all your data and cached media intact. See [Documentation](#documentation) below for Linux server and Android setup.</sub>

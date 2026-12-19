@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"trace.invalid/trace/internal/site"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func syntheticPayload(prefix []byte, size int, fill byte) []byte {
@@ -408,12 +409,8 @@ func TestRangeResumeExistingPartAgainstDifferentSizeCandidateResetsWithoutPoison
 
 	dir := t.TempDir()
 	dest := filepath.Join(dir, "images", "05.img.part")
-	if err := os.MkdirAll(filepath.Dir(dest), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(dest+".part", jpegPrefix, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(filepath.Dir(dest), 0o700))
+	testutil.NoError(t, os.WriteFile(dest+".part", jpegPrefix, 0o600))
 	task := Task{
 		TaskID:  "dl-stale-part",
 		Site:    string(site.Douyin),
@@ -508,9 +505,7 @@ func TestRangeMalformedContentRangeAndOversizedImageStillRejected(t *testing.T) 
 		mgr.SetChunkSize(8192)
 		dir := t.TempDir()
 		dest := filepath.Join(dir, "huge.jpg")
-		if err := os.WriteFile(dest+".part", jpegPrefix, 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.WriteFile(dest+".part", jpegPrefix, 0o600))
 		task := Task{
 			TaskID:  "dl-huge-rot",
 			Site:    string(site.Douyin),
@@ -545,9 +540,7 @@ func TestRangeMalformedContentRangeAndOversizedImageStillRejected(t *testing.T) 
 		mgr.SetBackoffScale(time.Millisecond)
 		dir := t.TempDir()
 		dest := filepath.Join(dir, "badstart.jpg")
-		if err := os.WriteFile(dest+".part", jpegPrefix, 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.WriteFile(dest+".part", jpegPrefix, 0o600))
 		task := Task{
 			TaskID:  "dl-bad-start",
 			Site:    string(site.Douyin),

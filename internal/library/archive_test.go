@@ -13,6 +13,7 @@ import (
 
 	"trace.invalid/trace/internal/site"
 	"trace.invalid/trace/internal/storage"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func sha256HexBytes(b []byte) string {
@@ -37,9 +38,7 @@ func TestArchiveItemSnapshotAndCollisionSuffixes(t *testing.T) {
 
 	// 1. Bilibili video with supplements + user-placed file.
 	vidDir := filepath.Join(cacheDir, "bilibili", "1001", "videos", "BV17x411w7KC")
-	if err := os.MkdirAll(vidDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(vidDir, 0o700))
 	mp4Bytes := []byte("synthetic-v1-mp4-payload")
 	dmBytes := []byte("<d>v1-danmaku</d>")
 	vttBytes := []byte("WEBVTT\n\n00:00.000 --> 00:01.000\nv1 sub\n")
@@ -55,9 +54,7 @@ func TestArchiveItemSnapshotAndCollisionSuffixes(t *testing.T) {
 		"cover.jpg":       coverBytes,
 		"notes.txt":       userNotes,
 	} {
-		if err := os.WriteFile(filepath.Join(vidDir, name), data, 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.WriteFile(filepath.Join(vidDir, name), data, 0o600))
 	}
 
 	origSaved, err := store.SaveItem(vidDir, ItemMetadata{
@@ -153,17 +150,11 @@ func TestArchiveItemSnapshotAndCollisionSuffixes(t *testing.T) {
 
 	// 2. Bilibili dynamic with orig.json + Weibo post with NotePages/Origin/Via/EditCount.
 	dynDir := filepath.Join(cacheDir, "bilibili", "1001", "dynamics", "88990011")
-	if err := os.MkdirAll(filepath.Join(dynDir, "images"), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(filepath.Join(dynDir, "images"), 0o700))
 	imgBytes := []byte("dyn-img-1")
 	origJSONBytes := []byte(`{"id":"776655","text":"origin snapshot"}`)
-	if err := os.WriteFile(filepath.Join(dynDir, "images", "01.jpg"), imgBytes, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dynDir, "orig.json"), origJSONBytes, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(filepath.Join(dynDir, "images", "01.jpg"), imgBytes, 0o600))
+	testutil.NoError(t, os.WriteFile(filepath.Join(dynDir, "orig.json"), origJSONBytes, 0o600))
 	dynSaved, err := store.SaveItem(dynDir, ItemMetadata{
 		Version: 1,
 		ID:      "dynamic:88990011",
@@ -178,9 +169,7 @@ func TestArchiveItemSnapshotAndCollisionSuffixes(t *testing.T) {
 			{Role: "image", Path: "images/01.jpg", Bytes: int64(len(imgBytes)), SHA256: sha256HexBytes(imgBytes)},
 		},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	dynArch, err := store.ArchiveItemSnapshot(dynSaved.ItemKey, archiveTs)
 	if err != nil {
 		t.Fatalf("ArchiveItemSnapshot dynamic: %v", err)
@@ -195,16 +184,12 @@ func TestArchiveIndependentDeleteAndCountsAndUpgrades(t *testing.T) {
 	t.Parallel()
 	tmp := t.TempDir()
 	db, _, _, err := storage.OpenSQLite(filepath.Join(tmp, "library.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer db.Close()
 
 	cacheDir := filepath.Join(tmp, "cache")
 	store, err := OpenWithDataDir(db, cacheDir, tmp)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	archiveTs := time.Now().UTC().Add(-time.Minute).Truncate(time.Second)
 
@@ -227,9 +212,7 @@ func TestArchiveIndependentDeleteAndCountsAndUpgrades(t *testing.T) {
 		Media:            []MediaFile{{Role: "video", Path: "P01.mp4", Bytes: int64(len(v1Data)), SHA256: sha256HexBytes(v1Data)}},
 		Parts:            []VideoPartRecord{{CID: 101, Page: 1, File: "P01.mp4"}},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	archVid, err := store.ArchiveItemSnapshot(liveVid.ItemKey, archiveTs)
 	if err != nil {
 		t.Fatalf("ArchiveItemSnapshot liveVid: %v", err)
@@ -258,9 +241,7 @@ func TestArchiveIndependentDeleteAndCountsAndUpgrades(t *testing.T) {
 		Media:        []MediaFile{{Role: "image", Path: "images/01.jpg", Bytes: int64(len(wbImg)), SHA256: sha256HexBytes(wbImg)}},
 		NotePages:    []NotePageRecord{{Index: 1, Kind: "image", MediaID: "pic_v1", Image: "images/01.jpg"}},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	archWB, err := store.ArchiveItemSnapshot(liveWB.ItemKey, archiveTs)
 	if err != nil {
 		t.Fatalf("ArchiveItemSnapshot liveWB: %v", err)
@@ -372,9 +353,7 @@ func TestRecoverInterruptedItemSwapStartupAndRefresh(t *testing.T) {
 	cacheDir := filepath.Join(tmp, "cache")
 
 	db, _, _, err := storage.OpenSQLite(dbPath)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	store, err := OpenWithDataDir(db, cacheDir, tmp)
 	if err != nil {
 		db.Close()
@@ -470,9 +449,7 @@ func TestRecoverInterruptedItemSwapStartupAndRefresh(t *testing.T) {
 	_ = db.Close()
 
 	db2, _, _, err := storage.OpenSQLite(dbPath)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer db2.Close()
 	store2, err := OpenWithDataDir(db2, cacheDir, tmp)
 	if err != nil {
@@ -489,14 +466,10 @@ func TestRecoverInterruptedItemSwapStartupAndRefresh(t *testing.T) {
 	// Case C: Missing/recreated library.db followed by RebuildIndex must recover .trace-prev-* BEFORE marking missing_files!
 	rebuildPrev := filepath.Join(itemDir, SwapPrevDirPrefix+"rebuild")
 	_ = os.MkdirAll(rebuildPrev, 0o700)
-	if err := os.Rename(filepath.Join(itemDir, "video.mp4"), filepath.Join(rebuildPrev, "video.mp4.part")); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.Rename(filepath.Join(itemDir, "video.mp4"), filepath.Join(rebuildPrev, "video.mp4.part")))
 	freshDBPath := filepath.Join(tmp, "library_recreated.db")
 	db3, _, _, err := storage.OpenSQLite(freshDBPath)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer db3.Close()
 	store3, err := OpenWithDataDir(db3, cacheDir, tmp)
 	if err != nil {
@@ -521,9 +494,7 @@ func TestStageDirProtectorOnOpenAndRebuildIndex(t *testing.T) {
 	cacheDir := filepath.Join(tmp, "cache")
 
 	db, _, _, err := storage.OpenSQLite(dbPath)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	store, err := OpenWithDataDir(db, cacheDir, tmp)
 	if err != nil {
 		_ = db.Close()
@@ -566,23 +537,13 @@ func TestStageDirProtectorOnOpenAndRebuildIndex(t *testing.T) {
 	protectedFile := filepath.Join(protectedStage, "video.mp4.part")
 	orphanStage := filepath.Join(itemDir, SwapStageDirPrefix+"startup-orphan")
 	orphanFile := filepath.Join(orphanStage, "video.mp4.part")
-	if err := os.MkdirAll(protectedStage, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(orphanStage, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(protectedFile, []byte("owned-stage-bytes"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(orphanFile, []byte("orphan-stage-bytes"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(protectedStage, 0o700))
+	testutil.NoError(t, os.MkdirAll(orphanStage, 0o700))
+	testutil.NoError(t, os.WriteFile(protectedFile, []byte("owned-stage-bytes"), 0o600))
+	testutil.NoError(t, os.WriteFile(orphanFile, []byte("orphan-stage-bytes"), 0o600))
 
 	db2, _, _, err := storage.OpenSQLite(dbPath)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer db2.Close()
 
 	protectorCalls := 0
@@ -606,25 +567,15 @@ func TestStageDirProtectorOnOpenAndRebuildIndex(t *testing.T) {
 	}
 
 	// Part 2: SetStageDirProtector protects stage dirs during RebuildIndex swap recovery.
-	if err := os.Remove(filepath.Join(itemDir, "video.mp4")); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.Remove(filepath.Join(itemDir, "video.mp4")))
 	rebuildProtected := filepath.Join(itemDir, SwapStageDirPrefix+"rebuild-owned")
 	rebuildProtectedFile := filepath.Join(rebuildProtected, "video.mp4.part")
 	rebuildOrphan := filepath.Join(itemDir, SwapStageDirPrefix+"rebuild-orphan")
 	rebuildOrphanFile := filepath.Join(rebuildOrphan, "video.mp4.part")
-	if err := os.MkdirAll(rebuildProtected, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(rebuildOrphan, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(rebuildProtectedFile, []byte("rebuild-owned-bytes"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(rebuildOrphanFile, []byte("rebuild-orphan-bytes"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(rebuildProtected, 0o700))
+	testutil.NoError(t, os.MkdirAll(rebuildOrphan, 0o700))
+	testutil.NoError(t, os.WriteFile(rebuildProtectedFile, []byte("rebuild-owned-bytes"), 0o600))
+	testutil.NoError(t, os.WriteFile(rebuildOrphanFile, []byte("rebuild-orphan-bytes"), 0o600))
 
 	protectMap := map[string]bool{
 		pathKey(protectedStage):   true,
@@ -692,34 +643,22 @@ func TestConflictStageDirValidationAndSafeRemoval(t *testing.T) {
 
 	root := t.TempDir()
 	itemDir := filepath.Join(root, "weibo", "1001", "posts", "9001")
-	if err := os.MkdirAll(itemDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(itemDir, 0o700))
 	siblingFile := filepath.Join(itemDir, "user-note.txt")
-	if err := os.WriteFile(siblingFile, []byte("keep-me"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(siblingFile, []byte("keep-me"), 0o600))
 
 	stageDir, err := ResolveConflictStageDir(itemDir, validName)
 	if err != nil {
 		t.Fatalf("ResolveConflictStageDir: %v", err)
 	}
 	nestedDir := filepath.Join(stageDir, "images")
-	if err := os.MkdirAll(nestedDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(stageDir, "stage-manifest.json"), []byte(`{"version":1}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(nestedDir, "01.jpg.part"), []byte("staged-bytes"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(nestedDir, 0o700))
+	testutil.NoError(t, os.WriteFile(filepath.Join(stageDir, "stage-manifest.json"), []byte(`{"version":1}`), 0o600))
+	testutil.NoError(t, os.WriteFile(filepath.Join(nestedDir, "01.jpg.part"), []byte("staged-bytes"), 0o600))
 
 	// Refuse non-prefix directory or sibling directory outside stageDir.
 	otherDir := filepath.Join(itemDir, "images")
-	if err := os.MkdirAll(otherDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(otherDir, 0o700))
 	if err := RemoveConflictStageDirSafe(itemDir, otherDir); err == nil {
 		t.Fatal("RemoveConflictStageDirSafe must refuse non-conflict-stage directory")
 	}
@@ -727,25 +666,19 @@ func TestConflictStageDirValidationAndSafeRemoval(t *testing.T) {
 		t.Fatal("RemoveConflictStageDirSafe must refuse .trace-stage-* directory")
 	}
 	outsideStage := filepath.Join(root, validName)
-	if err := os.MkdirAll(outsideStage, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(outsideStage, 0o700))
 	if err := RemoveConflictStageDirSafe(itemDir, outsideStage); err == nil {
 		t.Fatal("RemoveConflictStageDirSafe must refuse directory outside itemDir")
 	}
 	nestedStage := filepath.Join(otherDir, validName)
-	if err := os.MkdirAll(nestedStage, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(nestedStage, 0o700))
 	if err := RemoveConflictStageDirSafe(itemDir, nestedStage); err == nil {
 		t.Fatal("RemoveConflictStageDirSafe must refuse non-direct-child stage directory")
 	}
 
 	// Refuse symlink inside stageDir when OS allows symlink creation.
 	linkTarget := filepath.Join(root, "outside-secret.txt")
-	if err := os.WriteFile(linkTarget, []byte("secret"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(linkTarget, []byte("secret"), 0o600))
 	linkPath := filepath.Join(stageDir, "escape.link")
 	if symErr := os.Symlink(linkTarget, linkPath); symErr == nil {
 		if err := RemoveConflictStageDirSafe(itemDir, stageDir); err == nil {
@@ -780,23 +713,15 @@ func TestConflictStageDirIgnoredByRebuildAndSwapRecovery(t *testing.T) {
 	dbPath := filepath.Join(tmp, "library.db")
 	cacheDir := filepath.Join(tmp, "cache")
 	db, _, _, err := storage.OpenSQLite(dbPath)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer db.Close()
 	store, err := OpenWithDataDir(db, cacheDir, tmp)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	itemDir := filepath.Join(cacheDir, "weibo", "2002", "posts", "9002")
-	if err := os.MkdirAll(filepath.Join(itemDir, "images"), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(filepath.Join(itemDir, "images"), 0o700))
 	imgBytes := []byte("v1-image-bytes")
-	if err := os.WriteFile(filepath.Join(itemDir, "images", "01.jpg"), imgBytes, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(filepath.Join(itemDir, "images", "01.jpg"), imgBytes, 0o600))
 	saved, err := store.SaveItem(itemDir, ItemMetadata{
 		Version: 1,
 		ID:      "dynamic:9002",
@@ -817,17 +742,11 @@ func TestConflictStageDirIgnoredByRebuildAndSwapRecovery(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ResolveConflictStageDir: %v", err)
 	}
-	if err := os.MkdirAll(filepath.Join(stageDir, "images"), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(filepath.Join(stageDir, "images"), 0o700))
 	manifestFile := filepath.Join(stageDir, "stage-manifest.json")
 	stagedPart := filepath.Join(stageDir, "images", "01.jpg.part")
-	if err := os.WriteFile(manifestFile, []byte(`{"version":1,"conflictId":"cf_stagekeep01"}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(stagedPart, []byte("v2-staged-image-bytes"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(manifestFile, []byte(`{"version":1,"conflictId":"cf_stagekeep01"}`), 0o600))
+	testutil.NoError(t, os.WriteFile(stagedPart, []byte("v2-staged-image-bytes"), 0o600))
 
 	if HasInterruptedSwapDirs(itemDir) {
 		t.Fatal("HasInterruptedSwapDirs must ignore .trace-conflict-stage-*")

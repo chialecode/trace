@@ -30,6 +30,7 @@ import (
 	"trace.invalid/trace/internal/site/weibo"
 	"trace.invalid/trace/internal/site/x"
 	"trace.invalid/trace/internal/subscription"
+	"trace.invalid/trace/internal/testutil"
 )
 
 const (
@@ -1184,12 +1185,8 @@ func TestServicePerfOptimizations(t *testing.T) {
 
 	// 1. Seed a library item and verify GetLibraryItemMetaOnly matches GetLibraryItem.
 	itemDir := filepath.Join(h.backend.GetSettings().CacheDir, "x", synthXCreatorRestID, "posts", "1791257321273779999")
-	if err := os.MkdirAll(itemDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(itemDir, "cover.jpg"), h.pngBytes, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(itemDir, 0o700))
+	testutil.NoError(t, os.WriteFile(filepath.Join(itemDir, "cover.jpg"), h.pngBytes, 0o600))
 	saved, err := h.backend.LibraryStore().SaveItem(itemDir, library.ItemMetadata{
 		Version: 1,
 		ID:      "dynamic:1791257321273779999",

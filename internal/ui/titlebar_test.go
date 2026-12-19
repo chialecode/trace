@@ -50,8 +50,15 @@ func TestImmersiveTitleBarKeepsControlsClearOfWindowButtons(t *testing.T) {
 		}
 		// The mark is not a button and may sit in the drag strip; the first
 		// page button lines up with the panel's first row (DEC-057).
-		if _, ok := tt.Find("TRACE 标志"); !ok {
+		mark, ok := tt.Find("TRACE 标志")
+		if !ok {
 			t.Fatalf("width=%d: no TRACE mark on the rail", w)
+		}
+		// Sample the blue trail so a text placeholder with the same label fails.
+		x, y := int(mark.X+mark.W/2-5), int(mark.Y+mark.H/2)
+		red, green, blue, _ := tt.Image().At(x, y).RGBA()
+		if green < red+0x4000 || blue < red+0x4000 {
+			t.Fatalf("width=%d: missing blue trail in rail logo at %d,%d", w, x, y)
 		}
 		home, ok := tt.Find("主页")
 		if !ok || home.Y < bar.Height {

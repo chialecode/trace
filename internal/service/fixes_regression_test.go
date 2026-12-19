@@ -21,6 +21,7 @@ import (
 	"trace.invalid/trace/internal/site/bilibili"
 	"trace.invalid/trace/internal/site/douyin"
 	"trace.invalid/trace/internal/subscription"
+	"trace.invalid/trace/internal/testutil"
 	"trace.invalid/trace/internal/transfer"
 )
 
@@ -94,9 +95,7 @@ func TestAvatarFetchRespectsPerSiteAuthGate(t *testing.T) {
 		Desktop:          NewMockDesktop(),
 		DisableBgWorkers: true,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	// Only Bilibili is logged in; Douyin is logged out.
 	seedBiliLogin(t, b)
 	if _, err := b.CreateSubscription("dy-creator", "", []subscription.AccountRef{
@@ -105,9 +104,7 @@ func TestAvatarFetchRespectsPerSiteAuthGate(t *testing.T) {
 		t.Fatal(err)
 	}
 	b.rememberAccountAvatar("douyin", "sec_dy_1", srv.URL+"/avatar.png")
-	if err := b.Close(); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, b.Close())
 	if got := hits.Load(); got != 0 {
 		t.Fatalf("expected 0 avatar requests for logged-out Douyin site, got %d", got)
 	}
@@ -229,9 +226,7 @@ func TestDouyinUncertainEmptyTriggersBackoffAndEmptyHasMoreAdvances(t *testing.T
 			StartupMaxDelay:     time.Second,
 		},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer b.Close()
 	seedDouyinLogin(t, b)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -241,9 +236,7 @@ func TestDouyinUncertainEmptyTriggersBackoffAndEmptyHasMoreAdvances(t *testing.T
 	task, err := b.EnqueueCacheQueue(ctx, CacheQueueRequest{
 		Site: "douyin", List: "works", User: "MS4wLjABAAAA_synth_uncertain_01", UserName: "Creator",
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	got := waitQueuePredicate(t, b, task.ID, "waiting_backoff on UncertainEmpty", func(q CacheQueueTask) bool {
 		return q.Status == CacheQueueWaitingBackoff || q.Status == CacheQueueCompleted
 	})
@@ -275,9 +268,7 @@ func TestDouyinUncertainEmptyTriggersBackoffAndEmptyHasMoreAdvances(t *testing.T
 	t2, err := b.enqueueCacheQueueWithPager(site.Bilibili, "videos", "2002", CacheQueueRequest{
 		Site: "bilibili", List: "videos", User: "2002", UserName: "BiliUP",
 	}, nil, pager)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	// Empty page with HasMore=true must arm a skipped-page cooldown before fetching page 2 (no spin-storm).
 	// Wait for t2 itself to enter CacheQueueWaiting (Part 1's Douyin task also has a pending timer on clk).
 	waitQueuePredicate(t, b, t2.ID, "waiting after empty page", func(q CacheQueueTask) bool {
@@ -297,9 +288,7 @@ func TestDouyinLiveIncidentsPreservedAndStoppedPartNotProbed(t *testing.T) {
 	t.Parallel()
 	itemDir := t.TempDir()
 	partFile := filepath.Join(itemDir, "part-001.flv.part")
-	if err := os.WriteFile(partFile, []byte("synthetic-flv-bytes"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(partFile, []byte("synthetic-flv-bytes"), 0o600))
 	incident := library.LiveIncident{Kind: library.LiveIncidentReconnect, At: "2026-11-20T00:00:00Z", Count: 2}
 
 	stopped := mapRoomToAccountState(live.RoomState{
@@ -358,9 +347,7 @@ func TestCacheQueueSurvivesAppClosedDownloadWithoutExitingLoop(t *testing.T) {
 			return queueEnqueued{taskIDs: []string{"dl-app-closed"}, itemKey: "bilibili:video:BV1CLOSED01", title: "Closed"}, nil
 		},
 	}}, func(context.Context, string) ([]queueCandidate, string, bool, error) { return nil, "", false, nil })
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	got1 := waitQueuePredicate(t, b, t1.ID, "paused with app_closed", func(q CacheQueueTask) bool {
 		return q.Status == CacheQueuePaused && q.PauseReason == "app_closed"
 	})
@@ -377,9 +364,7 @@ func TestCacheQueueSurvivesAppClosedDownloadWithoutExitingLoop(t *testing.T) {
 			return queueEnqueued{itemKey: "bilibili:video:BV1NEXT0002", title: "Next"}, nil
 		},
 	}}, func(context.Context, string) ([]queueCandidate, string, bool, error) { return nil, "", false, nil })
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	got2 := waitQueuePredicate(t, b, t2.ID, "completed while loop stayed alive", func(q CacheQueueTask) bool {
 		return q.Status == CacheQueueCompleted
 	})
@@ -460,9 +445,7 @@ func TestMultiPartVideoPersistsPendingPagesAcrossRestart(t *testing.T) {
 			CacheQueueRand:   func(int) int { return 0 },
 			CacheQueuePacing: pacing,
 		})
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		return b
 	}
 
@@ -497,19 +480,13 @@ func TestMultiPartVideoPersistsPendingPagesAcrossRestart(t *testing.T) {
 		},
 		rt: cacheQueueRuntime{seenKeys: map[string]bool{}},
 	})
-	if err := b1.queue.saveLocked(); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, b1.queue.saveLocked())
 	b1.queue.mu.Unlock()
-	if err := b1.Close(); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, b1.Close())
 
 	// Verify activePendingPages survived serialization to cache-queue.json.
 	raw, err := os.ReadFile(filepath.Join(loc.DataDir, cacheQueueFileName))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	var persisted cacheQueueFile
 	if err := json.Unmarshal(raw, &persisted); err != nil || len(persisted.Tasks) != 1 || len(persisted.Tasks[0].ActivePendingPages) != 1 || persisted.Tasks[0].ActivePendingPages[0] != 2 {
 		t.Fatalf("expected activePendingPages=[2] persisted in cache-queue.json, got err=%v tasks=%+v", err, persisted.Tasks)
@@ -569,9 +546,7 @@ func TestRemoteProfileIsolationAndAllowMovedFiles(t *testing.T) {
 		Desktop:          NewMockDesktop(),
 		DisableBgWorkers: false,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer b.Close()
 
 	if !b.LibraryStore().AllowMovedFiles() {
@@ -621,15 +596,11 @@ func TestPauseAllActiveWorkPreservesAuthenticatedSite(t *testing.T) {
 	qBili, err := b.enqueueCacheQueueWithPager(site.Bilibili, "videos", "100", CacheQueueRequest{
 		Site: "bilibili", List: "videos", User: "100",
 	}, nil, pager)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	qDy, err := b.enqueueCacheQueueWithPager(site.Douyin, "works", "sec_100", CacheQueueRequest{
 		Site: "douyin", List: "works", User: "sec_100",
 	}, nil, pager)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	// Expire ONLY Douyin; Bilibili remains logged in.
 	if _, err := b.douyinCred.MarkState("expired", "expired"); err != nil {
@@ -664,9 +635,7 @@ func TestRemoteSyncStateConcurrencyAndServerStatusWhenLoggedOut(t *testing.T) {
 		Desktop:          NewMockDesktop(),
 		DisableBgWorkers: true,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer b.Close()
 
 	if _, err := b.subs.Create("CreatorA", "", []subscription.AccountRef{{Site: "bilibili", UID: "42", Name: "UP42"}}, subscription.SubRules{}); err != nil {
@@ -726,9 +695,7 @@ func TestConnectRemotePreservesOldTokenOnFailureAndCloseClosesClient(t *testing.
 		Desktop:          NewMockDesktop(),
 		DisableBgWorkers: true,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer b.Close()
 
 	ctx := context.Background()
@@ -742,9 +709,7 @@ func TestConnectRemotePreservesOldTokenOnFailureAndCloseClosesClient(t *testing.
 	if _, err := b.RemoteStatus(ctx); err != nil {
 		t.Fatalf("previous remote connection broken after failed ConnectRemote: %v", err)
 	}
-	if err := b.Close(); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, b.Close())
 	b.remote.mu.Lock()
 	c := b.remote.client
 	b.remote.mu.Unlock()
@@ -771,9 +736,7 @@ func TestLogRedactionCoversRemoteTokensCSRFAndQRCodeKey(t *testing.T) {
 		b.logInfo(tc.line)
 	}
 	raw, err := os.ReadFile(b.logPath)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	text := string(raw)
 	for _, tc := range sentinels {
 		if strings.Contains(text, tc.secret) {
@@ -781,9 +744,7 @@ func TestLogRedactionCoversRemoteTokensCSRFAndQRCodeKey(t *testing.T) {
 		}
 	}
 	lines, err := b.RecentLogs(500)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	joined := strings.Join(lines, "\n")
 	for _, tc := range sentinels {
 		if strings.Contains(joined, tc.secret) {
@@ -799,15 +760,11 @@ func TestTransferJobsConcurrencyCleanupAndCloseSafety(t *testing.T) {
 		Desktop:          NewMockDesktop(),
 		DisableBgWorkers: true,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	srcDir := t.TempDir()
 	job, err := b.StartImportScan(srcDir)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if job.ID == "" || job.Status != TransferScanning {
 		t.Fatalf("unexpected initial scan job: %+v", job)
 	}
@@ -832,9 +789,7 @@ func TestTransferJobsConcurrencyCleanupAndCloseSafety(t *testing.T) {
 	}
 
 	runJob, err := b.StartImport(job.ID, transfer.Choices{})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if runJob.FinishedAt != "" {
 		t.Fatalf("StartImport must clear previous scan FinishedAt, got %q", runJob.FinishedAt)
 	}
@@ -861,9 +816,7 @@ func TestTransferJobsConcurrencyCleanupAndCloseSafety(t *testing.T) {
 	}
 
 	// Closing backend must safely reject new background transfer jobs without panicking on WaitGroup.
-	if err := b.Close(); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, b.Close())
 	if _, err := b.StartImportScan(srcDir); err == nil {
 		t.Fatal("expected StartImportScan after Close to return an error")
 	}
@@ -898,9 +851,7 @@ func TestLiveStatusesAndStartRecordingFilterRequestedBilibiliUID(t *testing.T) {
 		Desktop:          NewMockDesktop(),
 		DisableBgWorkers: true,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer b.Close()
 	seedBiliLogin(t, b)
 	ctx := context.Background()
@@ -910,9 +861,7 @@ func TestLiveStatusesAndStartRecordingFilterRequestedBilibiliUID(t *testing.T) {
 	}
 	// Requesting status for uid 200 must NOT return uid 100.
 	got, err := b.LiveStatuses(ctx, []string{"bilibili:200"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	for _, st := range got {
 		if st.UID != "200" {
 			t.Fatalf("LiveStatuses(bilibili:200) leaked unrelated room: %+v", st)
@@ -1016,9 +965,7 @@ func TestAccountReplacementAndAuthExpiryDoNotDeadlockWithActiveLiveRecording(t *
 		Desktop:          NewMockDesktop(),
 		DisableBgWorkers: true,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer b.Close()
 
 	ctx := context.Background()
@@ -1066,9 +1013,7 @@ func TestPrunePreviewDirEvictsOldestFilesAndKeepsLatest(t *testing.T) {
 	var paths []string
 	for i := 0; i < 6; i++ {
 		p := filepath.Join(dir, fmt.Sprintf("preview_%02d.mp4", i))
-		if err := os.WriteFile(p, make([]byte, 100), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.WriteFile(p, make([]byte, 100), 0o600))
 		mt := base.Add(time.Duration(i) * time.Minute)
 		_ = os.Chtimes(p, mt, mt)
 		paths = append(paths, p)
@@ -1076,9 +1021,7 @@ func TestPrunePreviewDirEvictsOldestFilesAndKeepsLatest(t *testing.T) {
 	prunePreviewDir(dir, paths[5], 350, 3)
 
 	entries, err := os.ReadDir(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if len(entries) != 3 {
 		t.Fatalf("expected 3 preview files remaining, got %d", len(entries))
 	}
@@ -1097,9 +1040,7 @@ func TestCheckAccountNormalizesSiteID(t *testing.T) {
 		Desktop:          NewMockDesktop(),
 		DisableBgWorkers: true,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer b.Close()
 	seedBiliLogin(t, b)
 
@@ -1130,9 +1071,7 @@ func TestDiagnosticsReportsMultiSiteBackoff(t *testing.T) {
 		Desktop:          NewMockDesktop(),
 		DisableBgWorkers: true,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer b.Close()
 
 	b.subs.RecordSiteAutomaticStop(string(site.Douyin), site.ErrKindRiskControl)

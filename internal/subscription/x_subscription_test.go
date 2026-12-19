@@ -17,6 +17,7 @@ import (
 	"trace.invalid/trace/internal/settings"
 	"trace.invalid/trace/internal/site"
 	"trace.invalid/trace/internal/storage"
+	"trace.invalid/trace/internal/testutil"
 )
 
 type syntheticResetRateLimitErr struct {
@@ -285,13 +286,9 @@ func TestSubscriptionsV3ToV4MigrationBackupFailureIdempotencyAndDowngrade(t *tes
 	v6Dir := t.TempDir()
 	v6SubsPath := filepath.Join(v6Dir, "subscriptions.json")
 	v6Raw := `{"version":6,"subscriptions":[]}`
-	if err := os.WriteFile(v6SubsPath, []byte(v6Raw), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(v6SubsPath, []byte(v6Raw), 0o600))
 	v6DB, _, _, err := storage.OpenSQLite(filepath.Join(v6Dir, "updates.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer v6DB.Close()
 	if _, err := NewManagerWithUpdatesDB(v6DB, v6DB, v6SubsPath, nil, nil, nil, settings.Default(v6Dir).Subscription, nil); !storage.IsNewerData(err) {
 		t.Fatalf("expected NewerDataError for v6 subscriptions.json, got %v", err)
@@ -305,27 +302,19 @@ func TestXPerSiteBranchesValidationAndFourWayIsolation(t *testing.T) {
 	t.Parallel()
 	tmp := t.TempDir()
 	db, _, _, err := storage.OpenSQLite(filepath.Join(tmp, "library.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer db.Close()
 	updatesDB, _, _, err := storage.OpenSQLite(filepath.Join(tmp, "updates.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer updatesDB.Close()
 	lib, err := library.Open(db, filepath.Join(tmp, "cache"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	cfg := settings.Default(tmp).Subscription
 	cfg.Enabled = true
 	cfg.IntervalMinutes = 60
 	mgr, err := NewManagerWithUpdatesDB(db, updatesDB, filepath.Join(tmp, "subscriptions.json"), lib, nil, nil, cfg, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	now := time.Date(2026, 11, 22, 10, 0, 0, 0, time.UTC)
 	mgr.SetNowFunc(func() time.Time { return now })
 
@@ -483,19 +472,13 @@ func TestMixedFourSiteSubscriptionRoundXBaselineDeltaPinnedPromotedTypesAndFault
 	t.Parallel()
 	tmp := t.TempDir()
 	db, _, _, err := storage.OpenSQLite(filepath.Join(tmp, "library.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer db.Close()
 	updatesDB, _, _, err := storage.OpenSQLite(filepath.Join(tmp, "updates.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer updatesDB.Close()
 	lib, err := library.Open(db, filepath.Join(tmp, "cache"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	// Synthetic Bilibili httptest server.
 	var biliMu sync.Mutex
@@ -526,9 +509,7 @@ func TestMixedFourSiteSubscriptionRoundXBaselineDeltaPinnedPromotedTypesAndFault
 	cfg.Enabled = true
 	cfg.IntervalMinutes = 60
 	mgr, err := NewManagerWithUpdatesDB(db, updatesDB, filepath.Join(tmp, "subscriptions.json"), lib, nil, biliClient, cfg, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	now := time.Date(2026, 11, 22, 10, 0, 0, 0, time.UTC)
 	mgr.SetNowFunc(func() time.Time { return now })
 	mgr.SetAccountInterval(0)
@@ -1035,23 +1016,17 @@ func TestXSchedulerQuotaRoundCapPacingResetBackoffAndManualCheckRules(t *testing
 	t.Parallel()
 	tmp := t.TempDir()
 	db, _, _, err := storage.OpenSQLite(filepath.Join(tmp, "library.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer db.Close()
 	updatesDB, _, _, err := storage.OpenSQLite(filepath.Join(tmp, "updates.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer updatesDB.Close()
 
 	cfg := settings.Default(tmp).Subscription
 	cfg.Enabled = true
 	cfg.IntervalMinutes = 60
 	mgr, err := NewManagerWithUpdatesDB(db, updatesDB, filepath.Join(tmp, "subscriptions.json"), nil, nil, nil, cfg, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	now := time.Date(2026, 11, 22, 12, 0, 0, 0, time.UTC)
 	mgr.SetNowFunc(func() time.Time { return now })
 	mgr.SetRateLimitJitterFunc(func() time.Duration { return 23 * time.Second })
@@ -1262,23 +1237,17 @@ func TestXCheckPlanLiveUnsupportedNoteAndFollowingImport(t *testing.T) {
 	t.Parallel()
 	tmp := t.TempDir()
 	db, _, _, err := storage.OpenSQLite(filepath.Join(tmp, "library.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer db.Close()
 	updatesDB, _, _, err := storage.OpenSQLite(filepath.Join(tmp, "updates.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer updatesDB.Close()
 
 	cfg := settings.Default(tmp).Subscription
 	cfg.Enabled = true
 	cfg.IntervalMinutes = 60
 	mgr, err := NewManagerWithUpdatesDB(db, updatesDB, filepath.Join(tmp, "subscriptions.json"), nil, nil, nil, cfg, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	now := time.Date(2026, 11, 22, 14, 0, 0, 0, time.UTC)
 	mgr.SetNowFunc(func() time.Time { return now })
 

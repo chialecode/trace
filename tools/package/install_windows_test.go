@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"trace.invalid/trace/internal/testutil"
 )
 
 // The real process and registry readers only read: the test binary is
@@ -13,9 +15,7 @@ import (
 // installed has no entry.
 func TestWindowsReadersOnlyRead(t *testing.T) {
 	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if running, err := (winProcesses{}).Running(self); err != nil || !running {
 		t.Fatalf("test binary not found running: %v %v", running, err)
 	}

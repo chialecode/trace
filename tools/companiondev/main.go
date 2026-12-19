@@ -36,11 +36,11 @@ import (
 
 func main() {
 	var (
-		listenHost  = flag.String("listen", "127.0.0.1", "IP address to bind (use 127.0.0.1 for Android emulator 10.0.2.2, or 0.0.0.0 / LAN IP for physical phone)")
-		advertise   = flag.String("advertise", "10.0.2.2", "comma-separated address(es) advertised in the QR payload (default 10.0.2.2 for Android emulator)")
-		port        = flag.Int("port", companionapi.DefaultDevPort, "HTTPS port to listen on")
-		channel     = flag.String("channel", companionapi.ChannelDev, "companion channel (dev or stable)")
-		nodeName    = flag.String("name", "TRACE Dev Desktop", "desktop display name")
+		listenHost = flag.String("listen", "127.0.0.1", "IP address to bind (use 127.0.0.1 for Android emulator 10.0.2.2, or 0.0.0.0 / LAN IP for physical phone)")
+		advertise  = flag.String("advertise", "10.0.2.2", "comma-separated address(es) advertised in the QR payload (default 10.0.2.2 for Android emulator)")
+		port       = flag.Int("port", 47382, "HTTPS port to listen on")
+
+		nodeName    = flag.String("name", "TRACE Test Desktop", "desktop display name")
 		autoApprove = flag.Bool("auto-approve", true, "automatically approve incoming phone pairing requests")
 		prePair     = flag.Bool("prepair", false, "also pre-pair a dev phone and print its bearer token for quick testing")
 	)
@@ -56,10 +56,10 @@ func main() {
 	cacheDir := filepath.Join(tmpRoot, "cache")
 	loc := appdirs.Locations{
 		Mode:            "portable",
-		Channel:         *channel,
-		AppName:         "trace-dev",
+		Channel:         companionapi.ChannelStable,
+		AppName:         "trace-test",
 		DisplayName:     *nodeName,
-		Identifier:      "app.desktop.trace-dev",
+		Identifier:      "app.desktop.trace-test",
 		DataDir:         dataDir,
 		DefaultCacheDir: cacheDir,
 		CredentialsDir:  filepath.Join(dataDir, "credentials"),
@@ -113,7 +113,7 @@ func main() {
 
 	mgr, err = companion.NewManager(companion.ManagerOptions{
 		DataDir:            dataDir,
-		Channel:            *channel,
+		Channel:            companionapi.ChannelStable,
 		NodeName:           *nodeName,
 		Version:            "0.1.0-dev.companiondev",
 		Backend:            backend,

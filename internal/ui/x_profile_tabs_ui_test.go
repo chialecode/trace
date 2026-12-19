@@ -7,6 +7,7 @@ import (
 
 	"trace.invalid/trace/internal/service"
 	"trace.invalid/trace/internal/site"
+	"trace.invalid/trace/internal/testutil"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -98,9 +99,7 @@ func TestXUserPageFourTabsLazyLoadPreserveStateAndMenuActions(t *testing.T) {
 	}
 
 	// Verify "⋯" menu on "posts" tab shows "全部缓存" and NOT "缓存当前页未缓存".
-	if err := tt.Click("X主页更多"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("X主页更多"))
 	tt.Frame()
 	if !tt.HasText("全部缓存") || tt.HasText("缓存当前页未缓存") {
 		t.Fatalf("posts tab menu should show '全部缓存' and hide '缓存当前页未缓存'")
@@ -109,9 +108,7 @@ func TestXUserPageFourTabsLazyLoadPreserveStateAndMenuActions(t *testing.T) {
 	tt.Frame()
 
 	// Switch to "回复" -> lazy loads once.
-	if err := tt.Click("X用户标签：回复"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("X用户标签：回复"))
 	tt.Frame()
 	tt.Frame()
 	if app.XUserTab != "replies" || !tt.HasText("回复标签第一条回复") {
@@ -119,9 +116,7 @@ func TestXUserPageFourTabsLazyLoadPreserveStateAndMenuActions(t *testing.T) {
 	}
 
 	// Verify "⋯" menu on "replies" tab shows "缓存当前页未缓存" and NOT "全部缓存".
-	if err := tt.Click("X主页更多"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("X主页更多"))
 	tt.Frame()
 	if !tt.HasText("缓存当前页未缓存") || tt.HasText("全部缓存") {
 		t.Fatalf("replies tab menu should show '缓存当前页未缓存' and hide '全部缓存'")
@@ -130,9 +125,7 @@ func TestXUserPageFourTabsLazyLoadPreserveStateAndMenuActions(t *testing.T) {
 	tt.Frame()
 
 	// Switch to "媒体" -> lazy loads once (only has 1 uncacheable HLS-only post).
-	if err := tt.Click("X用户标签：媒体"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("X用户标签：媒体"))
 	tt.Frame()
 	tt.Frame()
 	if app.XUserTab != "media" || !tt.HasText("纯分段流不可缓存媒体帖") {
@@ -142,9 +135,7 @@ func TestXUserPageFourTabsLazyLoadPreserveStateAndMenuActions(t *testing.T) {
 		t.Fatalf("pure HLS-only media page should report 0 cacheable uncached items, got %d", got)
 	}
 	// Verify "缓存当前页未缓存" on media tab with 0 cacheable uncached items is disabled.
-	if err := tt.Click("X主页更多"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("X主页更多"))
 	tt.Frame()
 	if !tt.HasText("缓存当前页未缓存") {
 		t.Fatal("media tab menu should render disabled '缓存当前页未缓存'")
@@ -161,9 +152,7 @@ func TestXUserPageFourTabsLazyLoadPreserveStateAndMenuActions(t *testing.T) {
 	tt.Frame()
 
 	// Switch to "精选" -> independent error state with retry button, does not wipe other tabs.
-	if err := tt.Click("X用户标签：精选"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("X用户标签：精选"))
 	tt.Frame()
 	tt.Frame()
 	if app.XUserTab != "highlights" || app.XPostsError == "" {
@@ -177,9 +166,7 @@ func TestXUserPageFourTabsLazyLoadPreserveStateAndMenuActions(t *testing.T) {
 	stub.mu.Lock()
 	repCallsBefore := stub.xTabCalls[uid+"|replies|"]
 	stub.mu.Unlock()
-	if err := tt.Click("X用户标签：回复"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("X用户标签：回复"))
 	tt.Frame()
 	stub.mu.Lock()
 	repCallsAfter := stub.xTabCalls[uid+"|replies|"]

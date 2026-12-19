@@ -23,6 +23,7 @@ import (
 	"github.com/Eyevinn/mp4ff/mp4"
 	"trace.invalid/trace/internal/library"
 	"trace.invalid/trace/internal/site"
+	"trace.invalid/trace/internal/testutil"
 )
 
 var (
@@ -216,9 +217,7 @@ func TestDownloadBilibiliImageStagedSniffsExtAndSkipsPhotonOnGIF(t *testing.T) {
 	})
 
 	itemDir := filepath.Join(lib.CacheDir(), "bilibili", "9001", "dynamics", "dyn_sniff_test")
-	if err := os.MkdirAll(itemDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(itemDir, 0o700))
 	task := Task{TaskID: "t_bili_sniff", Site: "bilibili", Kind: "dynamic", TargetID: "dyn_sniff_test", ItemDir: itemDir}
 
 	// 1. PNG bytes on a .jpg URL must be saved as cover.png (not discarded into cover.jpg).
@@ -256,13 +255,9 @@ func TestDownloadBilibiliImageStagedSniffsExtAndSkipsPhotonOnGIF(t *testing.T) {
 
 	// 3. Pre-existing unowned cover.png must be rejected without overwrite (INV-09).
 	unownedDir := filepath.Join(lib.CacheDir(), "bilibili", "9001", "dynamics", "dyn_unowned")
-	if err := os.MkdirAll(unownedDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(unownedDir, 0o700))
 	unownedFile := filepath.Join(unownedDir, "cover.png")
-	if err := os.WriteFile(unownedFile, []byte("USER_FILE_KEEP"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(unownedFile, []byte("USER_FILE_KEEP"), 0o600))
 	task2 := Task{TaskID: "t_bili_unowned", Site: "bilibili", Kind: "dynamic", TargetID: "dyn_unowned", ItemDir: unownedDir}
 	if _, err := mgr.downloadBilibiliImageStaged(
 		context.Background(), &task2, unownedDir, library.ItemMetadata{}, false,
@@ -294,9 +289,7 @@ func TestRangeDownloadAllowsOctetStreamImagesWithMagicSniff(t *testing.T) {
 
 	mgr, lib, srv := setupDownloadEnv(t, mux, 1)
 	itemDir := filepath.Join(lib.CacheDir(), "bilibili", "9002", "dynamics", "octet_test")
-	if err := os.MkdirAll(itemDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(itemDir, 0o700))
 	task := Task{TaskID: "t_octet", Site: "bilibili", Kind: "dynamic", TargetID: "octet_test", ItemDir: itemDir}
 	spec := mgr.bilibiliRangeSpec()
 	spec.role = "image"
@@ -334,9 +327,7 @@ func TestDefragmentAudioM4SContextAndNeedsDefragment(t *testing.T) {
 			name: "aac",
 			buildRaw: func() []byte {
 				b, err := BuildSyntheticAudioM4S(48)
-				if err != nil {
-					t.Fatal(err)
-				}
+				testutil.NoError(t, err)
 				return b
 			},
 			wantCodec: "mp4a",
@@ -362,9 +353,7 @@ func TestDefragmentAudioM4SContextAndNeedsDefragment(t *testing.T) {
 			raw := tc.buildRaw()
 			src := filepath.Join(dir, tc.name+"_frag.m4s")
 			dst := filepath.Join(dir, tc.name+"_prog.m4a")
-			if err := os.WriteFile(src, raw, 0o600); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, os.WriteFile(src, raw, 0o600))
 
 			needs, err := NeedsAudioM4SDefragment(src)
 			if err != nil || !needs {
@@ -404,9 +393,7 @@ func TestDefragmentAudioM4SContextAndNeedsDefragment(t *testing.T) {
 
 			// In-place defragmentation of fragmented file (src == outPath, verifies Windows handle close before rename).
 			inPlace := filepath.Join(dir, tc.name+"_inplace.m4a")
-			if err := os.WriteFile(inPlace, raw, 0o600); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, os.WriteFile(inPlace, raw, 0o600))
 			inPlaceSum, err := DefragmentAudioM4SContext(context.Background(), inPlace, inPlace)
 			if err != nil || !inPlaceSum.MoovBeforeMdat {
 				t.Fatalf("in-place defrag(%s) failed: summary=%+v err=%v", tc.name, inPlaceSum, err)
@@ -419,13 +406,9 @@ func TestDefragmentAudioM4SContextAndNeedsDefragment(t *testing.T) {
 
 	// 2. Video-only fragmented .m4s (no soun track) must be rejected.
 	vidRaw, err := BuildSyntheticVideoM4S(15, 30)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	vidPath := filepath.Join(dir, "video_only.m4s")
-	if err := os.WriteFile(vidPath, vidRaw, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(vidPath, vidRaw, 0o600))
 	if _, err := DefragmentAudioM4SContext(context.Background(), vidPath, filepath.Join(dir, "bad.m4a")); err == nil {
 		t.Fatal("video-only m4s without soun track must be rejected")
 	}
@@ -433,9 +416,7 @@ func TestDefragmentAudioM4SContextAndNeedsDefragment(t *testing.T) {
 	// 3. Encrypted (enca) audio .m4s must be rejected with EncryptedMediaError.
 	encRaw := buildSynthFragmentedAudioM4SWithCodec(t, "enca", 12)
 	encPath := filepath.Join(dir, "encrypted.m4s")
-	if err := os.WriteFile(encPath, encRaw, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(encPath, encRaw, 0o600))
 	if _, err := DefragmentAudioM4SContext(context.Background(), encPath, filepath.Join(dir, "enc_out.m4a")); !IsEncryptedMedia(err) {
 		t.Fatalf("expected EncryptedMediaError for enca audio, got %v", err)
 	}
@@ -485,9 +466,7 @@ func TestPlanUpgradesSingleVideoFPSAndPixelGuard(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	vidPath := filepath.Join(dir, "video.mp4")
-	if err := os.WriteFile(vidPath, []byte("synthetic-mp4-placeholder"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(vidPath, []byte("synthetic-mp4-placeholder"), 0o600))
 	meta := library.ItemMetadata{
 		Site:    "douyin",
 		Kind:    "video",
@@ -530,25 +509,13 @@ func TestShouldUpgradeAndVerifyLocalImageSlotGuards(t *testing.T) {
 	badPlaceholder := filepath.Join(dir, "placeholder.gif")
 	newAVIF := filepath.Join(dir, "new.avif")
 
-	if err := os.WriteFile(local1200, buildSynthJPEG(t, 120, 100), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(new1200, buildSynthPNG(t, 120, 100), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(new600, buildSynthJPEG(t, 60, 50), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(badHTML, []byte("<!DOCTYPE html><html>403</html>"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(badPlaceholder, buildSynthPlaceholderGrayGIF(t), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(local1200, buildSynthJPEG(t, 120, 100), 0o600))
+	testutil.NoError(t, os.WriteFile(new1200, buildSynthPNG(t, 120, 100), 0o600))
+	testutil.NoError(t, os.WriteFile(new600, buildSynthJPEG(t, 60, 50), 0o600))
+	testutil.NoError(t, os.WriteFile(badHTML, []byte("<!DOCTYPE html><html>403</html>"), 0o600))
+	testutil.NoError(t, os.WriteFile(badPlaceholder, buildSynthPlaceholderGrayGIF(t), 0o600))
 	avifHeader := []byte{0x00, 0x00, 0x00, 0x14, 'f', 't', 'y', 'p', 'a', 'v', 'i', 'f', 0, 0, 0, 0, 'm', 'i', 'f', '1'}
-	if err := os.WriteFile(newAVIF, avifHeader, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(newAVIF, avifHeader, 0o600))
 
 	w, h, ok := DecodeImageDimensions(local1200)
 	if !ok || w != 120 || h != 100 {
@@ -649,12 +616,8 @@ func TestBilibiliAtSuffixStripAndSafeSupersetEnrichment(t *testing.T) {
 	dir := t.TempDir()
 	imgBytes := buildSynthJPEG(t, 32, 32)
 	imgPath := filepath.Join(dir, "images", "01.jpg")
-	if err := os.MkdirAll(filepath.Dir(imgPath), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(imgPath, imgBytes, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(filepath.Dir(imgPath), 0o700))
+	testutil.NoError(t, os.WriteFile(imgPath, imgBytes, 0o600))
 
 	localDyn := library.ItemMetadata{
 		Site:                 "bilibili",
@@ -714,15 +677,9 @@ func TestWorkPlanSupersetEnrichmentAndRTQuoteXArticleUpgrade(t *testing.T) {
 	dir := t.TempDir()
 	imgBytes := buildSynthJPEG(t, 40, 40)
 	imgPath := filepath.Join(dir, "images", "01.jpg")
-	if err := os.MkdirAll(filepath.Dir(imgPath), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(imgPath, imgBytes, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "item.json"), []byte(`{"version":1}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(filepath.Dir(imgPath), 0o700))
+	testutil.NoError(t, os.WriteFile(imgPath, imgBytes, 0o600))
+	testutil.NoError(t, os.WriteFile(filepath.Join(dir, "item.json"), []byte(`{"version":1}`), 0o600))
 
 	// 1. Work plan superset enrichment below XCacheStandardVersion (preserving existing media IDs in order).
 	localX := library.ItemMetadata{
@@ -773,9 +730,7 @@ func TestWorkPlanSupersetEnrichmentAndRTQuoteXArticleUpgrade(t *testing.T) {
 
 	// 2. Single-video -> multi-page superset containing exact same video MediaID.
 	vidPath := filepath.Join(dir, "video.mp4")
-	if err := os.WriteFile(vidPath, []byte("synth-mp4"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(vidPath, []byte("synth-mp4"), 0o600))
 	localSingleVid := library.ItemMetadata{
 		Site:                 "x",
 		Kind:                 "dynamic",
@@ -849,19 +804,13 @@ func buildSynthProgressiveMP4Bytes(t *testing.T) []byte {
 	vPath := filepath.Join(dir, "v.m4s")
 	aPath := filepath.Join(dir, "a.m4s")
 	outPath := filepath.Join(dir, "prog.mp4")
-	if err := os.WriteFile(vPath, vRaw, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(aPath, aRaw, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(vPath, vRaw, 0o600))
+	testutil.NoError(t, os.WriteFile(aPath, aRaw, 0o600))
 	if _, err := MuxDASHFiles(vPath, aPath, outPath); err != nil {
 		t.Fatalf("MuxDASHFiles: %v", err)
 	}
 	b, err := os.ReadFile(outPath)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	return b
 }
 
@@ -892,12 +841,8 @@ func TestSupersetSingleVideoToMultiPagePreservesVideoOn404HLSAndDowngrade(t *tes
 	seedSingleVid := func(targetID string) library.ItemMetadata {
 		t.Helper()
 		itemDir := filepath.Join(libStore.CacheDir(), "x", authorUID, "posts", targetID)
-		if err := os.MkdirAll(itemDir, 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(itemDir, "video.mp4"), mp4Bytes, 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.MkdirAll(itemDir, 0o700))
+		testutil.NoError(t, os.WriteFile(filepath.Join(itemDir, "video.mp4"), mp4Bytes, 0o600))
 		saved, err := libStore.SaveItem(itemDir, library.ItemMetadata{
 			Version:              1,
 			Site:                 "x",
@@ -922,9 +867,7 @@ func TestSupersetSingleVideoToMultiPagePreservesVideoOn404HLSAndDowngrade(t *tes
 				Bitrate: 2500000,
 			},
 		})
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		return saved
 	}
 
@@ -943,9 +886,7 @@ func TestSupersetSingleVideoToMultiPagePreservesVideoOn404HLSAndDowngrade(t *tes
 		}, nil
 	})
 	tHLS, err := mgr.EnqueueXWork(context.Background(), XWorkEnqueueRequest{TargetID: idHLS})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	doneHLS := waitForTaskTerminal(t, mgr, tHLS.TaskID, 10*time.Second)
 	if doneHLS.Status != "failed" {
 		t.Fatalf("HLS-only single-video->multi-page should refuse downgrade (failed), got status=%s err=%s", doneHLS.Status, doneHLS.ErrorMessage)
@@ -969,9 +910,7 @@ func TestSupersetSingleVideoToMultiPagePreservesVideoOn404HLSAndDowngrade(t *tes
 		}, nil
 	})
 	tLow, err := mgr.EnqueueXWork(context.Background(), XWorkEnqueueRequest{TargetID: idLow})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	doneLow := waitForTaskTerminal(t, mgr, tLow.TaskID, 10*time.Second)
 	if doneLow.Status != "failed" {
 		t.Fatalf("resolution-downgraded single-video->multi-page should refuse (failed), got status=%s err=%s", doneLow.Status, doneLow.ErrorMessage)
@@ -996,9 +935,7 @@ func TestSupersetSingleVideoToMultiPagePreservesVideoOn404HLSAndDowngrade(t *tes
 		}, nil
 	})
 	t404, err := mgr.EnqueueXWork(context.Background(), XWorkEnqueueRequest{TargetID: id404})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	done404 := waitForTaskTerminal(t, mgr, t404.TaskID, 10*time.Second)
 	if done404.Status != "completed" {
 		t.Fatalf("404 fallback single-video->multi-page failed: status=%s err=%s", done404.Status, done404.ErrorMessage)
@@ -1049,12 +986,8 @@ func TestSupersetLegacyBlankMediaIDPrependDoesNotMisassignSlot(t *testing.T) {
 	runSubcase := func(name, targetID string, assetIDs []string, localSource string) {
 		t.Run(name, func(t *testing.T) {
 			itemDir := filepath.Join(libStore.CacheDir(), "x", authorUID, "posts", targetID)
-			if err := os.MkdirAll(filepath.Join(itemDir, "images"), 0o700); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(filepath.Join(itemDir, "images", "01.jpg"), m2Bytes, 0o600); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, os.MkdirAll(filepath.Join(itemDir, "images"), 0o700))
+			testutil.NoError(t, os.WriteFile(filepath.Join(itemDir, "images", "01.jpg"), m2Bytes, 0o600))
 			_, err := libStore.SaveItem(itemDir, library.ItemMetadata{
 				Version:              1,
 				Site:                 "x",
@@ -1074,9 +1007,7 @@ func TestSupersetLegacyBlankMediaIDPrependDoesNotMisassignSlot(t *testing.T) {
 					{Index: 1, Kind: "image", MediaID: "", Image: "images/01.jpg", Width: 150, Height: 130},
 				},
 			})
-			if err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, err)
 			planner.setWorkPlan(targetID, func(_ int) (WorkDownloadPlan, error) {
 				return WorkDownloadPlan{
 					Site: site.X, ItemKey: "x:dynamic:" + targetID, Kind: "dynamic", TargetID: targetID,
@@ -1089,9 +1020,7 @@ func TestSupersetLegacyBlankMediaIDPrependDoesNotMisassignSlot(t *testing.T) {
 				}, nil
 			})
 			tk, err := mgr.EnqueueXWork(context.Background(), XWorkEnqueueRequest{TargetID: targetID})
-			if err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, err)
 			done := waitForTaskTerminal(t, mgr, tk.TaskID, 10*time.Second)
 			if done.Status != "completed" {
 				t.Fatalf("prepend superset failed: status=%s err=%s", done.Status, done.ErrorMessage)
@@ -1121,12 +1050,8 @@ func TestSupersetLegacyBlankMediaIDPrependDoesNotMisassignSlot(t *testing.T) {
 	// reuse local M2, while M2 at index 2 MUST match local images/01.jpg.
 	t.Run("matched_via_SourceURL_direct", func(t *testing.T) {
 		dir := t.TempDir()
-		if err := os.MkdirAll(filepath.Join(dir, "images"), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(dir, "images", "01.jpg"), m2Bytes, 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.MkdirAll(filepath.Join(dir, "images"), 0o700))
+		testutil.NoError(t, os.WriteFile(filepath.Join(dir, "images", "01.jpg"), m2Bytes, 0o600))
 		localMeta := library.ItemMetadata{
 			Version: 1, Site: "weibo", Kind: "dynamic", ID: "dynamic:912", RawID: "912",
 			Status: "complete", Text: "Legacy source URL prepend", ItemDir: dir,

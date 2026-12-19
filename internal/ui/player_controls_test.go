@@ -11,6 +11,7 @@ import (
 	"trace.invalid/trace/internal/library"
 	"trace.invalid/trace/internal/player"
 	"trace.invalid/trace/internal/service"
+	"trace.invalid/trace/internal/testutil"
 	"trace.invalid/trace/internal/uistate"
 	"github.com/egoist/mygo/ui"
 )
@@ -29,19 +30,13 @@ func buildSynthPlayerMP4(t *testing.T) []byte {
 	vPath := filepath.Join(dir, "v.m4s")
 	aPath := filepath.Join(dir, "a.m4s")
 	mp4Path := filepath.Join(dir, "clip.mp4")
-	if err := os.WriteFile(vPath, vBytes, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(aPath, aBytes, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(vPath, vBytes, 0o600))
+	testutil.NoError(t, os.WriteFile(aPath, aBytes, 0o600))
 	if _, err := download.MuxDASHFiles(vPath, aPath, mp4Path); err != nil {
 		t.Fatalf("MuxDASHFiles: %v", err)
 	}
 	raw, err := os.ReadFile(mp4Path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	return raw
 }
 
@@ -52,13 +47,9 @@ func seedMultiPAndLiveItems(t *testing.T, app *App) (multiP library.ItemMetadata
 	cacheRoot := be.Locations().DefaultCacheDir
 
 	mpDir := filepath.Join(cacheRoot, "bilibili", "20001_synth", "BV1MultiPTest")
-	if err := os.MkdirAll(mpDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(mpDir, 0o700))
 	for _, name := range []string{"P01.mp4", "P02.mp4", "P03.mp4"} {
-		if err := os.WriteFile(filepath.Join(mpDir, name), mp4Raw, 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.WriteFile(filepath.Join(mpDir, name), mp4Raw, 0o600))
 	}
 	var err error
 	multiP, err = be.LibraryStore().SaveItem(mpDir, library.ItemMetadata{
@@ -88,13 +79,9 @@ func seedMultiPAndLiveItems(t *testing.T, app *App) (multiP library.ItemMetadata
 	}
 
 	liveDir := filepath.Join(cacheRoot, "bilibili", "20001_synth", "live_9001_multiseg")
-	if err := os.MkdirAll(liveDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(liveDir, 0o700))
 	for _, name := range []string{"seg01.mp4", "seg02.mp4", "seg03.mp4"} {
-		if err := os.WriteFile(filepath.Join(liveDir, name), mp4Raw, 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.WriteFile(filepath.Join(liveDir, name), mp4Raw, 0o600))
 	}
 	liveRec, err = be.LibraryStore().SaveItem(liveDir, library.ItemMetadata{
 		Version:  1,
@@ -197,9 +184,7 @@ func TestPlayerMoreMenuMovedToBottomToolbarAndPopoversAnchorUpward(t *testing.T)
 	}
 
 	// Opening More menu anchors upward above the bottom buttons; opening Speed closes More (mutually exclusive).
-	if err := tt.Click("播放器更多菜单"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("播放器更多菜单"))
 	morePanel, okMP := tt.Find("播放器更多面板")
 	if !okMP {
 		t.Fatal("more options panel did not open")
@@ -208,9 +193,7 @@ func TestPlayerMoreMenuMovedToBottomToolbarAndPopoversAnchorUpward(t *testing.T)
 		t.Fatalf("more options panel overlapped bottom toolbar instead of opening upward: panel=%+v btn=%+v", morePanel, moreRect)
 	}
 
-	if err := tt.Click("播放器倍速"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("播放器倍速"))
 	if _, ok := tt.Find("播放器更多面板"); ok {
 		t.Fatal("opening speed popover did not close more options popover")
 	}
@@ -273,9 +256,7 @@ func TestPlayerMultiPAndLiveRecordingSegmentsClearDisplayAndSwitching(t *testing
 	}
 
 	// Open segments popover and inspect clear list with titles & durations.
-	if err := tt.Click("播放器选集分段"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("播放器选集分段"))
 	if _, ok := tt.Find("播放器选集面板"); !ok {
 		t.Fatal("segments picker popover did not open")
 	}
@@ -286,9 +267,7 @@ func TestPlayerMultiPAndLiveRecordingSegmentsClearDisplayAndSwitching(t *testing
 	}
 
 	// Click P2 -> switches segment while preserving fullscreen and playback rate.
-	if err := tt.Click("选择分段 2"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("选择分段 2"))
 	drain()
 	tt.Frame()
 	if app.PlayerOverlay.Segment != 1 {
@@ -324,9 +303,7 @@ func TestPlayerMultiPAndLiveRecordingSegmentsClearDisplayAndSwitching(t *testing
 	if !tt.HasText("直播录像 · 第 1/3 段") || !tt.HasText("分段 1/3") {
 		t.Fatal("live recording overlay missing clear segment count badge/button")
 	}
-	if err := tt.Click("播放器选集分段"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("播放器选集分段"))
 	if _, ok := tt.Find("播放器选集面板"); !ok {
 		t.Fatalf("live segments panel did not open (SegmentsMenuOpen=%v, SegmentKind=%q, len=%d, ControlsHidden=%v)",
 			app.PlayerOverlay.SegmentsMenuOpen, app.PlayerOverlay.SegmentKind, len(app.PlayerOverlay.Segments), app.PlayerOverlay.ControlsHidden)
@@ -336,9 +313,7 @@ func TestPlayerMultiPAndLiveRecordingSegmentsClearDisplayAndSwitching(t *testing
 			t.Fatalf("live segment picker missing text %q", want)
 		}
 	}
-	if err := tt.Click("选择分段 3"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("选择分段 3"))
 	drain()
 	tt.Frame()
 	if app.PlayerOverlay.Segment != 2 {
@@ -372,9 +347,7 @@ func TestPlayerPlaybackSpeedSelectionShortcutsAndPersistence(t *testing.T) {
 	setupSynthPlayerOverlay(t, app, 30*time.Second)
 
 	tt := newTestTester(app.View, 1280, 860)
-	if err := tt.Click("播放器倍速"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("播放器倍速"))
 	for _, rateText := range []string{"0.5x", "0.75x", "1.0x", "1.25x", "1.5x", "2.0x", "3.0x"} {
 		if _, ok := tt.Find("倍速 " + rateText); !ok {
 			t.Fatalf("speed menu missing rate option %s", rateText)
@@ -384,9 +357,7 @@ func TestPlayerPlaybackSpeedSelectionShortcutsAndPersistence(t *testing.T) {
 		t.Fatal("speed menu missing right-hold 3.0x hint")
 	}
 
-	if err := tt.Click("倍速 1.5x"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("倍速 1.5x"))
 	if app.player.Speed() != 1.5 || app.PlayerOverlay.PlaybackRate != 1.5 {
 		t.Fatalf("speed click did not apply 1.5x: player=%v overlay=%v", app.player.Speed(), app.PlayerOverlay.PlaybackRate)
 	}
@@ -421,9 +392,7 @@ func TestPlayerHoldRightKey3xBoostShortPressSeekRepeatFilterAndBlurRestore(t *te
 	defer cleanup()
 	setupSynthPlayerOverlay(t, app, 60*time.Second)
 	app.setPlayerSpeed(1.25, true)
-	if err := app.player.Seek(10); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, app.player.Seek(10))
 	app.player.Play()
 
 	tt := newTestTester(app.View, 1280, 860)
@@ -569,9 +538,7 @@ func TestPlayerLoopModesFitModeDanmakuQuickToggleAndShortcuts(t *testing.T) {
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	setupSynthPlayerOverlay(t, app, 20*time.Second)
-	if err := app.player.LoadDanmakuXML([]byte(`<i><d p="1.0,1,25,16777215,1710000000,0,u1,1">测试弹幕</d></i>`)); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, app.player.LoadDanmakuXML([]byte(`<i><d p="1.0,1,25,16777215,1710000000,0,u1,1">测试弹幕</d></i>`)))
 	app.player.SetSubtitles([]player.SubtitleTrack{
 		{Lang: "zh-CN", Cues: []player.SubtitleCue{{StartSec: 0, EndSec: 5, Text: "中文测试字幕"}}},
 	})
@@ -587,9 +554,7 @@ func TestPlayerLoopModesFitModeDanmakuQuickToggleAndShortcuts(t *testing.T) {
 	tt.Frame()
 
 	// Danmaku quick button & 'D' shortcut.
-	if err := tt.Click("播放器弹幕快捷开关"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("播放器弹幕快捷开关"))
 	if app.PlayerOverlay.DanmakuEnabled {
 		t.Fatal("bottom danmaku quick toggle did not turn danmaku off")
 	}
@@ -599,32 +564,22 @@ func TestPlayerLoopModesFitModeDanmakuQuickToggleAndShortcuts(t *testing.T) {
 	}
 
 	// Quick subtitle popover in bottom toolbar.
-	if err := tt.Click("播放器字幕快捷按钮"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("播放器字幕快捷按钮"))
 	if _, ok := tt.Find("播放器字幕面板"); !ok {
 		t.Fatal("quick subtitle popover did not open")
 	}
-	if err := tt.Click("快捷字幕：zh-CN"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("快捷字幕：zh-CN"))
 	if app.PlayerOverlay.SubtitleLang != "zh-CN" || app.player.Snapshot(640, 360).SubtitleLang != "zh-CN" {
 		t.Fatalf("quick subtitle selection failed: overlay=%q player=%q", app.PlayerOverlay.SubtitleLang, app.player.Snapshot(640, 360).SubtitleLang)
 	}
 
 	// More panel: Loop mode + Fit mode.
-	if err := tt.Click("播放器更多菜单"); err != nil {
-		t.Fatal(err)
-	}
-	if err := tt.Click("播放器循环模式：单集循环"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("播放器更多菜单"))
+	testutil.NoError(t, tt.Click("播放器循环模式：单集循环"))
 	if app.PlayerOverlay.LoopMode != uistate.PlayerLoopSingle || app.backend.GetUIState().Player.LoopMode != uistate.PlayerLoopSingle {
 		t.Fatalf("single loop mode did not apply/persist: %q / %q", app.PlayerOverlay.LoopMode, app.backend.GetUIState().Player.LoopMode)
 	}
-	if err := tt.Click("播放器画面比例：铺满裁切"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("播放器画面比例：铺满裁切"))
 	if app.PlayerOverlay.FitMode != playerFitCover {
 		t.Fatalf("fit mode did not switch to cover: %q", app.PlayerOverlay.FitMode)
 	}
@@ -704,9 +659,7 @@ func TestPlayerBottomToolbarAndPopoversNoOverflowAcrossResponsiveWidths(t *testi
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
 	setupSynthPlayerOverlay(t, app, 120*time.Second)
-	if err := app.player.LoadDanmakuXML([]byte(`<i><d p="1.0,1,25,16777215,1710000000,0,u1,1">全控件响应测试</d></i>`)); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, app.player.LoadDanmakuXML([]byte(`<i><d p="1.0,1,25,16777215,1710000000,0,u1,1">全控件响应测试</d></i>`)))
 	app.player.SetSubtitles([]player.SubtitleTrack{
 		{Lang: "zh-CN", Cues: []player.SubtitleCue{{StartSec: 0, EndSec: 5, Text: "字幕"}}},
 	})
@@ -923,12 +876,8 @@ func TestPlayerPopoverToggleCloseReturnsFocusForSpacePlayback(t *testing.T) {
 	}
 
 	// Dismissing the segments popover by clicking the currently active segment row also returns focus.
-	if err := tt.Click("播放器选集分段"); err != nil {
-		t.Fatal(err)
-	}
-	if err := tt.Click("选择分段 1"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("播放器选集分段"))
+	testutil.NoError(t, tt.Click("选择分段 1"))
 	if app.PlayerOverlay.SegmentsMenuOpen {
 		t.Fatal("clicking current segment row did not close segments popover")
 	}

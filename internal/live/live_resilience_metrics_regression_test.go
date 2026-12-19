@@ -17,6 +17,7 @@ import (
 	"trace.invalid/trace/internal/library"
 	"trace.invalid/trace/internal/settings"
 	"trace.invalid/trace/internal/site"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func TestM3U8ZeroDurationExtinfHandling(t *testing.T) {
@@ -485,18 +486,10 @@ func TestResumedSessionDurationCumulativeAcrossRestartsRolloversAndRecovery(t *t
 		// - part-002.mp4 in Media only (60s) -> must fall back to Media.Duration 60.0s.
 		// - part-003.mp4.part pending on disk (PendingDuration 2.5s) -> seeded as 2.5s, then refined on recovery.
 		itemDir := filepath.Join(cacheDir, "bilibili", fmt.Sprint(uid), "lives", fmt.Sprintf("%d-%d", roomID, liveSince))
-		if err := os.MkdirAll(itemDir, 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(itemDir, "part-001.mp4"), []byte("prior-part-1"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(itemDir, "part-002.mp4"), []byte("prior-part-2"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(itemDir, "part-003.mp4.part"), rawPart2, 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.MkdirAll(itemDir, 0o700))
+		testutil.NoError(t, os.WriteFile(filepath.Join(itemDir, "part-001.mp4"), []byte("prior-part-1"), 0o600))
+		testutil.NoError(t, os.WriteFile(filepath.Join(itemDir, "part-002.mp4"), []byte("prior-part-2"), 0o600))
+		testutil.NoError(t, os.WriteFile(filepath.Join(itemDir, "part-003.mp4.part"), rawPart2, 0o600))
 		seedMeta := library.ItemMetadata{
 			Version:  1,
 			ID:       fmt.Sprintf("live:%d:%d", roomID, liveSince),
@@ -681,15 +674,9 @@ func TestResumedSessionDurationCumulativeAcrossRestartsRolloversAndRecovery(t *t
 
 		// Pre-populate prior Douyin live item with 2 completed segments totaling 500.0s.
 		itemDir := filepath.Join(cacheDir, "douyin", site.DouyinAuthorDir(secUID), "lives", roomID)
-		if err := os.MkdirAll(itemDir, 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(itemDir, "part-001.mp4"), []byte("dy-part-1"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(itemDir, "part-002.mp4"), []byte("dy-part-2"), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.MkdirAll(itemDir, 0o700))
+		testutil.NoError(t, os.WriteFile(filepath.Join(itemDir, "part-001.mp4"), []byte("dy-part-1"), 0o600))
+		testutil.NoError(t, os.WriteFile(filepath.Join(itemDir, "part-002.mp4"), []byte("dy-part-2"), 0o600))
 		seedMeta := library.ItemMetadata{
 			Version:  1,
 			ID:       "live:" + roomID,

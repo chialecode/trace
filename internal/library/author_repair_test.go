@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"trace.invalid/trace/internal/storage"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func openAuthorRepairTestStore(t *testing.T) *Store {
@@ -27,14 +28,10 @@ func openAuthorRepairTestStore(t *testing.T) *Store {
 func seedSyntheticLiveItem(t *testing.T, store *Store, roomID, since, mid int64, status, authorName, authorFace string) (ItemMetadata, string) {
 	t.Helper()
 	dir := filepath.Join(store.CacheDir(), "bilibili", "synth", "lives", filepath.Base(t.Name())+"-"+status+"-"+authorName+"-"+string(rune('0'+roomID%10)))
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(dir, 0o700))
 	seg := filepath.Join(dir, "part-001.mp4")
 	content := []byte("synthetic-live-segment")
-	if err := os.WriteFile(seg, content, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(seg, content, 0o600))
 	saved, err := store.SaveLiveItem(dir, ItemMetadata{
 		Version: 1,
 		ID:      "live:" + strconv.FormatInt(roomID, 10) + ":" + strconv.FormatInt(since, 10),
@@ -146,12 +143,8 @@ func TestRefreshIndexRepairsDriftedFeedAuthorName(t *testing.T) {
 	// Bilibili item with Author.Mid==0 and numeric Author.UID must align Go feedAuthorNeedsRepair
 	// with SQL upsertItemRowTx CASE and converge cleanly without looping on subsequent RefreshIndex.
 	uidOnlyDir := filepath.Join(store.CacheDir(), "bilibili", "synth", "video_uid_only")
-	if err := os.MkdirAll(uidOnlyDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(uidOnlyDir, "P01.mp4"), []byte("mp4"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(uidOnlyDir, 0o700))
+	testutil.NoError(t, os.WriteFile(filepath.Join(uidOnlyDir, "P01.mp4"), []byte("mp4"), 0o600))
 	uidOnlySaved, err := store.SaveItem(uidOnlyDir, ItemMetadata{
 		Version: 1, ID: "BV1synthUID099", Site: "bilibili", Kind: "video", Status: "complete",
 		Title: "仅数字UID视频", PubTs: 1794041500,
@@ -191,12 +184,8 @@ func TestRepairPlaceholderAuthorNamesSkipsRecordingAndIsIdempotent(t *testing.T)
 
 	// 2. Partial live item with empty author_name (resolved via LookupKnownAuthor from another cached item).
 	knownDir := filepath.Join(store.CacheDir(), "bilibili", "synth", "video_known")
-	if err := os.MkdirAll(knownDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(knownDir, "P01.mp4"), []byte("mp4"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(knownDir, 0o700))
+	testutil.NoError(t, os.WriteFile(filepath.Join(knownDir, "P01.mp4"), []byte("mp4"), 0o600))
 	if _, err := store.SaveItem(knownDir, ItemMetadata{
 		Version: 1, ID: "BV1synth510004", Site: "bilibili", Kind: "video", Status: "complete",
 		Title: "已知视频", PubTs: 1794040000,
@@ -223,12 +212,8 @@ func TestRepairPlaceholderAuthorNamesSkipsRecordingAndIsIdempotent(t *testing.T)
 
 	// 6. Archived prior-version snapshot ("保留两版") with placeholder "UID 510008" -> must remain immutable!
 	archDir := filepath.Join(store.CacheDir(), "bilibili", "synth", "video_arch_v1")
-	if err := os.MkdirAll(archDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(archDir, "P01.mp4"), []byte("mp4-v1"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(archDir, 0o700))
+	testutil.NoError(t, os.WriteFile(filepath.Join(archDir, "P01.mp4"), []byte("mp4-v1"), 0o600))
 	archItem, err := store.SaveItem(archDir, ItemMetadata{
 		Version: 1, ID: "BV1synthArch__v1-1794042500", Site: "bilibili", Kind: "video", Status: "complete",
 		Title: "归档旧版快照", PubTs: 1794042500, ArchivedOf: "bilibili:video:BV1synthArch",
@@ -265,13 +250,9 @@ func TestRepairPlaceholderAuthorNamesSkipsRecordingAndIsIdempotent(t *testing.T)
 
 	// Check compItem (item.json + library_items + feed_items) and query stripping on face URL.
 	rawComp, err := os.ReadFile(filepath.Join(compDir, "item.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	diskComp, err := ParseItemMetadata(rawComp)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if diskComp.Author.Name != "合成回调主播" || diskComp.Author.Face != "https://i0.hdslb.com/bfs/face/synth_510003.jpg" {
 		t.Fatalf("compItem disk author = (%q, %q)", diskComp.Author.Name, diskComp.Author.Face)
 	}
@@ -282,13 +263,9 @@ func TestRepairPlaceholderAuthorNamesSkipsRecordingAndIsIdempotent(t *testing.T)
 
 	// Check partItem repaired via LookupKnownAuthor fallback.
 	rawPart, err := os.ReadFile(filepath.Join(partDir, "item.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	diskPart, err := ParseItemMetadata(rawPart)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if diskPart.Author.Name != "合成已知作者" || diskPart.Author.Face != "https://i0.hdslb.com/bfs/face/synth_510004.jpg" {
 		t.Fatalf("partItem disk author = (%q, %q)", diskPart.Author.Name, diskPart.Author.Face)
 	}
@@ -299,13 +276,9 @@ func TestRepairPlaceholderAuthorNamesSkipsRecordingAndIsIdempotent(t *testing.T)
 
 	// Check active recording item was NOT touched on disk or in library_items!
 	rawRec, err := os.ReadFile(filepath.Join(recDir, "item.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	diskRec, err := ParseItemMetadata(rawRec)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if diskRec.Author.Name != "UID 510005" {
 		t.Fatalf("active recording item.json was unexpectedly modified: author=%q", diskRec.Author.Name)
 	}
@@ -331,13 +304,9 @@ func TestRepairPlaceholderAuthorNamesSkipsRecordingAndIsIdempotent(t *testing.T)
 
 	// Check archived snapshot stayed immutable on disk, in library_items, and in feed_items.
 	rawArch, err := os.ReadFile(filepath.Join(archDir, "item.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	diskArch, err := ParseItemMetadata(rawArch)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if diskArch.Author.Name != "UID 510008" {
 		t.Fatalf("archived snapshot item.json modified unexpectedly: %q", diskArch.Author.Name)
 	}

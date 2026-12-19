@@ -16,6 +16,7 @@ import (
 	"trace.invalid/trace/internal/library"
 	"trace.invalid/trace/internal/settings"
 	"trace.invalid/trace/internal/storage"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func TestStartupStockSelfHealWeiboBlockedCardCover(t *testing.T) {
@@ -39,9 +40,7 @@ func TestStartupStockSelfHealWeiboBlockedCardCover(t *testing.T) {
 		CredentialsDir:  filepath.Join(dataDir, "credentials"),
 		LogsDir:         filepath.Join(dataDir, "logs"),
 	}
-	if err := appdirs.EnsureDirectories(loc); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, appdirs.EnsureDirectories(loc))
 	if _, _, _, err := settings.Open(filepath.Join(dataDir, "settings.json"), cacheDir); err != nil {
 		t.Fatal(err)
 	}
@@ -63,9 +62,7 @@ func TestStartupStockSelfHealWeiboBlockedCardCover(t *testing.T) {
 	writeTestBytes(t, filepath.Join(dataDir, selfHealFileName), seedSHBytes)
 
 	db, _, _, err := storage.OpenSQLite(filepath.Join(dataDir, "library.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	libStore, err := library.OpenWithOptions(db, cacheDir, dataDir, library.OpenOptions{DeferSwapRecovery: true})
 	if err != nil {
 		db.Close()
@@ -215,9 +212,7 @@ func TestStartupStockSelfHealWeiboBlockedCardCover(t *testing.T) {
 		"https://img.t.sinajs.cn/t6/style/images/face/face_card_longwb.png",
 		"封面保存失败 (blocked)", itemKeepNoCard.ItemKey, itemKeepNoCard.ItemDir)
 
-	if err := db.Close(); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, db.Close())
 
 	desk := NewMockDesktop()
 	clock := &fixedClock{t: time.Date(2026, 12, 8, 12, 30, 0, 0, time.UTC)}
@@ -356,9 +351,7 @@ func TestStartupStockSelfHealWeiboBlockedCardCover(t *testing.T) {
 	// Idempotency: seed a brand-new eligible partial item AFTER marker is stamped and
 	// restart Backend — the one-time marker MUST prevent re-running the scan.
 	db2, _, _, err := storage.OpenSQLite(filepath.Join(dataDir, "library.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	libStore2, err := library.OpenWithOptions(db2, cacheDir, dataDir, library.OpenOptions{DeferSwapRecovery: true})
 	if err != nil {
 		db2.Close()
@@ -386,9 +379,7 @@ func TestStartupStockSelfHealWeiboBlockedCardCover(t *testing.T) {
 		db2.Close()
 		t.Fatal(err)
 	}
-	if err := db2.Close(); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, db2.Close())
 
 	b2, err := NewBackend(Options{
 		Locations:        loc,

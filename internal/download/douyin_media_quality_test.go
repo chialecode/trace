@@ -22,6 +22,7 @@ import (
 	"github.com/Eyevinn/mp4ff/mp4"
 	"trace.invalid/trace/internal/library"
 	"trace.invalid/trace/internal/site"
+	"trace.invalid/trace/internal/testutil"
 )
 
 var patternedSynthJPEGCache sync.Map
@@ -106,17 +107,11 @@ func TestDouyinNoteWebPToJPEGUpgradeAtomicCleanupAndDowngradeFallback(t *testing
 	seedV3WebPNote := func(awemeID string) string {
 		t.Helper()
 		itemDir := filepath.Join(libStore.CacheDir(), "douyin", site.DouyinAuthorDir(secUID), "works", awemeID)
-		if err := os.MkdirAll(filepath.Join(itemDir, "images"), 0o700); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.MkdirAll(filepath.Join(itemDir, "images"), 0o700))
 		imgRel := "images/01.webp"
 		covRel := "cover.webp"
-		if err := os.WriteFile(filepath.Join(itemDir, filepath.FromSlash(imgRel)), webp32, 0o600); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(itemDir, covRel), webp32, 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.WriteFile(filepath.Join(itemDir, filepath.FromSlash(imgRel)), webp32, 0o600))
+		testutil.NoError(t, os.WriteFile(filepath.Join(itemDir, covRel), webp32, 0o600))
 		sum := sha256.Sum256(webp32)
 		shaHex := hex.EncodeToString(sum[:])
 		meta := library.ItemMetadata{
@@ -615,9 +610,7 @@ func TestDouyinLivePhotoLyingAPIDimsWebPToJPEGUpgradeAndDowngradeGuard(t *testin
 	seedV4LivePhoto := func(awemeID string) string {
 		t.Helper()
 		itemDir := filepath.Join(libStore.CacheDir(), "douyin", site.DouyinAuthorDir(secUID), "works", awemeID)
-		if err := os.MkdirAll(filepath.Join(itemDir, "images"), 0o700); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.MkdirAll(filepath.Join(itemDir, "images"), 0o700))
 		p1Rel := "images/01.jpg"
 		p2Rel := "images/02.webp"
 		m1Rel := "images/01_live.mp4"
@@ -628,9 +621,7 @@ func TestDouyinLivePhotoLyingAPIDimsWebPToJPEGUpgradeAndDowngradeGuard(t *testin
 			m1Rel: motionMP4,
 			m2Rel: motionMP4,
 		} {
-			if err := os.WriteFile(filepath.Join(itemDir, filepath.FromSlash(rel)), data, 0o600); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, os.WriteFile(filepath.Join(itemDir, filepath.FromSlash(rel)), data, 0o600))
 		}
 		sumHex := func(b []byte) string {
 			s := sha256.Sum256(b)
@@ -857,9 +848,7 @@ func TestDouyinOriginalUpgradeAndDowngradeGuards(t *testing.T) {
 	dir := t.TempDir()
 	vidPath := filepath.Join(dir, "video.mp4")
 	vidBytes := []byte("synth-local-video-payload")
-	if err := os.WriteFile(vidPath, vidBytes, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(vidPath, vidBytes, 0o600))
 	sum := sha256.Sum256(vidBytes)
 	shaHex := hex.EncodeToString(sum[:])
 
@@ -1082,9 +1071,7 @@ func TestDouyinOriginal64KiBRangePreProbeEarlyAbortAndMoovAtEOF(t *testing.T) {
 	id1 := "7620000000000000501"
 	p1 := makePlan(id1, "/orig/regressed-720p.mp4")
 	tk1, err := mgr.EnqueueDouyinWork(context.Background(), DouyinWorkEnqueueRequest{AwemeID: id1, Plan: &p1})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	waitForTaskStatus(t, mgr, tk1.TaskID, "completed", 8*time.Second)
 
 	mu.Lock()
@@ -1109,9 +1096,7 @@ func TestDouyinOriginal64KiBRangePreProbeEarlyAbortAndMoovAtEOF(t *testing.T) {
 	id2 := "7620000000000000502"
 	p2 := makePlan(id2, "/orig/regressed-same-res.mp4")
 	tk2, err := mgr.EnqueueDouyinWork(context.Background(), DouyinWorkEnqueueRequest{AwemeID: id2, Plan: &p2})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	waitForTaskStatus(t, mgr, tk2.TaskID, "completed", 8*time.Second)
 
 	mu.Lock()
@@ -1133,9 +1118,7 @@ func TestDouyinOriginal64KiBRangePreProbeEarlyAbortAndMoovAtEOF(t *testing.T) {
 	id3 := "7620000000000000503"
 	p3 := makePlan(id3, "/orig/eof-4k-hevc.mp4")
 	tk3, err := mgr.EnqueueDouyinWork(context.Background(), DouyinWorkEnqueueRequest{AwemeID: id3, Plan: &p3})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	waitForTaskStatus(t, mgr, tk3.TaskID, "completed", 8*time.Second)
 
 	mu.Lock()
@@ -1190,9 +1173,7 @@ func TestDouyinOriginal64KiBRangePreProbeEarlyAbortAndMoovAtEOF(t *testing.T) {
 	id6 := "7620000000000000506"
 	p6 := makePlan(id6, "/orig/challenge-bdturing.mp4")
 	tk6, err := mgr.EnqueueDouyinWork(context.Background(), DouyinWorkEnqueueRequest{AwemeID: id6, Plan: &p6})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	paused := waitForTaskStatus(t, mgr, tk6.TaskID, "paused", 8*time.Second)
 	if paused.ErrorKind != string(site.ErrKindRiskControl) {
 		t.Fatalf("expected risk_control pause on bdturing challenge header, got %+v", paused)
@@ -1212,9 +1193,7 @@ func TestDouyinOriginal64KiBRangePreProbeEarlyAbortAndMoovAtEOF(t *testing.T) {
 	id7 := "7620000000000000507"
 	p7 := makePlan(id7, "/orig/rate-limit-429.mp4")
 	tk7, err := mgr.EnqueueDouyinWork(context.Background(), DouyinWorkEnqueueRequest{AwemeID: id7, Plan: &p7})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	paused429 := waitForTaskStatus(t, mgr, tk7.TaskID, "paused", 8*time.Second)
 	if paused429.ErrorKind != string(site.ErrKindRateLimited) {
 		t.Fatalf("expected rate_limited pause on HTTP 429, got %+v", paused429)
@@ -1262,19 +1241,13 @@ func buildDouyinMP4WithSpecs(t *testing.T, width, height, fps int, codec4CC stri
 		vPath := filepath.Join(dir, "v.m4s")
 		aPath := filepath.Join(dir, "a.m4s")
 		outPath := filepath.Join(dir, "prog.mp4")
-		if err := os.WriteFile(vPath, vBytes, 0o600); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(aPath, aBytes, 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.WriteFile(vPath, vBytes, 0o600))
+		testutil.NoError(t, os.WriteFile(aPath, aBytes, 0o600))
 		if _, err := MuxDASHFiles(vPath, aPath, outPath); err != nil {
 			t.Fatalf("MuxDASHFiles: %v", err)
 		}
 		raw, err := os.ReadFile(outPath)
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		parsed, err = mp4.DecodeFile(bytes.NewReader(raw))
 		if err != nil || parsed == nil || parsed.Moov == nil {
 			t.Fatalf("DecodeFile fps MP4: %v", err)
@@ -1401,9 +1374,7 @@ func TestDouyinOriginalCodecFPSPreflightAndNoFakeDynamicRange(t *testing.T) {
 		Transport:    transport,
 	}
 	tk1, err := mgr.EnqueueDouyinWork(context.Background(), DouyinWorkEnqueueRequest{AwemeID: idHEVC, Plan: &planHEVC})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	waitForTaskStatus(t, mgr, tk1.TaskID, "completed", 8*time.Second)
 
 	gotHEVC, ok, err := libStore.GetItem("douyin:video:" + idHEVC)
@@ -1428,9 +1399,7 @@ func TestDouyinOriginalCodecFPSPreflightAndNoFakeDynamicRange(t *testing.T) {
 	plan60.OriginalURLs = []string{srv.URL + "/orig/avc60.mp4"}
 	plan60.DynamicRange = ""
 	tk2, err := mgr.EnqueueDouyinWork(context.Background(), DouyinWorkEnqueueRequest{AwemeID: id60, Plan: &plan60})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	waitForTaskStatus(t, mgr, tk2.TaskID, "completed", 8*time.Second)
 
 	got60, ok, err := libStore.GetItem("douyin:video:" + id60)
@@ -1479,9 +1448,7 @@ func TestDouyinOriginalCodecFPSPreflightAndNoFakeDynamicRange(t *testing.T) {
 		Transport: transport,
 	}
 	tk3, err := mgr.EnqueueDouyinWork(context.Background(), DouyinWorkEnqueueRequest{AwemeID: idNote, Plan: &planNote})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	waitForTaskStatus(t, mgr, tk3.TaskID, "completed", 8*time.Second)
 
 	gotNote, ok, err := libStore.GetItem("douyin:dynamic:" + idNote)
@@ -1574,12 +1541,8 @@ func TestDouyinTranscodeUpgradeSameOrLowerNilVideoInfoAndProbedMetadata(t *testi
 	// 2a. Bug #5 E2E: local 1080p SDR single video upgraded to 1080p HDR even when OriginalURLs returns 403.
 	idHDR := "7620000000000000701"
 	dirHDR := filepath.Join(libStore.CacheDir(), "douyin", site.DouyinAuthorDir(secUID), "works", idHDR)
-	if err := os.MkdirAll(dirHDR, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dirHDR, "video.mp4"), mp4New, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(dirHDR, 0o700))
+	testutil.NoError(t, os.WriteFile(filepath.Join(dirHDR, "video.mp4"), mp4New, 0o600))
 	if _, err := libStore.SaveItem(dirHDR, library.ItemMetadata{
 		Version:              1,
 		ID:                   "video:" + idHDR,
@@ -1633,9 +1596,7 @@ func TestDouyinTranscodeUpgradeSameOrLowerNilVideoInfoAndProbedMetadata(t *testi
 		Transport:    transport,
 	}
 	tkHDR, err := mgr.EnqueueDouyinWork(context.Background(), DouyinWorkEnqueueRequest{AwemeID: idHDR, Plan: &planHDR})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	waitForTaskStatus(t, mgr, tkHDR.TaskID, "completed", 8*time.Second)
 
 	gotHDR, ok, err := libStore.GetItem("douyin:video:" + idHDR)
@@ -1649,12 +1610,8 @@ func TestDouyinTranscodeUpgradeSameOrLowerNilVideoInfoAndProbedMetadata(t *testi
 	// 2a-ii. Bug #5 E2E (note video page): local FPS=0 SDR note video upgraded to HDR/30fps even when OriginalURLs returns 403.
 	idNoteHDR := "7620000000000000705"
 	dirNoteHDR := filepath.Join(libStore.CacheDir(), "douyin", site.DouyinAuthorDir(secUID), "works", idNoteHDR)
-	if err := os.MkdirAll(filepath.Join(dirNoteHDR, "images"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dirNoteHDR, "images", "01.mp4"), mp4New, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(filepath.Join(dirNoteHDR, "images"), 0o700))
+	testutil.NoError(t, os.WriteFile(filepath.Join(dirNoteHDR, "images", "01.mp4"), mp4New, 0o600))
 	if _, err := libStore.SaveItem(dirNoteHDR, library.ItemMetadata{
 		Version:              1,
 		ID:                   "dynamic:" + idNoteHDR,
@@ -1709,9 +1666,7 @@ func TestDouyinTranscodeUpgradeSameOrLowerNilVideoInfoAndProbedMetadata(t *testi
 		Transport: transport,
 	}
 	tkNoteHDR, err := mgr.EnqueueDouyinWork(context.Background(), DouyinWorkEnqueueRequest{AwemeID: idNoteHDR, Plan: &planNoteHDR})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	waitForTaskStatus(t, mgr, tkNoteHDR.TaskID, "completed", 8*time.Second)
 
 	gotNoteHDR, ok, err := libStore.GetItem("douyin:dynamic:" + idNoteHDR)
@@ -1726,12 +1681,8 @@ func TestDouyinTranscodeUpgradeSameOrLowerNilVideoInfoAndProbedMetadata(t *testi
 	//     when OriginalURLs is absent and VideoURLs is present.
 	idNil := "7620000000000000702"
 	dirNil := filepath.Join(libStore.CacheDir(), "douyin", site.DouyinAuthorDir(secUID), "works", idNil)
-	if err := os.MkdirAll(filepath.Join(dirNil, "images"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dirNil, "images", "01.mp4"), mp4Old, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(filepath.Join(dirNil, "images"), 0o700))
+	testutil.NoError(t, os.WriteFile(filepath.Join(dirNil, "images", "01.mp4"), mp4Old, 0o600))
 	if _, err := libStore.SaveItem(dirNil, library.ItemMetadata{
 		Version:              1,
 		ID:                   "dynamic:" + idNil,
@@ -1780,9 +1731,7 @@ func TestDouyinTranscodeUpgradeSameOrLowerNilVideoInfoAndProbedMetadata(t *testi
 		Transport: transport,
 	}
 	tkNil, err := mgr.EnqueueDouyinWork(context.Background(), DouyinWorkEnqueueRequest{AwemeID: idNil, Plan: &planNil})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	waitForTaskStatus(t, mgr, tkNil.TaskID, "completed", 8*time.Second)
 
 	gotNil, ok, err := libStore.GetItem("douyin:dynamic:" + idNil)
@@ -1811,9 +1760,7 @@ func TestDouyinTranscodeUpgradeSameOrLowerNilVideoInfoAndProbedMetadata(t *testi
 		Transport:   transport,
 	}
 	tkPS, err := mgr.EnqueueDouyinWork(context.Background(), DouyinWorkEnqueueRequest{AwemeID: idProbeSingle, Plan: &planProbeSingle})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	waitForTaskStatus(t, mgr, tkPS.TaskID, "completed", 8*time.Second)
 
 	gotPS, ok, err := libStore.GetItem("douyin:video:" + idProbeSingle)
@@ -1851,9 +1798,7 @@ func TestDouyinTranscodeUpgradeSameOrLowerNilVideoInfoAndProbedMetadata(t *testi
 		Transport: transport,
 	}
 	tkPN, err := mgr.EnqueueDouyinWork(context.Background(), DouyinWorkEnqueueRequest{AwemeID: idProbeNote, Plan: &planProbeNote})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	waitForTaskStatus(t, mgr, tkPN.TaskID, "completed", 8*time.Second)
 
 	gotPN, ok, err := libStore.GetItem("douyin:dynamic:" + idProbeNote)

@@ -76,7 +76,7 @@ func (a *App) renderMobileSettings(c *ui.Context) {
 	if !snap.Supported {
 		ui.Column(c).FillWidth().Gap(10).ClipX().Children(func() {
 			ui.Text(c, "移动端服务").FontSize(15).FontWeight(600).TextColor(ColorTextMain).SingleLine()
-			ui.Text(c, "测试演练身份不提供移动端服务，请在正式版或开发版中使用。").FontSize(13).TextColor(ColorTextMuted).MaxLines(2)
+			ui.Text(c, "测试演练身份不提供移动端服务，请在正式版中使用。").FontSize(13).TextColor(ColorTextMuted).MaxLines(2)
 		})
 		return
 	}
@@ -329,8 +329,6 @@ func (a *App) renderCompanionMobileAPKCard(c *ui.Context, snap companion.StatusS
 
 func mobileAPKChannelLabel(channel string) string {
 	switch strings.ToLower(strings.TrimSpace(channel)) {
-	case companionapi.ChannelDev, "development", "source":
-		return "开发版"
 	case companionapi.ChannelStable, "release":
 		return "正式版"
 	default:
@@ -344,8 +342,6 @@ func mobileAPKSourceLabel(source string) string {
 		return "已导入"
 	case companion.APKSourceBundled:
 		return "随程序附带"
-	case companion.APKSourceEnv:
-		return "开发目录"
 	default:
 		return ""
 	}

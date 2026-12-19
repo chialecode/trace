@@ -14,6 +14,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"trace.invalid/trace/internal/testutil"
 )
 
 func TestNV12AndBGRAOddDimensionsAndSmallStrideDoNotPanic(t *testing.T) {
@@ -90,13 +92,9 @@ func TestSubtitleOverlappingCuesNaNAndWebVTTFormatting(t *testing.T) {
 	// Verify indexed SubtitleTrack inside Controller.Snapshot agrees.
 	ctrl := NewController(Options{AudioSink: NewNullAudioSink(), SubtitleLang: "zh-CN"})
 	defer ctrl.Close()
-	if err := ctrl.LoadDecoder("sub.mp4", NewSynthDecoder(64, 36, 20*time.Second, 30)); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, ctrl.LoadDecoder("sub.mp4", NewSynthDecoder(64, 36, 20*time.Second, 30)))
 	ctrl.SetSubtitles([]SubtitleTrack{{Lang: "zh-CN", Label: "中文", Cues: cues}})
-	if err := ctrl.Seek(6.0); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, ctrl.Seek(6.0))
 	if got := ctrl.Snapshot(640, 360).ActiveSubtitle; got != wantAt6 {
 		t.Fatalf("Controller.Snapshot(640,360).ActiveSubtitle = %q, want %q", got, wantAt6)
 	}
@@ -197,9 +195,7 @@ func TestShortSeekCachedFrameAndEOFReleaseHoldImmediately(t *testing.T) {
 	c := NewController(Options{AudioSink: sink})
 	defer c.Close()
 
-	if err := c.LoadDecoder("cache.mp4", dec); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, c.LoadDecoder("cache.mp4", dec))
 	if c.IsPlaying() {
 		t.Fatal("IsPlaying() should be false before Play()")
 	}
@@ -219,9 +215,7 @@ func TestShortSeekCachedFrameAndEOFReleaseHoldImmediately(t *testing.T) {
 	// Seek to a timestamp <= cachedPTS so DecodeVideoFrameAt returns the exact
 	// buffer currently in w.shown. Audio must resume promptly (<< 1.5s seekHoldLimit).
 	start := time.Now()
-	if err := c.Seek(0.05); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, c.Seek(0.05))
 	waitFor(t, "audio resumed after cached-frame short seek", sink.IsPlaying)
 	if took := time.Since(start); took > 500*time.Millisecond {
 		t.Fatalf("short seek stalled audio for %v (want << %v)", took, seekHoldLimit)
@@ -230,9 +224,7 @@ func TestShortSeekCachedFrameAndEOFReleaseHoldImmediately(t *testing.T) {
 	// Seeking when decoder reports io.EOF must also release hold immediately.
 	dec.returnEOF.Store(true)
 	startEOF := time.Now()
-	if err := c.Seek(29.95); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, c.Seek(29.95))
 	waitFor(t, "audio resumed after EOF seek", sink.IsPlaying)
 	if took := time.Since(startEOF); took > 500*time.Millisecond {
 		t.Fatalf("EOF seek stalled audio for %v (want << %v)", took, seekHoldLimit)
@@ -251,9 +243,7 @@ func TestControllerCloseSuppressesLateFrameNotify(t *testing.T) {
 	}
 	var hookOnce sync.Once
 	c := NewController(Options{AudioSink: NewNullAudioSink()})
-	if err := c.LoadDecoder("late.mp4", dec); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, c.LoadDecoder("late.mp4", dec))
 	c.SetFrameNotify(func() {
 		if closedFlag.Load() {
 			notifyAfterClose.Add(1)
@@ -265,9 +255,7 @@ func TestControllerCloseSuppressesLateFrameNotify(t *testing.T) {
 			<-releaseDecode
 		})
 	}
-	if err := c.Seek(5.0); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, c.Seek(5.0))
 	<-inDecode
 	closedFlag.Store(true)
 	_ = c.Close()
@@ -304,9 +292,7 @@ func TestLiveFMP4SourceEmsgOrphanMoofAndSubscribeClosed(t *testing.T) {
 	combined.Write(frags[1])
 
 	partPath := filepath.Join(t.TempDir(), "live.mp4.part")
-	if err := os.WriteFile(partPath, combined.Bytes(), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(partPath, combined.Bytes(), 0o600))
 
 	// Open with IsActive=false (already ended) — must keep src.file open and scan both fragments.
 	src, err := openLiveFMP4Source(context.Background(), partPath, LivePreviewOptions{

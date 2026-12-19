@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"trace.invalid/trace/internal/testutil"
 )
 
 func TestCheckdocsPositiveAndNegativeCases(t *testing.T) {
@@ -142,9 +144,7 @@ func TestCheckdocsBroadenedPathsAndPlaceholders(t *testing.T) {
 			{"macOS Users", `Path: /Users/devuser/trace`, "contains local Unix home path"},
 		} {
 			dir := t.TempDir()
-			if err := os.WriteFile(filepath.Join(dir, "DOC.md"), []byte("# Doc\n\n"+tc.line+"\n"), 0o600); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, os.WriteFile(filepath.Join(dir, "DOC.md"), []byte("# Doc\n\n"+tc.line+"\n"), 0o600))
 			findings, _, err := Run(dir, emptyRefDir)
 			if err != nil {
 				t.Fatalf("%s: %v", tc.name, err)
@@ -158,9 +158,7 @@ func TestCheckdocsBroadenedPathsAndPlaceholders(t *testing.T) {
 	t.Run("UI route /home and placeholder trace-remote:1: are allowed", func(t *testing.T) {
 		dir := t.TempDir()
 		doc := "# Safe Doc\n\nRoute `/home` and prefix `trace-remote:1:` are placeholders.\n"
-		if err := os.WriteFile(filepath.Join(dir, "SAFE.md"), []byte(doc), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.WriteFile(filepath.Join(dir, "SAFE.md"), []byte(doc), 0o600))
 		findings, _, err := Run(dir, emptyRefDir)
 		if err != nil || len(findings) != 0 {
 			t.Fatalf("unexpected findings for safe placeholders: %v err=%v", findings, err)
@@ -190,9 +188,7 @@ func TestCheckdocsNestedFencesAndCodeBlockHeadings(t *testing.T) {
 		"",
 		"## Real Section",
 	}, "\n")
-	if err := os.WriteFile(filepath.Join(dir, "target.md"), []byte(target), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(filepath.Join(dir, "target.md"), []byte(target), 0o600))
 	index := strings.Join([]string{
 		"# Index",
 		"- Valid: [real](target.md#real-section)",
@@ -206,14 +202,10 @@ func TestCheckdocsNestedFencesAndCodeBlockHeadings(t *testing.T) {
 		"````",
 		"- Real broken link after 4-fence: [real-broken](missing-after-4-fence.md)",
 	}, "\n")
-	if err := os.WriteFile(filepath.Join(dir, "README.md"), []byte(index), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(filepath.Join(dir, "README.md"), []byte(index), 0o600))
 
 	findings, _, err := Run(dir, emptyRefDir)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	joined := strings.Join(findings, "\n")
 	for _, want := range []string{
 		"missing anchor #comment-in-code-block",
@@ -303,9 +295,7 @@ func TestCheckdocsWeiboSecretsAndPlaceholders(t *testing.T) {
 			"- Encoded LivePhoto placeholder: `https://video.weibo.com/media/play?livephoto=https%3A%2F%2Flivephoto.us.sinaimg.cn%2F001synth.mov%3FExpires%3D<Unix秒>%26ssig%3D<合成签名>%26KID%3Dunistore%2Cvideo`.",
 			"- Public image URL: `https://wx1.sinaimg.cn/large/001SynThPic01ly1synthetic00001.jpg`.",
 		}, "\n")
-		if err := os.WriteFile(filepath.Join(dir, "SAFE.md"), []byte(safeDoc), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.WriteFile(filepath.Join(dir, "SAFE.md"), []byte(safeDoc), 0o600))
 		findings, _, err := Run(dir, emptyRefDir)
 		if err != nil || len(findings) != 0 {
 			t.Fatalf("unexpected findings for Weibo placeholders: %v (err=%v)", findings, err)
@@ -319,9 +309,7 @@ func TestCheckdocsWeiboSecretsAndPlaceholders(t *testing.T) {
 			t.Fatalf("read %s: %v", weiboDocPath, err)
 		}
 		dir := t.TempDir()
-		if err := os.WriteFile(filepath.Join(dir, "weibo.md"), raw, 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.WriteFile(filepath.Join(dir, "weibo.md"), raw, 0o600))
 		findings, _, err := Run(dir, emptyRefDir)
 		if err != nil {
 			t.Fatalf("Run on weibo.md copy: %v", err)
@@ -420,9 +408,7 @@ func TestCheckdocsXSecretsAndPlaceholders(t *testing.T) {
 			"- Public static script URL: `https://abs.twimg.com/responsive-web/client-web/ondemand.s.<hash>a.js`.",
 			"- Signed/private URL placeholders: `https://video.twimg.com/ext_tw_video/1000000000000000009/pu/pl/synth.m3u8?tag=12&token=<合成签名>`, `https://cdn.syndication.twimg.com/tweet-result?id=<id>&token=<token>`, `https://ton.x.com/i/ton/data/<合成路径>`.",
 		}, "\n")
-		if err := os.WriteFile(filepath.Join(dir, "SAFE.md"), []byte(safeDoc), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.WriteFile(filepath.Join(dir, "SAFE.md"), []byte(safeDoc), 0o600))
 		findings, _, err := Run(dir, emptyRefDir)
 		if err != nil || len(findings) != 0 {
 			t.Fatalf("unexpected findings for X placeholders: %v (err=%v)", findings, err)
@@ -436,9 +422,7 @@ func TestCheckdocsXSecretsAndPlaceholders(t *testing.T) {
 			t.Fatalf("read %s: %v", xDocPath, err)
 		}
 		dir := t.TempDir()
-		if err := os.WriteFile(filepath.Join(dir, "x.md"), raw, 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.WriteFile(filepath.Join(dir, "x.md"), raw, 0o600))
 		findings, _, err := Run(dir, emptyRefDir)
 		if err != nil {
 			t.Fatalf("Run on x.md copy: %v", err)
@@ -467,20 +451,14 @@ func TestCheckdocsDynamicSiblingRepoLeakGuard(t *testing.T) {
 			filepath.Join(betaDir, ".git"),
 			nonGitDir,
 		} {
-			if err := os.MkdirAll(d, 0o755); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, os.MkdirAll(d, 0o755))
 		}
 
 		// Clean repo: ordinary English usage of "alpha" and self-name "current" must NOT trigger.
 		safeMD := "# Current\n\nAlpha blending and alpha channel values are computed in current repo.\n"
-		if err := os.WriteFile(filepath.Join(repoDir, "README.md"), []byte(safeMD), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.WriteFile(filepath.Join(repoDir, "README.md"), []byte(safeMD), 0o600))
 		safeGo := "package demo\n\n// alphaValue computes blending alpha for current.\nconst alphaValue = 0.5\n"
-		if err := os.WriteFile(filepath.Join(repoDir, "demo.go"), []byte(safeGo), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.WriteFile(filepath.Join(repoDir, "demo.go"), []byte(safeGo), 0o600))
 
 		findings, msg, err := Run(repoDir, emptyRefDir)
 		if err != nil {
@@ -500,13 +478,9 @@ func TestCheckdocsDynamicSiblingRepoLeakGuard(t *testing.T) {
 			"- Compound name mention: see beta-tool for details",
 			"- Non-git sibling ignored: scratch project",
 		}, "\n")
-		if err := os.WriteFile(filepath.Join(repoDir, "LEAK.md"), []byte(leakMD), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.WriteFile(filepath.Join(repoDir, "LEAK.md"), []byte(leakMD), 0o600))
 		leakGo := "package demo\n\n// Copied from sibling repo alpha (../alpha/main.go)\n"
-		if err := os.WriteFile(filepath.Join(repoDir, "leak.go"), []byte(leakGo), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.WriteFile(filepath.Join(repoDir, "leak.go"), []byte(leakGo), 0o600))
 
 		findings, _, err = Run(repoDir, emptyRefDir)
 		if err != nil {
@@ -535,9 +509,7 @@ func TestCheckdocsDynamicSiblingRepoLeakGuard(t *testing.T) {
 		wtDir := filepath.Join(wtParent, "mainrepo")
 
 		for _, d := range []string{mainRepo, filepath.Join(siblingRepo, ".git")} {
-			if err := os.MkdirAll(d, 0o755); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, os.MkdirAll(d, 0o755))
 		}
 
 		gitExec := func(dir string, args ...string) {
@@ -550,12 +522,8 @@ func TestCheckdocsDynamicSiblingRepoLeakGuard(t *testing.T) {
 		gitExec(mainRepo, "init")
 		gitExec(mainRepo, "config", "user.name", "Test")
 		gitExec(mainRepo, "config", "user.email", "test@example.com")
-		if err := os.WriteFile(filepath.Join(mainRepo, "README.md"), []byte("# Main\n"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(mainRepo, "code.go"), []byte("package p\n// gamma correction factor\n"), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.WriteFile(filepath.Join(mainRepo, "README.md"), []byte("# Main\n"), 0o600))
+		testutil.NoError(t, os.WriteFile(filepath.Join(mainRepo, "code.go"), []byte("package p\n// gamma correction factor\n"), 0o600))
 		gitExec(mainRepo, "add", "README.md", "code.go")
 		gitExec(mainRepo, "commit", "-m", "init")
 		gitExec(mainRepo, "worktree", "add", "-b", "wt-test", wtDir)
@@ -573,9 +541,7 @@ func TestCheckdocsDynamicSiblingRepoLeakGuard(t *testing.T) {
 		}
 
 		// Add leak in tracked Go file inside worktree.
-		if err := os.WriteFile(filepath.Join(wtDir, "code.go"), []byte("package p\n// see example-owner/gamma for implementation\n"), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.WriteFile(filepath.Join(wtDir, "code.go"), []byte("package p\n// see example-owner/gamma for implementation\n"), 0o600))
 		findings, _, err = Run(wtDir, emptyRefDir)
 		if err != nil {
 			t.Fatalf("Run leaky worktree: %v", err)
@@ -923,9 +889,7 @@ func TestCheckdocsGitIndexDualSnapshot(t *testing.T) {
 	repoDir := filepath.Join(workspace, "current")
 	siblingDir := filepath.Join(workspace, "omega")
 	for _, d := range []string{repoDir, filepath.Join(siblingDir, ".git")} {
-		if err := os.MkdirAll(d, 0o755); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.MkdirAll(d, 0o755))
 	}
 
 	gitExec := func(args ...string) {
@@ -948,9 +912,7 @@ func TestCheckdocsGitIndexDualSnapshot(t *testing.T) {
 	// Clean all working tree files WITHOUT re-staging so leaks exist ONLY in the Git index.
 	writeTestFile(t, repoDir, "README.md", "# Demo\nClean working tree.\n")
 	writeTestFile(t, repoDir, "main.go", "package main\n// clean working tree\n")
-	if err := os.Remove(filepath.Join(repoDir, ".env.local")); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.Remove(filepath.Join(repoDir, ".env.local")))
 
 	findings, _, err := Run(repoDir, emptyRefDir)
 	if err != nil {

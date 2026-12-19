@@ -24,6 +24,7 @@ import (
 	"trace.invalid/trace/internal/player"
 	"trace.invalid/trace/internal/service"
 	"trace.invalid/trace/internal/site/bilibili"
+	"trace.invalid/trace/internal/testutil"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -483,10 +484,10 @@ func newConflictDiffPlayerApp(t *testing.T, seedConflictsJSON string) (*App, *se
 	}))
 	root := t.TempDir()
 	loc := appdirs.Locations{
-		Channel:         "dev",
-		Mode:            "dev",
-		AppName:         "trace-dev",
-		DisplayName:     "TRACE Dev",
+		Channel:         "test",
+		Mode:            "installed",
+		AppName:         "trace-test",
+		DisplayName:     "TRACE Test",
 		DataDir:         filepath.Join(root, "data"),
 		DefaultCacheDir: filepath.Join(root, "cache"),
 		CredentialsDir:  filepath.Join(root, "data", "credentials"),
@@ -591,15 +592,9 @@ func TestTasksConflictsDiffModalPlaysLinkedBilibiliVideoFromButtonAndThumbnail(t
 	coverPNG := makeSynthConflictCoverPNG(t, 44, 128, 212)
 
 	vidDir := filepath.Join(be.LibraryStore().CacheDir(), "bilibili", "20088", "videos", bvLink)
-	if err := os.MkdirAll(vidDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(vidDir, "P01.mp4"), mp4Raw, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(vidDir, "cover.png"), coverPNG, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(vidDir, 0o700))
+	testutil.NoError(t, os.WriteFile(filepath.Join(vidDir, "P01.mp4"), mp4Raw, 0o600))
+	testutil.NoError(t, os.WriteFile(filepath.Join(vidDir, "cover.png"), coverPNG, 0o600))
 	if _, err := be.LibraryStore().SaveItem(vidDir, library.ItemMetadata{
 		Version:  1,
 		ID:       "video:" + bvLink,
@@ -622,12 +617,8 @@ func TestTasksConflictsDiffModalPlaysLinkedBilibiliVideoFromButtonAndThumbnail(t
 	}
 
 	dynDir := filepath.Join(be.LibraryStore().CacheDir(), "bilibili", "20091", "forwards", dynID)
-	if err := os.MkdirAll(dynDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dynDir, "orig.json"), []byte(`{"id":"1"}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(dynDir, 0o700))
+	testutil.NoError(t, os.WriteFile(filepath.Join(dynDir, "orig.json"), []byte(`{"id":"1"}`), 0o600))
 	if _, err := be.LibraryStore().SaveItem(dynDir, library.ItemMetadata{
 		Version:     1,
 		ID:          "dynamic:" + dynID,
@@ -783,24 +774,12 @@ func TestTasksConflictsDiffModalPlaysMP4GIFAndNotifiesOnUncachedVideo(t *testing
 	coverPNG := makeSynthConflictCoverPNG(t, 82, 168, 114)
 
 	wbDir := filepath.Join(be.LibraryStore().CacheDir(), "weibo", "51001", "posts", wbID)
-	if err := os.MkdirAll(filepath.Join(wbDir, "images"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(wbDir, "images", "01.jpg"), coverPNG, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(wbDir, "images", "01.mp4"), mp4Raw, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(wbDir, "images", "02.gif"), coverPNG, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(wbDir, "images", "03.jpg"), coverPNG, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(wbDir, "images", "03_motion.mp4"), mp4Raw, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(filepath.Join(wbDir, "images"), 0o700))
+	testutil.NoError(t, os.WriteFile(filepath.Join(wbDir, "images", "01.jpg"), coverPNG, 0o600))
+	testutil.NoError(t, os.WriteFile(filepath.Join(wbDir, "images", "01.mp4"), mp4Raw, 0o600))
+	testutil.NoError(t, os.WriteFile(filepath.Join(wbDir, "images", "02.gif"), coverPNG, 0o600))
+	testutil.NoError(t, os.WriteFile(filepath.Join(wbDir, "images", "03.jpg"), coverPNG, 0o600))
+	testutil.NoError(t, os.WriteFile(filepath.Join(wbDir, "images", "03_motion.mp4"), mp4Raw, 0o600))
 	wbItem, err := be.LibraryStore().SaveItem(wbDir, library.ItemMetadata{
 		Version: 1,
 		ID:      "dynamic:" + wbID,
@@ -822,14 +801,10 @@ func TestTasksConflictsDiffModalPlaysMP4GIFAndNotifiesOnUncachedVideo(t *testing
 			{Index: 3, Kind: "motion", Image: "images/03.jpg", Motion: "images/03_motion.mp4", Width: 800, Height: 1000},
 		},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	uncDir := filepath.Join(be.LibraryStore().CacheDir(), "bilibili", "20095", "dynamics", biliUncID)
-	if err := os.MkdirAll(uncDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(uncDir, 0o700))
 	if _, err := be.LibraryStore().SaveItem(uncDir, library.ItemMetadata{
 		Version: 1,
 		ID:      "dynamic:" + biliUncID,
@@ -968,9 +943,7 @@ func TestTasksConflictsDiffModalOfflineStagedPreviewRefreshFallbackAndReadOnlyPl
 	_, _ = rawBackend.ImportCookie(context.Background(), "SESSDATA=synth; bili_jct=csrf; DedeUserID=12345", "")
 	saved := seedSyntheticLocalConflictItem(t, rawBackend)
 	coverFull, err := rawBackend.MediaPath(saved.ItemKey, "cover.png")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	conflict := service.CacheConflictDTO{
 		ID: "cf_staged_modal", ItemKey: saved.ItemKey, Site: "bilibili", Kind: "video", TargetID: saved.RawID,

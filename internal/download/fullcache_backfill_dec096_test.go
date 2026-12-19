@@ -22,6 +22,7 @@ import (
 	"trace.invalid/trace/internal/library"
 	"trace.invalid/trace/internal/settings"
 	"trace.invalid/trace/internal/site"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func buildTestJPEGBytes(t *testing.T, r, g, b uint8) []byte {
@@ -34,9 +35,7 @@ func buildTestJPEGBytes(t *testing.T, r, g, b uint8) []byte {
 		}
 	}
 	var buf bytes.Buffer
-	if err := jpeg.Encode(&buf, img, &jpeg.Options{Quality: 90}); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, jpeg.Encode(&buf, img, &jpeg.Options{Quality: 90}))
 	return buf.Bytes()
 }
 
@@ -59,43 +58,29 @@ func buildTestGIFBytes(t *testing.T) []byte {
 func buildTestMuxedMP4Bytes(t *testing.T) []byte {
 	t.Helper()
 	vBytes, err := BuildSyntheticVideoM4S(60, 30)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	aBytes, err := BuildSyntheticAudioM4S(94)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	tmp := t.TempDir()
 	vp := filepath.Join(tmp, "v.m4s")
 	ap := filepath.Join(tmp, "a.m4s")
 	out := filepath.Join(tmp, "out.mp4")
-	if err := os.WriteFile(vp, vBytes, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(ap, aBytes, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(vp, vBytes, 0o600))
+	testutil.NoError(t, os.WriteFile(ap, aBytes, 0o600))
 	if _, err := MuxDASHFilesContext(context.Background(), vp, ap, out); err != nil {
 		t.Fatal(err)
 	}
 	raw, err := os.ReadFile(out)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	return raw
 }
 
 func TestDEC096BilibiliChaptersWhenSubtitlesDisabledAndIncludeAIToggle(t *testing.T) {
 	t.Parallel()
 	vBytes, err := BuildSyntheticVideoM4S(60, 30)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	aBytes, err := BuildSyntheticAudioM4S(94)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	var (
 		srvURL            string
@@ -192,9 +177,7 @@ func TestDEC096BilibiliChaptersWhenSubtitlesDisabledAndIncludeAIToggle(t *testin
 	mgr.UpdateSettings(cfg)
 
 	ctx := context.Background()
-	if err := mgr.Start(ctx); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, mgr.Start(ctx))
 	defer mgr.Stop()
 
 	// 1. Fresh 2P video with SaveSubtitles=false MUST still fetch chapters on both parts with 0 subtitle body downloads.
@@ -273,9 +256,7 @@ func TestDEC096BilibiliChaptersWhenSubtitlesDisabledAndIncludeAIToggle(t *testin
 		t.Fatalf("expected 0 subtitle body downloads during chapters-only supplement, got %d", subtitleBodyCalls.Load())
 	}
 	backfilled, _, err := libStore.GetItem("bilibili:video:BV1chap000001")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if backfilled.CacheStandardVersion != library.BilibiliVideoStandardVersion || backfilled.RemotePartCount != 2 ||
 		len(backfilled.Parts[0].Chapters) != 1 || len(backfilled.Parts[1].Chapters) != 1 {
 		t.Fatalf("expected v3 + chapters on both parts after supplement, got %+v", backfilled)
@@ -286,12 +267,8 @@ func TestDEC096BilibiliChaptersWhenSubtitlesDisabledAndIncludeAIToggle(t *testin
 	cfg.IncludeAI = false
 	mgr.UpdateSettings(cfg)
 	supNoAI, err := mgr.CacheSupplementWithDetail(ctx, "BV1chap000001", "queue", preDetail)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := mgr.WaitTasks(ctx, supNoAI.TaskID); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
+	testutil.NoError(t, mgr.WaitTasks(ctx, supNoAI.TaskID))
 	afterNoAI, _, _ := libStore.GetItem("bilibili:video:BV1chap000001")
 	if afterNoAI.Parts[0].SubtitleIncludesAI || afterNoAI.Parts[1].SubtitleIncludesAI {
 		t.Fatalf("expected SubtitleIncludesAI=false when IncludeAI=false, got %+v", afterNoAI.Parts)
@@ -300,12 +277,8 @@ func TestDEC096BilibiliChaptersWhenSubtitlesDisabledAndIncludeAIToggle(t *testin
 	cfg.IncludeAI = true
 	mgr.UpdateSettings(cfg)
 	supAI, err := mgr.CacheSupplementWithDetail(ctx, "BV1chap000001", "queue", preDetail)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := mgr.WaitTasks(ctx, supAI.TaskID); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
+	testutil.NoError(t, mgr.WaitTasks(ctx, supAI.TaskID))
 	afterAI, _, _ := libStore.GetItem("bilibili:video:BV1chap000001")
 	if !afterAI.Parts[0].SubtitleIncludesAI || !afterAI.Parts[1].SubtitleIncludesAI || subtitleBodyCalls.Load() != 2 {
 		t.Fatalf("expected SubtitleIncludesAI=true on P1+P2 and 2 AI subtitle fetches, got P1=%v P2=%v subCalls=%d",
@@ -337,9 +310,7 @@ func TestDEC096DouyinOriginalUnavailableStopsLoopAndTransientPreservesRetry(t *t
 	mgr.RegisterWorkPlanner(planner)
 
 	ctx := context.Background()
-	if err := mgr.Start(ctx); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, mgr.Start(ctx))
 	defer mgr.Stop()
 
 	// 1. Permanent 403 on OriginalURLs -> records OriginalState="unavailable" and planUpgradesSingleVideo stops looping!
@@ -448,9 +419,7 @@ func TestDEC096WeiboV4StampingAcrossPostTypesAndEditHistoryGuard(t *testing.T) {
 	mgr.RegisterWorkPlanner(newFakeGenericWorkPlanner(site.Weibo))
 
 	ctx := context.Background()
-	if err := mgr.Start(ctx); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, mgr.Start(ctx))
 	defer mgr.Stop()
 
 	// 1. Pure text Weibo post -> stamps WeiboCacheStandardVersion = 4.
@@ -466,12 +435,8 @@ func TestDEC096WeiboV4StampingAcrossPostTypesAndEditHistoryGuard(t *testing.T) {
 		Transport:  localhostTransport(site.Weibo),
 	}
 	tkText, err := mgr.EnqueueWeiboWork(ctx, WeiboWorkEnqueueRequest{TargetID: textPlan.TargetID, Plan: &textPlan, Source: "manual"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := mgr.WaitTasks(ctx, tkText.TaskID); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
+	testutil.NoError(t, mgr.WaitTasks(ctx, tkText.TaskID))
 	gotText, _, _ := libStore.GetItem(textPlan.ItemKey)
 	if gotText.CacheStandardVersion != library.WeiboCacheStandardVersion {
 		t.Fatalf("pure text Weibo CacheStandardVersion = %d, want %d", gotText.CacheStandardVersion, library.WeiboCacheStandardVersion)
@@ -493,12 +458,8 @@ func TestDEC096WeiboV4StampingAcrossPostTypesAndEditHistoryGuard(t *testing.T) {
 		Transport: localhostTransport(site.Weibo),
 	}
 	tkGIF, err := mgr.EnqueueWeiboWork(ctx, WeiboWorkEnqueueRequest{TargetID: gifPlan.TargetID, Plan: &gifPlan, Source: "manual"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := mgr.WaitTasks(ctx, tkGIF.TaskID); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
+	testutil.NoError(t, mgr.WaitTasks(ctx, tkGIF.TaskID))
 	gotGIF, _, _ := libStore.GetItem(gifPlan.ItemKey)
 	if gotGIF.CacheStandardVersion != library.WeiboCacheStandardVersion {
 		t.Fatalf("pure GIF Weibo CacheStandardVersion = %d, want %d", gotGIF.CacheStandardVersion, library.WeiboCacheStandardVersion)
@@ -526,12 +487,8 @@ func TestDEC096WeiboV4StampingAcrossPostTypesAndEditHistoryGuard(t *testing.T) {
 		Transport: localhostTransport(site.Weibo),
 	}
 	tkStatic, err := mgr.EnqueueWeiboWork(ctx, WeiboWorkEnqueueRequest{TargetID: staticPlan.TargetID, Plan: &staticPlan, Source: "manual"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := mgr.WaitTasks(ctx, tkStatic.TaskID); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
+	testutil.NoError(t, mgr.WaitTasks(ctx, tkStatic.TaskID))
 	gotStatic, _, _ := libStore.GetItem(staticPlan.ItemKey)
 	if gotStatic.Status != "complete" {
 		t.Fatalf("expected primary image post complete despite /oslarge/ 418, got %q", gotStatic.Status)
@@ -543,12 +500,8 @@ func TestDEC096WeiboV4StampingAcrossPostTypesAndEditHistoryGuard(t *testing.T) {
 	// 4. BackfillWeiboNoWMCompanions on an edited post (EditCount>0, len(EditHistory)==0) stamps v3 (WeiboNoWMStandardVersion),
 	// NOT v4, so EditHistory backfill remains eligible.
 	editDir := filepath.Join(libStore.CacheDir(), "weibo", "100001", "posts", "5096000000000004")
-	if err := os.MkdirAll(filepath.Join(editDir, "images"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(editDir, "images", "01.jpg"), jpgPrimary, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(filepath.Join(editDir, "images"), 0o700))
+	testutil.NoError(t, os.WriteFile(filepath.Join(editDir, "images", "01.jpg"), jpgPrimary, 0o600))
 	sum := sha256.Sum256(jpgPrimary)
 	_, err = libStore.SaveItem(editDir, library.ItemMetadata{
 		Version:              1,
@@ -569,9 +522,7 @@ func TestDEC096WeiboV4StampingAcrossPostTypesAndEditHistoryGuard(t *testing.T) {
 			{Index: 1, Kind: "image", Image: "images/01.jpg", MediaID: "001edited"},
 		},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	bfRes, err := mgr.BackfillWeiboNoWMCompanions(ctx, "weibo:dynamic:5096000000000004", localhostTransport(site.Weibo), []WeiboBackfillSlotOverride{
 		{DisplayIndex: 1, PicID: "001edited", WatermarkFreeURL: srv.URL + "/oslarge/001edited.jpg"},
 	}, nil)
@@ -593,17 +544,11 @@ func TestDEC096XArticleUpgradeAndThreadAppendClassification(t *testing.T) {
 	// Helper to create a valid local item directory with an item.json and optional verified files.
 	makeLocal := func(name string, meta library.ItemMetadata, files map[string][]byte) library.ItemMetadata {
 		dir := filepath.Join(tmp, name)
-		if err := os.MkdirAll(dir, 0o700); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.MkdirAll(dir, 0o700))
 		for rel, data := range files {
 			full := filepath.Join(dir, filepath.FromSlash(rel))
-			if err := os.MkdirAll(filepath.Dir(full), 0o700); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(full, data, 0o600); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, os.MkdirAll(filepath.Dir(full), 0o700))
+			testutil.NoError(t, os.WriteFile(full, data, 0o600))
 			sum := sha256.Sum256(data)
 			role := "image"
 			if strings.HasSuffix(rel, ".mp4") {
@@ -614,9 +559,7 @@ func TestDEC096XArticleUpgradeAndThreadAppendClassification(t *testing.T) {
 			})
 		}
 		meta.ItemDir = dir
-		if err := os.WriteFile(filepath.Join(dir, "item.json"), []byte(`{"version":1}`), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.WriteFile(filepath.Join(dir, "item.json"), []byte(`{"version":1}`), 0o600))
 		return meta
 	}
 
@@ -755,13 +698,9 @@ func TestDEC096XArticleUpgradeAndThreadAppendClassification(t *testing.T) {
 func TestDEC096BilibiliMultiPartV2SinglePartDoesNotStampV3BeforeOldPartChaptersChecked(t *testing.T) {
 	t.Parallel()
 	vBytes, err := BuildSyntheticVideoM4S(60, 30)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	aBytes, err := BuildSyntheticAudioM4S(94)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	var (
 		srvURL   string
@@ -842,20 +781,14 @@ func TestDEC096BilibiliMultiPartV2SinglePartDoesNotStampV3BeforeOldPartChaptersC
 	mgr.UpdateSettings(cfg)
 
 	ctx := context.Background()
-	if err := mgr.Start(ctx); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, mgr.Start(ctx))
 	defer mgr.Stop()
 
 	// Seed legacy v2 item with only P1 cached (ChaptersChecked=false, Chapters=nil).
 	itemDir := filepath.Join(libStore.CacheDir(), "bilibili", "5002", "videos", "BV1multiV2001")
-	if err := os.MkdirAll(itemDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(itemDir, 0o700))
 	p1Raw := buildTestMuxedMP4Bytes(t)
-	if err := os.WriteFile(filepath.Join(itemDir, "P01.mp4"), p1Raw, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(filepath.Join(itemDir, "P01.mp4"), p1Raw, 0o600))
 	p1Sum := sha256.Sum256(p1Raw)
 	if _, err := libStore.SaveItem(itemDir, library.ItemMetadata{
 		Version: 1, ID: "video:BV1multiV2001", Site: "bilibili", Kind: "video", Status: "complete",
@@ -887,9 +820,7 @@ func TestDEC096BilibiliMultiPartV2SinglePartDoesNotStampV3BeforeOldPartChaptersC
 	}
 
 	afterP2, _, err := libStore.GetItem("bilibili:video:BV1multiV2001")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	// CRITICAL (Review Finding #4): P1 has NOT had chapters checked yet -> MUST NOT stamp v3!
 	if afterP2.CacheStandardVersion >= library.BilibiliVideoStandardVersion {
 		t.Fatalf("caching only P2 must NOT prematurely stamp v3 while P1 lacks ChaptersChecked, got std=%d parts=%+v",
@@ -919,9 +850,7 @@ func TestDEC096BilibiliMultiPartV2SinglePartDoesNotStampV3BeforeOldPartChaptersC
 			p1V2Calls.Load(), p2V2Calls.Load())
 	}
 	afterSup, _, err := libStore.GetItem("bilibili:video:BV1multiV2001")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if afterSup.CacheStandardVersion != library.BilibiliVideoStandardVersion {
 		t.Fatalf("expected v3 after all parts ChaptersChecked, got std=%d", afterSup.CacheStandardVersion)
 	}
@@ -986,16 +915,12 @@ func TestDEC096BilibiliCompleteDynamicPreservedWhenLinkedVideoUpowerLockedOrDele
 	mgr, libStore, srv := setupDownloadEnv(t, mux, 2)
 	srvURL = srv.URL
 	ctx := context.Background()
-	if err := mgr.Start(ctx); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, mgr.Start(ctx))
 	defer mgr.Stop()
 
 	// Seed an already-complete Bilibili video dynamic referencing a upower-locked video.
 	dynDir := filepath.Join(libStore.CacheDir(), "bilibili", "5003", "dynamics", "9500301")
-	if err := os.MkdirAll(dynDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(dynDir, 0o700))
 	if _, err := libStore.SaveItem(dynDir, library.ItemMetadata{
 		Version: 1, ID: "dynamic:9500301", Site: "bilibili", Kind: "dynamic", Status: "complete",
 		Title: "完整动态", Text: "完整动态正文", PubTs: 1700000000, CacheStandardVersion: 2,
@@ -1020,9 +945,7 @@ func TestDEC096BilibiliCompleteDynamicPreservedWhenLinkedVideoUpowerLockedOrDele
 		t.Fatalf("complete dynamic must not fail when linked video is upower-locked: %v", err)
 	}
 	after, _, err := libStore.GetItem("bilibili:dynamic:9500301")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if after.Status != "complete" || len(after.Missing) != 0 {
 		t.Fatalf("complete dynamic was degraded to status=%q missing=%+v", after.Status, after.Missing)
 	}

@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"trace.invalid/trace/internal/appdirs"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func TestInterpretEnumWindowsResult(t *testing.T) {
@@ -74,41 +75,31 @@ func TestInterpretEnumWindowsResult(t *testing.T) {
 
 func TestWindowOpenForDataDirUsesLiveMarkerAndSurvivesEmptyDesktop(t *testing.T) {
 	exe, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	dir := t.TempDir()
 	pid := os.Getpid()
 
-	if err := appdirs.WriteRuntimeWindowState(dir, pid, true); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, appdirs.WriteRuntimeWindowState(dir, pid, true))
 	open, err := WindowOpenForDataDir(exe, dir)
 	if err != nil || !open {
 		t.Fatalf("WindowOpenForDataDir(live open=true) = (%v, %v), want (true, nil)", open, err)
 	}
 
-	if err := appdirs.WriteRuntimeWindowState(dir, pid, false); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, appdirs.WriteRuntimeWindowState(dir, pid, false))
 	open, err = WindowOpenForDataDir(exe, dir)
 	if err != nil || open {
 		t.Fatalf("WindowOpenForDataDir(live open=false) = (%v, %v), want (false, nil)", open, err)
 	}
 
 	// Stale PID marker falls back to EnumWindows without returning EINVAL.
-	if err := appdirs.WriteRuntimeWindowState(dir, pid+999999, true); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, appdirs.WriteRuntimeWindowState(dir, pid+999999, true))
 	open, err = WindowOpenForDataDir(exe, dir)
 	if err != nil || open {
 		t.Fatalf("WindowOpenForDataDir(stale pid fallback) = (%v, %v), want (false, nil)", open, err)
 	}
 
 	// Corrupt marker falls back cleanly without error.
-	if err := os.WriteFile(filepath.Join(dir, appdirs.RuntimeWindowFile), []byte("not-json"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(filepath.Join(dir, appdirs.RuntimeWindowFile), []byte("not-json"), 0o600))
 	open, err = WindowOpenForDataDir(exe, dir)
 	if err != nil || open {
 		t.Fatalf("WindowOpenForDataDir(corrupt marker fallback) = (%v, %v), want (false, nil)", open, err)

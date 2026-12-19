@@ -14,6 +14,7 @@ import (
 	"trace.invalid/trace/internal/library"
 	"trace.invalid/trace/internal/service"
 	"trace.invalid/trace/internal/subscription"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func buildUITestMP4(t *testing.T, frames int) []byte {
@@ -30,30 +31,20 @@ func buildUITestMP4(t *testing.T, frames int) []byte {
 	vPath := filepath.Join(dir, "v.m4s")
 	aPath := filepath.Join(dir, "a.m4s")
 	outPath := filepath.Join(dir, "out.mp4")
-	if err := os.WriteFile(vPath, vBytes, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(aPath, aBytes, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(vPath, vBytes, 0o600))
+	testutil.NoError(t, os.WriteFile(aPath, aBytes, 0o600))
 	if _, err := download.MuxDASHFiles(vPath, aPath, outPath); err != nil {
 		t.Fatalf("MuxDASHFiles: %v", err)
 	}
 	raw, err := os.ReadFile(outPath)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	return raw
 }
 
 func writeUITestFile(t *testing.T, path string, data []byte) {
 	t.Helper()
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(path, data, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
+	testutil.NoError(t, os.WriteFile(path, data, 0o600))
 }
 
 func bindTestUIQueue(app *App) (chan func(), func(), func()) {
@@ -295,9 +286,7 @@ func TestLocalImportModalEndToEndAndPendingAutoCache(t *testing.T) {
 	}
 	writeUITestFile(t, filepath.Join(srcRoot, "未匹配作者", "2024-09-01 常规视频", "1 正片.mp4"), mp4Ready)
 	writeUITestFile(t, filepath.Join(srcRoot, "未匹配作者", "2024-09-02 纯视频流片段", "1 无音频.m4s"), m4sSilent)
-	if err := os.MkdirAll(filepath.Join(srcRoot, "未匹配作者", "2024-09-03 空目录"), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(filepath.Join(srcRoot, "未匹配作者", "2024-09-03 空目录"), 0o700))
 	writeUITestFile(t, filepath.Join(srcRoot, "新订阅UP", "2024-09-04 等待自动下载视频", "1 视频.mp4"), mp4Pending)
 
 	// Wire injectable folder picker.

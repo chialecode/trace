@@ -12,6 +12,7 @@ import (
 	"trace.invalid/trace/internal/player"
 	"trace.invalid/trace/internal/service"
 	"trace.invalid/trace/internal/subscription"
+	"trace.invalid/trace/internal/testutil"
 	"trace.invalid/trace/internal/uistate"
 	"github.com/egoist/mygo/ui"
 )
@@ -110,28 +111,18 @@ func TestSubscriptionGridTimestampsAndSortPersistence(t *testing.T) {
 	// 4. subUpdateOnly: X account with LatestUpdateTs just now (update_item only, no library file) -> "刚刚更新"
 	// 5. subNoCacheB: no cache, no updates -> "暂无缓存" (verifies stable tie-break with subNoCacheA)
 	subNoCacheA, err := raw.CreateSubscription("空缓存甲", "", []subscription.AccountRef{{Site: "douyin", UID: "MS4w_sub_empty_a", Name: "空缓存甲"}}, subscription.EmptySubRules())
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	subCachedOld, err := raw.CreateSubscription("旧缓存乙", "", []subscription.AccountRef{{Site: "douyin", UID: "MS4w_sub_old_b", Name: "旧缓存乙"}}, subscription.EmptySubRules())
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	subMultiAcc, err := raw.CreateSubscription("多账号丙", "", []subscription.AccountRef{
 		{Site: "douyin", UID: "MS4w_sub_multi_dy", Name: "多账号抖音"},
 		{Site: "weibo", UID: "500001001", Name: "多账号微博"},
 	}, subscription.EmptySubRules())
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	subUpdateOnly, err := raw.CreateSubscription("刚更新丁", "", []subscription.AccountRef{{Site: "x", UID: "1000000000000000123", UniqueID: "fresh_x", Name: "刚更新丁"}}, subscription.EmptySubRules())
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	subNoCacheB, err := raw.CreateSubscription("空缓存戊", "", []subscription.AccountRef{{Site: "weibo", UID: "500001002", Name: "空缓存戊"}}, subscription.EmptySubRules())
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	// Seed local library items offline (zero network requests).
 	lib := raw.LibraryStore()

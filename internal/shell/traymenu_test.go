@@ -15,9 +15,9 @@ func TestMainWindowButtonsUseLightThemeForWhiteWorkbench(t *testing.T) {
 
 // The tray menu only opens the window and quits (DEC-050 ③).
 func TestTrayMenuOnlyOpensAndQuits(t *testing.T) {
-	s := &Shell{loc: appdirs.Locations{DisplayName: "TRACE Dev"}}
+	s := &Shell{loc: appdirs.Locations{DisplayName: "TRACE Test"}}
 	entries := s.trayMenuEntries()
-	if len(entries) != 2 || entries[0].label != "打开 TRACE Dev" || entries[1].label != "退出" {
+	if len(entries) != 2 || entries[0].label != "打开 TRACE Test" || entries[1].label != "退出" {
 		t.Fatalf("tray menu = %+v", entries)
 	}
 	for _, e := range entries {
@@ -32,7 +32,7 @@ func TestTrayMenuOnlyOpensAndQuits(t *testing.T) {
 func TestQuietModeSuppressesTrayClickAndMenu(t *testing.T) {
 	for _, quiet := range []string{"hidden", "inactive"} {
 		s := &Shell{
-			loc:   appdirs.Locations{DisplayName: "TRACE Dev"},
+			loc:   appdirs.Locations{DisplayName: "TRACE Test"},
 			quiet: quiet,
 		}
 		called := false
@@ -47,14 +47,14 @@ func TestQuietModeSuppressesTrayClickAndMenu(t *testing.T) {
 	}
 
 	interactive := &Shell{
-		loc:   appdirs.Locations{DisplayName: "TRACE Dev"},
+		loc:   appdirs.Locations{DisplayName: "TRACE Test"},
 		quiet: "",
 	}
 	var got []trayMenuEntry
 	interactive.handleTrayRightClick(func(entries []trayMenuEntry) {
 		got = entries
 	})
-	if len(got) != 2 || got[0].label != "打开 TRACE Dev" || got[1].label != "退出" {
+	if len(got) != 2 || got[0].label != "打开 TRACE Test" || got[1].label != "退出" {
 		t.Fatalf("interactive tray right-click entries = %+v", got)
 	}
 }

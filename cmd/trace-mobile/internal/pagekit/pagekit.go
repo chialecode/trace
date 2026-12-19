@@ -48,8 +48,8 @@ type DesktopSnapshot struct {
 	NodeID       string
 	ComputerName string
 	Version      string
-	Channel      string // "stable" or "dev"
-	ChannelLabel string // "正式版" or "开发版"
+	Channel      string // "stable"
+	ChannelLabel string // "正式版"
 	StartedAt    string
 	UptimeText   string
 	CurrentAddr  string

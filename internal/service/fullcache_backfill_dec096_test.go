@@ -22,6 +22,7 @@ import (
 	"trace.invalid/trace/internal/site/weibo"
 	"trace.invalid/trace/internal/site/x"
 	"trace.invalid/trace/internal/subscription"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func TestDEC096BilibiliOldVideoChaptersBackfillZeroPlayURLAndUnavailableAntiLoop(t *testing.T) {
@@ -132,17 +133,13 @@ func TestDEC096BilibiliOldVideoChaptersBackfillZeroPlayURLAndUnavailableAntiLoop
 			AllowLocalhost: true,
 		},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer func() {
 		cancel()
 		_ = b.Close()
 	}()
-	if err := b.dl.Start(ctx); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, b.dl.Start(ctx))
 	if _, err := b.ImportCookie(ctx, "SESSDATA=synth_096; bili_jct=csrf_096; DedeUserID=778899", ""); err != nil {
 		t.Fatal(err)
 	}
@@ -220,9 +217,7 @@ func TestDEC096BilibiliOldVideoChaptersBackfillZeroPlayURLAndUnavailableAntiLoop
 
 	b.queue.Start(ctx)
 	q1, err := b.EnqueueCacheQueue(ctx, CacheQueueRequest{Site: "bilibili", List: "videos", User: "3001", Origin: QueueOriginFullCache})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	d1, _ := clock.WaitForPendingTimer(t, 20*time.Second)
 	clock.Advance(d1)
 	waitQueuePredicate(t, b, q1.ID, "sweep 1 completed", func(qt CacheQueueTask) bool {
@@ -240,17 +235,13 @@ func TestDEC096BilibiliOldVideoChaptersBackfillZeroPlayURLAndUnavailableAntiLoop
 	}
 
 	gotChap, _, err := b.GetLibraryItem("bilibili:video:BV1chap000001")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if gotChap.CacheStandardVersion != library.BilibiliVideoStandardVersion || gotChap.RemotePartCount != 2 ||
 		len(gotChap.Parts) != 2 || len(gotChap.Parts[0].Chapters) != 1 || len(gotChap.Parts[1].Chapters) != 1 {
 		t.Fatalf("expected v3 + chapters on P1 & P2, got %+v", gotChap)
 	}
 	gotDead, _, err := b.GetLibraryItem("bilibili:video:BV1dead000002")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if gotDead.RecheckedAt == "" || gotDead.CacheStandardVersion != 2 {
 		t.Fatalf("unavailable video must stamp RecheckedAt while keeping v2 untouched, got std=%d rechecked=%q",
 			gotDead.CacheStandardVersion, gotDead.RecheckedAt)
@@ -264,9 +255,7 @@ func TestDEC096BilibiliOldVideoChaptersBackfillZeroPlayURLAndUnavailableAntiLoop
 	viewBefore := viewCalls.Load()
 	v2Before := playerV2Calls.Load()
 	q2, err := b.EnqueueCacheQueue(ctx, CacheQueueRequest{Site: "bilibili", List: "videos", User: "3001", Origin: QueueOriginFullCache})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	waitQueuePredicate(t, b, q2.ID, "sweep 2 completed", func(qt CacheQueueTask) bool {
 		return qt.Status == CacheQueueCompleted
 	})
@@ -301,9 +290,7 @@ func TestDEC096BilibiliPeriodicFullCacheAutoIncludesDynamicsAndInspect(t *testin
 			PacingInterval: -1, AllowLocalhost: true,
 		},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer func() { _ = b.Close() }()
 	ctx := context.Background()
 	if _, err := b.ImportCookie(ctx, "SESSDATA=synth_dyn; bili_jct=csrf_dyn; DedeUserID=778899", ""); err != nil {
@@ -420,9 +407,7 @@ func TestDEC096DouyinInspectionAntiLoopBitrateAndLockFreePostInspect(t *testing.
 	t.Parallel()
 	loc := testLocations(t)
 	b, err := NewBackend(Options{Locations: loc, Desktop: NewMockDesktop(), DisableBgWorkers: true})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer func() { _ = b.Close() }()
 
 	// 1. OriginalState="unavailable" stops infinite original retry + Tier 0 postInspect runs lock-free.
@@ -440,9 +425,7 @@ func TestDEC096DouyinInspectionAntiLoopBitrateAndLockFreePostInspect(t *testing.
 			Width: 1080, Height: 1920, Bitrate: 2000000,
 		},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	remoteDY := douyin.WorkDetail{
 		ID: "7509600000000001", Kind: douyin.WorkKindVideo, Desc: "原画不可用抖音视频", DurationSec: 10,
 		Author:       douyin.AuthorSummary{SecUID: "MS4wLjAB_dy1", Nickname: "合成抖音"},
@@ -491,9 +474,7 @@ func TestDEC096DouyinInspectionAntiLoopBitrateAndLockFreePostInspect(t *testing.
 		NotePages: []library.NotePageRecord{{Index: 1, Kind: "image", Image: "images/01.jpg", MediaID: "img_uri_1"}},
 		Missing:   []library.MissingRecord{{Item: "music", Reason: "配乐因版权限制暂无可下载链接"}},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	remoteNote := douyin.WorkDetail{
 		ID: "7509600000000002", Kind: douyin.WorkKindNote, Desc: "版权空配乐图文",
 		Author:    douyin.AuthorSummary{SecUID: "MS4wLjAB_dy1", Nickname: "合成抖音"},
@@ -530,24 +511,18 @@ func TestDEC096WeiboV4InspectionMediaIncompleteTruncationEditHistoryAndPostInspe
 	t.Parallel()
 	loc := testLocations(t)
 	b, err := NewBackend(Options{Locations: loc, Desktop: NewMockDesktop(), DisableBgWorkers: true})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer func() { _ = b.Close() }()
 
 	// 1. Pure text Weibo post at v2 -> Tier 0 lock-free postInspect syncs EditCount, structured Links, and stamps v4.
 	wbDir := filepath.Join(b.lib.CacheDir(), "weibo", "100001", "posts", "5096100000000001")
-	if err := os.MkdirAll(wbDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(wbDir, 0o700))
 	savedText, err := b.lib.SaveItem(wbDir, library.ItemMetadata{
 		Version: 1, ID: "dynamic:5096100000000001", Site: "weibo", Kind: "dynamic", Status: "complete",
 		Title: "纯文字微博看详情", Text: "纯文字微博看详情", CacheStandardVersion: 2,
 		Author: library.ItemAuthor{Site: "weibo", UID: "100001", Name: "合成博主"},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	remoteText := weibo.Post{
 		Mid: "5096100000000001", Author: weibo.AuthorSummary{UID: "100001", ScreenName: "合成博主"},
 		Text:  "纯文字微博看详情",
@@ -606,25 +581,19 @@ func TestDEC096XV3InspectionArticleMetadataNoteTweetSelfThreadAndPostInspect(t *
 	t.Parallel()
 	loc := testLocations(t)
 	b, err := NewBackend(Options{Locations: loc, Desktop: NewMockDesktop(), DisableBgWorkers: true})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer func() { _ = b.Close() }()
 
 	// 1. DEC-093 CardKindArticle -> ItemArticle upgrade trigger at stdVer < 3.
 	artDir := filepath.Join(b.lib.CacheDir(), "x", "9001", "posts", "1909600000000000001")
-	if err := os.MkdirAll(artDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(artDir, 0o700))
 	savedArt, err := b.lib.SaveItem(artDir, library.ItemMetadata{
 		Version: 1, ID: "dynamic:1909600000000000001", Site: "x", Kind: "dynamic", Status: "complete",
 		Title: "旧文章卡片", Text: "https://t.co/articleStub", CacheStandardVersion: 2,
 		Author: library.ItemAuthor{Site: "x", UID: "9001", UniqueID: "xauthor", Name: "XAuthor"},
 		Card:   &library.ItemRichCard{Kind: "article", Title: "旧文章卡片"},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	remoteArt := x.Post{
 		ID: "1909600000000000001", Author: x.AuthorSummary{RestID: "9001", ScreenName: "xauthor", Name: "XAuthor"},
 		Text: "https://t.co/articleStub",
@@ -636,18 +605,14 @@ func TestDEC096XV3InspectionArticleMetadataNoteTweetSelfThreadAndPostInspect(t *
 
 	// 2. DEC-091 Tier 0 metadata backfill (InReplyTo, Origin, TypeLabel "转发"->"引用帖子", Links, v3) runs lock-free via postInspect.
 	quoteDir := filepath.Join(b.lib.CacheDir(), "x", "9001", "forwards", "1909600000000000002")
-	if err := os.MkdirAll(quoteDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(quoteDir, 0o700))
 	savedQuote, err := b.lib.SaveItem(quoteDir, library.ItemMetadata{
 		Version: 1, ID: "dynamic:1909600000000000002", Site: "x", Kind: "dynamic", Status: "complete",
 		Title: "引用一条推文 example.com/post", Text: "引用一条推文 example.com/post", TypeLabel: "转发", CacheStandardVersion: 2,
 		Author: library.ItemAuthor{Site: "x", UID: "9001", UniqueID: "xauthor", Name: "XAuthor"},
 		Via:    &library.ItemVia{Reason: library.ViaForward, Site: "x", UID: "9001", Name: "XAuthor"},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	remoteQuote := x.Post{
 		ID: "1909600000000000002", Author: x.AuthorSummary{RestID: "9001", ScreenName: "xauthor", Name: "XAuthor"},
 		Text:                "引用一条推文 example.com/post",
@@ -814,17 +779,13 @@ func TestDEC096CrossSiteFirstPageCacheMissCachedForwardsAndStartBackfill(t *test
 		DouyinOpts: douyin.ClientOptions{AllowLocalhost: true},
 		XOpts:      x.ClientOptions{AllowLocalhost: true},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer func() {
 		cancel()
 		_ = b.Close()
 	}()
-	if err := b.dl.Start(ctx); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, b.dl.Start(ctx))
 	if _, err := b.ImportCookie(ctx, "SESSDATA=synth_bf; bili_jct=csrf_bf; DedeUserID=778899", ""); err != nil {
 		t.Fatal(err)
 	}
@@ -971,9 +932,7 @@ func TestDEC096CrossSiteFirstPageCacheMissCachedForwardsAndStartBackfill(t *test
 
 	// Verify cache-queue.json remains at schema version 3!
 	rawQueue, err := os.ReadFile(filepath.Join(loc.DataDir, "cache-queue.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	var env struct {
 		Version int `json:"version"`
 	}
@@ -1045,17 +1004,13 @@ func TestDEC096BilibiliManualProbeDuringBackoffRecoversAndForbiddenDoesNotClearB
 			PacingInterval: -1, AllowLocalhost: true,
 		},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer func() {
 		cancel()
 		_ = b.Close()
 	}()
-	if err := b.dl.Start(ctx); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, b.dl.Start(ctx))
 	if _, err := b.ImportCookie(ctx, "SESSDATA=synth_probe; bili_jct=csrf_probe; DedeUserID=778899", ""); err != nil {
 		t.Fatal(err)
 	}
@@ -1248,18 +1203,14 @@ func TestDEC096WeiboBackfillTierC2BackoffClearOrderAndRemoveWatermarkFalseNoLoop
 			MinInterval: -1, JitterMax: -1, AllowLocalhost: true,
 		},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	b.dl.SetMediaTransportWrap(func(_ http.RoundTripper) http.RoundTripper { return cdnRT })
 	ctx, cancel := context.WithCancel(context.Background())
 	defer func() {
 		cancel()
 		_ = b.Close()
 	}()
-	if err := b.dl.Start(ctx); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, b.dl.Start(ctx))
 	if _, err := b.LoginWithCookie(ctx, "weibo", "SUB=synth_c2; SUBP=synth_c2p; XSRF-TOKEN=synth_c2x", ""); err != nil {
 		t.Fatal(err)
 	}
@@ -1290,9 +1241,7 @@ func TestDEC096WeiboBackfillTierC2BackoffClearOrderAndRemoveWatermarkFalseNoLoop
 	}
 
 	sumBefore, err := b.BackfillSummary()
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if sumBefore.TotalItems != 2 || sumBefore.WeiboMissingEditHistory != 1 || sumBefore.WeiboMissingNoWM != 0 {
 		t.Fatalf("with removeWM=false and decoupled WeiboNoWMState, both v2 forwards (1 edited + 1 historical) should enter backfill without NoWM count, got %+v", sumBefore)
 	}
@@ -1356,9 +1305,7 @@ func TestDEC096WeiboBackfillTierC2BackoffClearOrderAndRemoveWatermarkFalseNoLoop
 		t.Fatal("Weibo backoff should be cleared after GetPost + GetEditHistory both succeeded")
 	}
 	sumAfter, err := b.BackfillSummary()
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if sumAfter.TotalItems != 0 {
 		t.Fatalf("subsequent BackfillSummary must be 0 (no infinite loop when removeWM=false), got %+v", sumAfter)
 	}
@@ -1368,9 +1315,7 @@ func TestDEC096WeiboBackfillTierC2BackoffClearOrderAndRemoveWatermarkFalseNoLoop
 		t.Fatal(err)
 	}
 	sumReEnabled, err := b.BackfillSummary()
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if sumReEnabled.WeiboMissingNoWM != 2 || sumReEnabled.WeiboFastCDNCandidates != 2 || sumReEnabled.TotalItems != 2 {
 		t.Fatalf("toggling removeWM=true must catch both v6+pending items via Fast CDN, got %+v", sumReEnabled)
 	}
@@ -1429,9 +1374,7 @@ func TestDEC096BilibiliDynamicLinkedVideoReusesProbeAndArmsGateCCooldown(t *test
 			PacingInterval: -1, AllowLocalhost: true,
 		},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer func() {
 		cancel()
@@ -1443,18 +1386,14 @@ func TestDEC096BilibiliDynamicLinkedVideoReusesProbeAndArmsGateCCooldown(t *test
 
 	// Seed complete dynamic + local v2 linked video that is deleted on remote (-404).
 	dynDir := filepath.Join(b.lib.CacheDir(), "bilibili", "6001", "dynamics", "9600101")
-	if err := os.MkdirAll(dynDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(dynDir, 0o700))
 	savedDyn, err := b.lib.SaveItem(dynDir, library.ItemMetadata{
 		Version: 1, ID: "dynamic:9600101", Site: "bilibili", Kind: "dynamic", Status: "complete",
 		Title: "完整动态", Text: "关联已删视频的完整动态", CacheStandardVersion: library.BilibiliDynamicStandardVersion,
 		Author: library.ItemAuthor{Site: "bilibili", Mid: 6001, UID: "6001", Name: "UP"},
 		Videos: []string{"video:BV1dynDead001"},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	vidDir := filepath.Join(b.lib.CacheDir(), "bilibili", "6001", "videos", "BV1dynDead001")
 	vmf := writeVerifiedLocalFile(t, vidDir, "P01.mp4", []byte("LOCAL_DEAD_LINKED"), "video", 1920, 1080, 60)
 	if _, err := b.lib.SaveItem(vidDir, library.ItemMetadata{

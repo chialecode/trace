@@ -21,6 +21,7 @@ import (
 	"trace.invalid/trace/internal/settings"
 	"trace.invalid/trace/internal/site"
 	"trace.invalid/trace/internal/storage"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func makeSelfHealPreRollElstMP4(t *testing.T, playableSec, preRollSec, audioDurSec float64) []byte {
@@ -221,9 +222,7 @@ func TestStartupMP4ElstDurationSelfHealAndConflictDismissal(t *testing.T) {
 		DataDir: dataDir, DefaultCacheDir: cacheDir,
 		CredentialsDir: filepath.Join(dataDir, "credentials"), LogsDir: filepath.Join(dataDir, "logs"),
 	}
-	if err := appdirs.EnsureDirectories(loc); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, appdirs.EnsureDirectories(loc))
 	if _, _, _, err := settings.Open(filepath.Join(dataDir, "settings.json"), cacheDir); err != nil {
 		t.Fatal(err)
 	}
@@ -244,14 +243,10 @@ func TestStartupMP4ElstDurationSelfHealAndConflictDismissal(t *testing.T) {
 			selfHealMarkerStockXUnidentifiedQuoteRecheckSeedV1: {CompletedAt: "2026-12-10T00:00:00Z"},
 		},
 	}
-	if err := storage.WriteJSONAtomic(filepath.Join(dataDir, selfHealFileName), preMarkers, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, storage.WriteJSONAtomic(filepath.Join(dataDir, selfHealFileName), preMarkers, 0o600))
 
 	db, _, _, err := storage.OpenSQLite(filepath.Join(dataDir, "library.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	libStore, err := library.OpenWithOptions(db, cacheDir, dataDir, library.OpenOptions{DeferSwapRecovery: true})
 	if err != nil {
 		db.Close()
@@ -536,9 +531,7 @@ func TestAutoReconcileConflictDismissalsCleanStageDirs(t *testing.T) {
 		Status: "complete", Title: "非冲突媒体", Text: "非冲突媒体", PubTs: 1700000401,
 		Author: library.ItemAuthor{Site: "x", UID: "4001", Name: "作者1"},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	fp1 := download.WorkConflictFingerprint("x", "dynamic", "479201", []string{"3_a"}, 0, 1, 0, "非冲突媒体")
 	stage1Name := seedConflictStageDirForTest(t, item1, makeConflictID(item1.ItemKey), fp1)
 	rec1, _, err := b.conflicts.recordOrUpdate(cacheConflictRecord{
@@ -546,9 +539,7 @@ func TestAutoReconcileConflictDismissalsCleanStageDirs(t *testing.T) {
 		ReasonKind: ConflictReasonMedia, LocalSummary: "local", RemoteSummary: "remote",
 		RemoteFingerprint: fp1, StageState: ConflictStageStateReady, StageDirName: stage1Name, StagedFingerprint: fp1,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	b.stashConflictPrefetch(item1.ItemKey, fp1, conflictPrefetchedPayload{Site: site.X})
 	if !b.reconcileLiveNonConflictMedia(rec1) {
 		t.Fatal("reconcileLiveNonConflictMedia returned false")
@@ -572,9 +563,7 @@ func TestAutoReconcileConflictDismissalsCleanStageDirs(t *testing.T) {
 		DouyinVideo: &library.DouyinVideoInfo{File: "video.mp4", MediaID: "1034:4792020000000001"},
 		Media:       []library.MediaFile{{Role: "video", Path: "video.mp4", Bytes: int64(len(mp4)), SHA256: sha256HexSelfHealTest(mp4)}},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	fp2 := download.WorkConflictFingerprint("weibo", "video", "479202", []string{"1034:4792020000000001"}, 0, 0, 2, "缺ID媒体正文")
 	stage2Name := seedConflictStageDirForTest(t, item2, makeConflictID(item2.ItemKey), fp2)
 	if _, _, err := b.conflicts.recordOrUpdate(cacheConflictRecord{
@@ -603,9 +592,7 @@ func TestAutoReconcileConflictDismissalsCleanStageDirs(t *testing.T) {
 		Status: "complete", Title: "旧超链正文", Text: "合成超话 (https://example.invalid/topic) 测试文本", PubTs: 1700000403,
 		Author: library.ItemAuthor{Site: "weibo", UID: "4003", Name: "作者3"},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	fp3 := download.WorkConflictFingerprint("weibo", "dynamic", "479203", nil, 0, 0, 0, "合成超话 测试文本")
 	stage3Name := seedConflictStageDirForTest(t, item3, makeConflictID(item3.ItemKey), fp3)
 	if _, _, err := b.conflicts.recordOrUpdate(cacheConflictRecord{
@@ -634,9 +621,7 @@ func TestAutoReconcileConflictDismissalsCleanStageDirs(t *testing.T) {
 		Author: library.ItemAuthor{Site: "bilibili", Mid: 4004, UID: "4004", Name: "作者4"},
 		Videos: []string{"video:BV1SynthDup001", "video:BV1SynthDup001"},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	fp4 := download.BilibiliDynamicConflictFingerprint("479204", nil, []string{"video:BV1SynthDup001"}, item4.Title, item4.Text)
 	stage4Name := seedConflictStageDirForTest(t, item4, makeConflictID(item4.ItemKey), fp4)
 	if _, _, err := b.conflicts.recordOrUpdate(cacheConflictRecord{

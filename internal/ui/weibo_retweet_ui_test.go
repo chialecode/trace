@@ -15,6 +15,7 @@ import (
 	"trace.invalid/trace/internal/service"
 	"trace.invalid/trace/internal/site"
 	"trace.invalid/trace/internal/subscription"
+	"trace.invalid/trace/internal/testutil"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -359,9 +360,7 @@ func TestWeiboRetweetDetailOnlineOfflineOuterBindingAndOpenOrigin(t *testing.T) 
 	//    Online detail binds origin LivePhoto & video to OUTER itemKey; Offline detail renders FULL retweet card.
 	lib := stub.raw.LibraryStore()
 	fwdDir := filepath.Join(lib.CacheDir(), "weibo", fwdUID, "forwards", fwdMid)
-	if err := os.MkdirAll(filepath.Join(fwdDir, "images"), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(filepath.Join(fwdDir, "images"), 0o700))
 	pngBytes := buildTestPNGBytes()
 	_ = os.WriteFile(filepath.Join(fwdDir, "images", "01.png"), pngBytes, 0o600)
 	_ = os.WriteFile(filepath.Join(fwdDir, "images", "02.png"), pngBytes, 0o600)
@@ -416,9 +415,7 @@ func TestWeiboRetweetDetailOnlineOfflineOuterBindingAndOpenOrigin(t *testing.T) 
 			{Role: "video", Path: "video.mp4", FromOrigin: true, Duration: 95},
 		},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	// Online view with cached outer item: origin images bind to outer ItemKey & local files!
 	onlineCachedFwd := *fwdPost
@@ -524,9 +521,7 @@ func TestHomeAndSubDetailCachedWeiboRetweetOriginAndFastRetweetAvatar(t *testing
 	sub, err := stub.raw.CreateSubscription("微博订阅主号", "", []subscription.AccountRef{
 		{Site: "weibo", UID: subUID, Name: "转发博主A"},
 	}, subscription.SubRules{ScheduledCheck: true})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	lib := stub.raw.LibraryStore()
 	// 1. Cached fast-retweet single video (Via.UID = subUID != Author.UID = origUID).
@@ -569,9 +564,7 @@ func TestHomeAndSubDetailCachedWeiboRetweetOriginAndFastRetweetAvatar(t *testing
 			{Role: "video", Path: "video.mp4", FromOrigin: true, Duration: 64},
 		},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	// 2. Cached regular retweet with outer + FromOrigin images and outer Card.
 	imgDir := filepath.Join(lib.CacheDir(), "weibo", subUID, "forwards", imgMid)
@@ -605,9 +598,7 @@ func TestHomeAndSubDetailCachedWeiboRetweetOriginAndFastRetweetAvatar(t *testing
 			{Index: 2, Kind: "image", FromOrigin: true, Image: "images/02.png", Width: 64, Height: 64},
 		},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	app.CompleteLogin()
 	app.RestartHomeSession()

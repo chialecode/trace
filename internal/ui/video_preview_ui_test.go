@@ -14,6 +14,7 @@ import (
 	"trace.invalid/trace/internal/library"
 	"trace.invalid/trace/internal/service"
 	"trace.invalid/trace/internal/site"
+	"trace.invalid/trace/internal/testutil"
 )
 
 type videoPreviewStub struct {
@@ -420,12 +421,8 @@ func TestPlayerOverlayPreviewResetOfflineLibraryAndResponsiveWidths(t *testing.T
 	// Seed a real local library item for offline /library/item and switch-from-preview checks.
 	lib := stub.raw.LibraryStore()
 	itemDir := filepath.Join(lib.CacheDir(), "douyin", "dy_local_1", "videos", "7399000001")
-	if err := os.MkdirAll(itemDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(itemDir, "video.mp4"), []byte("synthetic-local-mp4"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(itemDir, 0o700))
+	testutil.NoError(t, os.WriteFile(filepath.Join(itemDir, "video.mp4"), []byte("synthetic-local-mp4"), 0o600))
 	saved, err := lib.SaveItem(itemDir, library.ItemMetadata{
 		Version:  1,
 		ID:       "video:7399000001",

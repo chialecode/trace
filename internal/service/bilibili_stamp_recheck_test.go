@@ -14,6 +14,7 @@ import (
 
 	"trace.invalid/trace/internal/library"
 	"trace.invalid/trace/internal/site/bilibili"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func TestProbeBilibiliCachedVideoDoesNotStampQualityRecheckedOnDowngradeOrForbidden(t *testing.T) {
@@ -117,9 +118,7 @@ func TestProbeBilibiliCachedVideoDoesNotStampQualityRecheckedOnDowngradeOrForbid
 			NowFunc:        clock.Now,
 		},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer func() { _ = b.Close() }()
 
 	ctx := context.Background()
@@ -129,13 +128,9 @@ func TestProbeBilibiliCachedVideoDoesNotStampQualityRecheckedOnDowngradeOrForbid
 
 	seedVideo := func(bvid string, cid int64, qn, w, h int, probedAt string) library.ItemMetadata {
 		itemDir := filepath.Join(b.lib.CacheDir(), "bilibili", "31415", "videos", bvid)
-		if err := os.MkdirAll(itemDir, 0o700); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.MkdirAll(itemDir, 0o700))
 		v1Body := []byte("SYNTH_V1_" + bvid)
-		if err := os.WriteFile(filepath.Join(itemDir, "P01.mp4"), v1Body, 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.WriteFile(filepath.Join(itemDir, "P01.mp4"), v1Body, 0o600))
 		meta := library.ItemMetadata{
 			Version:  1,
 			Site:     "bilibili",
@@ -163,9 +158,7 @@ func TestProbeBilibiliCachedVideoDoesNotStampQualityRecheckedOnDowngradeOrForbid
 			}},
 		}
 		saved, err := b.lib.SaveItem(itemDir, meta)
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		return saved
 	}
 

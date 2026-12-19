@@ -27,6 +27,7 @@ import (
 	"trace.invalid/trace/internal/settings"
 	"trace.invalid/trace/internal/site"
 	"trace.invalid/trace/internal/storage"
+	"trace.invalid/trace/internal/testutil"
 )
 
 type fakeWeiboSitePlanner struct {
@@ -1971,12 +1972,8 @@ func TestWeiboRetryDropsPreviouslySavedPlaceholderGIF(t *testing.T) {
 	const mid = "5000000000006099"
 	itemKey := "weibo:dynamic:" + mid
 	itemDir := filepath.Join(cacheDir, "weibo", "1000000001", "posts", mid)
-	if err := os.MkdirAll(filepath.Join(itemDir, "images"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(itemDir, "images", "01.gif"), placeholderGIF, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(filepath.Join(itemDir, "images"), 0o700))
+	testutil.NoError(t, os.WriteFile(filepath.Join(itemDir, "images", "01.gif"), placeholderGIF, 0o600))
 	sum := sha256.Sum256(placeholderGIF)
 	if _, err := libStore.SaveItem(itemDir, library.ItemMetadata{
 		Version: 1, ID: "dynamic:" + mid, Site: "weibo", Kind: "dynamic", Status: "complete",

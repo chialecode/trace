@@ -17,6 +17,7 @@ import (
 
 	"trace.invalid/trace/internal/site"
 	"trace.invalid/trace/internal/site/weibo"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func synthServiceQRPNG(t *testing.T) []byte {
@@ -28,9 +29,7 @@ func synthServiceQRPNG(t *testing.T) []byte {
 		}
 	}
 	var buf bytes.Buffer
-	if err := png.Encode(&buf, img); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, png.Encode(&buf, img))
 	return buf.Bytes()
 }
 

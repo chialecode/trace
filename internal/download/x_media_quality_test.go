@@ -15,6 +15,7 @@ import (
 
 	"trace.invalid/trace/internal/library"
 	"trace.invalid/trace/internal/site"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func TestXMediaQualityVideoCodecFromContainerVideoSAndMirrorRefresh(t *testing.T) {
@@ -151,14 +152,10 @@ func TestXMediaQualityCardCoverV3ToV4UpgradeDowngradeAnd404Fallback(t *testing.T
 	seedCardItem := func(postID string, coverBytes []byte, coverExt string, stdVer int) library.ItemMetadata {
 		t.Helper()
 		itemDir := filepath.Join(libStore.CacheDir(), "x", "900002", "posts", postID)
-		if err := os.MkdirAll(itemDir, 0o700); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.MkdirAll(itemDir, 0o700))
 		coverRel := "cover" + coverExt
 		coverFull := filepath.Join(itemDir, coverRel)
-		if err := os.WriteFile(coverFull, coverBytes, 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.WriteFile(coverFull, coverBytes, 0o600))
 		w, h, _ := DecodeImageDimensions(coverFull)
 		meta, err := libStore.SaveItem(itemDir, library.ItemMetadata{
 			Version:              1,
@@ -183,9 +180,7 @@ func TestXMediaQualityCardCoverV3ToV4UpgradeDowngradeAnd404Fallback(t *testing.T
 				Height: h,
 			}},
 		})
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		return meta
 	}
 
@@ -215,9 +210,7 @@ func TestXMediaQualityCardCoverV3ToV4UpgradeDowngradeAnd404Fallback(t *testing.T
 	coverHits.Store(0)
 
 	tk1, err := mgr.EnqueueXWork(context.Background(), XWorkEnqueueRequest{TargetID: idUpgrade, Source: "queue"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if got := waitForTaskTerminal(t, mgr, tk1.TaskID, 10*time.Second); got.Status != "completed" {
 		t.Fatalf("upgrade task = %q err=%q", got.Status, got.ErrorMessage)
 	}
@@ -236,9 +229,7 @@ func TestXMediaQualityCardCoverV3ToV4UpgradeDowngradeAnd404Fallback(t *testing.T
 	// Re-running at v4 must reuse local cover with ZERO CDN requests!
 	coverHits.Store(0)
 	tk1b, err := mgr.EnqueueXWork(context.Background(), XWorkEnqueueRequest{TargetID: idUpgrade, Source: "queue"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if got := waitForTaskTerminal(t, mgr, tk1b.TaskID, 10*time.Second); got.Status != "completed" {
 		t.Fatalf("v4 re-run task = %q err=%q", got.Status, got.ErrorMessage)
 	}
@@ -253,9 +244,7 @@ func TestXMediaQualityCardCoverV3ToV4UpgradeDowngradeAnd404Fallback(t *testing.T
 	mode.Store(1)
 
 	tk2, err := mgr.EnqueueXWork(context.Background(), XWorkEnqueueRequest{TargetID: idNoDowngrade, Source: "queue"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if got := waitForTaskTerminal(t, mgr, tk2.TaskID, 10*time.Second); got.Status != "completed" {
 		t.Fatalf("downgrade-guard task = %q err=%q", got.Status, got.ErrorMessage)
 	}
@@ -275,9 +264,7 @@ func TestXMediaQualityCardCoverV3ToV4UpgradeDowngradeAnd404Fallback(t *testing.T
 	mode.Store(2)
 
 	tk3, err := mgr.EnqueueXWork(context.Background(), XWorkEnqueueRequest{TargetID: idFallback, Source: "queue"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if got := waitForTaskTerminal(t, mgr, tk3.TaskID, 10*time.Second); got.Status != "completed" {
 		t.Fatalf("404-fallback task = %q err=%q", got.Status, got.ErrorMessage)
 	}
@@ -341,9 +328,7 @@ func TestXMediaQualityUnavailableReasonHLSOnlyGIFAndArticleUpgrade(t *testing.T)
 		}, nil
 	})
 	tk1, err := mgr.EnqueueXWork(context.Background(), XWorkEnqueueRequest{TargetID: idMixed, Source: "manual"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	got1 := waitForTaskTerminal(t, mgr, tk1.TaskID, 10*time.Second)
 	if got1.Status != "partial" {
 		t.Fatalf("mixed unavailable/HLS-GIF status = %q err=%q, want partial", got1.Status, got1.ErrorMessage)
@@ -359,15 +344,9 @@ func TestXMediaQualityUnavailableReasonHLSOnlyGIFAndArticleUpgrade(t *testing.T)
 	// 2. Existing v3 X Article (with 1 inline image, 0 NotePages) gaining embedded ApiVideo page upgrades cleanly without ConflictReasonMedia!
 	const idArtVid = "1791257321273791021"
 	artDir := filepath.Join(libStore.CacheDir(), "x", "900003", "posts", idArtVid)
-	if err := os.MkdirAll(filepath.Join(artDir, "images"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(artDir, "cover.png"), pngBytes, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(artDir, "images", "01.png"), pngBytes, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(filepath.Join(artDir, "images"), 0o700))
+	testutil.NoError(t, os.WriteFile(filepath.Join(artDir, "cover.png"), pngBytes, 0o600))
+	testutil.NoError(t, os.WriteFile(filepath.Join(artDir, "images", "01.png"), pngBytes, 0o600))
 	_, err = libStore.SaveItem(artDir, library.ItemMetadata{
 		Version:              1,
 		ID:                   "dynamic:" + idArtVid,
@@ -397,9 +376,7 @@ func TestXMediaQualityUnavailableReasonHLSOnlyGIFAndArticleUpgrade(t *testing.T)
 			},
 		},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	planner.setWorkPlan(idArtVid, func(_ int) (WorkDownloadPlan, error) {
 		return WorkDownloadPlan{
@@ -430,9 +407,7 @@ func TestXMediaQualityUnavailableReasonHLSOnlyGIFAndArticleUpgrade(t *testing.T)
 		}, nil
 	})
 	tk2, err := mgr.EnqueueXWork(context.Background(), XWorkEnqueueRequest{TargetID: idArtVid, Source: "queue"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	got2 := waitForTaskTerminal(t, mgr, tk2.TaskID, 10*time.Second)
 	if got2.Status != "completed" {
 		t.Fatalf("v3->v4 article+video upgrade failed (must not false-conflict): status=%q err=%q", got2.Status, got2.ErrorMessage)
@@ -448,9 +423,7 @@ func TestXMediaQualityUnavailableReasonHLSOnlyGIFAndArticleUpgrade(t *testing.T)
 	// 3. Quote Tweet of X Article upgrading v3 (Article==nil, Origin!=nil) -> v4 preserves quote commentary and caches article images with zero conflict!
 	const idQuoteArt = "1791257321273791022"
 	qDir := filepath.Join(libStore.CacheDir(), "x", "900003", "forwards", idQuoteArt)
-	if err := os.MkdirAll(qDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(qDir, 0o700))
 	_, err = libStore.SaveItem(qDir, library.ItemMetadata{
 		Version: 1, ID: "dynamic:" + idQuoteArt, Site: "x", Kind: "dynamic", Status: "complete",
 		Title: "My quote commentary", Desc: "My quote commentary", Text: "My quote commentary",
@@ -465,9 +438,7 @@ func TestXMediaQualityUnavailableReasonHLSOnlyGIFAndArticleUpgrade(t *testing.T)
 			Text:   "https://x.com/i/article/9009",
 		},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	planner.setWorkPlan(idQuoteArt, func(_ int) (WorkDownloadPlan, error) {
 		return WorkDownloadPlan{
 			Site: site.X, ItemKey: "x:dynamic:" + idQuoteArt, TargetID: idQuoteArt, Kind: "dynamic",
@@ -489,9 +460,7 @@ func TestXMediaQualityUnavailableReasonHLSOnlyGIFAndArticleUpgrade(t *testing.T)
 		}, nil
 	})
 	tk3, err := mgr.EnqueueXWork(context.Background(), XWorkEnqueueRequest{TargetID: idQuoteArt, Source: "queue"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if got3 := waitForTaskTerminal(t, mgr, tk3.TaskID, 10*time.Second); got3.Status != "completed" {
 		t.Fatalf("quote-article v3->v4 upgrade failed: status=%q err=%q", got3.Status, got3.ErrorMessage)
 	}
@@ -577,18 +546,10 @@ func TestXArticleVideoBeforeImagesUpgradeAndRecachePreservesExactImageIdentity(t
 	seedV3ArticleTwoImages := func(postID string) {
 		t.Helper()
 		dir := filepath.Join(libStore.CacheDir(), "x", "900010", "posts", postID)
-		if err := os.MkdirAll(filepath.Join(dir, "images"), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(dir, "cover.png"), coverBytes, 0o600); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(dir, "images", "01.png"), img1Bytes, 0o600); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(dir, "images", "02.png"), img2Bytes, 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.MkdirAll(filepath.Join(dir, "images"), 0o700))
+		testutil.NoError(t, os.WriteFile(filepath.Join(dir, "cover.png"), coverBytes, 0o600))
+		testutil.NoError(t, os.WriteFile(filepath.Join(dir, "images", "01.png"), img1Bytes, 0o600))
+		testutil.NoError(t, os.WriteFile(filepath.Join(dir, "images", "02.png"), img2Bytes, 0o600))
 		_, err := libStore.SaveItem(dir, library.ItemMetadata{
 			Version: 1, ID: "dynamic:" + postID, Site: "x", Kind: "dynamic", Status: "complete",
 			Title: "Video Before Images Essay", Desc: "Essay body.", Text: "Essay body.",
@@ -609,9 +570,7 @@ func TestXArticleVideoBeforeImagesUpgradeAndRecachePreservesExactImageIdentity(t
 				},
 			},
 		})
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 	}
 
 	// Case A: v3 -> v4 upgrade & v4 -> v4 re-cache when Video1 (no caption, no poster) precedes [Img1, Img2].
@@ -644,9 +603,7 @@ func TestXArticleVideoBeforeImagesUpgradeAndRecachePreservesExactImageIdentity(t
 	img1Hits.Store(0)
 	img2Hits.Store(0)
 	tkA1, err := mgr.EnqueueXWork(context.Background(), XWorkEnqueueRequest{TargetID: idNoCaption, Source: "queue"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if got := waitForTaskTerminal(t, mgr, tkA1.TaskID, 10*time.Second); got.Status != "completed" {
 		t.Fatalf("case A v3->v4 status=%q err=%q", got.Status, got.ErrorMessage)
 	}
@@ -674,9 +631,7 @@ func TestXArticleVideoBeforeImagesUpgradeAndRecachePreservesExactImageIdentity(t
 
 	// Re-cache Case A at v4: must remain idempotent and keep exact Img1/Img2 bytes with 0 image CDN hits.
 	tkA2, err := mgr.EnqueueXWork(context.Background(), XWorkEnqueueRequest{TargetID: idNoCaption, Source: "queue"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if got := waitForTaskTerminal(t, mgr, tkA2.TaskID, 10*time.Second); got.Status != "completed" {
 		t.Fatalf("case A v4->v4 recache status=%q err=%q", got.Status, got.ErrorMessage)
 	}
@@ -723,9 +678,7 @@ func TestXArticleVideoBeforeImagesUpgradeAndRecachePreservesExactImageIdentity(t
 	img1Hits.Store(0)
 	img2Hits.Store(0)
 	tkB1, err := mgr.EnqueueXWork(context.Background(), XWorkEnqueueRequest{TargetID: idWithCaption, Source: "queue"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if got := waitForTaskTerminal(t, mgr, tkB1.TaskID, 10*time.Second); got.Status != "completed" {
 		t.Fatalf("case B v3->v4 status=%q err=%q", got.Status, got.ErrorMessage)
 	}
@@ -749,9 +702,7 @@ func TestXArticleVideoBeforeImagesUpgradeAndRecachePreservesExactImageIdentity(t
 
 	// Re-cache Case B at v4.
 	tkB2, err := mgr.EnqueueXWork(context.Background(), XWorkEnqueueRequest{TargetID: idWithCaption, Source: "queue"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if got := waitForTaskTerminal(t, mgr, tkB2.TaskID, 10*time.Second); got.Status != "completed" {
 		t.Fatalf("case B v4->v4 recache status=%q err=%q", got.Status, got.ErrorMessage)
 	}
@@ -768,9 +719,7 @@ func TestXArticleVideoBeforeImagesUpgradeAndRecachePreservesExactImageIdentity(t
 	// images/02.png (Img1) and images/04.png (Img3) succeeded — retry must NOT copy Img3 into Img2!
 	const idPartialGap = "1791257321273791033"
 	gapDir := filepath.Join(libStore.CacheDir(), "x", "900010", "posts", idPartialGap)
-	if err := os.MkdirAll(filepath.Join(gapDir, "images"), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(filepath.Join(gapDir, "images"), 0o700))
 	_ = os.WriteFile(filepath.Join(gapDir, "cover.png"), coverBytes, 0o600)
 	_ = os.WriteFile(filepath.Join(gapDir, "images", "01.mp4"), mp4Bytes, 0o600)
 	_ = os.WriteFile(filepath.Join(gapDir, "images", "02.png"), img1Bytes, 0o600)
@@ -802,9 +751,7 @@ func TestXArticleVideoBeforeImagesUpgradeAndRecachePreservesExactImageIdentity(t
 		},
 		Missing: []library.MissingRecord{{Item: "article_image_03", Reason: "timeout"}},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	planner.setWorkPlan(idPartialGap, func(_ int) (WorkDownloadPlan, error) {
 		return WorkDownloadPlan{
 			Site: site.X, ItemKey: "x:dynamic:" + idPartialGap, TargetID: idPartialGap, Kind: "dynamic",
@@ -832,9 +779,7 @@ func TestXArticleVideoBeforeImagesUpgradeAndRecachePreservesExactImageIdentity(t
 	img2Hits.Store(0)
 	img3Hits.Store(0)
 	tkC, err := mgr.EnqueueXWork(context.Background(), XWorkEnqueueRequest{TargetID: idPartialGap, Source: "queue"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if got := waitForTaskTerminal(t, mgr, tkC.TaskID, 10*time.Second); got.Status != "completed" {
 		t.Fatalf("case C partial gap retry status=%q err=%q", got.Status, got.ErrorMessage)
 	}
@@ -951,9 +896,7 @@ func TestXImageCoverArticleDiskDimUpgradeAndDecodedDimensions(t *testing.T) {
 	//    and re-run at v5 makes 0 cover hits.
 	const idSingle = "1791257321273795001"
 	dirSingle := filepath.Join(libStore.CacheDir(), "x", "900051", "posts", idSingle)
-	if err := os.MkdirAll(dirSingle, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(dirSingle, 0o700))
 	_ = os.WriteFile(filepath.Join(dirSingle, "cover.jpg"), smallJPG, 0o600)
 	_ = os.WriteFile(filepath.Join(dirSingle, "video.mp4"), mp4_720, 0o600)
 	if _, err := libStore.SaveItem(dirSingle, library.ItemMetadata{
@@ -987,9 +930,7 @@ func TestXImageCoverArticleDiskDimUpgradeAndDecodedDimensions(t *testing.T) {
 	})
 
 	tk1, err := mgr.EnqueueXWork(context.Background(), XWorkEnqueueRequest{TargetID: idSingle, Source: "queue"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if got := waitForTaskTerminal(t, mgr, tk1.TaskID, 10*time.Second); got.Status != "completed" {
 		t.Fatalf("single-video cover upgrade failed: %q %q", got.Status, got.ErrorMessage)
 	}
@@ -1009,9 +950,7 @@ func TestXImageCoverArticleDiskDimUpgradeAndDecodedDimensions(t *testing.T) {
 	// Re-run at v5: 0 cover hits!
 	singleCovHits.Store(0)
 	tk1b, err := mgr.EnqueueXWork(context.Background(), XWorkEnqueueRequest{TargetID: idSingle, Source: "queue"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if got := waitForTaskTerminal(t, mgr, tk1b.TaskID, 10*time.Second); got.Status != "completed" {
 		t.Fatalf("single-video v5 re-run failed: %q %q", got.Status, got.ErrorMessage)
 	}
@@ -1025,9 +964,7 @@ func TestXImageCoverArticleDiskDimUpgradeAndDecodedDimensions(t *testing.T) {
 	//    - Video page retains 720x960 video dims on NotePageRecord!
 	const idMixed = "1791257321273795002"
 	dirMixed := filepath.Join(libStore.CacheDir(), "x", "900051", "posts", idMixed)
-	if err := os.MkdirAll(filepath.Join(dirMixed, "images"), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(filepath.Join(dirMixed, "images"), 0o700))
 	_ = os.WriteFile(filepath.Join(dirMixed, "images", "01.jpg"), smallJPG, 0o600)
 	_ = os.WriteFile(filepath.Join(dirMixed, "images", "02.jpg"), smallJPG, 0o600)
 	_ = os.WriteFile(filepath.Join(dirMixed, "images", "02.mp4"), mp4_720, 0o600)
@@ -1070,9 +1007,7 @@ func TestXImageCoverArticleDiskDimUpgradeAndDecodedDimensions(t *testing.T) {
 	})
 
 	tk2, err := mgr.EnqueueXWork(context.Background(), XWorkEnqueueRequest{TargetID: idMixed, Source: "queue"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if got := waitForTaskTerminal(t, mgr, tk2.TaskID, 10*time.Second); got.Status != "completed" {
 		t.Fatalf("mixed post upgrade failed: %q %q", got.Status, got.ErrorMessage)
 	}
@@ -1102,9 +1037,7 @@ func TestXImageCoverArticleDiskDimUpgradeAndDecodedDimensions(t *testing.T) {
 	// Seed a fresh v4 item with high-res cover (1080x1440) erroneously stamped with video's 720x960!
 	const idMixedGuard = "1791257321273795004"
 	dirGuard := filepath.Join(libStore.CacheDir(), "x", "900051", "posts", idMixedGuard)
-	if err := os.MkdirAll(filepath.Join(dirGuard, "images"), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(filepath.Join(dirGuard, "images"), 0o700))
 	_ = os.WriteFile(filepath.Join(dirGuard, "images", "01.png"), hdCoverPNG, 0o600)
 	_ = os.WriteFile(filepath.Join(dirGuard, "images", "01.mp4"), mp4_720, 0o600)
 	if _, err := libStore.SaveItem(dirGuard, library.ItemMetadata{
@@ -1138,9 +1071,7 @@ func TestXImageCoverArticleDiskDimUpgradeAndDecodedDimensions(t *testing.T) {
 		}, nil
 	})
 	tkGuard, err := mgr.EnqueueXWork(context.Background(), XWorkEnqueueRequest{TargetID: idMixedGuard, Source: "queue"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if got := waitForTaskTerminal(t, mgr, tkGuard.TaskID, 10*time.Second); got.Status != "completed" {
 		t.Fatalf("mixed cover downgrade-guard task failed: %q %q", got.Status, got.ErrorMessage)
 	}
@@ -1162,9 +1093,7 @@ func TestXImageCoverArticleDiskDimUpgradeAndDecodedDimensions(t *testing.T) {
 	// 3. Article cover & article block image with lied manifest dims upgrade cleanly and converge at v5.
 	const idArt = "1791257321273795003"
 	dirArt := filepath.Join(libStore.CacheDir(), "x", "900051", "posts", idArt)
-	if err := os.MkdirAll(filepath.Join(dirArt, "images"), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(filepath.Join(dirArt, "images"), 0o700))
 	_ = os.WriteFile(filepath.Join(dirArt, "cover.jpg"), smallJPG, 0o600)
 	_ = os.WriteFile(filepath.Join(dirArt, "images", "01.jpg"), smallJPG, 0o600)
 	if _, err := libStore.SaveItem(dirArt, library.ItemMetadata{
@@ -1208,9 +1137,7 @@ func TestXImageCoverArticleDiskDimUpgradeAndDecodedDimensions(t *testing.T) {
 	artCovHits.Store(0)
 	artImgHits.Store(0)
 	tkArt, err := mgr.EnqueueXWork(context.Background(), XWorkEnqueueRequest{TargetID: idArt, Source: "queue"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if got := waitForTaskTerminal(t, mgr, tkArt.TaskID, 10*time.Second); got.Status != "completed" {
 		t.Fatalf("article image upgrade failed: %q %q", got.Status, got.ErrorMessage)
 	}
@@ -1225,9 +1152,7 @@ func TestXImageCoverArticleDiskDimUpgradeAndDecodedDimensions(t *testing.T) {
 	artCovHits.Store(0)
 	artImgHits.Store(0)
 	tkArt2, err := mgr.EnqueueXWork(context.Background(), XWorkEnqueueRequest{TargetID: idArt, Source: "queue"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if got := waitForTaskTerminal(t, mgr, tkArt2.TaskID, 10*time.Second); got.Status != "completed" {
 		t.Fatalf("article v5 re-run failed: %q %q", got.Status, got.ErrorMessage)
 	}
@@ -1274,9 +1199,7 @@ func TestXSniffedImageUpgradeOptionsIsolatedFromDouyin(t *testing.T) {
 
 	// 1. Douyin caller: local .webp with Douyin ImageX template .jpeg candidate at std < DouyinCacheStandardVersion MUST upgrade.
 	dyDir := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(dyDir, "images"), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(filepath.Join(dyDir, "images"), 0o700))
 	_ = os.WriteFile(filepath.Join(dyDir, "images", "01.webp"), webpBytes, 0o600)
 	dyPrev := library.ItemMetadata{
 		Site:                 "douyin",
@@ -1302,9 +1225,7 @@ func TestXSniffedImageUpgradeOptionsIsolatedFromDouyin(t *testing.T) {
 	//    (same format .jpg, same 64x64 pixels, isCover=false) must NOT trigger DouyinImageSlotHasUpgrade
 	//    — X uses XImageSlotUpgradeOptions!
 	xDir := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(xDir, "images"), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(filepath.Join(xDir, "images"), 0o700))
 	_ = os.WriteFile(filepath.Join(xDir, "images", "01.jpg"), jpgBytes, 0o600)
 	dyLowerSrc := "https://pbs.twimg.com/media/x_same_webp~tplv-dy:720:720:q75.jpeg?format=jpg&name=orig"
 	xPrev := library.ItemMetadata{
@@ -1396,9 +1317,7 @@ func TestXVideoPostDownloadNonDowngradeGuardAndNominalBitrateAntiLoop(t *testing
 	singleVidHits.Store(0)
 
 	tNom1, err := mgr.EnqueueXWork(context.Background(), XWorkEnqueueRequest{TargetID: idNom, Source: "manual"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if got := waitForTaskTerminal(t, mgr, tNom1.TaskID, 10*time.Second); got.Status != "completed" {
 		t.Fatalf("nominal video cache failed: %q %q", got.Status, got.ErrorMessage)
 	}
@@ -1412,9 +1331,7 @@ func TestXVideoPostDownloadNonDowngradeGuardAndNominalBitrateAntiLoop(t *testing
 	// Re-run: 0 video CDN requests!
 	singleVidHits.Store(0)
 	tNom2, err := mgr.EnqueueXWork(context.Background(), XWorkEnqueueRequest{TargetID: idNom, Source: "queue"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if got := waitForTaskTerminal(t, mgr, tNom2.TaskID, 10*time.Second); got.Status != "completed" {
 		t.Fatalf("nominal re-run failed: %q %q", got.Status, got.ErrorMessage)
 	}
@@ -1436,9 +1353,7 @@ func TestXVideoPostDownloadNonDowngradeGuardAndNominalBitrateAntiLoop(t *testing
 	planner.setWorkPlan(idNom, func(_ int) (WorkDownloadPlan, error) { return fake1080Plan, nil })
 
 	tGuard1, err := mgr.EnqueueXWork(context.Background(), XWorkEnqueueRequest{TargetID: idNom, Source: "queue"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if got := waitForTaskTerminal(t, mgr, tGuard1.TaskID, 10*time.Second); got.Status != "completed" {
 		t.Fatalf("single-video post-download guard failed: %q %q", got.Status, got.ErrorMessage)
 	}
@@ -1457,9 +1372,7 @@ func TestXVideoPostDownloadNonDowngradeGuardAndNominalBitrateAntiLoop(t *testing
 	// 3. X-4 + zero-bitrate upgrade on mixed-post video page!
 	const idMixedVid = "1791257321273795011"
 	dirMV := filepath.Join(libStore.CacheDir(), "x", "900052", "posts", idMixedVid)
-	if err := os.MkdirAll(filepath.Join(dirMV, "images"), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(filepath.Join(dirMV, "images"), 0o700))
 	_ = os.WriteFile(filepath.Join(dirMV, "images", "01.mp4"), mp4_720, 0o600)
 	if _, err := libStore.SaveItem(dirMV, library.ItemMetadata{
 		Version: 1, ID: "dynamic:" + idMixedVid, Site: "x", Kind: "dynamic", Status: "complete",
@@ -1492,9 +1405,7 @@ func TestXVideoPostDownloadNonDowngradeGuardAndNominalBitrateAntiLoop(t *testing
 	mixedVidHits.Store(0)
 
 	tMVGuard, err := mgr.EnqueueXWork(context.Background(), XWorkEnqueueRequest{TargetID: idMixedVid, Source: "queue"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if got := waitForTaskTerminal(t, mgr, tMVGuard.TaskID, 10*time.Second); got.Status != "completed" {
 		t.Fatalf("mixed video post-download guard failed: %q %q", got.Status, got.ErrorMessage)
 	}
@@ -1515,9 +1426,7 @@ func TestXVideoPostDownloadNonDowngradeGuardAndNominalBitrateAntiLoop(t *testing
 	serveDowngraded.Store(false)
 	mixedVidHits.Store(0)
 	tMVUp, err := mgr.EnqueueXWork(context.Background(), XWorkEnqueueRequest{TargetID: idMixedVid, Source: "queue"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if got := waitForTaskTerminal(t, mgr, tMVUp.TaskID, 10*time.Second); got.Status != "completed" {
 		t.Fatalf("mixed video Bitrate==0 upgrade failed: %q %q", got.Status, got.ErrorMessage)
 	}
@@ -1530,9 +1439,7 @@ func TestXVideoPostDownloadNonDowngradeGuardAndNominalBitrateAntiLoop(t *testing
 	}
 	mixedVidHits.Store(0)
 	tMVNoop, err := mgr.EnqueueXWork(context.Background(), XWorkEnqueueRequest{TargetID: idMixedVid, Source: "queue"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if got := waitForTaskTerminal(t, mgr, tMVNoop.TaskID, 10*time.Second); got.Status != "completed" {
 		t.Fatalf("mixed video convergence re-run failed: %q %q", got.Status, got.ErrorMessage)
 	}

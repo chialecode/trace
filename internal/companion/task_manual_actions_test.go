@@ -29,10 +29,10 @@ func TestCompanionDownloadTaskManualActionsAndDTOs(t *testing.T) {
 	cacheDir := filepath.Join(root, "cache")
 	loc := appdirs.Locations{
 		Mode:            "portable",
-		Channel:         "dev",
-		AppName:         "trace-dev",
-		DisplayName:     "TRACE Dev",
-		Identifier:      "app.desktop.trace-dev",
+		Channel:         "stable",
+		AppName:         "trace",
+		DisplayName:     "TRACE",
+		Identifier:      "app.desktop.trace",
 		DataDir:         dataDir,
 		DefaultCacheDir: cacheDir,
 		CredentialsDir:  filepath.Join(dataDir, "credentials"),
@@ -150,7 +150,7 @@ func TestCompanionDownloadTaskManualActionsAndDTOs(t *testing.T) {
 	if err != nil {
 		t.Fatalf("OpenStore: %v", err)
 	}
-	_, token, err := store.AddDevice("SynthPhone", "ModelX", "android", companionapi.ChannelDev, "127.0.0.1", time.Now().UTC())
+	_, token, err := store.AddDevice("SynthPhone", "ModelX", "android", companionapi.ChannelStable, "127.0.0.1", time.Now().UTC())
 	if err != nil {
 		t.Fatalf("AddDevice: %v", err)
 	}
@@ -160,7 +160,7 @@ func TestCompanionDownloadTaskManualActionsAndDTOs(t *testing.T) {
 		Store:    store,
 		NodeName: "TaskManualPC",
 		Version:  "0.1.0-test",
-		Channel:  companionapi.ChannelDev,
+		Channel:  companionapi.ChannelStable,
 	})
 	ts := httptest.NewServer(srv)
 	defer ts.Close()
@@ -173,7 +173,7 @@ func TestCompanionDownloadTaskManualActionsAndDTOs(t *testing.T) {
 		}
 		req.Header.Set("Authorization", "Bearer "+token)
 		req.Header.Set(companionapi.HeaderProtocol, companionapi.ProtocolVersion)
-		req.Header.Set(companionapi.HeaderChannel, companionapi.ChannelDev)
+		req.Header.Set(companionapi.HeaderChannel, companionapi.ChannelStable)
 		resp, err := http.DefaultClient.Do(req)
 		if err != nil {
 			t.Fatalf("Do(%s %s): %v", method, path, err)

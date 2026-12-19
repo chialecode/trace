@@ -14,17 +14,16 @@ import (
 	"trace.invalid/trace/internal/library"
 	"trace.invalid/trace/internal/service"
 	"trace.invalid/trace/internal/storage"
+	"trace.invalid/trace/internal/testutil"
 	"github.com/egoist/mygo"
 )
 
 func TestShellQuitWarnsDuringCacheMigrationAndCloseToTrayContinues(t *testing.T) {
-	loc, b := newTestShellBackend(t, "dev")
+	loc, b := newTestShellBackend(t, "test")
 
 	// Seed synthetic Bilibili credential and one synthetic cached item on disk + library index.
 	credStore, _, err := credential.Open(filepath.Join(loc.CredentialsDir, "bilibili.bin"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if _, err := credStore.SaveManual("SESSDATA=SYNTH_SHELL_MIG_SESS; bili_jct=SYNTH_JCT; DedeUserID=1001", ""); err != nil {
 		t.Fatal(err)
 	}
@@ -36,22 +35,14 @@ func TestShellQuitWarnsDuringCacheMigrationAndCloseToTrayContinues(t *testing.T)
 		Desktop:          service.NewMockDesktop(),
 		DisableBgWorkers: true,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	t.Cleanup(func() { _ = b.Close() })
 
 	itemDir := filepath.Join(loc.DefaultCacheDir, "bilibili", "1001", "videos", "BV1shellMig01")
-	if err := os.MkdirAll(itemDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(itemDir, "P01.mp4"), []byte("synthetic-shell-video"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(itemDir, 0o700))
+	testutil.NoError(t, os.WriteFile(filepath.Join(itemDir, "P01.mp4"), []byte("synthetic-shell-video"), 0o600))
 	manifest := `{"version":1,"site":"bilibili","kind":"video","id":"BV1shellMig01","title":"Shell Mig","status":"complete","pubTs":1710000000,"directCached":true,"author":{"site":"bilibili","mid":1001,"uid":"1001","name":"UP"},"media":[{"role":"video","path":"P01.mp4"}],"parts":[{"cid":1,"page":1,"file":"P01.mp4"}]}`
-	if err := storage.WriteFileAtomic(filepath.Join(itemDir, "item.json"), []byte(manifest), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, storage.WriteFileAtomic(filepath.Join(itemDir, "item.json"), []byte(manifest), 0o600))
 	if _, err := b.RebuildLibraryIndex(); err != nil {
 		t.Fatalf("RebuildLibraryIndex: %v", err)
 	}

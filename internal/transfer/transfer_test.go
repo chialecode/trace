@@ -14,6 +14,7 @@ import (
 
 	"trace.invalid/trace/internal/library"
 	"trace.invalid/trace/internal/storage"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func shaOf(b []byte) string { s := sha256.Sum256(b); return hex.EncodeToString(s[:]) }
@@ -22,14 +23,10 @@ func newLib(t *testing.T) *library.Store {
 	t.Helper()
 	dir := t.TempDir()
 	db, _, _, err := storage.OpenSQLite(filepath.Join(dir, "library.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	t.Cleanup(func() { _ = db.Close() })
 	lib, err := library.OpenWithDataDir(db, filepath.Join(dir, "cache"), dir)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	return lib
 }
 
@@ -45,9 +42,7 @@ type file struct {
 
 func writeItem(t *testing.T, dir string, meta library.ItemMetadata, files ...file) {
 	t.Helper()
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(dir, 0o700))
 	for _, f := range files {
 		b, s := int64(len(f.data)), shaOf(f.data)
 		if f.listBytes != 0 {
@@ -62,18 +57,14 @@ func writeItem(t *testing.T, dir string, meta library.ItemMetadata, files ...fil
 		meta.Media = append(meta.Media, library.MediaFile{Role: f.role, Path: f.path, Bytes: b, SHA256: s})
 		if !f.absent {
 			_ = os.MkdirAll(filepath.Dir(filepath.Join(dir, f.path)), 0o700)
-			if err := os.WriteFile(filepath.Join(dir, filepath.FromSlash(f.path)), f.data, 0o600); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, os.WriteFile(filepath.Join(dir, filepath.FromSlash(f.path)), f.data, 0o600))
 		}
 	}
 	if meta.Version == 0 {
 		meta.Version = 1
 	}
 	raw, _ := json.MarshalIndent(meta, "", "  ")
-	if err := os.WriteFile(filepath.Join(dir, "item.json"), raw, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(filepath.Join(dir, "item.json"), raw, 0o600))
 }
 
 func video(id, title string) library.ItemMetadata {
@@ -93,9 +84,7 @@ func localItem(t *testing.T, lib *library.Store, rel string, meta library.ItemMe
 		}
 	}
 	saved, err := lib.SaveItem(dir, meta)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	return saved
 }
 
@@ -167,9 +156,7 @@ func TestScanSortsSixCategoriesWithoutWriting(t *testing.T) {
 	src := buildSource(t, lib)
 	beforeSrc, beforeLib := snapshotTree(t, src), snapshotTree(t, lib.CacheDir())
 	plan, err := Scan(context.Background(), src, lib, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	want := map[string]Category{
 		"BVnew": CategoryNew, "BVsup": CategorySupplement, "BVsame": CategorySame, "BVconf": CategoryConflict, "BVfolder": CategoryConflict,
 		"BVmiss": CategoryIncomplete, "BVsize": CategoryIncomplete, "BVhash": CategoryIncomplete,
@@ -220,13 +207,9 @@ func TestApplyNewSupplementConflictsAndIncomplete(t *testing.T) {
 			lib := newLib(t)
 			src := buildSource(t, lib)
 			plan, err := Scan(ctx, src, lib, nil)
-			if err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, err)
 			sum, err := Apply(ctx, plan, Choices{Conflicts: map[string]string{"bilibili:video:BVconf": mode}}, lib, nil)
-			if err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, err)
 			if len(sum.Errors) != 0 {
 				t.Fatalf("errors: %v", sum.Errors)
 			}
@@ -355,9 +338,7 @@ func TestApplyCancelResumeAndDeleteSource(t *testing.T) {
 	writeItem(t, dir, video("BVbig", "大文件"), file{path: "P01.mp4", role: "video", data: big}, file{path: "P02.mp4", role: "video", data: []byte("small")})
 	_ = os.WriteFile(filepath.Join(dir, "notes.txt"), []byte("user file"), 0o600)
 	plan, err := Scan(context.Background(), src, lib, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	ctx, cancel := context.WithCancel(context.Background())
 	_, err = Apply(ctx, plan, Choices{}, lib, func(p Progress) {
 		if p.Bytes > 2<<20 {
@@ -401,9 +382,7 @@ func TestApplyCancelResumeAndDeleteSource(t *testing.T) {
 	plan, _ = Scan(context.Background(), src, lib, nil)
 	plan.Entries[0].Category = CategorySupplement // same → still delete what is in the library
 	sum, err = Apply(context.Background(), plan, Choices{DeleteSource: true}, lib, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	for _, n := range []string{"P01.mp4", "P02.mp4", "item.json"} {
 		if _, err := os.Stat(filepath.Join(dir, n)); err == nil {
 			t.Errorf("%s was not deleted from the source", n)
@@ -572,9 +551,7 @@ func TestApplyPreservesMissingRefusesRecordingProtectsIncompleteConflictAndClean
 	_ = os.Remove(filepath.Join(incConfDir, "P02.mp4")) // make source incomplete
 
 	plan, err := Scan(ctx, src, lib, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	// Start recording a concurrent local item AFTER Scan to verify Apply refuses overwriting it.
 	recMeta := library.ItemMetadata{
 		ID: "live:99:300", Site: "bilibili", Kind: "live", Title: "录制中", Status: "recording",
@@ -584,17 +561,13 @@ func TestApplyPreservesMissingRefusesRecordingProtectsIncompleteConflictAndClean
 	recSrcDir := filepath.Join(src, "bilibili", "1001_UP", "lives", "live_99")
 	writeItem(t, recSrcDir, recMeta, file{path: "part-001.mp4", role: "live_segment", data: []byte("r1")})
 	plan2, err := Scan(ctx, src, lib, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	// Now create the local item as actively recording before Apply runs.
 	localItem(t, lib, "bilibili/1001_UP/lives/live_99", recMeta, file{path: "part-001.mp4", role: "live_segment", data: []byte("live-local")})
 	_ = plan
 
 	sum, err := Apply(ctx, plan2, Choices{AllConflicts: library.MergeUseImported, DeleteSource: true}, lib, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if len(sum.Errors) != 1 || !strings.Contains(sum.Errors[0], "正在录制") {
 		t.Fatalf("expected 1 recording error, got %+v", sum.Errors)
 	}
@@ -644,13 +617,9 @@ func TestExportRejectsLibraryOverlapAndFiltersMissingFiles(t *testing.T) {
 		t.Fatalf("final export progress = %+v, want Done==Total==1", lastProg)
 	}
 	raw, err := os.ReadFile(filepath.Join(dest, "bilibili", "1001_UP", "videos", "BVpartexp", "item.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	meta, err := library.ParseItemMetadata(raw)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if files := library.RegisteredFiles(meta); len(files) != 1 || files[0].Path != "P01.mp4" {
 		t.Fatalf("exported manifest registered files = %+v, want only P01.mp4", files)
 	}
@@ -696,9 +665,7 @@ func TestTransferWeiboRetweetPreservesOriginAndFromOrigin(t *testing.T) {
 		},
 	}
 	dir := filepath.Join(srcLib.CacheDir(), "weibo", fwdUID, "forwards", mid)
-	if err := os.MkdirAll(filepath.Join(dir, "images"), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(filepath.Join(dir, "images"), 0o700))
 	for _, f := range []struct {
 		rel  string
 		data []byte
@@ -708,9 +675,7 @@ func TestTransferWeiboRetweetPreservesOriginAndFromOrigin(t *testing.T) {
 		{"images/02.jpg", []byte("origin-img-data"), true},
 	} {
 		full := filepath.Join(dir, filepath.FromSlash(f.rel))
-		if err := os.WriteFile(full, f.data, 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.WriteFile(full, f.data, 0o600))
 		meta.Media = append(meta.Media, library.MediaFile{
 			Role:       "image",
 			Path:       f.rel,
@@ -800,9 +765,7 @@ func TestTransferXRetweetOfQuotePreservesFromNestedOrigin(t *testing.T) {
 		},
 	}
 	dir := filepath.Join(srcLib.CacheDir(), "x", rtUID, "forwards", statusID)
-	if err := os.MkdirAll(filepath.Join(dir, "images"), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(filepath.Join(dir, "images"), 0o700))
 	for _, f := range []struct {
 		rel    string
 		data   []byte
@@ -812,9 +775,7 @@ func TestTransferXRetweetOfQuotePreservesFromNestedOrigin(t *testing.T) {
 		{"images/02.jpg", []byte("x-inner-img"), true},
 	} {
 		full := filepath.Join(dir, filepath.FromSlash(f.rel))
-		if err := os.WriteFile(full, f.data, 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.WriteFile(full, f.data, 0o600))
 		meta.Media = append(meta.Media, library.MediaFile{
 			Role:             "image",
 			Path:             f.rel,

@@ -10,6 +10,7 @@ import (
 	"trace.invalid/trace/internal/library"
 	"trace.invalid/trace/internal/service"
 	"trace.invalid/trace/internal/site/bilibili"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func TestSeedSyntheticData(t *testing.T) {
@@ -17,15 +18,13 @@ func TestSeedSyntheticData(t *testing.T) {
 	dataDir := filepath.Join(tmpRoot, "data")
 	cacheDir := filepath.Join(tmpRoot, "cache")
 	for _, d := range []string{dataDir, cacheDir} {
-		if err := os.MkdirAll(d, 0o700); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.MkdirAll(d, 0o700))
 	}
 	loc := appdirs.Locations{
-		Channel:         "dev",
-		AppName:         "trace-dev",
-		DisplayName:     "TRACE Dev",
-		Identifier:      "app.desktop.trace-dev",
+		Channel:         "stable",
+		AppName:         "trace",
+		DisplayName:     "TRACE",
+		Identifier:      "app.desktop.trace",
 		DataDir:         dataDir,
 		DefaultCacheDir: cacheDir,
 		CredentialsDir:  filepath.Join(dataDir, "credentials"),

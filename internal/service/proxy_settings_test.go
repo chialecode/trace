@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"trace.invalid/trace/internal/site"
+	"trace.invalid/trace/internal/testutil"
 )
 
 // DEC-046 ⑤: Settings → 网络 switches every site request at once, without a
@@ -13,9 +14,7 @@ func TestProxySettingAppliesAtOnceAndPersists(t *testing.T) {
 	t.Cleanup(func() { _ = site.SetProxy(site.ProxySystem, "") })
 	loc := testLocations(t)
 	b, err := NewBackend(Options{Locations: loc, Desktop: NewMockDesktop(), DisableBgWorkers: true})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if got := b.GetSettings().Network.ProxyMode; got != "system" || site.ProxyMode() != site.ProxySystem {
 		t.Fatalf("default proxy mode %q / %q, want system", got, site.ProxyMode())
 	}
@@ -42,9 +41,7 @@ func TestProxySettingAppliesAtOnceAndPersists(t *testing.T) {
 
 	_ = site.SetProxy(site.ProxySystem, "")
 	b2, err := NewBackend(Options{Locations: loc, Desktop: NewMockDesktop(), DisableBgWorkers: true})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer b2.Close()
 	if site.ProxyMode() != site.ProxyNone {
 		t.Fatalf("restart lost the proxy choice: %q", site.ProxyMode())

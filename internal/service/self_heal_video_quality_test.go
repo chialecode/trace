@@ -16,6 +16,7 @@ import (
 	"trace.invalid/trace/internal/download"
 	"trace.invalid/trace/internal/library"
 	"trace.invalid/trace/internal/storage"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func makeSelfHealMP4WithDims(t *testing.T, frames, width, height int) []byte {
@@ -174,9 +175,7 @@ func TestVideoQualityMetadataBackfillPassEndToEnd(t *testing.T) {
 	}
 
 	db, _, _, err := storage.OpenSQLite(filepath.Join(loc.DataDir, "library.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	libStore, err := library.OpenWithOptions(db, cacheDir, loc.DataDir, library.OpenOptions{DeferSwapRecovery: true})
 	if err != nil {
 		_ = db.Close()
@@ -684,9 +683,7 @@ func TestVideoQualityMetadataBackfillCancelDoesNotStampMarker(t *testing.T) {
 	mp4HDSha := sha256HexSelfHealTest(mp4HD)
 
 	db, _, _, err := storage.OpenSQLite(filepath.Join(loc.DataDir, "library.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	libStore, err := library.OpenWithOptions(db, cacheDir, loc.DataDir, library.OpenOptions{DeferSwapRecovery: true})
 	if err != nil {
 		_ = db.Close()

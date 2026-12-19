@@ -20,6 +20,7 @@ import (
 	"trace.invalid/trace/internal/settings"
 	"trace.invalid/trace/internal/storage"
 	"trace.invalid/trace/internal/subscription"
+	"trace.invalid/trace/internal/testutil"
 )
 
 // A recording that is stopped while the broadcast goes on, as quitting
@@ -27,13 +28,9 @@ import (
 func TestStopRecordingWhileLiveFinalizesPlayableFile(t *testing.T) {
 	t.Parallel()
 	vM4S, err := download.BuildSyntheticVideoM4S(30, 30)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	parsed, err := mp4.DecodeFile(bytes.NewReader(vM4S), mp4.WithDecodeFlags(mp4.DecStartOnMoof))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	var initBuf bytes.Buffer
 	_ = parsed.Init.Encode(&initBuf)
 	initBytes := initBuf.Bytes()
@@ -110,9 +107,7 @@ func TestStopRecordingWhileLiveFinalizesPlayableFile(t *testing.T) {
 
 	tmp := t.TempDir()
 	db, _, _, err := storage.OpenSQLite(filepath.Join(tmp, "library.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer db.Close()
 	cacheDir := filepath.Join(tmp, "cache")
 	lib, _ := library.Open(db, cacheDir)
@@ -166,9 +161,7 @@ func TestStopRecordingWhileLiveFinalizesPlayableFile(t *testing.T) {
 		t.Fatal("finalized recording has no moov/track: not playable")
 	}
 	raw, err := os.ReadFile(filepath.Join(rec.RecordItemDir, "item.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	var meta library.ItemMetadata
 	if err := json.Unmarshal(raw, &meta); err != nil || meta.Status == "recording" {
 		t.Fatalf("item still marked recording: %+v %v", meta.Status, err)
@@ -199,13 +192,9 @@ func TestStopRecordingWhileLiveFinalizesPlayableFile(t *testing.T) {
 		t.Fatalf("StopRecording again: %v", err)
 	}
 	raw, err = os.ReadFile(filepath.Join(rec.RecordItemDir, "item.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	var again library.ItemMetadata
-	if err := json.Unmarshal(raw, &again); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, json.Unmarshal(raw, &again))
 	var paths []string
 	for _, m := range again.Media {
 		paths = append(paths, m.Path)

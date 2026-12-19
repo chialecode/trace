@@ -15,6 +15,7 @@ import (
 	"trace.invalid/trace/internal/download"
 	"trace.invalid/trace/internal/library"
 	"trace.invalid/trace/internal/site"
+	"trace.invalid/trace/internal/testutil"
 )
 
 // A rollover converts the finished part in the background: the next part
@@ -107,9 +108,7 @@ func TestRolloverConvertsPreviousPartWhileRecording(t *testing.T) {
 	t.Cleanup(func() { convertPart = orig })
 
 	rec, err := mgr.StartRecording(context.Background(), roomID)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	deadline := time.Now().Add(10 * time.Second)
 	finished := false
 	for time.Now().Before(deadline) {
@@ -126,13 +125,9 @@ func TestRolloverConvertsPreviousPartWhileRecording(t *testing.T) {
 		t.Fatal("the next part fetched nothing while the previous part converted")
 	}
 	raw, err := os.ReadFile(filepath.Join(rec.RecordItemDir, "item.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	meta, err := library.ParseItemMetadata(raw)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if meta.Live == nil || len(meta.Live.Segments) != 2 || meta.Live.Segments[0].File != "part-001.mp4" || meta.Live.Segments[1].File != "part-002.mp4" {
 		t.Fatalf("parts not registered in order: %+v", meta.Live)
 	}
@@ -180,9 +175,7 @@ func TestSessionLoopConcurrentAsyncPartCommitNoDataRace(t *testing.T) {
 	)
 	sessionID := fmt.Sprintf("%d:%d", roomID, liveSince)
 	itemDir := filepath.Join(cacheDir, "bilibili", fmt.Sprint(uid), "lives", fmt.Sprintf("%d-%d", roomID, liveSince))
-	if err := os.MkdirAll(itemDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(itemDir, 0o700))
 	now := time.Now().UTC()
 	saved, err := lib.SaveLiveItem(itemDir, library.ItemMetadata{
 		Version:  1,
@@ -204,9 +197,7 @@ func TestSessionLoopConcurrentAsyncPartCommitNoDataRace(t *testing.T) {
 			Source:    "manual",
 		},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
@@ -310,17 +301,11 @@ func TestRecoverFailedOrphanPartDuringActiveSessionDoesNotDeadlock(t *testing.T)
 	)
 	sessionID := fmt.Sprintf("%d:%d", roomID, liveSince)
 	itemDir := filepath.Join(cacheDir, "bilibili", fmt.Sprint(uid), "lives", fmt.Sprintf("%d-%d", roomID, liveSince))
-	if err := os.MkdirAll(itemDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(itemDir, 0o700))
 	validOrphan := filepath.Join(itemDir, "part-001.mp4.part")
-	if err := os.WriteFile(validOrphan, partPayload, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(validOrphan, partPayload, 0o600))
 	corruptPart := filepath.Join(itemDir, "part-002.mp4.part")
-	if err := os.WriteFile(corruptPart, []byte("corrupt-non-mp4-orphan-part"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(corruptPart, []byte("corrupt-non-mp4-orphan-part"), 0o600))
 
 	now := time.Now().UTC()
 	saved, err := lib.SaveLiveItem(itemDir, library.ItemMetadata{
@@ -344,9 +329,7 @@ func TestRecoverFailedOrphanPartDuringActiveSessionDoesNotDeadlock(t *testing.T)
 			Source:    "manual",
 		},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()

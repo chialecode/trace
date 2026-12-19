@@ -20,6 +20,7 @@ import (
 	"trace.invalid/trace/internal/download"
 	"trace.invalid/trace/internal/library"
 	"trace.invalid/trace/internal/site"
+	"trace.invalid/trace/internal/testutil"
 )
 
 type twoTrackTestFixtures struct {
@@ -43,17 +44,13 @@ func buildTwoTrackHLSFixtures(t *testing.T, audioFirst bool) twoTrackTestFixture
 	var vTrackID, aTrackID uint32
 	addVideo := func() {
 		v := init.AddEmptyTrack(30000, "video", "und")
-		if err := v.SetAVCDescriptor("avc1", [][]byte{sps}, [][]byte{pps}, true); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, v.SetAVCDescriptor("avc1", [][]byte{sps}, [][]byte{pps}, true))
 		v.Tkhd.Width, v.Tkhd.Height = mp4.Fixed32(640<<16), mp4.Fixed32(360<<16)
 		vTrackID = v.Tkhd.TrackID
 	}
 	addAudio := func() {
 		a := init.AddEmptyTrack(48000, "audio", "und")
-		if err := a.SetAACDescriptor(aac.AAClc, 48000); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, a.SetAACDescriptor(aac.AAClc, 48000))
 		aTrackID = a.Tkhd.TrackID
 	}
 	if audioFirst {
@@ -65,30 +62,22 @@ func buildTwoTrackHLSFixtures(t *testing.T, audioFirst bool) twoTrackTestFixture
 	}
 
 	var initBuf bytes.Buffer
-	if err := init.Encode(&initBuf); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, init.Encode(&initBuf))
 
 	aacFrame := []byte{0x21, 0x10, 0x04, 0x60, 0x8c, 0x1c}
 	audioOnly, err := mp4.CreateFragment(1, aTrackID)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	audioOnly.AddFullSample(mp4.FullSample{
 		Sample:     mp4.Sample{Flags: mp4.SyncSampleFlags, Dur: 1024, Size: uint32(len(aacFrame))},
 		DecodeTime: 0,
 		Data:       aacFrame,
 	})
 	var audioBuf bytes.Buffer
-	if err := audioOnly.Encode(&audioBuf); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, audioOnly.Encode(&audioBuf))
 
 	videoSample := append([]byte{0, 0, 0, byte(len(sps))}, sps...)
 	vf, err := mp4.CreateFragment(2, vTrackID)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	for i := 0; i < 30; i++ {
 		vf.AddFullSample(mp4.FullSample{
 			Sample:     mp4.Sample{Flags: mp4.SyncSampleFlags, Dur: 1000, Size: uint32(len(videoSample))},
@@ -97,9 +86,7 @@ func buildTwoTrackHLSFixtures(t *testing.T, audioFirst bool) twoTrackTestFixture
 		})
 	}
 	af, err := mp4.CreateFragment(3, aTrackID)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	for i := 0; i < 46; i++ {
 		af.AddFullSample(mp4.FullSample{
 			Sample:     mp4.Sample{Flags: mp4.SyncSampleFlags, Dur: 1024, Size: uint32(len(aacFrame))},
@@ -108,12 +95,8 @@ func buildTwoTrackHLSFixtures(t *testing.T, audioFirst bool) twoTrackTestFixture
 		})
 	}
 	var vaBuf bytes.Buffer
-	if err := vf.Encode(&vaBuf); err != nil {
-		t.Fatal(err)
-	}
-	if err := af.Encode(&vaBuf); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, vf.Encode(&vaBuf))
+	testutil.NoError(t, af.Encode(&vaBuf))
 
 	return twoTrackTestFixtures{
 		initBytes:      initBuf.Bytes(),
@@ -367,12 +350,8 @@ func TestFinishPartWithGateDiscardsAudioOnlyZeroVideoPartAndKeepsCorrupt(t *test
 		}
 
 		stagedPath := mgr.stagingPartPath(sess.itemMeta.ItemKey, "part-002.mp4.part")
-		if err := os.MkdirAll(filepath.Dir(stagedPath), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(stagedPath, audioOnlyPart, 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.MkdirAll(filepath.Dir(stagedPath), 0o700))
+		testutil.NoError(t, os.WriteFile(stagedPath, audioOnlyPart, 0o600))
 		mgr.registerStagedPart(stagedPath, sess.itemDir, "vol:dest")
 		mgr.mu.Lock()
 		mgr.markDirPartOwnedLocked(sess.itemDir, "part-002.mp4.part")
@@ -418,9 +397,7 @@ func TestFinishPartWithGateDiscardsAudioOnlyZeroVideoPartAndKeepsCorrupt(t *test
 		// Valid ftyp+moov followed by truncated moof/mdat bytes.
 		truncated := append(append([]byte(nil), fx.initBytes...), fx.videoAudioFrag[:len(fx.videoAudioFrag)/2]...)
 		partPath := filepath.Join(sess.itemDir, "part-002.mp4.part")
-		if err := os.WriteFile(partPath, truncated, 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.WriteFile(partPath, truncated, 0o600))
 
 		err := mgr.finishPartWithGate(sess, partJob{
 			path:    partPath,
@@ -454,18 +431,12 @@ func TestRecoveryDiscardsStuckAudioOnlyZeroVideoStagedPartAndPreservesInvalid(t 
 
 	seedValidPart1 := func(t *testing.T, dir string) download.MuxTrackSummary {
 		t.Helper()
-		if err := os.MkdirAll(dir, 0o700); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.MkdirAll(dir, 0o700))
 		tmpPart := filepath.Join(dir, "part-001.mp4.part")
 		finalPart := filepath.Join(dir, "part-001.mp4")
-		if err := os.WriteFile(tmpPart, validPartBytes, 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.WriteFile(tmpPart, validPartBytes, 0o600))
 		sum, err := finalizeLivePart(context.Background(), tmpPart, finalPart)
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		_ = os.Remove(tmpPart)
 		return sum
 	}
@@ -492,14 +463,10 @@ func TestRecoveryDiscardsStuckAudioOnlyZeroVideoStagedPartAndPreservesInvalid(t 
 		itemKey := library.CanonicalItemKey("bilibili", "live", "72020:1796120000")
 
 		stagedPath := mgr.stagingPartPath(itemKey, "part-007.mp4.part")
-		if err := os.MkdirAll(filepath.Dir(stagedPath), 0o700); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.MkdirAll(filepath.Dir(stagedPath), 0o700))
 		// Include an unwritten crash tail past PendingBytes to confirm truncation precedes discard.
 		withTail := append(append([]byte(nil), audioOnlyPart...), []byte("unflushed-tail-bytes")...)
-		if err := os.WriteFile(stagedPath, withTail, 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.WriteFile(stagedPath, withTail, 0o600))
 
 		_, err := lib.SaveLiveItem(dir, library.ItemMetadata{
 			Site:         "bilibili",
@@ -535,9 +502,7 @@ func TestRecoveryDiscardsStuckAudioOnlyZeroVideoStagedPartAndPreservesInvalid(t 
 				},
 			},
 		})
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 
 		// Exercise async startup recovery via Start() and poll both manifest and file removal (-race safe).
 		mgr.Start(context.Background())
@@ -583,13 +548,9 @@ func TestRecoveryDiscardsStuckAudioOnlyZeroVideoStagedPartAndPreservesInvalid(t 
 
 		// Case 1: only an audio-only .part and zero finalized segments -> failed (never complete).
 		dirOnly := filepath.Join(lib.CacheDir(), "bilibili", "7221", "lives", "72021-1796121000")
-		if err := os.MkdirAll(dirOnly, 0o700); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.MkdirAll(dirOnly, 0o700))
 		partOnly := filepath.Join(dirOnly, "part-001.mp4.part")
-		if err := os.WriteFile(partOnly, audioOnlyPart, 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.WriteFile(partOnly, audioOnlyPart, 0o600))
 		_, err := lib.SaveLiveItem(dirOnly, library.ItemMetadata{
 			Site:         "bilibili",
 			Kind:         "live",
@@ -606,17 +567,13 @@ func TestRecoveryDiscardsStuckAudioOnlyZeroVideoStagedPartAndPreservesInvalid(t 
 				PendingBytes: int64(len(audioOnlyPart)),
 			},
 		})
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 
 		// Case 2: finalized part-001 + audio-only part-002 + unrelated recording missing -> stays partial.
 		dirPartial := filepath.Join(lib.CacheDir(), "bilibili", "7222", "lives", "72022-1796122000")
 		sum1 := seedValidPart1(t, dirPartial)
 		partTwo := filepath.Join(dirPartial, "part-002.mp4.part")
-		if err := os.WriteFile(partTwo, audioOnlyPart, 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.WriteFile(partTwo, audioOnlyPart, 0o600))
 		_, err = lib.SaveLiveItem(dirPartial, library.ItemMetadata{
 			Site:         "bilibili",
 			Kind:         "live",
@@ -647,9 +604,7 @@ func TestRecoveryDiscardsStuckAudioOnlyZeroVideoStagedPartAndPreservesInvalid(t 
 				}},
 			},
 		})
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 
 		mgr.RecoverOrphanParts()
 
@@ -691,9 +646,7 @@ func TestRecoveryDiscardsStuckAudioOnlyZeroVideoStagedPartAndPreservesInvalid(t 
 
 		// 3. Unknown track ID fragment (track 99 not declared in moov).
 		unkFrag, err := mp4.CreateFragment(1, 99)
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		unkFrag.AddFullSample(mp4.FullSample{
 			Sample:     mp4.Sample{Flags: mp4.SyncSampleFlags, Dur: 1000, Size: 4},
 			DecodeTime: 0,
@@ -701,9 +654,7 @@ func TestRecoveryDiscardsStuckAudioOnlyZeroVideoStagedPartAndPreservesInvalid(t 
 		})
 		var unkBuf bytes.Buffer
 		unkBuf.Write(fx.initBytes)
-		if err := unkFrag.Encode(&unkBuf); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, unkFrag.Encode(&unkBuf))
 
 		// 4. Audio-only fragment truncated inside mdat payload (DecModeLazyMdat seeks past EOF).
 		audioOnlyFull := append(append([]byte(nil), fx.initBytes...), fx.audioOnlyFrag...)
@@ -741,13 +692,9 @@ func TestRecoveryDiscardsStuckAudioOnlyZeroVideoStagedPartAndPreservesInvalid(t 
 		partPaths := make([]string, len(cases))
 		for i, c := range cases {
 			dir := filepath.Join(lib.CacheDir(), "bilibili", fmt.Sprintf("%d", c.roomID), "lives", fmt.Sprintf("%d-1796123000", c.roomID))
-			if err := os.MkdirAll(dir, 0o700); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, os.MkdirAll(dir, 0o700))
 			pp := filepath.Join(dir, "part-001.mp4.part")
-			if err := os.WriteFile(pp, c.data, 0o600); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, os.WriteFile(pp, c.data, 0o600))
 			partPaths[i] = pp
 			if isEmptyInitOnlyLivePart(pp, false) {
 				t.Fatalf("%s unexpectedly classified as empty by isEmptyInitOnlyLivePart", c.name)

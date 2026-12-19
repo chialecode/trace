@@ -17,6 +17,7 @@ import (
 	"trace.invalid/trace/internal/download"
 	"trace.invalid/trace/internal/library"
 	"trace.invalid/trace/internal/site"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func TestStopRecordingsForRestartFastHandoffPreservesPartAndSequence(t *testing.T) {
@@ -563,14 +564,10 @@ func TestRecoverOrphanPartsWhileResumedSessionRecordsAndOwnsInFlightParts(t *tes
 	// Seed pre-existing orphan part-001.mp4.part from an earlier restart handoff.
 	sessionID := fmt.Sprintf("%d:%d", roomID, liveSince)
 	itemDir := filepath.Join(cacheDir, "bilibili", fmt.Sprint(uid), "lives", fmt.Sprintf("%d-%d", roomID, liveSince))
-	if err := os.MkdirAll(itemDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(itemDir, 0o700))
 	part1Data := append(append([]byte(nil), initBytes...), fragBytes...)
 	part1Path := filepath.Join(itemDir, "part-001.mp4.part")
-	if err := os.WriteFile(part1Path, part1Data, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(part1Path, part1Data, 0o600))
 	if _, err := lib.SaveLiveItem(itemDir, library.ItemMetadata{
 		Version:      1,
 		ID:           "live:" + sessionID,
@@ -743,14 +740,10 @@ func TestSessionEndTriggersFallbackRecoveryForStrandedUnownedPendingPart(t *test
 
 		sessionID := fmt.Sprintf("%d:%d", roomID, liveSince)
 		itemDir := filepath.Join(cacheDir, "bilibili", fmt.Sprint(uid), "lives", fmt.Sprintf("%d-%d", roomID, liveSince))
-		if err := os.MkdirAll(itemDir, 0o700); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.MkdirAll(itemDir, 0o700))
 		part1Data := append(append([]byte(nil), initBytes...), fragBytes...)
 		part1Path := filepath.Join(itemDir, "part-001.mp4.part")
-		if err := os.WriteFile(part1Path, part1Data, 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.WriteFile(part1Path, part1Data, 0o600))
 		if _, err := lib.SaveLiveItem(itemDir, library.ItemMetadata{
 			Version:      1,
 			ID:           "live:" + sessionID,
@@ -846,12 +839,8 @@ func TestSessionEndTriggersFallbackRecoveryForStrandedUnownedPendingPart(t *test
 
 		sessionID := fmt.Sprintf("%d:%d", roomID, liveSince)
 		itemDir := filepath.Join(cacheDir, "bilibili", fmt.Sprint(uid), "lives", fmt.Sprintf("%d-%d", roomID, liveSince))
-		if err := os.MkdirAll(itemDir, 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(itemDir, "part-001.mp4.part"), []byte("corrupt-bytes"), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.MkdirAll(itemDir, 0o700))
+		testutil.NoError(t, os.WriteFile(filepath.Join(itemDir, "part-001.mp4.part"), []byte("corrupt-bytes"), 0o600))
 		if _, err := lib.SaveLiveItem(itemDir, library.ItemMetadata{
 			Version:      1,
 			ID:           "live:" + sessionID,
@@ -938,14 +927,10 @@ func TestSessionEndConcurrentCommitRecoveredPartPromotesCompleteAndKeepsStopped(
 
 		sessionID := fmt.Sprintf("%d:%d", roomID, liveSince)
 		itemDir := filepath.Join(cacheDir, "bilibili", fmt.Sprint(uid), "lives", fmt.Sprintf("%d-%d", roomID, liveSince))
-		if err := os.MkdirAll(itemDir, 0o700); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.MkdirAll(itemDir, 0o700))
 		part1Data := append(append([]byte(nil), initBytes...), fragBytes...)
 		part1Path := filepath.Join(itemDir, "part-001.mp4.part")
-		if err := os.WriteFile(part1Path, part1Data, 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.WriteFile(part1Path, part1Data, 0o600))
 		if _, err := lib.SaveLiveItem(itemDir, library.ItemMetadata{
 			Version:      1,
 			ID:           "live:" + sessionID,

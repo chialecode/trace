@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"net/http"
 	"testing"
+
+	"trace.invalid/trace/internal/testutil"
 )
 
 type stubResolver struct {
@@ -180,9 +182,7 @@ func TestMediaTransportSpecStripsCookieAndValidatesHosts(t *testing.T) {
 	}
 
 	req, err := http.NewRequest(http.MethodGet, "https://pull-flv-f11.douyincdn.com/stage/stream-1.flv", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	req.Header.Set("Cookie", "sessionid=must_never_reach_cdn")
 	spec.ApplyHeaders(req)
 	if got := req.Header.Get("Cookie"); got != "" {
@@ -257,9 +257,7 @@ func TestDouyinLiveRedirectHopPolicy(t *testing.T) {
 		}
 	}
 	req, err := http.NewRequest(http.MethodGet, "https://edge-1.h2.smtcdns.net/live-bvc/index.m3u8", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	req.Header.Set("Cookie", "SESSDATA=must_never_reach_cdn")
 	req.Header.Set("Authorization", "Bearer secret")
 	req.Header.Set("X-Csrf-Token", "csrf_secret")
@@ -653,9 +651,7 @@ func TestWeiboMediaTransportAndLivePhotoInitialHop(t *testing.T) {
 	}
 
 	req, err := http.NewRequest(http.MethodGet, "https://wx1.sinaimg.cn/large/synthetic.jpg", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	req.Header.Set("Cookie", "SUB=must_never_reach_cdn; XSRF-TOKEN=secret")
 	spec.ApplyHeaders(req)
 	if got := req.Header.Get("Cookie"); got != "" {
@@ -1106,9 +1102,7 @@ func TestXMediaTransportPolicy(t *testing.T) {
 	}
 
 	req, err := http.NewRequest(http.MethodGet, "https://video.twimg.com/tweet_video/SyntheticGif01.mp4", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	req.Header.Set("Cookie", "auth_token=must_never_reach_cdn; ct0=must_never_reach_cdn")
 	req.Header.Set("Authorization", "Bearer must_never_reach_cdn")
 	req.Header.Set("X-Csrf-Token", "must_never_reach_cdn")

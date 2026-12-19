@@ -19,6 +19,7 @@ import (
 	"trace.invalid/trace/internal/library"
 	"trace.invalid/trace/internal/service"
 	"trace.invalid/trace/internal/storage"
+	"trace.invalid/trace/internal/testutil"
 )
 
 // TestStoreReadsNonBlockingDuringDiskWrite verifies that Store.Authenticate,
@@ -32,7 +33,7 @@ func TestStoreReadsNonBlockingDuringDiskWrite(t *testing.T) {
 		t.Fatalf("OpenStore: %v", err)
 	}
 	t0 := time.Date(2026, 12, 16, 11, 0, 0, 0, time.UTC)
-	dev, token, err := store.AddDevice("Phone", "Pixel", "android", companionapi.ChannelDev, "192.168.1.50", t0)
+	dev, token, err := store.AddDevice("Phone", "Pixel", "android", companionapi.ChannelStable, "192.168.1.50", t0)
 	if err != nil {
 		t.Fatalf("AddDevice: %v", err)
 	}
@@ -195,7 +196,7 @@ func TestManagerStatusAndEventBusNeverBlockOnSleepOrThumbIO(t *testing.T) {
 
 	mgr, err := NewManager(ManagerOptions{
 		DataDir:            root,
-		Channel:            companionapi.ChannelDev,
+		Channel:            companionapi.ChannelStable,
 		NodeName:           "NonBlockPC",
 		Version:            "0.2.0-dev",
 		Backend:            backend,
@@ -215,10 +216,8 @@ func TestManagerStatusAndEventBusNeverBlockOnSleepOrThumbIO(t *testing.T) {
 	if err := mgr.ApplySettings(true, port); err != nil {
 		t.Fatalf("ApplySettings: %v", err)
 	}
-	_, token, err := mgr.Store().AddDevice("Phone", "Pixel", "android", companionapi.ChannelDev, "127.0.0.1", time.Now())
-	if err != nil {
-		t.Fatal(err)
-	}
+	_, token, err := mgr.Store().AddDevice("Phone", "Pixel", "android", companionapi.ChannelStable, "127.0.0.1", time.Now())
+	testutil.NoError(t, err)
 	mgr.SetPreventSleep(true)
 
 	// Connect a WS client -> triggers async sleep reconcile which blocks inside inhib.SetActive.
@@ -339,12 +338,8 @@ func TestMobileConnectEndpointsAvoidFullScansAndRespectCancellation(t *testing.T
 	now := time.Now().UTC()
 	cacheDir := realBackend.Locations().DefaultCacheDir
 	wbDir := filepath.Join(cacheDir, "weibo", "5501", "posts", "5100001")
-	if err := os.MkdirAll(wbDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(wbDir, "01.jpg"), []byte("img"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(wbDir, 0o700))
+	testutil.NoError(t, os.WriteFile(filepath.Join(wbDir, "01.jpg"), []byte("img"), 0o600))
 	if _, err := realBackend.LibraryStore().SaveItem(wbDir, library.ItemMetadata{
 		Version:  1,
 		Site:     "weibo",
@@ -374,19 +369,15 @@ func TestMobileConnectEndpointsAvoidFullScansAndRespectCancellation(t *testing.T
 	}
 
 	store, err := OpenStore(root, "AuditPC")
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, token, err := store.AddDevice("Phone", "Pixel", "android", companionapi.ChannelDev, "192.168.1.9", now)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
+	_, token, err := store.AddDevice("Phone", "Pixel", "android", companionapi.ChannelStable, "192.168.1.9", now)
+	testutil.NoError(t, err)
 	srv := NewServer(ServerOptions{
 		Backend:  audit,
 		Store:    store,
 		Pairing:  newPairingManager(func() time.Time { return now }, nil),
 		Hub:      newEventHub(func() time.Time { return now }, nil),
-		Channel:  companionapi.ChannelDev,
+		Channel:  companionapi.ChannelStable,
 		NodeName: "AuditPC",
 		Version:  "0.2.0-dev",
 		Now:      func() time.Time { return now },
@@ -397,7 +388,7 @@ func TestMobileConnectEndpointsAvoidFullScansAndRespectCancellation(t *testing.T
 		req.RemoteAddr = "192.168.1.9:54321"
 		req.Header.Set("Authorization", "Bearer "+token)
 		req.Header.Set(companionapi.HeaderProtocol, "1")
-		req.Header.Set(companionapi.HeaderChannel, companionapi.ChannelDev)
+		req.Header.Set(companionapi.HeaderChannel, companionapi.ChannelStable)
 		rec := httptest.NewRecorder()
 		srv.ServeHTTP(rec, req)
 		return rec
@@ -518,7 +509,7 @@ func TestConcurrentBackgroundWorkersAndWaitNeverPanicOrRace(t *testing.T) {
 		t.Fatalf("OpenStore: %v", err)
 	}
 	t0 := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
-	dev, _, err := store.AddDevice("Phone", "Pixel", "android", companionapi.ChannelDev, "192.168.1.10", t0)
+	dev, _, err := store.AddDevice("Phone", "Pixel", "android", companionapi.ChannelStable, "192.168.1.10", t0)
 	if err != nil {
 		t.Fatalf("AddDevice: %v", err)
 	}
@@ -584,7 +575,7 @@ func TestConcurrentBackgroundWorkersAndWaitNeverPanicOrRace(t *testing.T) {
 	inhib := &closeTrackingSleepInhibitor{}
 	mgr, err := NewManager(ManagerOptions{
 		DataDir:         t.TempDir(),
-		Channel:         companionapi.ChannelDev,
+		Channel:         companionapi.ChannelStable,
 		NodeName:        "RaceMgr",
 		Version:         "0.2.0-dev",
 		ListenOverrides: []string{"127.0.0.1"},

@@ -21,6 +21,7 @@ import (
 	"trace.invalid/trace/internal/site"
 	"trace.invalid/trace/internal/storage"
 	"trace.invalid/trace/internal/subscription"
+	"trace.invalid/trace/internal/testutil"
 )
 
 type fakeDouyinLiveProvider struct {
@@ -1115,8 +1116,6 @@ func TestDouyinLiveRecorderFollowsPublicCDNRedirect(t *testing.T) {
 func mustLiveReq(t *testing.T, raw string) *http.Request {
 	t.Helper()
 	req, err := http.NewRequest(http.MethodGet, raw, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	return req
 }

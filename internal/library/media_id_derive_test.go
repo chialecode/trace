@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"trace.invalid/trace/internal/storage"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func TestDeriveMediaIDFromSourceAllSites(t *testing.T) {
@@ -388,13 +389,9 @@ func TestDeriveMissingMediaIDsWithRawSourcesAndConstraints(t *testing.T) {
 			{"role": "motion", "path": "images/02_live.mp4", "source": "https://aweme.snssdk.com/aweme/v1/play/?video_id=v0200fg10000mot222", "bytes": 1500}
 		]
 	}`
-	if err := os.WriteFile(filepath.Join(dir, "item.json"), []byte(dyRaw), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(filepath.Join(dir, "item.json"), []byte(dyRaw), 0o600))
 	dyMeta, err := ParseItemMetadata([]byte(dyRaw))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	dyMeta.ItemDir = dir
 	// Verify ParseItemMetadata already scrubbed signed Douyin Media[].Source in memory.
 	for _, mf := range dyMeta.Media {
@@ -449,9 +446,7 @@ func TestDeriveMissingMediaIDsWithRawSourcesAndConstraints(t *testing.T) {
 		1,
 	)
 	dyMixVidPlayMeta, err := ParseItemMetadata([]byte(dyMixVidPlayRaw))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	changed, complete = DeriveMissingMediaIDsWithSources(&dyMixVidPlayMeta, ExtractRawMediaSources([]byte(dyMixVidPlayRaw)))
 	if !changed || !complete || NotePageMediaID(dyMixVidPlayMeta, 0) != "v0200fg10000mixvid" {
 		t.Fatalf("Douyin mixed video with ?video_id= should derive v0200...: changed=%v complete=%v id=%q", changed, complete, NotePageMediaID(dyMixVidPlayMeta, 0))
@@ -550,16 +545,12 @@ func TestNeedsMediaIDBackfillSchemaMergePortableAndArchive(t *testing.T) {
 		},
 	}
 	raw, err := json.Marshal(base)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if !strings.Contains(string(raw), `"needsMediaIdBackfill":true`) {
 		t.Fatalf("expected needsMediaIdBackfill in JSON, got %s", string(raw))
 	}
 	parsed, err := ParseItemMetadata(raw)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if !parsed.NeedsMediaIDBackfill {
 		t.Fatal("expected NeedsMediaIDBackfill=true to round-trip on ID-less Weibo item")
 	}
@@ -615,30 +606,18 @@ func TestNeedsMediaIDBackfillSchemaMergePortableAndArchive(t *testing.T) {
 	tmp := t.TempDir()
 	cacheDir := filepath.Join(tmp, "cache")
 	dataDir := filepath.Join(tmp, "data")
-	if err := os.MkdirAll(cacheDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(dataDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(cacheDir, 0o700))
+	testutil.NoError(t, os.MkdirAll(dataDir, 0o700))
 	db, _, _, err := storage.OpenSQLite(filepath.Join(dataDir, "library.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer db.Close()
 	store, err := Open(db, cacheDir)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	itemDir := filepath.Join(cacheDir, "weibo", "1001", "posts", "520001")
 	imgData := []byte("fake-img-bytes")
 	imgPath := filepath.Join(itemDir, "images", "01.jpg")
-	if err := os.MkdirAll(filepath.Dir(imgPath), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(imgPath, imgData, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(filepath.Dir(imgPath), 0o700))
+	testutil.NoError(t, os.WriteFile(imgPath, imgData, 0o600))
 	parsed.Media[0].Bytes = int64(len(imgData))
 	saved, err := store.SaveItem(itemDir, parsed)
 	if err != nil {

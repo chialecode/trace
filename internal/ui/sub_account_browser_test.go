@@ -190,10 +190,10 @@ func TestSubscriptionAccountMenusOpenDirectlyInBrowserWithoutParsing(t *testing.
 
 	base := t.TempDir()
 	loc := appdirs.Locations{
-		Channel:         "dev",
-		Mode:            "dev",
-		AppName:         "trace-dev",
-		DisplayName:     "TRACE Dev",
+		Channel:         "test",
+		Mode:            "installed",
+		AppName:         "trace-test",
+		DisplayName:     "TRACE Test",
 		DataDir:         filepath.Join(base, "data"),
 		DefaultCacheDir: filepath.Join(base, "cache"),
 		CredentialsDir:  filepath.Join(base, "data", "credentials"),

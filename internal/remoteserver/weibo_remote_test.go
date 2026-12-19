@@ -19,6 +19,7 @@ import (
 	"trace.invalid/trace/internal/service"
 	"trace.invalid/trace/internal/site/weibo"
 	"trace.invalid/trace/internal/subscription"
+	"trace.invalid/trace/internal/testutil"
 )
 
 const (
@@ -141,9 +142,7 @@ func TestRemoteWeiboCredentialPushRejectDeleteAndThreeSiteStatus(t *testing.T) {
 	t.Parallel()
 	dataDir, res := initServer(t)
 	cfg, err := LoadConfig(dataDir)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	wb := newFakeWeiboRemote(t)
 	var logBuf syncBuffer
 	bo := service.Options{
@@ -274,9 +273,7 @@ func TestRemoteWeiboSubscriptionSyncCheckAutoCacheAndNoFullCache(t *testing.T) {
 	t.Parallel()
 	dataDir, _ := initServer(t)
 	cfg, err := LoadConfig(dataDir)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	wb := newFakeWeiboRemote(t)
 	var logBuf syncBuffer
 	bo := service.Options{

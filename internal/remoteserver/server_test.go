@@ -25,6 +25,7 @@ import (
 	"trace.invalid/trace/internal/service"
 	"trace.invalid/trace/internal/site/bilibili"
 	"trace.invalid/trace/internal/subscription"
+	"trace.invalid/trace/internal/testutil"
 	"trace.invalid/trace/internal/upload"
 	"trace.invalid/trace/internal/upload/fakerclone"
 )
@@ -76,9 +77,7 @@ func TestInitPrivateFilesCodeAndTokenRotation(t *testing.T) {
 		t.Fatalf("fingerprint = %q (%v), code has %q", fp, err, conn.Fingerprint)
 	}
 	raw, err := os.ReadFile(filepath.Join(dataDir, ConfigFile))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if strings.Contains(string(raw), conn.Token) {
 		t.Fatal("server.json contains the token itself")
 	}
@@ -259,13 +258,9 @@ func TestClientPinsCertificateBeforeAnyRequest(t *testing.T) {
 	cfg, _ := LoadConfig(dataDir)
 	s := New(Options{DataDir: dataDir, TokenHash: cfg.TokenHash, Service: &fakeService{}})
 	tlsCfg, err := TLSConfig(dataDir)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() { done <- s.Serve(ctx, ln, tlsCfg) }()
@@ -341,9 +336,7 @@ func (f *fakeBili) options(bo *service.Options) {
 func remoteBackend(t *testing.T, dataDir string, bili *fakeBili) *service.Backend {
 	t.Helper()
 	cfg, err := LoadConfig(dataDir)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	bo := service.Options{Locations: service.RemoteLocations(dataDir, cfg.ExportDir), Desktop: service.NewMockDesktop(), Profile: service.ProfileRemote, NodeName: cfg.Name, DisableBgWorkers: true}
 	bili.options(&bo)
 	b, err := service.NewBackend(bo)
@@ -373,9 +366,7 @@ func TestCredentialPushVerifiesBeforeSaving(t *testing.T) {
 		req.Header.Set("Authorization", "Bearer "+res.Conn.Token)
 		req.Header.Set(remote.HeaderProtocol, remote.ProtocolVersion)
 		resp, err := h.Client().Do(req)
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		defer resp.Body.Close()
 		raw, _ := io.ReadAll(resp.Body)
 		var eb remote.ErrorBody
@@ -437,9 +428,7 @@ func TestRunEndToEndWithoutLeakingSecrets(t *testing.T) {
 	cloud := filepath.Join(root, "cloud")
 	rlog := filepath.Join(root, "rclone.log")
 	cfg.Upload = upload.Config{Mode: remote.UploadRclone, Remote: "fake:trace", Rclone: os.Args[0], DeleteAfterUpload: true}
-	if err := SaveConfig(dataDir, cfg); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, SaveConfig(dataDir, cfg))
 	bili := newFakeBili(t)
 
 	// An item already in the export folder (a finished cache of a previous
@@ -457,9 +446,7 @@ func TestRunEndToEndWithoutLeakingSecrets(t *testing.T) {
 	}
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	var logBuf syncBuffer
 	ctx, cancel := context.WithCancel(context.Background())
 	ready := make(chan string, 1)
@@ -491,9 +478,7 @@ func TestRunEndToEndWithoutLeakingSecrets(t *testing.T) {
 	conn := res.Conn
 	conn.URL = "https://" + addr
 	c, err := remote.NewClient(conn, appdirs.BuildInfo().Version)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer c.Close()
 	bg := context.Background()
 

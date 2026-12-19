@@ -18,6 +18,7 @@ import (
 
 	"trace.invalid/trace/internal/library"
 	"trace.invalid/trace/internal/site"
+	"trace.invalid/trace/internal/testutil"
 )
 
 type countingPartTarget struct {
@@ -726,9 +727,7 @@ func TestFLVTransportFailoverContentTypeTimeoutsAndCleanEOFHostSwitch(t *testing
 
 		// Use two distinct hostnames resolving to the same loopback test server: 127.0.0.1 and localhost.
 		parsed, err := url.Parse(srv.URL)
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		edgeAURL := fmt.Sprintf("http://127.0.0.1:%s/edge-a.flv", parsed.Port())
 		edgeBURL := fmt.Sprintf("http://localhost:%s/edge-b.flv", parsed.Port())
 
@@ -795,9 +794,7 @@ func TestFLVTransportFailoverContentTypeTimeoutsAndCleanEOFHostSwitch(t *testing
 		mgrLong.reconnectSleepFunc = func(ctx context.Context, _ time.Duration) bool { return ctx.Err() == nil }
 
 		parsedLong, err := url.Parse(srvLong.URL)
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		longEdgeAURL := fmt.Sprintf("http://127.0.0.1:%s/edge-a.flv", parsedLong.Port())
 		longEdgeBURL := fmt.Sprintf("http://localhost:%s/edge-b.flv", parsedLong.Port())
 

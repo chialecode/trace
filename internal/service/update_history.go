@@ -6,8 +6,6 @@ import (
 	"trace.invalid/trace/internal/update"
 )
 
-const devUninstallIdentifier = "app.desktop.trace-dev"
-
 func (b *Backend) initUpdateHistory(opts Options) error {
 	path := filepath.Join(b.loc.DataDir, update.HistoryFileName)
 	store, backup, err := update.OpenHistoryStore(path, b.redactStoredSecrets)
@@ -15,13 +13,6 @@ func (b *Backend) initUpdateHistory(opts Options) error {
 		return err
 	}
 	b.updateHistory = store
-	if opts.InstalledDevVersion != nil {
-		b.installedDevVersion = opts.InstalledDevVersion
-	} else if b.loc.Mode == "installed" && !opts.DisableBgWorkers {
-		b.installedDevVersion = ReadSystemInstalledDevVersion
-	} else {
-		b.installedDevVersion = func() string { return "" }
-	}
 	if backup != "" {
 		b.logMu.Lock()
 		b.corruptFiles = append(b.corruptFiles, backup)
@@ -69,12 +60,4 @@ func (b *Backend) RecordAppUpdate(rec update.UpdateRecord) error {
 		b.events.Publish(EventSettingsChanged, "update-history")
 	}
 	return nil
-}
-
-// InstalledDevVersion returns the DisplayVersion of the local TRACE Dev uninstall entry, or "".
-func (b *Backend) InstalledDevVersion() string {
-	if b == nil || b.installedDevVersion == nil {
-		return ""
-	}
-	return update.SanitizeVersion(b.installedDevVersion())
 }

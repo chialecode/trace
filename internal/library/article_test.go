@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"trace.invalid/trace/internal/storage"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func TestItemArticleSanitizeMergePortableFilesKeepAndDelete(t *testing.T) {
@@ -15,15 +16,11 @@ func TestItemArticleSanitizeMergePortableFilesKeepAndDelete(t *testing.T) {
 	dataDir := t.TempDir()
 	cacheDir := filepath.Join(dataDir, "cache")
 	db, _, _, err := storage.OpenSQLite(filepath.Join(dataDir, "library.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer db.Close()
 
 	store, err := OpenWithDataDir(db, cacheDir, dataDir)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	// 1. SanitizeItemMetadata / SanitizeItemArticle scrubs CDN URLs, query strings, traversal, javascript: links, and X secrets.
 	dirty := ItemMetadata{
@@ -107,12 +104,8 @@ func TestItemArticleSanitizeMergePortableFilesKeepAndDelete(t *testing.T) {
 
 	// 2. SaveItem, RegisteredFiles, PortableManifest, MergeItemMetadata, KeepListedFiles, and Safe Delete.
 	postDir, err := XPostDir(cacheDir, "1000000000000000001", "1000000000000000502", false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(filepath.Join(postDir, "images"), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
+	testutil.NoError(t, os.MkdirAll(filepath.Join(postDir, "images"), 0o700))
 	_ = os.WriteFile(filepath.Join(postDir, "cover.jpg"), []byte("synth-cover"), 0o600)
 	_ = os.WriteFile(filepath.Join(postDir, "images", "01.png"), []byte("synth-inline-1"), 0o600)
 	_ = os.WriteFile(filepath.Join(postDir, "user_note.txt"), []byte("preserve-me"), 0o600)

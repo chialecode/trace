@@ -14,6 +14,8 @@ import (
 	"github.com/bluenviron/mediacommon/v2/pkg/codecs/mpeg4audio"
 	"github.com/bluenviron/mediacommon/v2/pkg/formats/mpegts"
 	"github.com/bluenviron/mediacommon/v2/pkg/formats/mpegts/codecs"
+
+	"trace.invalid/trace/internal/testutil"
 )
 
 const (
@@ -417,13 +419,9 @@ func TestFMP4SegmentDiscontinuityRebaseAndEncryptionRejection(t *testing.T) {
 	sampleData := PackLengthPrefixedNALUs([][]byte{idr})
 
 	vCfg, err := NewAVCVideoConfig([][]byte{sps}, [][]byte{pps})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	initBytes, vID, _, err := EncodeInitSegment(vCfg, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	info, err := ValidateFMP4Init(initBytes, false)
 	if err != nil {
 		t.Fatalf("ValidateFMP4Init: %v", err)
@@ -442,9 +440,7 @@ func TestFMP4SegmentDiscontinuityRebaseAndEncryptionRejection(t *testing.T) {
 			})
 		}
 		var b bytes.Buffer
-		if err := frag.Encode(&b); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, frag.Encode(&b))
 		return b.Bytes()
 	}
 
@@ -520,9 +516,7 @@ func TestFMP4SegmentDiscontinuityRebaseAndEncryptionRejection(t *testing.T) {
 	encInit := append([]byte(nil), initBytes...)
 	pssh := &mp4.PsshBox{SystemID: make([]byte, 16), Data: []byte{1, 2, 3, 4}}
 	var pBuf bytes.Buffer
-	if err := pssh.Encode(&pBuf); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, pssh.Encode(&pBuf))
 	encInit = append(encInit, pBuf.Bytes()...)
 	if _, err := ValidateFMP4Init(encInit, false); !IsEncrypted(err) {
 		t.Fatalf("expected *EncryptedError for pssh init, got %v", err)
@@ -626,13 +620,9 @@ func TestFinalizeFMP4Over4GiBCo64(t *testing.T) {
 	realSample := PackLengthPrefixedNALUs([][]byte{idr})
 
 	vCfg, err := NewAVCVideoConfig([][]byte{sps}, [][]byte{pps})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	initBytes, vID, _, err := EncodeInitSegment(vCfg, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	// Build a fragmented MP4 whose combined sample payload exceeds 4 GiB:
 	// Fragment 1 has two large 2.05 GiB samples (total > 4.1 GiB, each < MaxUint32),
@@ -642,9 +632,7 @@ func TestFinalizeFMP4Over4GiBCo64(t *testing.T) {
 	bigPayloadTotal := uint64(bigSampleSize) * bigSamples // 4,400,000,000 bytes (> 4 GiB!)
 
 	frag1, err := mp4.CreateFragment(1, vID)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	for i := 0; i < bigSamples; i++ {
 		frag1.AddSample(mp4.Sample{
 			Flags: mp4.SyncSampleFlags,
@@ -659,9 +647,7 @@ func TestFinalizeFMP4Over4GiBCo64(t *testing.T) {
 	}
 
 	frag2, err := mp4.CreateFragment(2, vID)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	frag2.AddFullSample(mp4.FullSample{
 		Sample:     mp4.Sample{Flags: mp4.SyncSampleFlags, Dur: 3000, Size: uint32(len(realSample))},
 		DecodeTime: uint64(bigSamples) * 3000,
@@ -745,14 +731,10 @@ func TestTSRemuxerAudioOnlyRendition(t *testing.T) {
 	}
 	var segBuf bytes.Buffer
 	w := &mpegts.Writer{W: &segBuf, Tracks: []*mpegts.Track{aTrack}}
-	if err := w.Initialize(); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, w.Initialize())
 	for i := 0; i < 47; i++ {
 		pts := int64(90000) + int64(mulDiv64(uint64(i)*1024, uint64(VideoTimescale), 48000))
-		if err := w.WriteMPEG4Audio(aTrack, pts, [][]byte{testAACFrame}); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, w.WriteMPEG4Audio(aTrack, pts, [][]byte{testAACFrame}))
 	}
 
 	var fmp4Buf bytes.Buffer
@@ -778,21 +760,15 @@ func TestFMP4MultiTrackTfdtV0ToV1DataOffsetExactness(t *testing.T) {
 	sps := mustDecodeHex(t, testAVCSPSHex)
 	pps := mustDecodeHex(t, testAVCPPSHex)
 	vCfg, err := NewAVCVideoConfig([][]byte{sps}, [][]byte{pps})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	aCfg, err := AudioConfigFromMPEG4Audio(mpeg4audio.Config{
 		Type:          mpeg4audio.ObjectTypeAACLC,
 		SampleRate:    48000,
 		ChannelConfig: 2,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	initBytes, vID, aID, err := EncodeInitSegment(vCfg, aCfg)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	info, err := ValidateFMP4Init(initBytes, false)
 	if err != nil {
 		t.Fatalf("ValidateFMP4Init: %v", err)
@@ -832,9 +808,7 @@ func TestFMP4MultiTrackTfdtV0ToV1DataOffsetExactness(t *testing.T) {
 			}
 		}
 		var buf bytes.Buffer
-		if err := frag.Encode(&buf); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, frag.Encode(&buf))
 		return buf.Bytes()
 	}
 
@@ -918,50 +892,32 @@ func TestFMP4WriterDelayedAudioPreservedAndEmptyAudioTrackStripped(t *testing.T)
 	idr := mustDecodeHex(t, testAVCIDRHex)
 	vSample := PackLengthPrefixedNALUs([][]byte{idr})
 	vCfg, err := NewAVCVideoConfig([][]byte{sps}, [][]byte{pps})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	aCfg, err := AudioConfigFromMPEG4Audio(mpeg4audio.Config{
 		Type:          mpeg4audio.ObjectTypeAACLC,
 		SampleRate:    48000,
 		ChannelConfig: 2,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	// Case 1: SetAudioConfig before first GOP flush, but audio samples only arrive in GOP 2.
 	var delayedBuf bytes.Buffer
 	w1 := NewFMP4Writer(&delayedBuf, FMP4WriterOptions{})
-	if err := w1.SetVideoConfig(vCfg); err != nil {
-		t.Fatal(err)
-	}
-	if err := w1.SetAudioConfig(aCfg); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, w1.SetVideoConfig(vCfg))
+	testutil.NoError(t, w1.SetAudioConfig(aCfg))
 	// GOP 1 (video only -> triggers writeInitSegment before any audio sample arrives).
 	for i := 0; i < 30; i++ {
-		if err := w1.AddVideoSample(uint64(i)*3000, 0, i == 0, vSample); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, w1.AddVideoSample(uint64(i)*3000, 0, i == 0, vSample))
 	}
-	if err := w1.Flush(); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, w1.Flush())
 	// GOP 2 (video + audio).
 	for i := 30; i < 60; i++ {
-		if err := w1.AddVideoSample(uint64(i)*3000, 0, i == 30, vSample); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, w1.AddVideoSample(uint64(i)*3000, 0, i == 30, vSample))
 	}
 	for i := 0; i < 47; i++ {
-		if err := w1.AddAudioSample(48000+uint64(i)*1024, testAACFrame); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, w1.AddAudioSample(48000+uint64(i)*1024, testAACFrame))
 	}
-	if err := w1.Flush(); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, w1.Flush())
 
 	var prog1 bytes.Buffer
 	res1, err := FinalizeFMP4(context.Background(), bytes.NewReader(delayedBuf.Bytes()), &prog1, FinalizeOptions{})
@@ -976,20 +932,12 @@ func TestFMP4WriterDelayedAudioPreservedAndEmptyAudioTrackStripped(t *testing.T)
 	// FinalizeFMP4 strips the empty audio track cleanly.
 	var emptyAudBuf bytes.Buffer
 	w2 := NewFMP4Writer(&emptyAudBuf, FMP4WriterOptions{})
-	if err := w2.SetVideoConfig(vCfg); err != nil {
-		t.Fatal(err)
-	}
-	if err := w2.SetAudioConfig(aCfg); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, w2.SetVideoConfig(vCfg))
+	testutil.NoError(t, w2.SetAudioConfig(aCfg))
 	for i := 0; i < 30; i++ {
-		if err := w2.AddVideoSample(uint64(i)*3000, 0, i == 0, vSample); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, w2.AddVideoSample(uint64(i)*3000, 0, i == 0, vSample))
 	}
-	if err := w2.Flush(); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, w2.Flush())
 	var prog2 bytes.Buffer
 	res2, err := FinalizeFMP4(context.Background(), bytes.NewReader(emptyAudBuf.Bytes()), &prog2, FinalizeOptions{})
 	if err != nil {
@@ -1008,24 +956,16 @@ func TestFinalizeFMP4_OnProgressReportsMonotonicBytesAndCompletion(t *testing.T)
 	vSample := PackLengthPrefixedNALUs([][]byte{idr})
 
 	vCfg, err := NewAVCVideoConfig([][]byte{sps}, [][]byte{pps})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	var srcBuf bytes.Buffer
 	w := NewFMP4Writer(&srcBuf, FMP4WriterOptions{})
-	if err := w.SetVideoConfig(vCfg); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, w.SetVideoConfig(vCfg))
 	for gop := 0; gop < 4; gop++ {
 		for i := 0; i < 30; i++ {
 			dts := uint64(gop*30+i) * 3000
-			if err := w.AddVideoSample(dts, 0, i == 0, vSample); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, w.AddVideoSample(dts, 0, i == 0, vSample))
 		}
-		if err := w.Flush(); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, w.Flush())
 	}
 
 	type tick struct{ written, total int64 }

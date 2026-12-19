@@ -11,19 +11,17 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"trace.invalid/trace/internal/testutil"
 )
 
 func TestWeiboStoreEntropyIsolationAndBackwardCompatibility(t *testing.T) {
 	credDir := filepath.Join(t.TempDir(), "credentials")
-	if err := os.MkdirAll(credDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(credDir, 0o700))
 
 	// Pre-create existing bilibili.bin and douyin.bin encrypted with their independent entropies.
 	biliStoreInit, _, err := Open(filepath.Join(credDir, BilibiliFileName))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if _, err := biliStoreInit.SaveVerifiedManual(map[string]string{
 		"SESSDATA": "bili_existing_sess_001",
 		"bili_jct": "bili_existing_csrf_002",
@@ -32,9 +30,7 @@ func TestWeiboStoreEntropyIsolationAndBackwardCompatibility(t *testing.T) {
 	}
 
 	dyStoreInit, _, err := OpenDouyin(filepath.Join(credDir, DouyinFileName))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if _, err := dyStoreInit.SaveVerifiedDouyinManual(map[string]string{
 		"sessionid": "dy_existing_sess_003",
 		"ttwid":     "dy_existing_ttwid_004",
@@ -342,9 +338,7 @@ func TestWeiboCookieParserWhitelistControlCharsAndEdgeCases(t *testing.T) {
 func TestWeiboMergeContextCookiesAndPerSiteIsolation(t *testing.T) {
 	credDir := filepath.Join(t.TempDir(), "credentials")
 	mgr, _, err := OpenManager(credDir)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	if _, err := mgr.Bilibili().SaveManual("SESSDATA=bili_iso_sess_11; bili_jct=bili_iso_csrf_12", ""); err != nil {
 		t.Fatal(err)
@@ -380,9 +374,7 @@ func TestWeiboMergeContextCookiesAndPerSiteIsolation(t *testing.T) {
 
 	// Re-open from disk to confirm XSRF-TOKEN persisted.
 	reopenedWb, _, err := OpenWeibo(filepath.Join(credDir, WeiboFileName))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if got := reopenedWb.XSRFToken(); got != "wb_xsrf_new_44" {
 		t.Fatalf("persisted XSRFToken() = %q, want wb_xsrf_new_44", got)
 	}
@@ -412,9 +404,7 @@ func TestWeiboMergeContextCookiesAndPerSiteIsolation(t *testing.T) {
 	}
 
 	// Clearing Weibo deletes weibo.bin only; bilibili.bin and douyin.bin stay intact.
-	if err := mgr.Clear(SiteWeibo); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, mgr.Clear(SiteWeibo))
 	if _, err := os.Stat(filepath.Join(credDir, WeiboFileName)); !os.IsNotExist(err) {
 		t.Fatalf("expected weibo.bin removed, stat err=%v", err)
 	}
@@ -432,9 +422,7 @@ func TestWeiboMergeContextCookiesAndPerSiteIsolation(t *testing.T) {
 func TestManagerRedactStringCoversAllThreeSitesAndWeiboSensitiveFields(t *testing.T) {
 	credDir := filepath.Join(t.TempDir(), "credentials")
 	mgr, _, err := OpenManager(credDir)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	biliSess := "bili_sentinel_sess_101"
 	biliCSRF := "bili_sentinel_csrf_102"
@@ -523,9 +511,7 @@ func TestManagerRedactStringCoversAllThreeSitesAndWeiboSensitiveFields(t *testin
 
 	// Even when logged out of Weibo, key=value Weibo sensitive fields (including url.QueryEscape,
 	// tight ":"/"=" prefixes, quoted values, and inline X-XSRF-TOKEN headers) are still redacted.
-	if err := mgr.Clear(SiteWeibo); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, mgr.Clear(SiteWeibo))
 	extraLeaks := []struct {
 		name    string
 		in      string
@@ -586,9 +572,7 @@ func TestManagerRedactStringCoversAllThreeSitesAndWeiboSensitiveFields(t *testin
 func TestWeiboQRStoreSaveRenewalAndQRIDRedaction(t *testing.T) {
 	credDir := filepath.Join(t.TempDir(), "credentials")
 	mgr, _, err := OpenManager(credDir)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	wbSub := "_2A25synthWeiboQRSub=="
 	wbSubp := "0033synthWeiboQRSubp"
@@ -621,16 +605,12 @@ func TestWeiboQRStoreSaveRenewalAndQRIDRedaction(t *testing.T) {
 
 	// Re-open from disk preserves Source="qr" and isolates ciphertext.
 	rawCipher, err := os.ReadFile(filepath.Join(credDir, WeiboFileName))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if bytes.Contains(rawCipher, []byte(wbSub)) {
 		t.Fatal("weibo.bin leaked plaintext QR SUB")
 	}
 	reopened, _, err := OpenWeibo(filepath.Join(credDir, WeiboFileName))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if got := reopened.Status(); got.Source != "qr" || got.HasRefreshToken || got.UID != "1000000088" {
 		t.Fatalf("reopened QR Weibo status = %+v", got)
 	}

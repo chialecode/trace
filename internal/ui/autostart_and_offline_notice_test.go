@@ -10,6 +10,7 @@ import (
 	"trace.invalid/trace/internal/appdirs"
 	"trace.invalid/trace/internal/player"
 	"trace.invalid/trace/internal/service"
+	"trace.invalid/trace/internal/testutil"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -31,21 +32,17 @@ func newAutostartTestApp(t *testing.T, channel, mode, targetGOOS, version string
 		LogsDir:         filepath.Join(root, appName, "logs"),
 		LockFile:        filepath.Join(root, appName, "app.lock"),
 	}
-	if err := appdirs.EnsureDirectories(loc); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, appdirs.EnsureDirectories(loc))
 	b, err := service.NewBackend(service.Options{
 		Locations:         loc,
 		Desktop:           service.NewMockDesktop(),
 		DisableBgWorkers:  true,
 		AutostartRegistry: reg,
-		AutostartExePath:  `C:\Users\demo\AppData\Local\Programs\` + appName + `\trace.exe`,
+		AutostartExePath:  `C:\Users\demo\AppData\Local\Programs\` + appName + `\TRACE.exe`,
 		AutostartVersion:  version,
 		AutostartGOOS:     targetGOOS,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	app := NewApp(b, player.NewNullAudioSink())
 	return app, b, func() {
 		app.Close()
@@ -56,13 +53,11 @@ func newAutostartTestApp(t *testing.T, channel, mode, targetGOOS, version string
 func TestSettingsGeneralAutostartToggleErrorAndResponsiveLayout(t *testing.T) {
 	t.Parallel()
 	reg := service.NewMemoryAutostartRegistry()
-	devVal := appdirs.AutostartValueNameForChannel("dev")
+	testVal := appdirs.AutostartValueNameForChannel("test")
 	stableVal := appdirs.AutostartValueNameForChannel("stable")
-	if err := reg.Set(stableVal, `"C:\Apps\trace\trace.exe" --background`); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, reg.Set(stableVal, `"C:\Apps\trace\TRACE.exe" --background`))
 
-	app, b, cleanup := newAutostartTestApp(t, "dev", "installed", "windows", "0.1.3-dev.202611280100", reg)
+	app, b, cleanup := newAutostartTestApp(t, "test", "installed", "windows", "0.1.3-dev.202611280100", reg)
 	defer cleanup()
 	app.Navigate(RouteSettings)
 	app.SettingsCategory = "general"
@@ -84,7 +79,7 @@ func TestSettingsGeneralAutostartToggleErrorAndResponsiveLayout(t *testing.T) {
 
 	tt.SetSize(1280, 860)
 
-	// Toggle ON: writes only dev Run entry and persists AutoStart=true.
+	// Toggle ON: writes only test Run entry and persists AutoStart=true.
 	if err := tt.Click("开机自动启动开关"); err != nil {
 		t.Fatalf("enable autostart click: %v", err)
 	}
@@ -93,14 +88,14 @@ func TestSettingsGeneralAutostartToggleErrorAndResponsiveLayout(t *testing.T) {
 		t.Fatal("expected AutoStart=true after toggle ON")
 	}
 	snap := reg.Snapshot()
-	if snap[devVal] != `"C:\Users\demo\AppData\Local\Programs\trace-dev\trace.exe" --background` {
-		t.Fatalf("dev Run entry = %q", snap[devVal])
+	if snap[testVal] != `"C:\Users\demo\AppData\Local\Programs\trace-test\TRACE.exe" --background` {
+		t.Fatalf("test Run entry = %q", snap[testVal])
 	}
-	if snap[stableVal] != `"C:\Apps\trace\trace.exe" --background` {
+	if snap[stableVal] != `"C:\Apps\trace\TRACE.exe" --background` {
 		t.Fatalf("stable Run entry clobbered: %q", snap[stableVal])
 	}
 
-	// Toggle OFF: removes only dev Run entry.
+	// Toggle OFF: removes only test Run entry.
 	if err := tt.Click("开机自动启动开关"); err != nil {
 		t.Fatalf("disable autostart click: %v", err)
 	}
@@ -109,11 +104,11 @@ func TestSettingsGeneralAutostartToggleErrorAndResponsiveLayout(t *testing.T) {
 		t.Fatal("expected AutoStart=false after toggle OFF")
 	}
 	snap = reg.Snapshot()
-	if _, exists := snap[devVal]; exists {
-		t.Fatalf("dev Run entry not removed: %+v", snap)
+	if _, exists := snap[testVal]; exists {
+		t.Fatalf("test Run entry not removed: %+v", snap)
 	}
-	if snap[stableVal] != `"C:\Apps\trace\trace.exe" --background` {
-		t.Fatalf("stable Run entry touched on dev toggle OFF: %+v", snap)
+	if snap[stableVal] != `"C:\Apps\trace\TRACE.exe" --background` {
+		t.Fatalf("stable Run entry touched on test toggle OFF: %+v", snap)
 	}
 
 	// Registry write error reverts toggle and shows inline error.

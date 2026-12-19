@@ -24,6 +24,7 @@ import (
 	"trace.invalid/trace/internal/site/bilibili"
 	"trace.invalid/trace/internal/storage"
 	"trace.invalid/trace/internal/subscription"
+	"trace.invalid/trace/internal/testutil"
 	"trace.invalid/trace/internal/uistate"
 	"github.com/egoist/mygo/ui"
 )
@@ -77,14 +78,10 @@ func TestAuthGuardAndNamedMultiAccountSubscriptionUI(t *testing.T) {
 		t.Fatal("logged-out navigation escaped guard")
 	}
 	_, err := app.backend.ImportCookie(context.Background(), "SESSDATA=fixture; DedeUserID=12345", "")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	app.CompleteLogin()
 	sub, err := app.backend.CreateSubscription("Named person", "note", []subscription.AccountRef{{Site: "bilibili", UID: "1001", Name: "first"}, {Site: "bilibili", UID: "2002", Name: "second"}}, subscription.SubRules{ScheduledCheck: true})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	app.RefreshData()
 	app.syncSelectedSubRules(sub)
 	app.Navigate(RouteSubscriptions)
@@ -227,9 +224,7 @@ func seedUIFeed(t *testing.T, app *App, count int) {
 	for i := 0; i < count; i++ {
 		id := fmt.Sprintf("%d", 100000+i)
 		_, err := lib.SaveItem(filepath.Join(lib.CacheDir(), "dynamic", id), library.ItemMetadata{Site: "bilibili", Kind: "dynamic", ID: id, Title: "synthetic cached post " + id, Text: "cached post for viewport and pagination regression", PubTs: int64(i + 1), Author: library.ItemAuthor{Mid: 1001, Name: "synthetic author"}})
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 	}
 	app.CompleteLogin()
 	app.Navigate(RouteHome)
@@ -555,9 +550,7 @@ func TestSubscriptionGridParseStatusLogsAndTaskRemoval(t *testing.T) {
 	if _, ok := tt.Find("原画 · AVC"); !ok {
 		t.Fatal("expected legacy Segments[0] quality fallback (原画 · AVC) on recorded live post in subscription content tab")
 	}
-	if err := tt.Click("订阅标签：账号"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("订阅标签：账号"))
 	tt.Frame()
 	if _, ok := tt.Find("直播中 · Live Stream · 原画 · AVC"); !ok {
 		t.Fatal("expected 直播中 · Live Stream · 原画 · AVC in subscription accounts tab")
@@ -579,9 +572,7 @@ func TestSubscriptionGridParseStatusLogsAndTaskRemoval(t *testing.T) {
 	if got := tt.Menu(); strings.Join(got, ",") != "详情,在资源管理器中显示,-,删除" {
 		t.Fatalf("expected the library ⋯ menu to float open when ExpandedItemKey is set, got %v", got)
 	}
-	if err := tt.ChooseMenuItem("详情"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.ChooseMenuItem("详情"))
 	tt.Frame()
 	if app.CurrentRoute != RouteLibraryItem || app.CurrentLibraryDetail == nil || app.CurrentLibraryDetail.Kind != "live" {
 		t.Fatalf("expected clicking 详情 in library ⋯ menu to open /library/item detail, got route=%s", app.CurrentRoute)
@@ -673,15 +664,11 @@ func TestHomePostsUpdatedRowParseHistoryAndLibraryMenus(t *testing.T) {
 		{Site: "bilibili", UID: "1001", Name: "AlphaMain"},
 		{Site: "bilibili", UID: "1002", Name: "AlphaAlt"},
 	}, subscription.SubRules{})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	subBeta, err := app.backend.CreateSubscription("SubBeta", "", []subscription.AccountRef{
 		{Site: "bilibili", UID: "2001", Name: "BetaCreator"},
 	}, subscription.SubRules{})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	// Seed old cached item at pubTs=1710000100 (this will be the last-viewed anchor),
 	// and newer cached items for SubAlpha (on secondary account 1002 at pubTs=1710000500),
@@ -706,9 +693,7 @@ func TestHomePostsUpdatedRowParseHistoryAndLibraryMenus(t *testing.T) {
 			Media:  []library.MediaFile{{Role: "image", Path: "images/01.png", Width: 8, Height: 8}},
 			Videos: videos,
 		})
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		return it
 	}
 
@@ -728,9 +713,7 @@ func TestHomePostsUpdatedRowParseHistoryAndLibraryMenus(t *testing.T) {
 		Media:            []library.MediaFile{{Role: "video", Path: "P01.mp4", Duration: 95}},
 		Parts:            []library.VideoPartRecord{{CID: 1, Page: 1, Title: "P1", Duration: 95, File: "P01.mp4"}},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	oldItem := saveCachedPost("dyn_old", 1001, "AlphaMain", 1710000100, nil)
 	_ = saveCachedPost("dyn_alpha_new", 1002, "AlphaAlt", 1710000500, nil)
@@ -738,9 +721,7 @@ func TestHomePostsUpdatedRowParseHistoryAndLibraryMenus(t *testing.T) {
 	betaDyn := saveCachedPost("dyn_beta_new", 2001, "BetaCreator", 1710000800, []string{"BV1beta001"})
 
 	// Save anchor at oldItem (pubTs=1710000100) so SubBeta (800), UnsubUP (600), and SubAlpha (500) all have updates after the anchor!
-	if err := app.backend.SaveAnchor(uistate.FeedAnchor{Order: "newest", Key: oldItem.ItemKey, PubTs: oldItem.PubTs}); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, app.backend.SaveAnchor(uistate.FeedAnchor{Order: "newest", Key: oldItem.ItemKey, PubTs: oldItem.PubTs}))
 	app.homeBaselineLoaded = false // as after a restart: the stored value is the previous session's
 	app.FeedItems = nil
 	app.RefreshData()
@@ -862,13 +843,9 @@ func TestHomePostsUpdatedRowParseHistoryAndLibraryMenus(t *testing.T) {
 
 	// Parse page local thumbnails, click body to open, right-side "⋯" menu, and header "⋯" clear confirmation.
 	avThumb, err := hist.SaveThumb("video", "BV1xx411c7mD", "avatar", ".png", []byte("png"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	cvThumb, err := hist.SaveThumb("video", "BV1xx411c7mD", "cover", ".png", []byte("png"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	_ = hist.Record(storage.HistoryEntry{
 		Site:         "bilibili",
 		Kind:         "video",
@@ -981,9 +958,7 @@ func TestHomePostsUpdatedRowParseHistoryAndLibraryMenus(t *testing.T) {
 // chooseMenuItem opens the floating "⋯" menu of button and chooses item.
 func chooseMenuItem(t *testing.T, tt *ui.Tester, button, item string) {
 	t.Helper()
-	if err := tt.Click(button); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click(button))
 	if err := tt.ChooseMenuItem(item); err != nil {
 		t.Fatalf("%s > %s: %v (menu %v)", button, item, err, tt.Menu())
 	}
@@ -993,9 +968,7 @@ func chooseMenuItem(t *testing.T, tt *ui.Tester, button, item string) {
 // for separators) and closes it.
 func menuItems(t *testing.T, tt *ui.Tester, button string) []string {
 	t.Helper()
-	if err := tt.Click(button); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click(button))
 	items := tt.Menu()
 	tt.CloseMenu()
 	return items

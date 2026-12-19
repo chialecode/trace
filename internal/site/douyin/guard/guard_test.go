@@ -15,6 +15,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"trace.invalid/trace/internal/testutil"
 )
 
 // Fixed synthetic P-256 test vector scalar (d = 0x010203...20, purely synthetic, never used in production).
@@ -33,13 +35,9 @@ const (
 func synthVectorPrivateKey(t *testing.T) *ecdsa.PrivateKey {
 	t.Helper()
 	dBytes, err := hex.DecodeString(synthVectorScalarHex)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	ecdhPriv, err := ecdh.P256().NewPrivateKey(dBytes)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	rawPub := ecdhPriv.PublicKey().Bytes()
 	return &ecdsa.PrivateKey{
 		PublicKey: ecdsa.PublicKey{
@@ -264,9 +262,7 @@ func TestParseServerResponseAndMerge(t *testing.T) {
 
 	// 4. MergeServerData preserves existing fields when omitted and marks changed=false on no-op.
 	base, err := GenerateState(nil, func() time.Time { return time.Unix(synthVectorTimestamp, 0).UTC() })
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	merged, changed := MergeServerData(base, srv, func() time.Time { return time.Unix(synthVectorTimestamp+10, 0).UTC() })
 	if !changed || merged.TsSign != srv.TsSign || merged.Ticket != srv.Ticket || merged.ClientCert != srv.ClientCert {
 		t.Fatalf("MergeServerData failed: changed=%v merged=%+v", changed, merged)

@@ -9,7 +9,6 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
-	"time"
 
 	"trace.invalid/trace/internal/appdirs"
 	"trace.invalid/trace/internal/companionapi"
@@ -22,9 +21,7 @@ const (
 	MaxAndroidVersionCode = 2_100_000_000
 )
 
-// MobileIdentity holds the channel-isolated Android identity for cmd/trace-mobile.
-// Unlike desktop Windows identifiers (app.desktop.trace-dev), Android
-// applicationId strictly forbids hyphens and uses ".dev" (DEC-110).
+// MobileIdentity identifies the Android companion.
 type MobileIdentity struct {
 	Channel     string
 	Slug        string
@@ -33,22 +30,14 @@ type MobileIdentity struct {
 	Icon        string
 }
 
-// MobileIdentityOf returns the Android identity for "stable" or "dev".
+// MobileIdentityOf returns the Android identity for the stable release.
 // The rehearsal channel "test" never participates in mobile builds.
 func MobileIdentityOf(channel string) (MobileIdentity, error) {
-	norm, ok := companionapi.NormalizeChannel(channel)
+	_, ok := companionapi.NormalizeChannel(channel)
 	if !ok {
-		return MobileIdentity{}, fmt.Errorf("unsupported mobile channel %q (expected stable or dev)", channel)
+		return MobileIdentity{}, fmt.Errorf("unsupported mobile channel %q (expected stable)", channel)
 	}
-	if norm == companionapi.ChannelDev {
-		return MobileIdentity{
-			Channel:     companionapi.ChannelDev,
-			Slug:        "trace-dev",
-			DisplayName: "TRACE Dev",
-			PackageName: companionapi.AndroidPackageDev,
-			Icon:        "../../assets/icon-dev.png",
-		}, nil
-	}
+
 	return MobileIdentity{
 		Channel:     companionapi.ChannelStable,
 		Slug:        "trace",
@@ -76,26 +65,8 @@ func NormalizeMobileABI(raw string) (platformArg string, expectedAndroidABI stri
 	}
 }
 
-// MobileVersionCode computes a strictly monotonic Android versionCode in
-// [1, 2_100_000_000] (DEC-110):
-//   - stable: major*1_000_000 + minor*1_000 + patch (e.g. 0.1.1 -> 1001)
-//   - dev:    int(now.UTC().Unix() / 10) (10-second monotonic tick, always > 100)
-func MobileVersionCode(channel, version string, now time.Time) (int, error) {
-	norm, ok := companionapi.NormalizeChannel(channel)
-	if !ok {
-		return 0, fmt.Errorf("unsupported mobile channel %q", channel)
-	}
-	if norm == companionapi.ChannelDev {
-		if now.IsZero() {
-			return 0, errors.New("dev mobile versionCode requires a non-zero build timestamp")
-		}
-		code64 := now.UTC().Unix() / 10
-		if code64 < MinAndroidVersionCode || code64 > MaxAndroidVersionCode {
-			return 0, fmt.Errorf("computed dev versionCode %d is out of Android range [%d, %d]", code64, MinAndroidVersionCode, MaxAndroidVersionCode)
-		}
-		return int(code64), nil
-	}
-
+// MobileVersionCode encodes major.minor.patch as an Android versionCode.
+func MobileVersionCode(version string) (int, error) {
 	core := strings.TrimSpace(version)
 	core = strings.TrimPrefix(core, "v")
 	if idx := strings.IndexAny(core, "-+"); idx >= 0 {
@@ -125,18 +96,14 @@ func MobileVersionCode(channel, version string, now time.Time) (int, error) {
 
 // MobileLDFlags builds the MYGO_LDFLAGS string injecting main.channel and
 // main.version into cmd/trace-mobile/main.go.
-func MobileLDFlags(channel, version string) string {
-	norm, ok := companionapi.NormalizeChannel(channel)
-	if !ok {
-		norm = companionapi.ChannelDev
-	}
+func MobileLDFlags(version string) string {
 	quote := func(v string) string {
 		if strings.ContainsAny(v, " \t\"'") {
 			return strconv.Quote(v)
 		}
 		return v
 	}
-	return strings.TrimSpace(fmt.Sprintf("-X main.channel=%s -X main.version=%s", quote(norm), quote(strings.TrimSpace(version))))
+	return strings.TrimSpace(fmt.Sprintf("-X main.channel=%s -X main.version=%s", companionapi.ChannelStable, quote(strings.TrimSpace(version))))
 }
 
 // MobileChannelConfig produces a temporary cmd/trace-mobile/mygo.json with the

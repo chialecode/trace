@@ -26,6 +26,7 @@ import (
 	"trace.invalid/trace/internal/hlsremux"
 	"trace.invalid/trace/internal/library"
 	"trace.invalid/trace/internal/site"
+	"trace.invalid/trace/internal/testutil"
 )
 
 const (
@@ -114,9 +115,7 @@ func buildSynthHLSTSH265Segment(t *testing.T, start90k int64, frames int) []byte
 	}
 	var buf bytes.Buffer
 	w := &mpegts.Writer{W: &buf, Tracks: []*mpegts.Track{vTrack, aTrack}}
-	if err := w.Initialize(); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, w.Initialize())
 	const step = int64(3600) // 25 fps
 	for i := 0; i < frames; i++ {
 		dts := (start90k + int64(i)*step) & 0x1FFFFFFFF
@@ -124,16 +123,12 @@ func buildSynthHLSTSH265Segment(t *testing.T, start90k int64, frames int) []byte
 		if i == 0 {
 			au = [][]byte{vps, sps, pps, idr}
 		}
-		if err := w.WriteH265(vTrack, dts, dts, au); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, w.WriteH265(vTrack, dts, dts, au))
 	}
 	audioFrames := int((uint64(frames) * uint64(step) * 48000 / 90000) / 1024)
 	for i := 0; i < audioFrames; i++ {
 		aPTS := (start90k + int64(uint64(i)*1024*90000/48000)) & 0x1FFFFFFFF
-		if err := w.WriteMPEG4Audio(aTrack, aPTS, [][]byte{hlsTestAACSilent}); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, w.WriteMPEG4Audio(aTrack, aPTS, [][]byte{hlsTestAACSilent}))
 	}
 	return buf.Bytes()
 }
@@ -155,9 +150,7 @@ func buildSynthHLSFMP4TrackParts(t *testing.T, video bool, segCount int) (initBy
 		framesPerSeg = 30
 		init.Moov.Mvhd.Timescale = ts
 		vTrak := init.AddEmptyTrack(ts, "video", "und")
-		if err := vTrak.SetAVCDescriptor("avc1", [][]byte{sps}, [][]byte{pps}, true); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, vTrak.SetAVCDescriptor("avc1", [][]byte{sps}, [][]byte{pps}, true))
 		vTrak.Tkhd.Width = mp4.Fixed32(640 << 16)
 		vTrak.Tkhd.Height = mp4.Fixed32(360 << 16)
 	} else {
@@ -167,21 +160,15 @@ func buildSynthHLSFMP4TrackParts(t *testing.T, video bool, segCount int) (initBy
 		framesPerSeg = 47
 		init.Moov.Mvhd.Timescale = ts
 		aTrak := init.AddEmptyTrack(ts, "audio", "und")
-		if err := aTrak.SetAACDescriptor(aac.AAClc, int(ts)); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, aTrak.SetAACDescriptor(aac.AAClc, int(ts)))
 	}
 	var ib bytes.Buffer
-	if err := init.Encode(&ib); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, init.Encode(&ib))
 	initBytes = ib.Bytes()
 
 	for s := 0; s < segCount; s++ {
 		frag, err := mp4.CreateFragment(uint32(s+1), 1)
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		baseDTS := uint64(s*framesPerSeg) * uint64(dur)
 		for i := 0; i < framesPerSeg; i++ {
 			frag.AddFullSample(mp4.FullSample{
@@ -191,9 +178,7 @@ func buildSynthHLSFMP4TrackParts(t *testing.T, video bool, segCount int) (initBy
 			})
 		}
 		var fb bytes.Buffer
-		if err := frag.Encode(&fb); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, frag.Encode(&fb))
 		segs = append(segs, fb.Bytes())
 	}
 	return initBytes, segs
@@ -786,12 +771,8 @@ func TestDownloadHLSVOD_TaskOwnershipPauseResumeAndCancelCleanup(t *testing.T) {
 	}
 
 	// 3. Separately verify cleanTaskPartFiles removes owned .hls.part and .hls.state on cancel.
-	if err := os.WriteFile(temps.videoPart, []byte("part"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(temps.videoState, []byte("{}"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(temps.videoPart, []byte("part"), 0o600))
+	testutil.NoError(t, os.WriteFile(temps.videoState, []byte("{}"), 0o600))
 	cleanTaskPartFiles(cancelCopy)
 	for _, p := range []string{temps.videoPart, temps.videoState} {
 		if _, sErr := os.Stat(p); !os.IsNotExist(sErr) {
@@ -1002,9 +983,7 @@ func TestDownloadHLSVOD_PersistsLiveProgressAcrossDirectAndSwapStage(t *testing.
 			finalPath := filepath.Join(itemDir, "video.mp4")
 			if tc.swapStage {
 				stageDir := filepath.Join(itemDir, library.SwapStageDirPrefix+"hlsprog")
-				if err := os.MkdirAll(stageDir, 0o700); err != nil {
-					t.Fatal(err)
-				}
+				testutil.NoError(t, os.MkdirAll(stageDir, 0o700))
 				sub := cloneStageSubtask(&owner, stageDir)
 				// Pre-existing cover.jpg already completed (partial live-replay recovery scenario).
 				mgr.setFileProgress(&sub, "cover", "cover.jpg", "completed", 67305, 67305, 0)
@@ -1149,9 +1128,7 @@ func TestDownloadHLSVOD_MidSegmentProgressAndTimeoutsRecoverCleanly(t *testing.T
 		ItemKey:  "weibo:dynamic:hls-timeout-recovery",
 		ItemDir:  itemDir,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if _, err := mgr.db.Exec(`UPDATE download_tasks SET status = 'running' WHERE task_id = ?`, task.TaskID); err != nil {
 		t.Fatal(err)
 	}
@@ -1344,9 +1321,7 @@ func TestDownloadHLSVOD_ThrottledCheckpointFlushesOnMidBoundaryCancelAndAudioPro
 		ItemKey:  "x:dynamic:hls-sep-audio-prog",
 		ItemDir:  dir2,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if _, err := mgr2.db.Exec(`UPDATE download_tasks SET status = 'running' WHERE task_id = ?`, t2.TaskID); err != nil {
 		t.Fatal(err)
 	}

@@ -20,6 +20,7 @@ import (
 	"trace.invalid/trace/internal/library"
 	"trace.invalid/trace/internal/settings"
 	"trace.invalid/trace/internal/site"
+	"trace.invalid/trace/internal/testutil"
 )
 
 type fakeAdvanceClock struct {
@@ -264,9 +265,7 @@ func TestConcurrentRecordingsUnlimited(t *testing.T) {
 	}
 
 	items, err := lib.ListItems(library.FeedFilter{Kind: "live", Limit: 20})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if len(items) != 5 {
 		t.Fatalf("expected 5 saved live library items, got %d", len(items))
 	}
@@ -572,13 +571,9 @@ func TestLiveRecordingIncidentsAllFiveKindsCoalesceAndCap(t *testing.T) {
 
 	// --- Part D: Orphan corrupt .part recovery -> records 'convert_failed' reason ---
 	orphanDir := filepath.Join(cacheDir, "bilibili", "live", "9602-corrupt")
-	if err := os.MkdirAll(orphanDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(orphanDir, 0o755))
 	corruptPart := filepath.Join(orphanDir, "part-001.mp4.part")
-	if err := os.WriteFile(corruptPart, []byte("not-a-valid-fmp4-stream"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(corruptPart, []byte("not-a-valid-fmp4-stream"), 0o600))
 	orphanMeta := library.ItemMetadata{
 		Version:      1,
 		ID:           "9602-corrupt",
@@ -605,9 +600,7 @@ func TestLiveRecordingIncidentsAllFiveKindsCoalesceAndCap(t *testing.T) {
 
 	// --- Verify persisted item.json manifests for all 5 incident types & zero secret/URL leaks ---
 	liveItems, err := lib.ListItems(library.FeedFilter{Kind: "live", Limit: 20})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	var sawHLSLost3, sawFLVReconnect20, sawFLVLostGap20, sawSlow35, sawDisk, sawConvertFailed bool
 	for _, it := range liveItems {
 		rawManifest, err := os.ReadFile(filepath.Join(it.ItemDir, "item.json"))

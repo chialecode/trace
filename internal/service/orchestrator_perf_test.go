@@ -19,6 +19,7 @@ import (
 	"trace.invalid/trace/internal/site/weibo"
 	"trace.invalid/trace/internal/site/x"
 	"trace.invalid/trace/internal/subscription"
+	"trace.invalid/trace/internal/testutil"
 )
 
 type synthLocalRateLimitErr struct {
@@ -58,17 +59,13 @@ func TestOrchestratorSkippedPageCooldownStopsXSpinStorm(t *testing.T) {
 		CacheQueueClock:  clk,
 		CacheQueueRand:   func(int) int { return 0 },
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer b.Close()
 	seedXCookieCred(t, b)
 
 	// Seed an already-cached X item so page 1 has 0 enqueued items (all skipped).
 	itemDir := filepath.Join(b.GetSettings().CacheDir, "x", "3000000001", "posts", "1900000000000000001")
-	if err := os.MkdirAll(itemDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(itemDir, 0o700))
 	if _, err := b.lib.SaveItem(itemDir, library.ItemMetadata{
 		Site:   "x",
 		Kind:   "dynamic",
@@ -108,9 +105,7 @@ func TestOrchestratorSkippedPageCooldownStopsXSpinStorm(t *testing.T) {
 	task, err := b.enqueueCacheQueueWithPager(site.X, "posts", "3000000001", CacheQueueRequest{
 		Site: "x", List: "posts", User: "3000000001", UserName: "SynthX",
 	}, nil, pager)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	// All items on page 1 were skipped -> MUST arm X's 20-28s skipped-page cooldown (min 20s with rng=0).
 	dur, _ := clk.WaitForPendingTimer(t, 2*time.Second)
@@ -154,9 +149,7 @@ func TestOrchestratorZeroAPIDecoupledFromLongRestAndAPILongRestWorks(t *testing.
 			StartupMaxDelay:     time.Second,
 		},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer b.Close()
 	seedBiliLogin(t, b)
 
@@ -181,9 +174,7 @@ func TestOrchestratorZeroAPIDecoupledFromLongRestAndAPILongRestWorks(t *testing.
 	}, zeroItems, func(context.Context, string) ([]queueCandidate, string, bool, error) {
 		return nil, "", false, nil
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	for i := 0; i < 3; i++ {
 		d, _ := clk.WaitForPendingTimer(t, 2*time.Second)
 		if d != 6*time.Second {
@@ -212,9 +203,7 @@ func TestOrchestratorZeroAPIDecoupledFromLongRestAndAPILongRestWorks(t *testing.
 	}, apiItems, func(context.Context, string) ([]queueCandidate, string, bool, error) {
 		return nil, "", false, nil
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	d1, _ := clk.WaitForPendingTimer(t, 2*time.Second)
 	if d1 != 20*time.Second {
 		t.Fatalf("API item #1 delay = %v, want 20s", d1)
@@ -241,9 +230,7 @@ func TestOrchestratorExplicitResetNoStackedCoolAndLocalRateLimitNoSiteEscalation
 		CacheQueueClock:  clk,
 		CacheQueueRand:   func(int) int { return 0 },
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer b.Close()
 	seedXCookieCred(t, b)
 	b.subs.SetRateLimitJitterFunc(func() time.Duration { return 0 })
@@ -269,9 +256,7 @@ func TestOrchestratorExplicitResetNoStackedCoolAndLocalRateLimitNoSiteEscalation
 			},
 		}}, "", false, nil
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	durLocal, _ := clk.WaitForPendingTimer(t, 2*time.Second)
 	// Expected: 3m + 5s (rng=0 in [5s, 20s]), NOT 3m + 10m!
 	if durLocal < 3*time.Minute+5*time.Second || durLocal > 3*time.Minute+20*time.Second {
@@ -296,9 +281,7 @@ func TestOrchestratorExplicitResetNoStackedCoolAndLocalRateLimitNoSiteEscalation
 		}
 		return nil, "", false, nil
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	durSrv, _ := clk.WaitForPendingTimer(t, 2*time.Second)
 	if durSrv < 5*time.Minute+5*time.Second || durSrv > 5*time.Minute+20*time.Second {
 		t.Fatalf("explicit server resetAt wait = %v, want in [5m5s, 5m20s] (no stacked 10-30m BackoffCool)", durSrv)
@@ -339,17 +322,13 @@ func TestOrchestratorBackfillDeprioritizedAndTwoStrikeRiskControlSelfPause(t *te
 			},
 		},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer b.Close()
 	seedDouyinLogin(t, b)
 
 	// Seed an outdated local Douyin work needing site_backfill (CacheStandardVersion=0).
 	itemDir := filepath.Join(b.GetSettings().CacheDir, "douyin", "MS4wLjABAAAA_backfill_01", "works", "7600000000000000099")
-	if err := os.MkdirAll(itemDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(itemDir, 0o700))
 	if _, err := b.lib.SaveItem(itemDir, library.ItemMetadata{
 		Site:                 "douyin",
 		Kind:                 "dynamic",
@@ -477,9 +456,7 @@ func TestOrchestratorTierC1SubscribedTimelineBackfillDouyin(t *testing.T) {
 			},
 		},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer b.Close()
 	seedDouyinLogin(t, b)
 
@@ -491,9 +468,7 @@ func TestOrchestratorTierC1SubscribedTimelineBackfillDouyin(t *testing.T) {
 	}
 	for _, id := range []string{"7600000000000000201", "7600000000000000202"} {
 		itemDir := filepath.Join(b.GetSettings().CacheDir, "douyin", subSecUID, "works", id)
-		if err := os.MkdirAll(itemDir, 0o700); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.MkdirAll(itemDir, 0o700))
 		if _, err := b.lib.SaveItem(itemDir, library.ItemMetadata{
 			Site:                 "douyin",
 			Kind:                 "dynamic",
@@ -553,9 +528,7 @@ func TestOrchestratorWeiboPartialHitRetentionCacheCapacityPreviewH2AndLiveStopBr
 			},
 		},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer b.Close()
 	seedDouyinLogin(t, b)
 	seedWeiboCookieCred(t, b)
@@ -762,9 +735,7 @@ func TestSiteBackfillTierC1BoundedByMinPubTsAndZeroMatchCap(t *testing.T) {
 				Endpoints:      douyin.Endpoints{AwemePost: dySrv.URL + "/aweme/post/"},
 			},
 		})
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		defer b.Close()
 		seedDouyinLogin(t, b)
 
@@ -774,9 +745,7 @@ func TestSiteBackfillTierC1BoundedByMinPubTsAndZeroMatchCap(t *testing.T) {
 			t.Fatal(err)
 		}
 		itemDir := filepath.Join(b.GetSettings().CacheDir, "douyin", subSecUID, "works", "7600000000000009999")
-		if err := os.MkdirAll(itemDir, 0o700); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.MkdirAll(itemDir, 0o700))
 		if _, err := b.lib.SaveItem(itemDir, library.ItemMetadata{
 			Site:                 "douyin",
 			Kind:                 "dynamic",
@@ -854,9 +823,7 @@ func TestSiteBackfillTierC1BoundedByMinPubTsAndZeroMatchCap(t *testing.T) {
 				Endpoints:      douyin.Endpoints{AwemePost: dySrv.URL + "/aweme/post/"},
 			},
 		})
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		defer b.Close()
 		seedDouyinLogin(t, b)
 
@@ -866,9 +833,7 @@ func TestSiteBackfillTierC1BoundedByMinPubTsAndZeroMatchCap(t *testing.T) {
 			t.Fatal(err)
 		}
 		itemDir := filepath.Join(b.GetSettings().CacheDir, "douyin", subSecUID, "works", "7600000000000088888")
-		if err := os.MkdirAll(itemDir, 0o700); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.MkdirAll(itemDir, 0o700))
 		if _, err := b.lib.SaveItem(itemDir, library.ItemMetadata{
 			Site:                 "douyin",
 			Kind:                 "dynamic",
@@ -930,9 +895,7 @@ func TestEnqueueBeforeWaitingBackfillPromotesNewTaskWithCooldown(t *testing.T) {
 		CacheQueueClock:  clk,
 		CacheQueueRand:   func(int) int { return 0 },
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer b.Close()
 	seedDouyinLogin(t, b)
 

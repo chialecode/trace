@@ -7,6 +7,8 @@ import (
 	"slices"
 	"sort"
 	"testing"
+
+	"trace.invalid/trace/internal/testutil"
 )
 
 func TestPlanDeleteLiveRecordingExactFileCountWithoutOrigJSON(t *testing.T) {
@@ -249,9 +251,7 @@ func TestPlanDeleteExcludesMissingFilesAndHandlesPendingPartsAndSubdirParts(t *t
 		})
 
 		// User removes part-002.mp4 externally in file explorer.
-		if err := os.Remove(filepath.Join(dir, "part-002.mp4")); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.Remove(filepath.Join(dir, "part-002.mp4")))
 		plan, err := store.PlanDelete(saved.ItemKey)
 		if err != nil {
 			t.Fatalf("PlanDelete after removing part-002.mp4: %v", err)
@@ -261,9 +261,7 @@ func TestPlanDeleteExcludesMissingFilesAndHandlesPendingPartsAndSubdirParts(t *t
 		}
 
 		// User also removes item.json externally.
-		if err := os.Remove(filepath.Join(dir, "item.json")); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.Remove(filepath.Join(dir, "item.json")))
 		planNoManifest, err := store.PlanDelete(saved.ItemKey)
 		if err != nil {
 			t.Fatalf("PlanDelete after removing item.json: %v", err)
@@ -516,9 +514,7 @@ func TestPlanDeleteBatchExactFileCountAcrossMixedItems(t *testing.T) {
 		"images/01.jpg": []byte("img1"),
 		"images/02.jpg": []byte("img2"),
 	})
-	if err := os.Remove(filepath.Join(dynDir, "images", "02.jpg")); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.Remove(filepath.Join(dynDir, "images", "02.jpg")))
 
 	keys := []string{liveItem.ItemKey, fwdItem.ItemKey, dynItem.ItemKey}
 	plan, err := store.PlanDeleteBatch(keys)

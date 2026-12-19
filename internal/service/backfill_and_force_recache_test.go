@@ -27,6 +27,7 @@ import (
 	"trace.invalid/trace/internal/site/bilibili"
 	"trace.invalid/trace/internal/site/weibo"
 	"trace.invalid/trace/internal/subscription"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func makeServiceTestJPEG(t *testing.T, w, h int, c color.RGBA) []byte {
@@ -55,9 +56,7 @@ func seedWeiboStaticItemForBackfill(t *testing.T, b *Backend, uid, mid, picID st
 		subDir = "forwards"
 	}
 	itemDir := filepath.Join(b.GetSettings().CacheDir, "weibo", uid, subDir, mid)
-	if err := os.MkdirAll(itemDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(itemDir, 0o700))
 	var media []library.MediaFile
 	var notePages []library.NotePageRecord
 	var assetIDs []string
@@ -108,9 +107,7 @@ func TestBackfillSummaryZeroNetworkAndCounts(t *testing.T) {
 		Desktop:          NewMockDesktop(),
 		DisableBgWorkers: true,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer func() { _ = b.Close() }()
 
 	if _, err := b.subs.Create("合成博主", "", []subscription.AccountRef{
@@ -353,14 +350,12 @@ func TestWeiboBackfillQueueThreeTierFastCDNQuotaAndRestartRecovery(t *testing.T)
 	makeLoc := func(name string) appdirs.Locations {
 		tmp := t.TempDir()
 		l, err := appdirs.ResolveWithOptions(appdirs.Options{
-			Channel:   "dev",
+			Channel:   "test",
 			ForceMode: "portable",
 			DataDir:   filepath.Join(tmp, name+"-data"),
 			CacheDir:  filepath.Join(tmp, name+"-cache"),
 		})
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		return l
 	}
 
@@ -692,14 +687,10 @@ func TestServiceForceRecacheItemOverwriteAndGuards(t *testing.T) {
 			AllowLocalhost: true,
 		},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer func() { _ = b.Close() }()
 	b.dl.SetMediaTransportWrap(func(_ http.RoundTripper) http.RoundTripper { return cdnRT })
-	if err := b.dl.Start(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, b.dl.Start(context.Background()))
 
 	ctx := context.Background()
 	if _, err := b.LoginWithCookie(ctx, "weibo", "SUB=SYNTH_SUB_FORCE; SUBP=SYNTH_SUBP_FORCE", ""); err != nil {
@@ -714,23 +705,17 @@ func TestServiceForceRecacheItemOverwriteAndGuards(t *testing.T) {
 		Status: "complete", ArchivedOf: "weibo:dynamic:" + mid,
 		Media: []library.MediaFile{archMF},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if _, err := b.ForceRecacheItem(ctx, arch.ItemKey); err == nil {
 		t.Fatal("ForceRecacheItem must reject archived snapshots")
 	}
 
 	liveDir := filepath.Join(b.GetSettings().CacheDir, "bilibili", "20001", "lives", "9001")
-	if err := os.MkdirAll(liveDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(liveDir, 0o700))
 	liveItem, err := b.lib.SaveItem(liveDir, library.ItemMetadata{
 		Site: "bilibili", Kind: "live", ID: "9001", RawID: "9001", Status: "complete",
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if _, err := b.ForceRecacheItem(ctx, liveItem.ItemKey); err == nil {
 		t.Fatal("ForceRecacheItem must reject live recordings")
 	}
@@ -866,9 +851,7 @@ func TestBackfillTierC1MultiPageMissAndErrorUseSlowAPIPacing(t *testing.T) {
 			AllowLocalhost: true,
 		},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer func() { _ = b.Close() }()
 	b.dl.SetMediaTransportWrap(func(_ http.RoundTripper) http.RoundTripper { return cdnRT })
 
@@ -957,9 +940,7 @@ func TestBackfillStorageErrorPausesQueueAndPreservesPendingItem(t *testing.T) {
 			AllowLocalhost: true,
 		},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer func() { _ = b.Close() }()
 	var saved library.ItemMetadata
 	b.dl.SetMediaTransportWrap(func(_ http.RoundTripper) http.RoundTripper {
@@ -1081,9 +1062,7 @@ func TestFullCacheLegacyLinkInspectionNoDeadlockWithSyncSubscriber(t *testing.T)
 			AllowLocalhost: true,
 		},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer func() { _ = b.Close() }()
 
 	ctx := context.Background()

@@ -20,10 +20,11 @@ import (
 // Command-line flags of TRACE (architecture §8).
 const (
 	// FlagQuitForUpdate asks the running TRACE to save its work and quit so
-	// that tools/package can install a new development build.
+	// that tools/package can install a local build.
 	FlagQuitForUpdate = "--quit-for-update"
 	// FlagBackground starts TRACE in the tray without opening its window.
-	FlagBackground = "--background"
+	FlagBackground   = "--background"
+	FlagLocalInstall = "--local-install"
 )
 
 // RehearsalUpdateURLEnv points the trace-test identity at a local release; other
@@ -42,6 +43,7 @@ const rehearsalFirstCheckDelay = 3 * time.Second
 // LaunchArgs are the flags TRACE was started (or a second instance) with.
 type LaunchArgs struct {
 	QuitForUpdate bool
+	LocalInstall  bool
 	Background    bool
 }
 
@@ -52,6 +54,8 @@ func ParseLaunchArgs(args []string) LaunchArgs {
 		switch strings.ToLower(strings.TrimSpace(a)) {
 		case FlagQuitForUpdate:
 			la.QuitForUpdate = true
+		case FlagLocalInstall:
+			la.LocalInstall = true
 		case FlagBackground:
 			la.Background = true
 		}
@@ -79,10 +83,10 @@ func DecideStartup(st uistate.State, args LaunchArgs, version string, now time.T
 
 // DecideStartupForChannel applies the launch rules for channel and returns the
 // state to save: a recent quit for an update reopens the window as it was
-// before it, except that a dev-install restart launched with --background
+// before it, except that a local installation restart launched with --background
 // stays in the tray; otherwise --background starts in the tray and any other
 // launch opens the window. Any effective version change records one UpdateRecord
-// ("dev_install" on dev, "auto_update" on release when a valid update.restart
+// ("dev_install" for a local installation, "auto_update" on release when a valid update.restart
 // marker was consumed, otherwise "manual_install"). A launch of a newer
 // version than the last one says once that TRACE was updated, with the notes
 // of the downloaded release.
@@ -92,15 +96,16 @@ func DecideStartupForChannel(st uistate.State, args LaunchArgs, channel, version
 		PreviousLastActiveAt: strings.TrimSpace(st.LastActiveAt),
 	}
 	validRestart := false
-	restartReason := ""
+	localInstall := args.LocalInstall
 	if r := st.Update.Restart; r != nil {
 		if at, err := time.Parse(time.RFC3339, r.At); err == nil && now.Sub(at) >= 0 && now.Sub(at) <= restartMarkerTTL {
 			validRestart = true
-			restartReason = strings.TrimSpace(r.Reason)
-			// tools/package reopens TRACE Dev with --background after every
+			reason := strings.TrimSpace(r.Reason)
+			localInstall = localInstall || reason == "local-install" || reason == "dev-install"
+			// tools/package reopens TRACE with --background after every
 			// local install (the user keeps it running in the tray), so a
-			// dev-install restart honours --background over the window record.
-			if restartReason != "dev-install" || !args.Background {
+			// local install honours --background over the window record.
+			if !localInstall || !args.Background {
 				d.OpenWindow = r.WindowOpen
 			}
 		}
@@ -111,9 +116,9 @@ func DecideStartupForChannel(st uistate.State, args LaunchArgs, channel, version
 	cur := strings.TrimSpace(version)
 	if cur != "" && cur != appdirs.UnversionedBuild && prev != "" && prev != appdirs.UnversionedBuild && cur != prev {
 		method := update.UpdateMethodManual
-		if appdirs.EffectiveChannel(channel) == "dev" {
+		if localInstall {
 			method = update.UpdateMethodDevInstall
-		} else if validRestart && restartReason != "dev-install" {
+		} else if validRestart {
 			method = update.UpdateMethodAuto
 		}
 		d.UpdateRecord = &update.UpdateRecord{
@@ -202,7 +207,8 @@ func newUpdateController(backend *service.Backend, onChange func(), restart func
 	var engine update.Engine
 	var firstDelay time.Duration
 	feed, key := update.Feed()
-	if feed != "" && key != "" {
+	// A runtime test override must never update the installed release.
+	if build.Channel == appdirs.CompiledChannel() && feed != "" && key != "" {
 		if pub, err := update.ParsePublicKey(key); err == nil {
 			src := &update.Source{
 				ManifestURL: feed,
@@ -233,7 +239,7 @@ func newUpdateController(backend *service.Backend, onChange func(), restart func
 	}
 	return update.NewController(update.Options{
 		Engine:          engine,
-		Channel:         appdirs.CompiledChannel(),
+		Channel:         build.Channel,
 		CurrentVersion:  build.Version,
 		LastCheck:       lastCheck,
 		LastCheckResult: lastResult,

@@ -24,6 +24,7 @@ import (
 	"trace.invalid/trace/internal/library"
 	"trace.invalid/trace/internal/site"
 	"trace.invalid/trace/internal/storage"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func buildQuarantineTestPNG(t *testing.T, w, h int) []byte {
@@ -85,20 +86,14 @@ func TestPlaceholderSignal3DoesNotTouchNonWeiboOrWeiboGIFSlot(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 	defer cancel()
-	if err := mgr.Start(ctx); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, mgr.Start(ctx))
 	defer mgr.Stop()
 
 	// 1. Bilibili dynamic (non-Weibo, partial item so in-place findExistingValidImageSlot runs):
 	const biliID = "993000000001"
 	biliDir := filepath.Join(libStore.CacheDir(), "bilibili", "100293", "dynamics", biliID)
-	if err := os.MkdirAll(filepath.Join(biliDir, "images"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(biliDir, "images", "01.gif"), gray480GIF, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(filepath.Join(biliDir, "images"), 0o700))
+	testutil.NoError(t, os.WriteFile(filepath.Join(biliDir, "images", "01.gif"), gray480GIF, 0o600))
 	if _, err := libStore.SaveItem(biliDir, library.ItemMetadata{
 		Version: 1, ID: "dynamic:" + biliID, Site: "bilibili", Kind: "dynamic", Status: "partial",
 		Title: "B 站单帧灰度 GIF", Text: "B 站单帧灰度 GIF",
@@ -125,9 +120,7 @@ func TestPlaceholderSignal3DoesNotTouchNonWeiboOrWeiboGIFSlot(t *testing.T) {
 			Images:       []site.DynamicMedia{{URL: srv.URL + "/bili/01.gif", Width: 480, Height: 360}},
 		},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	doneBili := waitForTaskTerminal(t, mgr, tkBili.TaskID, 10*time.Second)
 	if doneBili.Status != "completed" {
 		t.Fatalf("Bilibili auto-completion status = %q (%q), want completed", doneBili.Status, doneBili.ErrorMessage)
@@ -140,12 +133,8 @@ func TestPlaceholderSignal3DoesNotTouchNonWeiboOrWeiboGIFSlot(t *testing.T) {
 	// 2. Douyin note (non-Weibo, partial item so in-place findExistingValidImageSlot runs):
 	const dyID = "7393000000000000001"
 	dyDir := filepath.Join(libStore.CacheDir(), "douyin", "synthdy293", "works", dyID)
-	if err := os.MkdirAll(filepath.Join(dyDir, "images"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dyDir, "images", "01.gif"), gray480GIF, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(filepath.Join(dyDir, "images"), 0o700))
+	testutil.NoError(t, os.WriteFile(filepath.Join(dyDir, "images", "01.gif"), gray480GIF, 0o600))
 	if _, err := libStore.SaveItem(dyDir, library.ItemMetadata{
 		Version: 1, ID: "dynamic:" + dyID, Site: "douyin", Kind: "dynamic", Status: "partial",
 		Title: "抖音单帧灰度 GIF", Desc: "抖音单帧灰度 GIF",
@@ -169,9 +158,7 @@ func TestPlaceholderSignal3DoesNotTouchNonWeiboOrWeiboGIFSlot(t *testing.T) {
 		}, nil
 	})
 	tkDY, err := mgr.EnqueueDouyinWork(ctx, DouyinWorkEnqueueRequest{AwemeID: dyID, Source: "auto"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	doneDY := waitForTaskTerminal(t, mgr, tkDY.TaskID, 10*time.Second)
 	if doneDY.Status != "completed" {
 		t.Fatalf("Douyin auto-completion status = %q (%q), want completed", doneDY.Status, doneDY.ErrorMessage)
@@ -184,12 +171,8 @@ func TestPlaceholderSignal3DoesNotTouchNonWeiboOrWeiboGIFSlot(t *testing.T) {
 	// 3. X post (non-Weibo):
 	const xID = "1993000000000000001"
 	xDir := filepath.Join(libStore.CacheDir(), "x", "90000293", "posts", xID)
-	if err := os.MkdirAll(filepath.Join(xDir, "images"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(xDir, "images", "01.gif"), gray480GIF, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(filepath.Join(xDir, "images"), 0o700))
+	testutil.NoError(t, os.WriteFile(filepath.Join(xDir, "images", "01.gif"), gray480GIF, 0o600))
 	if _, err := libStore.SaveItem(xDir, library.ItemMetadata{
 		Version: 1, ID: "dynamic:" + xID, Site: "x", Kind: "dynamic", Status: "partial",
 		Title: "X 单帧灰度 GIF", Desc: "X 单帧灰度 GIF",
@@ -213,9 +196,7 @@ func TestPlaceholderSignal3DoesNotTouchNonWeiboOrWeiboGIFSlot(t *testing.T) {
 		}, nil
 	})
 	tkX, err := mgr.EnqueueXWork(ctx, XWorkEnqueueRequest{TargetID: xID, Source: "auto"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	doneX := waitForTaskTerminal(t, mgr, tkX.TaskID, 10*time.Second)
 	if doneX.Status != "completed" {
 		t.Fatalf("X auto-completion status = %q (%q), want completed", doneX.Status, doneX.ErrorMessage)
@@ -228,12 +209,8 @@ func TestPlaceholderSignal3DoesNotTouchNonWeiboOrWeiboGIFSlot(t *testing.T) {
 	// 4. Weibo GIF slot (manifest gif:true, even with Status:"partial" triggering in-place findExistingValidImageSlot):
 	const wbGifID = "5993000000000001"
 	wbGifDir := filepath.Join(libStore.CacheDir(), "weibo", "2930000001", "posts", wbGifID)
-	if err := os.MkdirAll(filepath.Join(wbGifDir, "images"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(wbGifDir, "images", "01.gif"), gray480GIF, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(filepath.Join(wbGifDir, "images"), 0o700))
+	testutil.NoError(t, os.WriteFile(filepath.Join(wbGifDir, "images", "01.gif"), gray480GIF, 0o600))
 	if _, err := libStore.SaveItem(wbGifDir, library.ItemMetadata{
 		Version: 1, ID: "dynamic:" + wbGifID, Site: "weibo", Kind: "dynamic", Status: "partial",
 		Title: "微博用户上传单帧灰度 GIF", Desc: "微博用户上传单帧灰度 GIF",
@@ -257,9 +234,7 @@ func TestPlaceholderSignal3DoesNotTouchNonWeiboOrWeiboGIFSlot(t *testing.T) {
 		}, nil
 	})
 	tkWB, err := mgr.EnqueueWeiboWork(ctx, WeiboWorkEnqueueRequest{TargetID: wbGifID, Source: "auto"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	doneWB := waitForTaskTerminal(t, mgr, tkWB.TaskID, 10*time.Second)
 	if doneWB.Status != "completed" {
 		t.Fatalf("Weibo GIF slot auto-completion status = %q (%q), want completed", doneWB.Status, doneWB.ErrorMessage)
@@ -333,19 +308,13 @@ func TestPlaceholderQuarantineBeforeReplaceSucceedsAndCleansQuarantine(t *testin
 
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	if err := mgr.Start(ctx); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, mgr.Start(ctx))
 	defer mgr.Stop()
 
 	// Seed a partial Weibo item with only a suspected placeholder on disk (forces in-place quarantine path).
 	itemDir = filepath.Join(libStore.CacheDir(), "weibo", "2930000010", "posts", targetID)
-	if err := os.MkdirAll(filepath.Join(itemDir, "images"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(itemDir, "images", "01.gif"), placeholderGIF, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(filepath.Join(itemDir, "images"), 0o700))
+	testutil.NoError(t, os.WriteFile(filepath.Join(itemDir, "images", "01.gif"), placeholderGIF, 0o600))
 	if _, err := libStore.SaveItem(itemDir, library.ItemMetadata{
 		Version: 1, ID: "dynamic:" + targetID, Site: "weibo", Kind: "dynamic", Status: "partial",
 		Title: "微博占位图隔离替换成功", Desc: "微博占位图隔离替换成功",
@@ -372,9 +341,7 @@ func TestPlaceholderQuarantineBeforeReplaceSucceedsAndCleansQuarantine(t *testin
 	})
 
 	tk, err := mgr.EnqueueWeiboWork(ctx, WeiboWorkEnqueueRequest{TargetID: targetID, Source: "manual"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	done := waitForTaskTerminal(t, mgr, tk.TaskID, 10*time.Second)
 	if done.Status != "completed" {
 		t.Fatalf("status = %q (%q), want completed", done.Status, done.ErrorMessage)
@@ -445,20 +412,14 @@ func TestPlaceholderQuarantineRestoresOnRefetchFailureAndNeverDeletes(t *testing
 
 	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 	defer cancel()
-	if err := mgr.Start(ctx); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, mgr.Start(ctx))
 	defer mgr.Stop()
 
 	seedWeiboSuspected := func(targetID, initialStatus string) string {
 		t.Helper()
 		itemDir := filepath.Join(libStore.CacheDir(), "weibo", "2930000020", "posts", targetID)
-		if err := os.MkdirAll(filepath.Join(itemDir, "images"), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(itemDir, "images", "01.gif"), placeholderGIF, 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.MkdirAll(filepath.Join(itemDir, "images"), 0o700))
+		testutil.NoError(t, os.WriteFile(filepath.Join(itemDir, "images", "01.gif"), placeholderGIF, 0o600))
 		if _, err := libStore.SaveItem(itemDir, library.ItemMetadata{
 			Version: 1, ID: "dynamic:" + targetID, Site: "weibo", Kind: "dynamic", Status: initialStatus,
 			Title: "重取失败保留测试 " + targetID, Desc: "重取失败保留测试 " + targetID,
@@ -502,9 +463,7 @@ func TestPlaceholderQuarantineRestoresOnRefetchFailureAndNeverDeletes(t *testing
 				}, nil
 			})
 			tk, err := mgr.EnqueueWeiboWork(ctx, WeiboWorkEnqueueRequest{TargetID: tc.targetID, Source: "manual"})
-			if err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, err)
 			done := waitForTaskTerminal(t, mgr, tk.TaskID, 10*time.Second)
 			if done.Status != "partial" {
 				t.Fatalf("status = %q (%q), want partial", done.Status, done.ErrorMessage)
@@ -545,12 +504,8 @@ func TestPlaceholderQuarantineRestoresOnRefetchFailureAndNeverDeletes(t *testing
 	t.Run("bilibili_signal1_preserves_and_quarantines_on_404", func(t *testing.T) {
 		const biliSig1ID = "993000000027"
 		biliDir := filepath.Join(libStore.CacheDir(), "bilibili", "100293", "dynamics", biliSig1ID)
-		if err := os.MkdirAll(filepath.Join(biliDir, "images"), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(biliDir, "images", "01.gif"), placeholderGIF, 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.MkdirAll(filepath.Join(biliDir, "images"), 0o700))
+		testutil.NoError(t, os.WriteFile(filepath.Join(biliDir, "images", "01.gif"), placeholderGIF, 0o600))
 		seededMeta := library.ItemMetadata{
 			Version: 1, ID: "dynamic:" + biliSig1ID, Site: "bilibili", Kind: "dynamic", Status: "partial",
 			Title: "B 站信号 1 隔离恢复", Text: "B 站信号 1 隔离恢复",
@@ -580,9 +535,7 @@ func TestPlaceholderQuarantineRestoresOnRefetchFailureAndNeverDeletes(t *testing
 				Images:       []site.DynamicMedia{{URL: srv.URL + "/wb/not_found.jpg", Width: 800, Height: 600}},
 			},
 		})
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		done := waitForTaskTerminal(t, mgr, tk.TaskID, 10*time.Second)
 		if done.Status != "partial" {
 			t.Fatalf("status = %q (%q), want partial", done.Status, done.ErrorMessage)
@@ -653,9 +606,7 @@ func TestPlaceholderQuarantineRestoresOnRefetchFailureAndNeverDeletes(t *testing
 			}, nil
 		})
 		tk, err := mgr.EnqueueWeiboWork(ctx, WeiboWorkEnqueueRequest{TargetID: targetID, Source: "manual"})
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		done := waitForTaskTerminal(t, mgr, tk.TaskID, 10*time.Second)
 		if done.Status != "partial" {
 			t.Fatalf("status = %q (%q), want partial", done.Status, done.ErrorMessage)
@@ -726,9 +677,7 @@ func TestStockSelfHealPreviouslyMissingSlotRetriesAndRecoversViaCDNFallback(t *t
 	const mid = "5993000000000030"
 	itemKey := "weibo:dynamic:" + mid
 	itemDir := filepath.Join(libStore.CacheDir(), "weibo", "2930000030", "posts", mid)
-	if err := os.MkdirAll(filepath.Join(itemDir, "images"), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(filepath.Join(itemDir, "images"), 0o700))
 	// Seed a previously-deleted placeholder slot: no images/01.* on disk, Missing record present.
 	seeded, err := libStore.SaveItem(itemDir, library.ItemMetadata{
 		Version: 1, ID: "dynamic:" + mid, Site: "weibo", Kind: "dynamic", Status: "partial",
@@ -737,9 +686,7 @@ func TestStockSelfHealPreviouslyMissingSlotRetriesAndRecoversViaCDNFallback(t *t
 		NotePages: []library.NotePageRecord{{Index: 1, Kind: "image", MediaID: "wb_stock_missing_01", Width: 640, Height: 480}},
 		Missing:   []library.MissingRecord{{Item: "page_01", Reason: "第 01 张" + WeiboImageUnavailableReason}},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if !library.NeedsCompletion(seeded) {
 		t.Fatal("previously missing slot must remain retryable (NeedsCompletion == true)")
 	}
@@ -764,9 +711,7 @@ func TestStockSelfHealPreviouslyMissingSlotRetriesAndRecoversViaCDNFallback(t *t
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	tk, err := mgr.EnqueueWeiboWork(ctx, WeiboWorkEnqueueRequest{TargetID: mid, Source: "manual"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	done := waitForTaskTerminal(t, mgr, tk.TaskID, 10*time.Second)
 	if done.Status != "completed" {
 		t.Fatalf("stock self-heal retry status = %q (%q), want completed via DEC-075 CDN fallback", done.Status, done.ErrorMessage)
@@ -788,12 +733,8 @@ func TestPreserveValidPreviousImagesDoesNotResurrectGIFReplacedByMP4(t *testing.
 	t.Parallel()
 	itemDir := t.TempDir()
 	stageDir := filepath.Join(itemDir, ".trace-stage-test-gif-mp4")
-	if err := os.MkdirAll(filepath.Join(itemDir, "images"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(filepath.Join(stageDir, "images"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(filepath.Join(itemDir, "images"), 0o755))
+	testutil.NoError(t, os.MkdirAll(filepath.Join(stageDir, "images"), 0o755))
 
 	placeholderGIF := syntheticWeiboPlaceholderGIF480x360(t)
 	realStillPNG := buildQuarantineTestPNG(t, 640, 480)
@@ -806,13 +747,9 @@ func TestPreserveValidPreviousImagesDoesNotResurrectGIFReplacedByMP4(t *testing.
 	// - images/03.png (Role="cover"): video cover on slot 3 (paired with images/03.mp4)
 	writeFile := func(full string, data []byte) (int64, string) {
 		t.Helper()
-		if err := os.WriteFile(full, data, 0o644); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.WriteFile(full, data, 0o644))
 		sha, sz, err := hashFileSHA256(full)
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		return sz, sha
 	}
 	gifSz, gifSHA := writeFile(filepath.Join(itemDir, "images", "01.gif"), placeholderGIF)
@@ -888,9 +825,7 @@ func TestPreserveValidPreviousImagesDoesNotResurrectGIFReplacedByMP4(t *testing.
 	// even when manifest mf.Source is empty and mf.GIF is false (protects legacy GIF slots
 	// against both Signal 2 and Signal 3).
 	gifHintDir := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(gifHintDir, "images"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(filepath.Join(gifHintDir, "images"), 0o755))
 	hintGIFSz, hintGIFSHA := writeFile(filepath.Join(gifHintDir, "images", "01.gif"), placeholderGIF)
 	hintPrev := library.ItemMetadata{
 		Version: 1,

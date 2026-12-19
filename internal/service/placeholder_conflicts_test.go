@@ -18,6 +18,7 @@ import (
 	"trace.invalid/trace/internal/site/douyin"
 	"trace.invalid/trace/internal/site/weibo"
 	"trace.invalid/trace/internal/site/x"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func TestOfflineReconcileSyntheticPlaceholderAndBilibiliDupVideoConflicts(t *testing.T) {
@@ -256,9 +257,7 @@ func TestLiveInspectReconcilesLegacyPlaceholderAndBilibiliDupVideos(t *testing.T
 		Media:                []library.MediaFile{xStd0MF},
 		NotePages:            []library.NotePageRecord{{Index: 1, Kind: "image", Image: "images/01.jpg", Width: 800, Height: 600}},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if _, _, err := b.conflicts.recordOrUpdate(cacheConflictRecord{
 		ItemKey:           savedXStd0.ItemKey,
 		Site:              "x",
@@ -314,9 +313,7 @@ func TestLiveInspectReconcilesLegacyPlaceholderAndBilibiliDupVideos(t *testing.T
 		AssetIDs:             []string{"005Xsynth9202"},
 		NotePages:            []library.NotePageRecord{{Index: 1, Kind: "image", MediaID: "005Xsynth9202", Image: "images/01.jpg", Width: 800, Height: 600}},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	decWB := b.inspectWeiboCachedPost(weibo.Post{
 		Mid:    wbID,
 		Author: weibo.AuthorSummary{UID: "51099", ScreenName: "合成微博作者"},
@@ -350,9 +347,7 @@ func TestLiveInspectReconcilesLegacyPlaceholderAndBilibiliDupVideos(t *testing.T
 		AssetIDs:             []string{"dy_uri_9203"},
 		NotePages:            []library.NotePageRecord{{Index: 1, Kind: "image", MediaID: "dy_uri_9203", Image: "images/01.jpg", Width: 800, Height: 600}},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	decDY := b.inspectDouyinCachedWork(douyin.WorkDetail{
 		ID:     dyID,
 		Kind:   douyin.WorkKindNote,
@@ -385,9 +380,7 @@ func TestLiveInspectReconcilesLegacyPlaceholderAndBilibiliDupVideos(t *testing.T
 		Author:               library.ItemAuthor{Site: "bilibili", Mid: 20099, Name: "合成UP主"},
 		Videos:               []string{"video:BV1SYN9204", "video:BV1SYN9204"},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if _, _, err := b.conflicts.recordOrUpdate(cacheConflictRecord{
 		ItemKey:           savedBili.ItemKey,
 		Site:              "bilibili",
@@ -487,9 +480,7 @@ func TestInspectCacheConflictDiffAutoResolvesXPlaceholderAndBilibiliDupVideos(t 
 		RemoteFingerprint: "fp_std0_x_diff_9301",
 		State:             ConflictStatePending,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	diffX, err := h.backend.InspectCacheConflictDiff(context.Background(), recX.ID)
 	if err != nil {
@@ -595,9 +586,7 @@ func TestInspectCacheConflictDiffAutoResolvesXPlaceholderAndBilibiliDupVideos(t 
 		RemoteFingerprint: "fp_bili_dup_diff_9302",
 		State:             ConflictStatePending,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	diffBili, err := bBili.InspectCacheConflictDiff(context.Background(), recBili.ID)
 	if err != nil {
@@ -903,9 +892,7 @@ func TestEmptyBodyFallbackTitleXAndWeiboConflictsPreventedAndAutoDismissed(t *te
 		NotePages:            []library.NotePageRecord{{Index: 1, Kind: "image", MediaID: "3_940401", Image: "images/01.jpg", Width: 800, Height: 600}},
 		AssetIDs:             []string{"3_940401"},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	fpRealAdd := download.WorkConflictFingerprint("x", "dynamic", xRealAddID, []string{"3_940401"}, 0, 1, 0, "Brand new author text")
 	cIDRealAdd := makeConflictID(savedRealAdd.ItemKey)
 	stageRealAdd := writeSyntheticConflictStageManifest(t, xRealAddDir, cIDRealAdd, fpRealAdd, savedRealAdd)
@@ -949,9 +936,7 @@ func TestEmptyBodyFallbackTitleXAndWeiboConflictsPreventedAndAutoDismissed(t *te
 		NotePages:            []library.NotePageRecord{{Index: 1, Kind: "image", MediaID: "3_940501", Image: "images/01.jpg", Width: 800, Height: 600}},
 		AssetIDs:             []string{"3_940501"},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	fpCoincide := download.WorkConflictFingerprint("x", "dynamic", xCoincideID, []string{"3_940501"}, 0, 1, 0, "Same as origin")
 	cIDCoincide := makeConflictID(savedCoincide.ItemKey)
 	stagedNonEmpty := savedCoincide
@@ -1179,9 +1164,7 @@ func TestLiveInspectAndDiffRefreshAutoDismissLegacyEmptyBodyFallbackTitleConflic
 			{Index: 2, Kind: "image", FromOrigin: true, Image: "images/02.jpg", Width: 1, Height: 1},
 		},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	// 1. Offline ListCacheConflicts cannot verify SHA-256 without local AssetIDs -> preserves pending conflict.
 	const legacyFP = "fp_legacy_no_asset_ids_9501"
@@ -1203,9 +1186,7 @@ func TestLiveInspectAndDiffRefreshAutoDismissLegacyEmptyBodyFallbackTitleConflic
 		StageDirName:      stageDir,
 		StagedFingerprint: legacyFP,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if h.backend.PendingCacheConflictCount() != 1 {
 		t.Fatalf("expected offline check to preserve legacy std=0 conflict, got count=%d", h.backend.PendingCacheConflictCount())
 	}

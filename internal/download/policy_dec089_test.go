@@ -11,6 +11,7 @@ import (
 
 	"trace.invalid/trace/internal/library"
 	"trace.invalid/trace/internal/site"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func minimalDec089PNGBytes() []byte {
@@ -160,13 +161,9 @@ func TestDownloadManualProbeBypassAndBatchCap(t *testing.T) {
 
 	// Enqueue two queue-sourced Weibo tasks: while Weibo is in backoff, NEITHER downloads automatically.
 	t1, err := mgr.EnqueueWeiboWork(context.Background(), WeiboWorkEnqueueRequest{TargetID: "5000000000000911", Source: "queue"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	t2, err := mgr.EnqueueWeiboWork(context.Background(), WeiboWorkEnqueueRequest{TargetID: "5000000000000912", Source: "queue"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	select {
 	case <-backoffChecked:
 	case <-time.After(3 * time.Second):
@@ -339,13 +336,9 @@ func TestManualTasksDuringBackoffRespectSingleProbeCapAndNotifyFailure(t *testin
 	p1 := makePlan("5000000000000951")
 	p2 := makePlan("5000000000000952")
 	m1, err := mgr.EnqueueWeiboWork(context.Background(), WeiboWorkEnqueueRequest{TargetID: "5000000000000951", Source: "manual", Plan: &p1})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	m2, err := mgr.EnqueueWeiboWork(context.Background(), WeiboWorkEnqueueRequest{TargetID: "5000000000000952", Source: "manual", Plan: &p2})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	select {
 	case <-startedCh:
 	case <-time.After(3 * time.Second):
@@ -411,9 +404,7 @@ func TestManualTasksDuringBackoffRespectSingleProbeCapAndNotifyFailure(t *testin
 	probeMu.Unlock()
 	p3 := makePlan("5000000000000953")
 	m3, err := mgr.EnqueueWeiboWork(context.Background(), WeiboWorkEnqueueRequest{TargetID: "5000000000000953", Source: "manual", Plan: &p3})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	t3Done := waitForTaskTerminal(t, mgr, m3.TaskID, 5*time.Second)
 	if t3Done.Status != "paused" || !strings.HasPrefix(t3Done.ErrorMessage, "已暂停（风控）：") {
 		t.Fatalf("fresh non-backed-off manual task should keep regular risk message, got %+v", t3Done)

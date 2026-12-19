@@ -16,6 +16,7 @@ import (
 	"github.com/Eyevinn/mp4ff/aac"
 	"github.com/Eyevinn/mp4ff/mp4"
 	"trace.invalid/trace/internal/download"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func assertNoTempParts(t *testing.T, dir string) {
@@ -37,9 +38,7 @@ func TestFinalizeLivePartInlineSHA256MatchesInspectMP4File(t *testing.T) {
 	dir := t.TempDir()
 	partPath := filepath.Join(dir, "part-001.mp4.part")
 	finalPath := filepath.Join(dir, "part-001.mp4")
-	if err := os.WriteFile(partPath, raw, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(partPath, raw, 0o600))
 
 	summary, err := finalizeLivePart(context.Background(), partPath, finalPath)
 	if err != nil {
@@ -210,18 +209,12 @@ func buildSyntheticTwoTrackInitBytes(t *testing.T) []byte {
 	sps := mustHex(t, testAVCSPSHex)
 	pps := mustHex(t, testAVCPPSHex)
 	v := init.AddEmptyTrack(30000, "video", "und")
-	if err := v.SetAVCDescriptor("avc1", [][]byte{sps}, [][]byte{pps}, true); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, v.SetAVCDescriptor("avc1", [][]byte{sps}, [][]byte{pps}, true))
 	v.Tkhd.Width, v.Tkhd.Height = mp4.Fixed32(640<<16), mp4.Fixed32(360<<16)
 	a := init.AddEmptyTrack(48000, "audio", "und")
-	if err := a.SetAACDescriptor(aac.AAClc, 48000); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, a.SetAACDescriptor(aac.AAClc, 48000))
 	var buf bytes.Buffer
-	if err := init.Encode(&buf); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, init.Encode(&buf))
 	return buf.Bytes()
 }
 
@@ -231,9 +224,7 @@ func TestFinalizeLivePartDropsEmptyAuxiliaryTrackWithDefragmentTracks(t *testing
 	sps := mustHex(t, testAVCSPSHex)
 	videoSample := append([]byte{0, 0, 0, byte(len(sps))}, sps...)
 	vf, err := mp4.CreateFragment(1, 1)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	for i := 0; i < 30; i++ {
 		vf.AddFullSample(mp4.FullSample{
 			Sample:     mp4.Sample{Flags: mp4.SyncSampleFlags, Dur: 1000, Size: uint32(len(videoSample))},
@@ -243,15 +234,11 @@ func TestFinalizeLivePartDropsEmptyAuxiliaryTrackWithDefragmentTracks(t *testing
 	}
 	var raw bytes.Buffer
 	raw.Write(initBytes)
-	if err := vf.Encode(&raw); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, vf.Encode(&raw))
 
 	// Verify mp4.Defragment alone fails on the 0-sample audio track 2.
 	parsed, err := mp4.DecodeFile(bytes.NewReader(raw.Bytes()), mp4.WithDecodeFlags(mp4.DecStartOnMoof))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if err := mp4.Defragment(parsed, bytes.NewReader(raw.Bytes()), &bytes.Buffer{}); err == nil || !strings.Contains(err.Error(), "track 2 has no samples") {
 		t.Fatalf("expected raw mp4.Defragment to reject empty track 2, got: %v", err)
 	}
@@ -259,9 +246,7 @@ func TestFinalizeLivePartDropsEmptyAuxiliaryTrackWithDefragmentTracks(t *testing
 	dir := t.TempDir()
 	partPath := filepath.Join(dir, "part-001.mp4.part")
 	finalPath := filepath.Join(dir, "part-001.mp4")
-	if err := os.WriteFile(partPath, raw.Bytes(), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(partPath, raw.Bytes(), 0o600))
 	summary, err := finalizeLivePart(context.Background(), partPath, finalPath)
 	if err != nil {
 		t.Fatalf("finalizeLivePart failed when audio track 2 had 0 samples: %v", err)
@@ -281,9 +266,7 @@ func TestFinalizeLivePartRejectsInitOnlyZeroSamplePart(t *testing.T) {
 	dir := t.TempDir()
 	partPath := filepath.Join(dir, "part-001.mp4.part")
 	finalPath := filepath.Join(dir, "part-001.mp4")
-	if err := os.WriteFile(partPath, buildSyntheticTwoTrackInitBytes(t), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(partPath, buildSyntheticTwoTrackInitBytes(t), 0o600))
 	_, err := finalizeLivePart(context.Background(), partPath, finalPath)
 	if !errors.Is(err, errFinalizeNoMediaSamples) {
 		t.Fatalf("err = %v, want errFinalizeNoMediaSamples", err)

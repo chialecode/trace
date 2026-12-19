@@ -15,6 +15,7 @@ import (
 	"trace.invalid/trace/internal/library"
 	"trace.invalid/trace/internal/site"
 	"trace.invalid/trace/internal/storage"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func TestBilibiliPartRefresherCachesSingleRefreshAndDetectsDrift(t *testing.T) {
@@ -106,9 +107,7 @@ func TestProtectedTempTrackerCleanupMatrix(t *testing.T) {
 	writeFile := func(rel string) string {
 		t.Helper()
 		full := filepath.Join(itemDir, rel)
-		if err := os.WriteFile(full, []byte("synth"), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.WriteFile(full, []byte("synth"), 0o600))
 		return full
 	}
 

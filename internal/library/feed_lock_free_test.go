@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"trace.invalid/trace/internal/storage"
+	"trace.invalid/trace/internal/testutil"
 )
 
 // TestLibraryReadQueriesReleaseRLockBeforeJSONUnmarshal deterministically
@@ -29,13 +30,9 @@ func TestLibraryReadQueriesReleaseRLockBeforeJSONUnmarshal(t *testing.T) {
 	// Seed an active live recording item so SaveRecordingCheckpointIndexOnly
 	// exercises the real SQLite write-transaction fast path under Store.mu.Lock().
 	liveDir := filepath.Join(cacheDir, "bilibili", "8101", "lives", "8101-1796400000")
-	if err := os.MkdirAll(liveDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(liveDir, 0o700))
 	part1Data := []byte("synthetic-live-part-lock-free-test")
-	if err := os.WriteFile(filepath.Join(liveDir, "part-001.mp4"), part1Data, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(filepath.Join(liveDir, "part-001.mp4"), part1Data, 0o600))
 	liveInit, err := store.SaveLiveItem(liveDir, ItemMetadata{
 		Version:      1,
 		Site:         "bilibili",
@@ -75,18 +72,12 @@ func TestLibraryReadQueriesReleaseRLockBeforeJSONUnmarshal(t *testing.T) {
 	saveSimple := func(subPath string, meta ItemMetadata) ItemMetadata {
 		t.Helper()
 		dir := filepath.Join(cacheDir, filepath.FromSlash(subPath))
-		if err := os.MkdirAll(dir, 0o700); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.MkdirAll(dir, 0o700))
 		if len(meta.Media) > 0 {
 			for _, mf := range meta.Media {
 				full := filepath.Join(dir, filepath.FromSlash(mf.Path))
-				if err := os.MkdirAll(filepath.Dir(full), 0o700); err != nil {
-					t.Fatal(err)
-				}
-				if err := os.WriteFile(full, []byte("synthetic-"+meta.ID), 0o600); err != nil {
-					t.Fatal(err)
-				}
+				testutil.NoError(t, os.MkdirAll(filepath.Dir(full), 0o700))
+				testutil.NoError(t, os.WriteFile(full, []byte("synthetic-"+meta.ID), 0o600))
 			}
 		}
 		saved, sErr := store.SaveItem(dir, meta)
@@ -364,17 +355,11 @@ func TestListItemsAndMetaOnlySortingFilteringParity(t *testing.T) {
 	save := func(subPath string, meta ItemMetadata) ItemMetadata {
 		t.Helper()
 		dir := filepath.Join(cacheDir, filepath.FromSlash(subPath))
-		if err := os.MkdirAll(dir, 0o700); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.MkdirAll(dir, 0o700))
 		for _, mf := range meta.Media {
 			full := filepath.Join(dir, filepath.FromSlash(mf.Path))
-			if err := os.MkdirAll(filepath.Dir(full), 0o700); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(full, []byte("payload-"+meta.ID+"-"+mf.Path), 0o600); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, os.MkdirAll(filepath.Dir(full), 0o700))
+			testutil.NoError(t, os.WriteFile(full, []byte("payload-"+meta.ID+"-"+mf.Path), 0o600))
 		}
 		saved, err := store.SaveItem(dir, meta)
 		if err != nil {
@@ -552,17 +537,11 @@ func TestListDelayedQualityRecheckCandidatesBySitePreFilter(t *testing.T) {
 	save := func(subPath string, meta ItemMetadata) ItemMetadata {
 		t.Helper()
 		dir := filepath.Join(cacheDir, filepath.FromSlash(subPath))
-		if err := os.MkdirAll(dir, 0o700); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.MkdirAll(dir, 0o700))
 		for _, mf := range meta.Media {
 			full := filepath.Join(dir, filepath.FromSlash(mf.Path))
-			if err := os.MkdirAll(filepath.Dir(full), 0o700); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(full, []byte("x-"+meta.ID), 0o600); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, os.MkdirAll(filepath.Dir(full), 0o700))
+			testutil.NoError(t, os.WriteFile(full, []byte("x-"+meta.ID), 0o600))
 		}
 		saved, err := store.SaveItem(dir, meta)
 		if err != nil {
@@ -924,9 +903,7 @@ func TestChunkedScanYieldsLockBetweenChunksAndDeduplicates(t *testing.T) {
 	pubBase := now.Add(-72 * time.Hour)
 
 	liveDir := filepath.Join(cacheDir, "bilibili", "8201", "lives", "8201-1796600000")
-	if err := os.MkdirAll(liveDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(liveDir, 0o700))
 	liveInit, err := store.SaveLiveItem(liveDir, ItemMetadata{
 		Version:      1,
 		Site:         "bilibili",
@@ -949,12 +926,8 @@ func TestChunkedScanYieldsLockBetweenChunksAndDeduplicates(t *testing.T) {
 	for i := 1; i <= 5; i++ {
 		mid := fmt.Sprintf("509000000000500%d", i)
 		dir := filepath.Join(cacheDir, "weibo", "510005", "posts", mid)
-		if err := os.MkdirAll(dir, 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(dir, "01.jpg"), []byte("img-"+mid), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.MkdirAll(dir, 0o700))
+		testutil.NoError(t, os.WriteFile(filepath.Join(dir, "01.jpg"), []byte("img-"+mid), 0o600))
 		saved, sErr := store.SaveItem(dir, ItemMetadata{
 			Version:  1,
 			Site:     "weibo",

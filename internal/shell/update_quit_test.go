@@ -13,6 +13,7 @@ import (
 
 	"trace.invalid/trace/internal/appdirs"
 	"trace.invalid/trace/internal/service"
+	"trace.invalid/trace/internal/testutil"
 	"trace.invalid/trace/internal/ui"
 	"trace.invalid/trace/internal/uistate"
 	"trace.invalid/trace/internal/update"
@@ -38,12 +39,12 @@ func runQuitForUpdateHelper(outPath string) error {
 	}
 	defer os.RemoveAll(root)
 	loc := appdirs.Locations{
-		Channel: "dev", Mode: "installed", AppName: "trace-dev", DisplayName: "TRACE Dev",
-		DataDir:         filepath.Join(root, "trace-dev"),
+		Channel: "test", Mode: "installed", AppName: "trace-test", DisplayName: "TRACE Test",
+		DataDir:         filepath.Join(root, "trace-test"),
 		DefaultCacheDir: filepath.Join(root, "cache"),
-		CredentialsDir:  filepath.Join(root, "trace-dev", "credentials"),
-		LogsDir:         filepath.Join(root, "trace-dev", "logs"),
-		LockFile:        filepath.Join(root, "trace-dev", "app.lock"),
+		CredentialsDir:  filepath.Join(root, "trace-test", "credentials"),
+		LogsDir:         filepath.Join(root, "trace-test", "logs"),
+		LockFile:        filepath.Join(root, "trace-test", "app.lock"),
 	}
 	if err := appdirs.EnsureDirectories(loc); err != nil {
 		return err
@@ -120,14 +121,10 @@ func TestQuitForUpdateSavesWorkAndWindowState(t *testing.T) {
 		t.Fatalf("quit helper failed: %v\n%s", err, out)
 	}
 	raw, err := os.ReadFile(outPath)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	var res quitHelperResult
-	if err := json.Unmarshal(raw, &res); err != nil {
-		t.Fatal(err)
-	}
-	if res.Restart == nil || res.Restart.Reason != "dev-install" || !res.Restart.WindowOpen {
+	testutil.NoError(t, json.Unmarshal(raw, &res))
+	if res.Restart == nil || res.Restart.Reason != "local-install" || !res.Restart.WindowOpen {
 		t.Fatalf("restart record: %+v", res.Restart)
 	}
 	if res.LastRoute != ui.RouteSettings {
@@ -208,6 +205,15 @@ func TestDecideStartupAfterUpdate(t *testing.T) {
 	}
 }
 
+func TestLocalInstallWhileClosed(t *testing.T) {
+	state := uistate.State{Update: uistate.UpdateState{LastRunVersion: "0.1.3"}}
+	args := ParseLaunchArgs([]string{"--background", "--local-install"})
+	d, _ := DecideStartup(state, args, "0.1.5", time.Now())
+	if d.OpenWindow || d.UpdateRecord == nil || d.UpdateRecord.Method != update.UpdateMethodDevInstall {
+		t.Fatalf("local install while closed: %+v", d)
+	}
+}
+
 func TestDecideStartupRecordsVersionChangeMethods(t *testing.T) {
 	now := time.Date(2026, 11, 15, 10, 0, 0, 0, time.UTC)
 
@@ -222,7 +228,7 @@ func TestDecideStartupRecordsVersionChangeMethods(t *testing.T) {
 			},
 		},
 	}
-	d, next := DecideStartupForChannel(devSt, LaunchArgs{}, "dev", "0.1.2-dev.202611151001", now)
+	d, next := DecideStartupForChannel(devSt, LaunchArgs{}, "test", "0.1.2-dev.202611151001", now)
 	if d.UpdateRecord == nil || d.UpdateRecord.Method != update.UpdateMethodDevInstall || update.MethodLabel(d.UpdateRecord.Method) != "本机打包安装" {
 		t.Fatalf("dev startup update record = %+v", d.UpdateRecord)
 	}
@@ -230,13 +236,18 @@ func TestDecideStartupRecordsVersionChangeMethods(t *testing.T) {
 		t.Fatalf("dev version span = %+v", d.UpdateRecord)
 	}
 
-	// Dev version change without restart marker also records dev_install.
-	d, _ = DecideStartupForChannel(next, LaunchArgs{}, "dev", "0.1.1-dev.202611151100", now.Add(time.Minute))
-	if d.UpdateRecord == nil || d.UpdateRecord.Method != update.UpdateMethodDevInstall {
+	// An unmarked version change is a manual install.
+	d, _ = DecideStartupForChannel(next, LaunchArgs{}, "test", "0.1.1-dev.202611151100", now.Add(time.Minute))
+	if d.UpdateRecord == nil || d.UpdateRecord.Method != update.UpdateMethodManual {
 		t.Fatalf("dev rollback/repack update record = %+v", d.UpdateRecord)
 	}
 	if d.UpdatedTo != "" {
 		t.Fatalf("downgrade should not set UpdatedTo banner: %q", d.UpdatedTo)
+	}
+
+	d, _ = DecideStartupForChannel(devSt, LaunchArgs{Background: true}, "stable", "0.1.2", now)
+	if d.UpdateRecord == nil || d.UpdateRecord.Method != update.UpdateMethodDevInstall || d.OpenWindow {
+		t.Fatalf("local install restart: %+v", d)
 	}
 
 	// 2. Release channel with valid restart marker -> auto_update ("自动更新")
@@ -289,10 +300,10 @@ func TestDecideStartupRecordsVersionChangeMethods(t *testing.T) {
 	if d, _ := DecideStartupForChannel(uistate.State{Update: uistate.UpdateState{LastRunVersion: "0.1.1"}}, LaunchArgs{}, "stable", "0.1.1", now); d.UpdateRecord != nil {
 		t.Fatalf("same version must not write update record: %+v", d.UpdateRecord)
 	}
-	if d, _ := DecideStartupForChannel(uistate.State{Update: uistate.UpdateState{LastRunVersion: appdirs.UnversionedBuild}}, LaunchArgs{}, "dev", "0.1.2-dev.1", now); d.UpdateRecord != nil {
+	if d, _ := DecideStartupForChannel(uistate.State{Update: uistate.UpdateState{LastRunVersion: appdirs.UnversionedBuild}}, LaunchArgs{}, "test", "0.1.2-dev.1", now); d.UpdateRecord != nil {
 		t.Fatalf("unversioned previous build must not write update record: %+v", d.UpdateRecord)
 	}
-	if d, _ := DecideStartupForChannel(uistate.State{Update: uistate.UpdateState{LastRunVersion: "0.1.1"}}, LaunchArgs{}, "dev", appdirs.UnversionedBuild, now); d.UpdateRecord != nil {
+	if d, _ := DecideStartupForChannel(uistate.State{Update: uistate.UpdateState{LastRunVersion: "0.1.1"}}, LaunchArgs{}, "test", appdirs.UnversionedBuild, now); d.UpdateRecord != nil {
 		t.Fatalf("unversioned current build must not write update record: %+v", d.UpdateRecord)
 	}
 
@@ -310,9 +321,7 @@ func TestDecideStartupRecordsVersionChangeMethods(t *testing.T) {
 		LockFile:        filepath.Join(root, "data", "app.lock"),
 	}
 	b, err := service.NewBackend(service.Options{Locations: loc, Desktop: service.NewMockDesktop(), DisableBgWorkers: true})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer b.Close()
 
 	// Seed initial version 0.1.0
@@ -328,8 +337,11 @@ func TestDecideStartupRecordsVersionChangeMethods(t *testing.T) {
 		}
 	})
 	recordStartupDecision(b, "stable", "0.1.2", LaunchArgs{}, now.Add(2*time.Minute))
-	// Dev install to 0.1.3-dev.1
-	recordStartupDecision(b, "dev", "0.1.3-dev.1", LaunchArgs{}, now.Add(3*time.Minute))
+	// Current package installs have an explicit local restart marker.
+	_, _ = b.MutateUIState(func(st *uistate.State) {
+		st.Update.Restart = &uistate.UpdateRestart{Reason: "local-install", At: now.Add(3 * time.Minute).Format(time.RFC3339)}
+	})
+	recordStartupDecision(b, "test", "0.1.3-dev.1", LaunchArgs{}, now.Add(3*time.Minute))
 
 	hist := b.GetUpdateHistory()
 	if hist.Version != 1 || len(hist.Updates) != 3 {

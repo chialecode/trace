@@ -3,6 +3,7 @@ package ui
 import (
 	"context"
 	"fmt"
+	"trace.invalid/trace/internal/appdirs"
 	"strconv"
 	"strings"
 	"time"
@@ -936,10 +937,7 @@ func (a *App) renderStorageSettings(c *ui.Context) {
 	diag := a.diagnosticsSnapshotCached()
 	loc := a.backend.Locations()
 	stats := a.libraryStatistics
-	editionLabel := "正式版 (stable)"
-	if diag.Channel == "dev" {
-		editionLabel = "开发版 (trace-dev)"
-	}
+	editionLabel := appdirs.ChannelLabel(diag.Channel)
 
 	rebuilding := a.isPending("storage-rebuild")
 	migrating := a.isCacheMigrating()

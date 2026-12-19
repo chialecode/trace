@@ -7,6 +7,8 @@ import (
 	"runtime/debug"
 	"testing"
 	"time"
+
+	"trace.invalid/trace/internal/testutil"
 )
 
 func TestCrashOutputKeepsThePreviousCrashAndPrunes(t *testing.T) {
@@ -24,22 +26,14 @@ func TestCrashOutputKeepsThePreviousCrashAndPrunes(t *testing.T) {
 	// Seven earlier crashes, then the last run crashed too.
 	for i := range 7 {
 		name := filepath.Join(dir, fmt.Sprintf("crash-2026111%dT000000Z.log", i))
-		if err := os.WriteFile(name, []byte("old"), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.WriteFile(name, []byte("old"), 0o600))
 	}
 	unrelated := filepath.Join(dir, "trace.log")
-	if err := os.WriteFile(unrelated, []byte("log"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(unrelated, []byte("log"), 0o600))
 	crash := filepath.Join(dir, crashLogName)
-	if err := os.WriteFile(crash, []byte("panic: boom\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(crash, []byte("panic: boom\n"), 0o600))
 	when := time.Date(2026, 11, 18, 9, 30, 0, 0, time.UTC)
-	if err := os.Chtimes(crash, when, when); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.Chtimes(crash, when, when))
 	prev := setupCrashOutput(dir)
 	if prev != "crash-20261118T093000Z.log" {
 		t.Fatalf("previous crash kept as %q", prev)

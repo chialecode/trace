@@ -11,6 +11,7 @@ import (
 
 	"trace.invalid/trace/internal/settings"
 	"trace.invalid/trace/internal/storage"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func TestCustomLinkValidationAndDerivedLabels(t *testing.T) {
@@ -125,16 +126,12 @@ func TestSubscriptionCustomLinksPersistenceSnapshotImportAndRollback(t *testing.
 
 	tmp := t.TempDir()
 	db, _, _, err := storage.OpenSQLite(filepath.Join(tmp, "library.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer db.Close()
 
 	subsPath := filepath.Join(tmp, "subscriptions.json")
 	mgr, err := NewManagerWithUpdatesDB(db, db, subsPath, nil, nil, nil, settings.Default(tmp).Subscription, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	sub, err := mgr.Create("自定义链接订阅", "备注", []AccountRef{
 		{Site: "bilibili", UID: "12345", Name: "UP主甲"},
@@ -145,9 +142,7 @@ func TestSubscriptionCustomLinksPersistenceSnapshotImportAndRollback(t *testing.
 
 	// Empty links omit "links" key on disk.
 	rawEmpty, err := os.ReadFile(subsPath)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if strings.Contains(string(rawEmpty), `"links"`) {
 		t.Fatalf("expected empty links omitted via omitempty, got:\n%s", string(rawEmpty))
 	}
@@ -204,12 +199,8 @@ func TestSubscriptionCustomLinksPersistenceSnapshotImportAndRollback(t *testing.
 	// Reload from disk (including hand-injected unsafe javascript:/file: entries) sanitizes safely.
 	var doc map[string]any
 	rawDisk, err := os.ReadFile(subsPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := json.Unmarshal(rawDisk, &doc); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
+	testutil.NoError(t, json.Unmarshal(rawDisk, &doc))
 	subsArr := doc["subscriptions"].([]any)
 	subMap := subsArr[0].(map[string]any)
 	subMap["links"] = []map[string]any{
@@ -219,9 +210,7 @@ func TestSubscriptionCustomLinksPersistenceSnapshotImportAndRollback(t *testing.
 		{"label": "个人站", "url": "https://creator.example.com"},
 	}
 	tamperedBytes, _ := json.MarshalIndent(doc, "", "  ")
-	if err := os.WriteFile(subsPath, tamperedBytes, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(subsPath, tamperedBytes, 0o600))
 
 	mgrReloaded, err := NewManagerWithUpdatesDB(db, db, subsPath, nil, nil, nil, settings.Default(tmp).Subscription, nil)
 	if err != nil {
@@ -245,9 +234,7 @@ func TestSubscriptionCustomLinksPersistenceSnapshotImportAndRollback(t *testing.
 		t.Fatalf("Snapshot: %v", err)
 	}
 	snapBytes, err := json.Marshal(snap1)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	parsedSnap, err := ParseSnapshot(snapBytes)
 	if err != nil {
 		t.Fatalf("ParseSnapshot: %v", err)
@@ -264,14 +251,10 @@ func TestSubscriptionCustomLinksPersistenceSnapshotImportAndRollback(t *testing.
 	// Remote ReplaceFromSnapshot preserves custom links.
 	remTmp := t.TempDir()
 	remDB, _, _, err := storage.OpenSQLite(filepath.Join(remTmp, "library.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer remDB.Close()
 	remMgr, err := NewManagerWithUpdatesDB(remDB, remDB, filepath.Join(remTmp, "subscriptions.json"), nil, nil, nil, settings.Default(remTmp).Subscription, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if err := remMgr.ReplaceFromSnapshot(parsedSnap); err != nil {
 		t.Fatalf("ReplaceFromSnapshot: %v", err)
 	}
@@ -283,18 +266,12 @@ func TestSubscriptionCustomLinksPersistenceSnapshotImportAndRollback(t *testing.
 	// ApplyImport with MergeExisting merges new custom links into existing subscription.
 	impTmp := t.TempDir()
 	impDB, _, _, err := storage.OpenSQLite(filepath.Join(impTmp, "library.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer impDB.Close()
 	impMgr, err := NewManagerWithUpdatesDB(impDB, impDB, filepath.Join(impTmp, "subscriptions.json"), nil, nil, nil, settings.Default(impTmp).Subscription, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	localSub, err := impMgr.Create("本地已有", "", []AccountRef{{Site: "bilibili", UID: "12345", Name: "UP"}}, DefaultSubRules())
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if _, err := impMgr.SetLinks(localSub.ID, []CustomLink{{Label: "本地名", URL: "https://link3.cc/creator_alpha"}}); err != nil {
 		t.Fatal(err)
 	}

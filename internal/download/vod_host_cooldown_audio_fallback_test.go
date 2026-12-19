@@ -18,6 +18,7 @@ import (
 
 	"trace.invalid/trace/internal/library"
 	"trace.invalid/trace/internal/site"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func TestManagerHostCooldownDeprioritizesAcrossTasksRecoversExpiresAndBounds(t *testing.T) {
@@ -334,9 +335,7 @@ func TestBilibiliDASHAudioFallbackOnBlockedRedirectAndUnavailable(t *testing.T) 
 
 			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 			defer cancel()
-			if err := mgr.Start(ctx); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, mgr.Start(ctx))
 			defer mgr.Stop()
 
 			tasks, err := mgr.EnqueueVideo(ctx, VideoEnqueueRequest{BVID: tc.bvid})
@@ -578,13 +577,9 @@ func TestBilibiliDASHAudioFallbackPreservesNetworkPauseAndUpgradeAudioFloor(t *t
 
 		// Pre-populate existing 720P + 192K (30280) cached video.
 		itemDir := filepath.Join(libStore.CacheDir(), "bilibili", "92103", "videos", "BV1audupg001")
-		if err := os.MkdirAll(itemDir, 0o700); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.MkdirAll(itemDir, 0o700))
 		origMP4 := filepath.Join(itemDir, "P01.mp4")
-		if err := os.WriteFile(origMP4, []byte("original-720p-192k-mp4"), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.WriteFile(origMP4, []byte("original-720p-192k-mp4"), 0o600))
 		if _, err := libStore.SaveItem(itemDir, library.ItemMetadata{
 			Version:       1,
 			ID:            "video:BV1audupg001",
@@ -675,21 +670,15 @@ func TestBilibiliConflictReplaceAudioFallbackOnBlockedRedirect(t *testing.T) {
 	mgr.UpdateSettings(cfg)
 
 	itemDir := filepath.Join(libStore.CacheDir(), "bilibili", "92201", "videos", "BV1audrep001")
-	if err := os.MkdirAll(itemDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(itemDir, "P01.mp4"), []byte("old-local-v1"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(itemDir, 0o700))
+	testutil.NoError(t, os.WriteFile(filepath.Join(itemDir, "P01.mp4"), []byte("old-local-v1"), 0o600))
 	localMeta, err := libStore.SaveItem(itemDir, library.ItemMetadata{
 		Version: 1, ID: "video:BV1audrep001", Site: "bilibili", Kind: "video", Status: "complete",
 		Title: "Old Title", Author: library.ItemAuthor{Mid: 92201, Name: "SynthRep"}, ExpectedPages: []int{1},
 		Parts: []library.VideoPartRecord{{CID: 922100, Page: 1, Title: "Old P1", Duration: 2, File: "P01.mp4"}},
 		Media: []library.MediaFile{{Role: "video", Path: "P01.mp4", Bytes: int64(len("old-local-v1"))}},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	detail := site.VideoDetail{
 		BVID: "BV1audrep001", AID: 922001, Title: "New Title", Duration: 2,

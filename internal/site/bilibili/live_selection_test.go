@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"testing"
+
+	"trace.invalid/trace/internal/testutil"
 )
 
 func TestLiveSelectionChoosesHighestQualityBeforeCodec(t *testing.T) {
@@ -42,9 +44,7 @@ func TestLiveSelectionChoosesHighestQualityBeforeCodec(t *testing.T) {
 				})
 			}), -1)
 			selected, err := client.LiveRoomPlayInfo(context.Background(), 9001, []string{"avc", "hevc"})
-			if err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, err)
 			if selected.Quality != 10000 || selected.Codec != tc.wantCode || selected.QualityName != "测试原画" {
 				t.Fatalf("highest available quality and matching description were not selected: %+v", selected)
 			}

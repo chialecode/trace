@@ -76,16 +76,16 @@ func TestDiscoverMatchingAddrsFiltersNodeChannelAndOrdersIPv4First(t *testing.T)
 	fb := &fakeBrowser{
 		onStart: func(onFound func(host string, port int, node, channel string), _ func(string)) {
 			// Wrong node -> ignored.
-			onFound("192.168.1.99", 47382, "other-node", "dev")
+			onFound("192.168.1.99", 47382, "other-node", "stable")
 			// Wrong channel -> ignored.
-			onFound("192.168.1.98", 47381, "node-pc-1", "stable")
+			onFound("192.168.1.98", 47381, "node-pc-1", "dev")
 			// Public IP -> rejected.
-			onFound("8.8.8.8", 47382, "node-pc-1", "dev")
+			onFound("8.8.8.8", 47382, "node-pc-1", "stable")
 			// Valid IPv6 ULA and IPv4 private (plus duplicate) -> IPv4 preferred first.
-			onFound("fd00::20", 47382, "node-pc-1", "dev")
-			onFound("192.168.1.55", 47382, "node-pc-1", "dev")
-			onFound("192.168.1.55", 47382, "node-pc-1", "dev")
-			onFound("100.88.1.2", 47382, "node-pc-1", "dev")
+			onFound("fd00::20", 47382, "node-pc-1", "stable")
+			onFound("192.168.1.55", 47382, "node-pc-1", "stable")
+			onFound("192.168.1.55", 47382, "node-pc-1", "stable")
+			onFound("100.88.1.2", 47382, "node-pc-1", "stable")
 		},
 	}
 	SetBrowserFactoryForTest(func() (Browser, error) { return fb, nil })
@@ -93,7 +93,7 @@ func TestDiscoverMatchingAddrsFiltersNodeChannelAndOrdersIPv4First(t *testing.T)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	addrs, err := DiscoverMatchingAddrs(ctx, "node-pc-1", "dev")
+	addrs, err := DiscoverMatchingAddrs(ctx, "node-pc-1", "stable")
 	if err != nil {
 		t.Fatalf("DiscoverMatchingAddrs: %v", err)
 	}

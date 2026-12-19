@@ -74,7 +74,7 @@ func TestWeiboRemoveWatermarkDynamicToggleCacheClearAndSnapshotSync(t *testing.T
 	cacheDir := filepath.Join(base, "cache")
 	loc := appdirs.Locations{
 		Mode:            "test",
-		Channel:         "dev",
+		Channel:         "test",
 		AppName:         "trace-test",
 		DataDir:         dataDir,
 		DefaultCacheDir: cacheDir,

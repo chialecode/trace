@@ -322,7 +322,7 @@ func (b *Backend) ReconcileAutostart() (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	if exists && strings.EqualFold(strings.TrimSpace(existing), strings.TrimSpace(eval.Command)) {
+	if exists && strings.TrimSpace(existing) == eval.Command {
 		return false, nil
 	}
 	if err := b.autostartReg.Set(eval.ValueName, eval.Command); err != nil {

@@ -12,6 +12,7 @@ import (
 	"trace.invalid/trace/internal/download"
 	"trace.invalid/trace/internal/library"
 	"trace.invalid/trace/internal/service"
+	"trace.invalid/trace/internal/testutil"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -647,12 +648,8 @@ func TestOfflineDetailQuietIgnoredMissingAndSkipAutoRecheckNotice(t *testing.T) 
 
 	// Seed a Weibo offline item with IgnoredMissing + SkipAutoRecheck.
 	wbDir := filepath.Join(cacheRoot, "weibo", "5001_synth", "posts", "53000001")
-	if err := os.MkdirAll(wbDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(wbDir, "img_01.jpg"), []byte("synth-img"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(wbDir, 0o700))
+	testutil.NoError(t, os.WriteFile(filepath.Join(wbDir, "img_01.jpg"), []byte("synth-img"), 0o600))
 	wbSaved, err := rawBackend.LibraryStore().SaveItem(wbDir, library.ItemMetadata{
 		Version:                1,
 		ID:                     "53000001",
@@ -673,18 +670,12 @@ func TestOfflineDetailQuietIgnoredMissingAndSkipAutoRecheckNotice(t *testing.T) 
 			{Item: "images/05.jpg", Reason: "V+ 专属原图受限 (forbidden)"},
 		},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	// Seed a X offline item with SkipAutoRecheck only (kept local cache without ignored missing).
 	xDir := filepath.Join(cacheRoot, "x", "9001_synth", "posts", "1900005001")
-	if err := os.MkdirAll(xDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(xDir, "img_01.jpg"), []byte("synth-img"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(xDir, 0o700))
+	testutil.NoError(t, os.WriteFile(filepath.Join(xDir, "img_01.jpg"), []byte("synth-img"), 0o600))
 	xSaved, err := rawBackend.LibraryStore().SaveItem(xDir, library.ItemMetadata{
 		Version:                1,
 		ID:                     "1900005001",
@@ -701,20 +692,14 @@ func TestOfflineDetailQuietIgnoredMissingAndSkipAutoRecheckNotice(t *testing.T) 
 		SkipAutoRecheck:        true,
 		SkipAutoRecheckVersion: library.SiteCacheStandardVersion("x", "dynamic"),
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	// Seed version-released items (legacy version 0 < current standard):
 	// (a) without IgnoredMissing -> must NOT falsely claim paused;
 	// (b) with IgnoredMissing -> shows quiet pending-recheck hint without resume button.
 	relCleanDir := filepath.Join(cacheRoot, "x", "9001_synth", "posts", "1900005002")
-	if err := os.MkdirAll(relCleanDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(relCleanDir, "img_01.jpg"), []byte("synth-img"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(relCleanDir, 0o700))
+	testutil.NoError(t, os.WriteFile(filepath.Join(relCleanDir, "img_01.jpg"), []byte("synth-img"), 0o600))
 	xReleasedClean, err := rawBackend.LibraryStore().SaveItem(relCleanDir, library.ItemMetadata{
 		Version:                1,
 		ID:                     "1900005002",
@@ -731,16 +716,10 @@ func TestOfflineDetailQuietIgnoredMissingAndSkipAutoRecheckNotice(t *testing.T) 
 		SkipAutoRecheck:        true,
 		SkipAutoRecheckVersion: 0,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	relIgnDir := filepath.Join(cacheRoot, "weibo", "5001_synth", "posts", "53000002")
-	if err := os.MkdirAll(relIgnDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(relIgnDir, "img_01.jpg"), []byte("synth-img"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(relIgnDir, 0o700))
+	testutil.NoError(t, os.WriteFile(filepath.Join(relIgnDir, "img_01.jpg"), []byte("synth-img"), 0o600))
 	wbReleasedIgnored, err := rawBackend.LibraryStore().SaveItem(relIgnDir, library.ItemMetadata{
 		Version:                1,
 		ID:                     "53000002",
@@ -758,9 +737,7 @@ func TestOfflineDetailQuietIgnoredMissingAndSkipAutoRecheckNotice(t *testing.T) 
 		SkipAutoRecheckVersion: 0,
 		IgnoredMissing:         []library.MissingRecord{{Item: "images/03.jpg", Reason: "原图已失效"}},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	// 1. Weibo offline /library/item shows quiet muted strip, resume button, and expands IgnoredMissing list.
 	app.OpenLibraryItemDetail(wbSaved)

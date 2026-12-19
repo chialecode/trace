@@ -33,7 +33,7 @@ func isReleaseChannel(channel string) bool {
 }
 
 // QuietMode resolves the effective quiet mode for the given channel.
-// Quiet mode is only active on dev/source channels; release/stable ignores TRACE_QUIET.
+// Quiet mode is only active on the isolated test identity; release/stable ignores TRACE_QUIET.
 func QuietMode(channel string) string {
 	if isReleaseChannel(channel) {
 		return ""
@@ -51,6 +51,7 @@ func QuietMode(channel string) string {
 
 // RuntimeStateSnapshot records window, tray, memory, and focus state for smoke tests and diagnostics.
 type RuntimeStateSnapshot struct {
+	CompiledChannel        string   `json:"compiledChannel"`
 	PID                    int      `json:"pid"`
 	AppName                string   `json:"appName"`
 	DisplayName            string   `json:"displayName"`
@@ -181,7 +182,7 @@ func Run() error {
 		return fmt.Errorf("shell: resolve appdirs: %w", err)
 	}
 
-	// Set lowercase application name BEFORE RequestSingleInstanceLock and SetPath (DEC-029).
+	// Set lowercase application name BEFORE RequestSingleInstanceLock and SetPath (DEC-117).
 	build := appdirs.BuildInfo()
 	mygo.App.SetName(loc.AppName)
 	mygo.App.SetVersion(build.Version)
@@ -199,6 +200,16 @@ func Run() error {
 	// is nothing to do, and this launch must not start one.
 	if launch.QuitForUpdate {
 		return nil
+	}
+
+	// A standalone installer may be launched without tools/package.
+	local := os.Getenv("LOCALAPPDATA")
+	installedProfile := loc.Mode == "installed" && loc.Channel == "stable" && appdirs.CompiledChannel() == "stable" &&
+		build.Version != appdirs.UnversionedBuild && local != "" && loc.DataDir == filepath.Join(local, appdirs.BrandDir)
+	if installedProfile {
+		if err := appdirs.ImportLegacyData(local); err != nil {
+			return err
+		}
 	}
 
 	// Ensure directories and acquire exclusive app.lock inside DataDir.
@@ -253,10 +264,9 @@ func Run() error {
 	site.SetSystemProxyFunc(netproxy.Proxy)
 	autostartReg := selectAutostartRegistry(loc, build.Version, QuietMode(loc.Channel))
 	backend, err = service.NewBackend(service.Options{
-		Locations:           loc,
-		InstalledDevVersion: service.ReadSystemInstalledDevVersion,
-		AutostartRegistry:   autostartReg,
-		FrameExtractor:      player.ExtractVideoFrameJPEG,
+		Locations:         loc,
+		AutostartRegistry: autostartReg,
+		FrameExtractor:    player.ExtractVideoFrameJPEG,
 	})
 	if err != nil {
 		if storage.IsNewerData(err) {
@@ -283,8 +293,15 @@ func Run() error {
 	}
 	if synced, err := backend.ReconcileAutostart(); err != nil {
 		backend.Logf("sync autostart entry: %v", err)
-	} else if synced {
-		backend.Logf("autostart entry synced for %s", loc.Channel)
+	} else {
+		if synced {
+			backend.Logf("autostart entry synced for %s", loc.Channel)
+		}
+		if installedProfile && autostartReg != nil {
+			if err := finishLegacyStartup(local, autostartReg); err != nil {
+				backend.Logf("retire legacy autostart: %v", err)
+			}
+		}
 	}
 	sh.evaluateStartupOfflineLiveGap(decision, startupNow)
 	var updateCtx context.Context
@@ -361,6 +378,32 @@ func audioSinkForQuiet(quiet string) player.AudioSink {
 		return player.NewNullAudioSink()
 	}
 	return player.NewMyGoAudioSink()
+}
+
+// Retire only the exact Run command installed by TRACE Dev. A registry error
+// leaves the marker in place for the next successful startup.
+func finishLegacyStartup(local string, reg service.AutostartRegistry) error {
+	marker := filepath.Join(local, appdirs.BrandDir, appdirs.LegacyStartupPending)
+	if _, err := os.Stat(marker); os.IsNotExist(err) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	name := appdirs.LegacyIdentifier
+	current, exists, err := reg.Get(name)
+	if err != nil {
+		return err
+	}
+	expected, err := service.BuildAutostartCommand(filepath.Join(local, "Programs", "trace-dev", "trace.exe"), runtime.GOOS)
+	if err != nil {
+		return err
+	}
+	if exists && strings.EqualFold(current, expected) {
+		if err := reg.Delete(name); err != nil {
+			return err
+		}
+	}
+	return os.Remove(marker)
 }
 
 // selectAutostartRegistry enforces defense-in-depth so portable, source
@@ -739,7 +782,7 @@ func (s *Shell) HandleSecondInstance(args []string) {
 
 	launch := ParseLaunchArgs(args)
 	if launch.QuitForUpdate {
-		s.QuitForUpdate("dev-install", false)
+		s.QuitForUpdate("local-install", false)
 		return
 	}
 	if quitting || launch.Background {
@@ -1056,6 +1099,7 @@ func (s *Shell) Snapshot() RuntimeStateSnapshot {
 		AppName:                s.loc.AppName,
 		DisplayName:            s.loc.DisplayName,
 		Channel:                s.loc.Channel,
+		CompiledChannel:        appdirs.CompiledChannel(),
 		Mode:                   s.loc.Mode,
 		QuietMode:              s.quiet,
 		DataDir:                s.loc.DataDir,

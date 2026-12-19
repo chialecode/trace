@@ -19,6 +19,7 @@ import (
 	"trace.invalid/trace/internal/site/weibo"
 	"trace.invalid/trace/internal/site/x"
 	"trace.invalid/trace/internal/storage"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func TestStartupStockSelfHealMediaIDOfflineBackfillAndInspectFlow(t *testing.T) {
@@ -35,9 +36,7 @@ func TestStartupStockSelfHealMediaIDOfflineBackfillAndInspectFlow(t *testing.T) 
 		CredentialsDir:  filepath.Join(dataDir, "credentials"),
 		LogsDir:         filepath.Join(dataDir, "logs"),
 	}
-	if err := appdirs.EnsureDirectories(loc); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, appdirs.EnsureDirectories(loc))
 	if _, _, _, err := settings.Open(filepath.Join(dataDir, "settings.json"), cacheDir); err != nil {
 		t.Fatal(err)
 	}
@@ -54,9 +53,7 @@ func TestStartupStockSelfHealMediaIDOfflineBackfillAndInspectFlow(t *testing.T) 
 	writeTestBytes(t, filepath.Join(dataDir, selfHealFileName), seedSHBytes)
 
 	db, _, _, err := storage.OpenSQLite(filepath.Join(dataDir, "library.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	libStore, err := library.OpenWithOptions(db, cacheDir, dataDir, library.OpenOptions{DeferSwapRecovery: true})
 	if err != nil {
 		db.Close()
@@ -507,9 +504,7 @@ func TestStartupStockSelfHealMediaIDOfflineBackfillAndInspectFlow(t *testing.T) 
 		NotePages: []library.NotePageRecord{{Index: 1, Kind: "image", Image: "images/01.jpg", Width: 80, Height: 60}},
 		Media:     []library.MediaFile{{Role: "image", Path: "images/01.jpg", Bytes: int64(len(img)), SHA256: sha256HexSelfHealTest(img), Width: 80, Height: 60}},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if err := backend.Close(); err != nil {
 		t.Fatalf("backend.Close #1: %v", err)
 	}

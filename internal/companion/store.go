@@ -593,6 +593,11 @@ func normalizeDevices(in []DeviceRecord) []DeviceRecord {
 		if d.ID == "" || len(d.TokenHash) != 64 || seen[d.ID] {
 			continue
 		}
+		ch, ok := companionapi.NormalizeChannel(d.Channel)
+		if !ok {
+			continue
+		}
+		d.Channel = ch
 		seen[d.ID] = true
 		d.Name = sanitizeLabel(d.Name, 64)
 		if d.Name == "" {
@@ -600,9 +605,6 @@ func normalizeDevices(in []DeviceRecord) []DeviceRecord {
 		}
 		d.Model = sanitizeLabel(d.Model, 64)
 		d.Platform = sanitizeLabel(d.Platform, 32)
-		if ch, ok := companionapi.NormalizeChannel(d.Channel); ok {
-			d.Channel = ch
-		}
 		if len(d.HomePositions) > 0 {
 			clean := make(map[string]uistate.HomePosition, len(d.HomePositions))
 			for k, p := range d.HomePositions {

@@ -21,6 +21,7 @@ import (
 	"trace.invalid/trace/internal/site"
 	"trace.invalid/trace/internal/site/bilibili"
 	"trace.invalid/trace/internal/storage"
+	"trace.invalid/trace/internal/testutil"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -97,13 +98,9 @@ func TestParsePageCenteredInputAndHistorySidebar(t *testing.T) {
 	raw := app.backend.(*service.Backend)
 	hist := raw.HistoryStore()
 	avThumb, err := hist.SaveThumb("video", "BV1ParseHist1", "avatar", ".png", buildTestPNGBytes())
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	cvThumb, err := hist.SaveThumb("video", "BV1ParseHist1", "cover", ".png", buildTestPNGBytes())
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if err := hist.Record(storage.HistoryEntry{
 		Site:         "bilibili",
 		Kind:         "video",
@@ -185,18 +182,14 @@ func TestParsePageCenteredInputAndHistorySidebar(t *testing.T) {
 	if !app.HistoryClearConfirmOpen {
 		t.Fatal("expected inline confirmation before clearing history")
 	}
-	if err := tt.Click("取消清空历史"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("取消清空历史"))
 	tt.Frame()
 	if len(app.HistoryItems) != 1 {
 		t.Fatalf("canceling clear removed history: got %d", len(app.HistoryItems))
 	}
 
 	// Clicking a history row opens its canonical URL.
-	if err := tt.Click("历史打开：MS4wLjABAAAA_hist_user"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("历史打开：MS4wLjABAAAA_hist_user"))
 	waitUIIdle(t, app, posted)
 	opened := spy.openedURLs()
 	if len(opened) != 1 || opened[0] != "https://www.douyin.com/user/MS4wLjABAAAA_hist_user" {
@@ -207,9 +200,7 @@ func TestParsePageCenteredInputAndHistorySidebar(t *testing.T) {
 	tt.Frame()
 	chooseMenuItem(t, tt, "最近解析更多", "全部清空")
 	tt.Frame()
-	if err := tt.Click("确认清空历史"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("确认清空历史"))
 	tt.Frame()
 	if len(app.HistoryItems) != 0 {
 		t.Fatalf("expected 0 history items after confirming clear, got %d", len(app.HistoryItems))
@@ -283,9 +274,7 @@ func TestLibraryHasNoSortToggleAndIgnoresLegacyCachedAtSort(t *testing.T) {
 	// Write a raw v2 ui-state.json containing legacy "cached_at" field to verify silent ignore + no error.
 	statePath := filepath.Join(raw.Locations().DataDir, "ui-state.json")
 	legacyJSON := `{"version":2,"lastRoute":"/library","sortPref":"cached_at","librarySort":"cached_at"}`
-	if err := os.WriteFile(statePath, []byte(legacyJSON), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(statePath, []byte(legacyJSON), 0o600))
 
 	olderCachedLater := seedLibraryControlItem(t, app, library.ItemMetadata{
 		Site: "bilibili", Kind: "video", ID: "BV1OldPubNewCache", Title: "旧发布新缓存视频",
@@ -344,18 +333,12 @@ func TestLibraryOfflineNavigationNeverLeavesLibraryOrRequestsSite(t *testing.T) 
 
 	writeItem := func(relDir string, files map[string][]byte, meta library.ItemMetadata) library.ItemMetadata {
 		dir := filepath.Join(lib.CacheDir(), relDir)
-		if err := os.MkdirAll(dir, 0o700); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.MkdirAll(dir, 0o700))
 		for name, raw := range files {
-			if err := os.WriteFile(filepath.Join(dir, name), raw, 0o600); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, os.WriteFile(filepath.Join(dir, name), raw, 0o600))
 		}
 		saved, err := lib.SaveItem(dir, meta)
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		return saved
 	}
 
@@ -425,9 +408,7 @@ func TestLibraryOfflineNavigationNeverLeavesLibraryOrRequestsSite(t *testing.T) 
 	}
 
 	// 1. Click video thumbnail in Library -> opens PlayerOverlay on RouteLibrary.
-	if err := tt.Click("媒体缩略图 " + vidItem.ItemKey); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("媒体缩略图 "+vidItem.ItemKey))
 	drainPosted(posted)
 	tt.Frame()
 	if !app.PlayerOverlay.Open || app.CurrentRoute != RouteLibrary {
@@ -438,9 +419,7 @@ func TestLibraryOfflineNavigationNeverLeavesLibraryOrRequestsSite(t *testing.T) 
 	tt.Frame()
 
 	// 2. Click image tile in Library -> opens ImageViewer on RouteLibrary.
-	if err := tt.Click("媒体缩略图 " + dynItem.ItemKey); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("媒体缩略图 "+dynItem.ItemKey))
 	drainPosted(posted)
 	tt.Frame()
 	if !app.ImageViewer.Open || app.CurrentRoute != RouteLibrary {
@@ -469,9 +448,7 @@ func TestLibraryOfflineNavigationNeverLeavesLibraryOrRequestsSite(t *testing.T) 
 			t.Fatalf("offline video detail exposed network control %q", netOnly)
 		}
 	}
-	if err := tt.Click("播放分P 1"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("播放分P 1"))
 	drainPosted(posted)
 	if !app.PlayerOverlay.Open {
 		t.Fatal("clicking 播放分P 1 did not open local player")
@@ -481,9 +458,7 @@ func TestLibraryOfflineNavigationNeverLeavesLibraryOrRequestsSite(t *testing.T) 
 	assertOfflineLibraryState("video detail part play")
 
 	// 4. Press Back -> returns to RouteLibrary with exact filter and scroll row intact!
-	if err := tt.Click("返回"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("返回"))
 	tt.Frame()
 	if app.CurrentRoute != RouteLibrary || app.LibrarySiteFilter != string(site.Bilibili) {
 		t.Fatalf("Back from RouteLibraryItem lost library route/filter: route=%s site=%s", app.CurrentRoute, app.LibrarySiteFilter)
@@ -496,18 +471,14 @@ func TestLibraryOfflineNavigationNeverLeavesLibraryOrRequestsSite(t *testing.T) 
 	// 5. Dynamic detail (image + referenced video), Recording detail (segment), and Douyin note detail.
 	app.OpenLibraryItemDetail(dynItem)
 	tt.Frame()
-	if err := tt.Click("查看图片 1"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("查看图片 1"))
 	drainPosted(posted)
 	if !app.ImageViewer.Open {
 		t.Fatal("clicking image in offline dynamic detail did not open ImageViewer")
 	}
 	app.closeImageViewer()
 	tt.Frame()
-	if err := tt.Click("播放视频卡片：" + vidItem.ItemKey); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("播放视频卡片："+vidItem.ItemKey))
 	drainPosted(posted)
 	if !app.PlayerOverlay.Open {
 		t.Fatal("clicking cached video card in offline dynamic detail did not open PlayerOverlay")
@@ -518,9 +489,7 @@ func TestLibraryOfflineNavigationNeverLeavesLibraryOrRequestsSite(t *testing.T) 
 
 	app.OpenLibraryItemDetail(recItem)
 	tt.Frame()
-	if err := tt.Click("播放录像片段：" + recItem.ItemKey + ":part-001.mp4"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("播放录像片段："+recItem.ItemKey+":part-001.mp4"))
 	drainPosted(posted)
 	if !app.PlayerOverlay.Open {
 		t.Fatal("clicking segment in offline recording detail did not open PlayerOverlay")
@@ -531,9 +500,7 @@ func TestLibraryOfflineNavigationNeverLeavesLibraryOrRequestsSite(t *testing.T) 
 
 	app.OpenLibraryItemDetail(dyNote)
 	tt.Frame()
-	if err := tt.Click("查看图文页 1"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("查看图文页 1"))
 	drainPosted(posted)
 	if !app.ImageViewer.Open {
 		t.Fatal("clicking note page in offline Douyin detail did not open ImageViewer")
@@ -714,25 +681,17 @@ func TestTasksSidebarSectionsAndCacheQueueDetail(t *testing.T) {
 	lib := raw.LibraryStore()
 
 	mp4Bytes, err := download.BuildSyntheticVideoM4S(12, 30)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	vidDir := filepath.Join(cacheDir, "bilibili", "20001", "videos", "BV1queue001")
-	if err := os.MkdirAll(vidDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(vidDir, "P01.mp4"), mp4Bytes, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(vidDir, 0o700))
+	testutil.NoError(t, os.WriteFile(filepath.Join(vidDir, "P01.mp4"), mp4Bytes, 0o600))
 	cachedVid, err := lib.SaveItem(vidDir, library.ItemMetadata{
 		Site: "bilibili", Kind: "video", ID: "BV1queue001", RawID: "BV1queue001", Title: "队列刚缓存好的视频",
 		PubTs: 1710002000,
 		Parts: []library.VideoPartRecord{{Page: 1, CID: 1, Title: "P1", File: "P01.mp4", Duration: 2}},
 		Media: []library.MediaFile{{Role: "video", Path: "P01.mp4", Duration: 2}},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	stub := &tasksQueueAndLiveStub{
 		spyOfflineLibraryBackend: &spyOfflineLibraryBackend{BackendAPI: app.backend},
@@ -802,9 +761,7 @@ func TestTasksSidebarSectionsAndCacheQueueDetail(t *testing.T) {
 	}
 
 	// Switch to 缓存队列 sub-tab inside 进行中: lists every queue as a card, closed.
-	if err := tt.Click("进行中子标签：缓存队列"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("进行中子标签：缓存队列"))
 	tt.Frame()
 	for _, must := range []string{"缓存队列卡片：cq_run", "缓存队列卡片：cq_backoff", "队列详情站点：cq_run", "队列详情计数：cq_run", "暂停缓存队列：cq_run", "取消缓存队列：cq_run"} {
 		if _, ok := tt.Find(must); !ok {
@@ -817,18 +774,14 @@ func TestTasksSidebarSectionsAndCacheQueueDetail(t *testing.T) {
 	if !tt.HasText("取消或移除队列不会删除已缓存到媒体库的内容") {
 		t.Fatal("expected cancel safety explanation on the queue page")
 	}
-	if err := tt.Click("展开缓存队列：cq_run"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("展开缓存队列：cq_run"))
 	tt.Frame()
 	if _, ok := tt.Find("队列最近缓存：" + cachedVid.ItemKey); !ok {
 		t.Fatal("opening the queue card does not show its recent items")
 	}
 
 	// Click recent cached item -> opens local player without site requests.
-	if err := tt.Click("队列最近缓存：" + cachedVid.ItemKey); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("队列最近缓存："+cachedVid.ItemKey))
 	drainPosted(posted)
 	tt.Frame()
 	if !app.PlayerOverlay.Open {
@@ -841,28 +794,20 @@ func TestTasksSidebarSectionsAndCacheQueueDetail(t *testing.T) {
 	}
 
 	// Pause -> Resume -> Cancel (preserving cached library items).
-	if err := tt.Click("暂停缓存队列：cq_run"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("暂停缓存队列：cq_run"))
 	tt.Frame()
 	if _, ok := tt.Find("继续缓存队列：cq_run"); !ok {
 		t.Fatal("expected 继续 button after pausing queue task")
 	}
-	if err := tt.Click("继续缓存队列：cq_run"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("继续缓存队列：cq_run"))
 	tt.Frame()
-	if err := tt.Click("取消缓存队列：cq_run"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("取消缓存队列：cq_run"))
 	tt.Frame()
 	if _, stillCached, err := lib.GetItem(cachedVid.ItemKey); err != nil || !stillCached {
 		t.Fatalf("canceling cache queue task must not delete cached library items: ok=%v err=%v", stillCached, err)
 	}
 	// A canceled queue can be removed from the list; its items stay.
-	if err := tt.Click("移除缓存队列：cq_run"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("移除缓存队列：cq_run"))
 	tt.Frame()
 	if _, ok := tt.Find("缓存队列卡片：cq_run"); ok {
 		t.Fatal("the removed queue is still listed")
@@ -872,9 +817,7 @@ func TestTasksSidebarSectionsAndCacheQueueDetail(t *testing.T) {
 	}
 
 	// Switch to Live section via sidebar.
-	if err := tt.Click("任务侧栏：直播"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("任务侧栏：直播"))
 	tt.Frame()
 	if _, ok := tt.Find("录制站点：bilibili:9002"); !ok {
 		t.Fatal("expected active live recording row in Live section")
@@ -890,9 +833,7 @@ func TestTasksSidebarSectionsAndCacheQueueDetail(t *testing.T) {
 	if !ok || centerRect.X+centerRect.W > 720.5 {
 		t.Fatalf("narrow /tasks overflowed horizontally: %+v", centerRect)
 	}
-	if err := ttNarrow.Click("任务分段：进行中"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, ttNarrow.Click("任务分段：进行中"))
 	ttNarrow.Frame()
 	if app.effectiveTasksSection() != TasksSectionActive {
 		t.Fatalf("narrow segment switch failed: %s", app.effectiveTasksSection())
@@ -902,9 +843,7 @@ func TestTasksSidebarSectionsAndCacheQueueDetail(t *testing.T) {
 func buildGrowingVideoPartChunks(t *testing.T, numChunks int) (initAndFirst []byte, extraChunks [][]byte) {
 	t.Helper()
 	vRaw, err := download.BuildSyntheticVideoM4S(30, 30)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	parsed, err := mp4.DecodeFile(bytes.NewReader(vRaw), mp4.WithDecodeFlags(mp4.DecStartOnMoof))
 	if err != nil || parsed.Init == nil || len(parsed.Segments) == 0 {
 		t.Fatalf("DecodeFile synthetic m4s: %v", err)
@@ -920,9 +859,7 @@ func buildGrowingVideoPartChunks(t *testing.T, numChunks int) (initAndFirst []by
 	initAndFirst = vRaw
 	for idx := 1; idx < numChunks; idx++ {
 		frag, err := mp4.CreateFragment(uint32(idx+1), 1)
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		cur := uint64(idx) * durPerChunk
 		for _, s := range samples {
 			cp := s
@@ -931,9 +868,7 @@ func buildGrowingVideoPartChunks(t *testing.T, numChunks int) (initAndFirst []by
 			frag.AddFullSample(cp)
 		}
 		var buf bytes.Buffer
-		if err := frag.Encode(&buf); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, frag.Encode(&buf))
 		extraChunks = append(extraChunks, buf.Bytes())
 	}
 	return initAndFirst, extraChunks
@@ -956,9 +891,7 @@ func TestTasksLiveRecordingRealTimePreviewAndHandleRelease(t *testing.T) {
 	initAndFirst, moreChunks := buildGrowingVideoPartChunks(t, 4)
 
 	writerFile, err := os.OpenFile(partPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer func() { _ = writerFile.Close() }()
 	if _, err := writerFile.Write(initAndFirst); err != nil {
 		t.Fatal(err)
@@ -1019,18 +952,14 @@ func TestTasksLiveRecordingRealTimePreviewAndHandleRelease(t *testing.T) {
 	tt.Frame()
 
 	// 1. Unsupported recording honestly states "这场录制暂不支持实时预览".
-	if err := tt.Click("预览直播录制：douyin:live:77001"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("预览直播录制：douyin:live:77001"))
 	tt.Frame()
 	if _, ok := tt.Find("直播不支持实时预览提示"); !ok {
 		t.Fatal("expected unsupported live preview message for audio-only stream")
 	}
 
 	// 2. Click active fMP4 recording -> opens real OpenLivePreview without any site calls.
-	if err := tt.Click("预览直播录制：bilibili:live:9002"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("预览直播录制：bilibili:live:9002"))
 	deadline := time.Now().Add(15 * time.Second)
 	for time.Now().Before(deadline) {
 		drainPosted(posted)
@@ -1085,9 +1014,7 @@ func TestTasksLiveRecordingRealTimePreviewAndHandleRelease(t *testing.T) {
 	}
 
 	// 3. Leaving the Live section immediately closes preview and releases file handles.
-	if err := tt.Click("任务侧栏：进行中"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("任务侧栏：进行中"))
 	tt.Frame()
 	if app.LivePreviewKey != "" {
 		t.Fatalf("expected LivePreviewKey to clear on leaving live section, got %q", app.LivePreviewKey)
@@ -1097,19 +1024,13 @@ func TestTasksLiveRecordingRealTimePreviewAndHandleRelease(t *testing.T) {
 	if err := os.Rename(partPath, tempCheckPath); err != nil {
 		t.Fatalf("file handle still locked after leaving live preview tab: %v", err)
 	}
-	if err := os.Rename(tempCheckPath, partPath); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.Rename(tempCheckPath, partPath))
 
 	// 4. Re-open preview, then click "停止录制" (with only Bilibili recording left) -> handle released before StopLiveRecording renames .part!
 	app.LiveAccounts = nil
-	if err := tt.Click("任务侧栏：直播"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("任务侧栏：直播"))
 	tt.Frame()
-	if err := tt.Click("预览直播录制：bilibili:live:9002"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("预览直播录制：bilibili:live:9002"))
 	deadline = time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
 		drainPosted(posted)
@@ -1119,9 +1040,7 @@ func TestTasksLiveRecordingRealTimePreviewAndHandleRelease(t *testing.T) {
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	if err := tt.Click("任务停止录制 9002"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("任务停止录制 9002"))
 	waitUIIdle(t, app, posted)
 	tt.Frame()
 	if stopRenameErr != nil {

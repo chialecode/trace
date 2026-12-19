@@ -18,6 +18,7 @@ import (
 	"trace.invalid/trace/internal/download"
 	"trace.invalid/trace/internal/library"
 	"trace.invalid/trace/internal/subscription"
+	"trace.invalid/trace/internal/testutil"
 )
 
 const avatarTestSecUID = "MS4wLjABAAAA_synth_creator_acct_000002"
@@ -92,9 +93,7 @@ func TestDouyinSubscriptionKeepsALocalAvatar(t *testing.T) {
 	}
 	// An unrelated file in the folder is never removed.
 	other := filepath.Join(filepath.Dir(path), "notes.txt")
-	if err := os.WriteFile(other, []byte("mine"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(other, []byte("mine"), 0o600))
 	if err := h.backend.DeleteSubscription(sub.ID); err != nil {
 		t.Fatalf("DeleteSubscription: %v", err)
 	}
@@ -174,9 +173,7 @@ func TestCoAuthorDouyinWorkPlannerCachesAndPruneRetainsAvatar(t *testing.T) {
 
 	// Persist a co-authored item under subscribedSecUID's folder with Author = avatarTestSecUID.
 	itemDir := filepath.Join(h.backend.lib.CacheDir(), "douyin", "collab_folder", "works", "7350000000000000101")
-	if err := os.MkdirAll(itemDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(itemDir, 0o700))
 	saved, err := h.backend.lib.SaveItem(itemDir, library.ItemMetadata{
 		Version: 1,
 		Site:    "douyin",
@@ -251,9 +248,7 @@ func TestStaleLocalAvatarAndHistoryThumbNeverOverwrittenByExpiredPlaceholder(t *
 	}
 	phImg := image.NewPaletted(image.Rect(0, 0, 480, 360), palette)
 	var phBuf bytes.Buffer
-	if err := gif.Encode(&phBuf, phImg, nil); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, gif.Encode(&phBuf, phImg, nil))
 	placeholderGIF := phBuf.Bytes()
 
 	deadReqDone := make(chan struct{}, 8)
@@ -379,21 +374,15 @@ func TestAccountAvatarPathCacheAndSubscriptionCheckStatus(t *testing.T) {
 
 	// 1. AccountAvatarPath memoizes valid PNGs and detects overwrite/removal.
 	dir := h.backend.avatarDir()
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(dir, 0o700))
 	name := avatarFileName("bilibili", "424242")
 	path := filepath.Join(dir, name)
 
 	var pngBuf bytes.Buffer
 	img := image.NewNRGBA(image.Rect(0, 0, 4, 4))
 	img.Set(0, 0, color.NRGBA{R: 12, G: 34, B: 56, A: 255})
-	if err := png.Encode(&pngBuf, img); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(path, pngBuf.Bytes(), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, png.Encode(&pngBuf, img))
+	testutil.NoError(t, os.WriteFile(path, pngBuf.Bytes(), 0o600))
 
 	if got := h.backend.AccountAvatarPath("bilibili", "424242"); got != path {
 		t.Fatalf("first AccountAvatarPath = %q, want %q", got, path)
@@ -406,15 +395,11 @@ func TestAccountAvatarPathCacheAndSubscriptionCheckStatus(t *testing.T) {
 	}
 
 	// Overwriting with non-PNG invalid bytes changes size/mtime -> cache refreshes and rejects.
-	if err := os.WriteFile(path, []byte("not-a-valid-png"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(path, []byte("not-a-valid-png"), 0o600))
 	if got := h.backend.AccountAvatarPath("bilibili", "424242"); got != "" {
 		t.Fatalf("corrupted AccountAvatarPath = %q, want empty", got)
 	}
-	if err := os.Remove(path); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.Remove(path))
 	if got := h.backend.AccountAvatarPath("bilibili", "424242"); got != "" {
 		t.Fatalf("removed AccountAvatarPath = %q, want empty", got)
 	}

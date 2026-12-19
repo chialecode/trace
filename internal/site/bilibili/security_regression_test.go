@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"trace.invalid/trace/internal/site"
+	"trace.invalid/trace/internal/testutil"
 )
 
 type testRoundTripperFunc func(*http.Request) (*http.Response, error)
@@ -65,9 +66,7 @@ func TestBilibiliSecurityAndProtocolRegressions(t *testing.T) {
 			t.Fatal("LiveMediaHTTPClient missing CheckRedirect policy")
 		}
 		redirReq, err := http.NewRequest(http.MethodGet, vendorURL, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		redirReq.Header.Set("Cookie", "SESSDATA=secret")
 		redirReq.Header.Set("Authorization", "Bearer secret")
 		if err := liveClient.CheckRedirect(redirReq, []*http.Request{redirReq}); err != nil {
@@ -283,13 +282,9 @@ func TestBilibiliSecurityAndProtocolRegressions(t *testing.T) {
 			}
 		}), -1)
 		s1, err := client.StartQR(context.Background())
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		s2, err := client.StartQR(context.Background())
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		// Mark s2 as actively polling; polling stale s1 must NOT flip s2.Polling to false.
 		client.qrMu.Lock()
 		client.activeQR.Polling = true

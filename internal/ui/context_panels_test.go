@@ -5,6 +5,7 @@ import (
 
 	"trace.invalid/trace/internal/live"
 	"trace.invalid/trace/internal/subscription"
+	"trace.invalid/trace/internal/testutil"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -34,9 +35,7 @@ func TestLibraryFiltersLiveInTheContextPanel(t *testing.T) {
 	if _, leaked := tt.Find("筛选：已暂停自动补全"); leaked {
 		t.Fatal("Library context panel must NOT contain caching/backfill filter 筛选：已暂停自动补全")
 	}
-	if err := tt.Click("筛选类型：视频"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("筛选类型：视频"))
 	tt.Frame()
 	if app.LibraryKindFilter != "video" {
 		t.Fatalf("kind filter = %q after choosing 视频 in the panel", app.LibraryKindFilter)
@@ -67,9 +66,7 @@ func TestHomePanelListsLiveRooms(t *testing.T) {
 	defer cleanup()
 	seedUIFeed(t, app, 2)
 	sub, err := app.backend.CreateSubscription("直播中的UP", "", []subscription.AccountRef{{Site: "bilibili", UID: "4242", Name: "直播中的UP"}}, subscription.SubRules{})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	app.refreshSubscriptions()
 	app.LiveRooms = []live.RoomState{
 		{UID: 4242, Uname: "直播中的UP", RoomID: 5150, LiveStatus: 1, Title: "直播标题"},
@@ -92,9 +89,7 @@ func TestHomePanelListsLiveRooms(t *testing.T) {
 	if rows := app.homeSubscriptionRows(); len(rows) == 0 || rows[0].SubID != sub.ID || !app.homeSubLive(rows[0]) {
 		t.Fatalf("the live subscription is not first with its ring: %+v", rows)
 	}
-	if err := tt.Click("主页订阅：直播中的UP"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("主页订阅：直播中的UP"))
 	tt.Frame()
 	if app.CurrentRoute != RouteHome || app.HomeActorFilter == nil || app.HomeActorFilter.SubID != sub.ID {
 		t.Fatalf("a live row opened %s (%+v), want the subscription's feed on Home", app.CurrentRoute, app.HomeActorFilter)

@@ -9,18 +9,15 @@ import (
 
 	"trace.invalid/trace/internal/library"
 	"trace.invalid/trace/internal/site"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func TestStructuredLinksPersistenceBilibiliDynamicAndVideo(t *testing.T) {
 	t.Parallel()
 	videoM4S, err := BuildSyntheticVideoM4S(30, 30)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	audioM4S, err := BuildSyntheticAudioM4S(47)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	var base string
 	mgr, lib, server := setupDownloadEnv(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

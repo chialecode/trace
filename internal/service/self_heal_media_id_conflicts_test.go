@@ -13,6 +13,7 @@ import (
 	"trace.invalid/trace/internal/library"
 	"trace.invalid/trace/internal/settings"
 	"trace.invalid/trace/internal/storage"
+	"trace.invalid/trace/internal/testutil"
 )
 
 // Stock Weibo single videos cached before media IDs were recorded pick up the
@@ -31,9 +32,7 @@ func TestStartupMediaIDBackfillDismissesConflictsExplainedByMissingID(t *testing
 		DataDir: dataDir, DefaultCacheDir: cacheDir,
 		CredentialsDir: filepath.Join(dataDir, "credentials"), LogsDir: filepath.Join(dataDir, "logs"),
 	}
-	if err := appdirs.EnsureDirectories(loc); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, appdirs.EnsureDirectories(loc))
 	if _, _, _, err := settings.Open(filepath.Join(dataDir, "settings.json"), cacheDir); err != nil {
 		t.Fatal(err)
 	}
@@ -47,9 +46,7 @@ func TestStartupMediaIDBackfillDismissesConflictsExplainedByMissingID(t *testing
 	writeTestBytes(t, filepath.Join(dataDir, selfHealFileName), seedSH)
 
 	db, _, _, err := storage.OpenSQLite(filepath.Join(dataDir, "library.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	libStore, err := library.OpenWithOptions(db, cacheDir, dataDir, library.OpenOptions{DeferSwapRecovery: true})
 	if err != nil {
 		db.Close()
@@ -147,9 +144,7 @@ func TestStartupMediaIDBackfillDismissesConflictsExplainedByMissingID(t *testing
 	}
 
 	remaining, err := backend.ListCacheConflicts()
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	var remainingKeys []string
 	for _, c := range remaining {
 		remainingKeys = append(remainingKeys, c.ItemKey)

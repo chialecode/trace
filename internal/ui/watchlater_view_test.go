@@ -18,6 +18,7 @@ import (
 	"trace.invalid/trace/internal/service"
 	"trace.invalid/trace/internal/site/bilibili"
 	"trace.invalid/trace/internal/subscription"
+	"trace.invalid/trace/internal/testutil"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -79,9 +80,7 @@ func newWatchLaterTestStub(t *testing.T, base service.BackendAPI) *watchLaterTes
 			}
 		}
 		f, err := os.Create(p)
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		_ = png.Encode(f, im)
 		_ = f.Close()
 	}
@@ -797,9 +796,7 @@ func TestWatchLaterRailIconZeroBadgeAndResponsive(t *testing.T) {
 	}
 
 	// Click 7th icon-rail item -> /watchlater and verify responsive widths 1280 / 1000 / 720.
-	if err := tt.Click("稍后再看"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("稍后再看"))
 	tt.Frame()
 	if app.CurrentRoute != RouteWatchLater {
 		t.Fatalf("route = %s, want %s", app.CurrentRoute, RouteWatchLater)
@@ -840,9 +837,7 @@ func TestWatchLaterRailIconZeroBadgeAndResponsive(t *testing.T) {
 	}
 
 	// Switching to "已取消收藏" reveals the contextual action bar & "一键清理已取消收藏" button.
-	if err := tt.Click("稍后再看分组：已取消收藏"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("稍后再看分组：已取消收藏"))
 	tt.Frame()
 	for _, lbl := range []string{"已取消收藏操作栏", "一键清理已取消收藏"} {
 		if _, ok := tt.Find(lbl); !ok {
@@ -873,9 +868,7 @@ func TestWatchLaterRailIconZeroBadgeAndResponsive(t *testing.T) {
 	}
 
 	// Returning to "待整理" hides "一键清理已取消收藏".
-	if err := tt.Click("稍后再看分组：待整理"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("稍后再看分组：待整理"))
 	tt.Frame()
 	if _, ok := tt.Find("一键清理已取消收藏"); ok {
 		t.Fatal("一键清理已取消收藏 must be hidden outside 已取消收藏 bucket")
@@ -895,9 +888,7 @@ func TestWatchLaterAuthorPanelRetryPreservesItems(t *testing.T) {
 		t.Fatal("expected author error alongside loaded items")
 	}
 	stub.authorsErr = nil
-	if err := tt.Click("重试加载稍后再看"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("重试加载稍后再看"))
 	tt.Frame()
 	if _, ok := tt.Find("稍后再看来源：bilibili:88001"); !ok || app.WatchLater.LoadError != "" {
 		t.Fatal("retry did not restore author list")
@@ -967,9 +958,7 @@ func TestWatchLaterSourceActions(t *testing.T) {
 
 	tt := newTestTester(app.View, 1280, 860)
 	tt.Frame()
-	if err := tt.Click("稍后再看来源：bilibili:88001"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("稍后再看来源：bilibili:88001"))
 	tt.Frame()
 	for _, absent := range []string{"稍后再看视图切换", "稍后再看窄窗：按作者聚合", "稍后再看侧栏：按作者聚合"} {
 		if _, ok := tt.Find(absent); ok {
@@ -993,9 +982,7 @@ func TestWatchLaterSourceActions(t *testing.T) {
 	}
 
 	// Clicking "订阅并转入全部 N 条" opens Subscribe Picker pre-checked for Watch-Later import.
-	if err := tt.Click("订阅并转入作者：" + authorKey); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("订阅并转入作者："+authorKey))
 	tt.Frame()
 	if !app.SubscribePicker.Open || !app.SubscribePicker.WatchLaterPromote || app.SubscribePicker.WatchLaterCount.CachedCount != 3 {
 		t.Fatalf("subscribe picker state = %+v, want open + WatchLaterPromote=true + CachedCount=3", app.SubscribePicker)
@@ -1007,9 +994,7 @@ func TestWatchLaterSourceActions(t *testing.T) {
 	tt.Frame()
 
 	// Clicking "清空该作者" for an author with orphans opens the orphan-aware modal.
-	if err := tt.Click("清空该作者：" + authorKey); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("清空该作者："+authorKey))
 	tt.Frame()
 	if !app.WatchLater.AuthorClean.Open {
 		t.Fatal("expected AuthorClean modal to open")
@@ -1045,9 +1030,7 @@ func TestWatchLaterOrphanProtectionDeleteModal(t *testing.T) {
 	}
 
 	// Primary safe CTA: promote to permanent Media Library without deleting.
-	if err := tt.Click("孤本转入媒体库永久归档"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("孤本转入媒体库永久归档"))
 	tt.Frame()
 	if len(stub.promoteKeys) != 1 || len(stub.deleteCalls) != 0 {
 		t.Fatalf("promoteKeys=%v deleteCalls=%v, want 1 promote and 0 deletes", stub.promoteKeys, stub.deleteCalls)
@@ -1056,9 +1039,7 @@ func TestWatchLaterOrphanProtectionDeleteModal(t *testing.T) {
 	// Re-open and explicitly confirm permanent delete -> allowDeleteOrphans MUST be true.
 	app.requestDeleteWatchLaterItem(stub.items[0])
 	tt.Frame()
-	if err := tt.Click("确认永久删除孤本"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("确认永久删除孤本"))
 	tt.Frame()
 	if len(stub.deleteCalls) != 1 || !stub.deleteCalls[0].allowOrphans {
 		t.Fatalf("expected explicit orphan delete with allowOrphans=true, got %+v", stub.deleteCalls)
@@ -1089,23 +1070,17 @@ func TestWatchLaterBatchCleanAndVerifyBanner(t *testing.T) {
 	if !tt.HasText("正在逐条核验失效状态 (3/12)") {
 		t.Fatal("expected running verification progress banner")
 	}
-	if err := tt.Click("暂停逐条核验"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("暂停逐条核验"))
 	tt.Frame()
 	if stub.pauseCalls != 1 || app.WatchLater.VerifyStatus.State != service.WatchLaterVerifyPaused {
 		t.Fatalf("pauseCalls=%d state=%s", stub.pauseCalls, app.WatchLater.VerifyStatus.State)
 	}
-	if err := tt.Click("继续逐条核验"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("继续逐条核验"))
 	tt.Frame()
 	if stub.resumeCalls != 1 || app.WatchLater.VerifyStatus.State != service.WatchLaterVerifyRunning {
 		t.Fatalf("resumeCalls=%d state=%s", stub.resumeCalls, app.WatchLater.VerifyStatus.State)
 	}
-	if err := tt.Click("取消逐条核验"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("取消逐条核验"))
 	tt.Frame()
 	if stub.cancelCalls != 1 {
 		t.Fatalf("cancelCalls=%d, want 1", stub.cancelCalls)
@@ -1113,13 +1088,9 @@ func TestWatchLaterBatchCleanAndVerifyBanner(t *testing.T) {
 
 	// Switch to "已取消收藏" and open batch clean modal ("一键清理已取消收藏"):
 	// dry-run preview skips orphans by default.
-	if err := tt.Click("稍后再看分组：已取消收藏"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("稍后再看分组：已取消收藏"))
 	tt.Frame()
-	if err := tt.Click("一键清理已取消收藏"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("一键清理已取消收藏"))
 	tt.Frame()
 	if !app.WatchLater.CleanModal.Open || app.WatchLater.CleanModal.IncludeOrphans {
 		t.Fatalf("clean modal state = %+v", app.WatchLater.CleanModal)
@@ -1130,9 +1101,7 @@ func TestWatchLaterBatchCleanAndVerifyBanner(t *testing.T) {
 	if !tt.HasText("自动跳过 1 条源站已失效的本机孤本") {
 		t.Fatal("expected clean modal to show skipped orphan protection notice")
 	}
-	if err := tt.Click("确认批量清理稍后再看"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("确认批量清理稍后再看"))
 	tt.Frame()
 	if len(stub.cleanCalls) < 2 {
 		t.Fatalf("expected dry-run + execute clean calls, got %+v", stub.cleanCalls)
@@ -1163,9 +1132,7 @@ func TestWatchLaterSubscribePickerAutoImportAndUserPagePill(t *testing.T) {
 	}
 
 	// Clicking the pill opens Subscribe Picker with auto-import checked by default.
-	if err := tt.Click(pillLabel); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click(pillLabel))
 	tt.Frame()
 	if !app.SubscribePicker.Open || !app.SubscribePicker.WatchLaterPromote {
 		t.Fatalf("expected SubscribePicker open + WatchLaterPromote=true, got %+v", app.SubscribePicker)
@@ -1175,9 +1142,7 @@ func TestWatchLaterSubscribePickerAutoImportAndUserPagePill(t *testing.T) {
 	}
 
 	// Confirming "新建订阅" promotes all cached Watch-Later items for that author.
-	if err := tt.Click("新建订阅"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("新建订阅"))
 	tt.Frame()
 	if len(stub.promoteAuthors) != 1 || stub.promoteAuthors[0] != "bilibili:88001" {
 		t.Fatalf("expected PromoteWatchLaterByAuthor(bilibili:88001), got %v", stub.promoteAuthors)
@@ -1195,9 +1160,7 @@ func TestWatchLaterSubscribePickerAutoImportAndUserPagePill(t *testing.T) {
 	app.OpenSubscribePicker(subscription.AccountRef{Site: "weibo", UID: "55002", Name: "摄影博主B"})
 	app.SubscribePicker.WatchLaterPromote = false
 	tt.Frame()
-	if err := tt.Click("新建订阅"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("新建订阅"))
 	tt.Frame()
 	if len(stub.promoteAuthors) != 1 {
 		t.Fatalf("expected no promotion when checkbox unchecked, got %v", stub.promoteAuthors)
@@ -1225,9 +1188,7 @@ func TestWatchLaterNoListShortcutsAndIMESafety(t *testing.T) {
 	// IME composition / focused search input MUST suppress all single-key shortcuts!
 	prevPromote := len(stub.promoteKeys)
 	prevSelected := app.WatchLater.SelectedKey
-	if err := tt.Click("稍后再看搜索框"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("稍后再看搜索框"))
 	tt.Frame()
 	tt.Compose("j", 1)
 	tt.Key(0, ui.KeyJ)
@@ -1516,9 +1477,7 @@ func TestWatchLaterPromotePartialAndFullFailureHandling(t *testing.T) {
 	}
 	tt := newTestTester(app.View, 1280, 860)
 	tt.Frame()
-	if err := tt.Click("孤本转入媒体库永久归档"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("孤本转入媒体库永久归档"))
 	tt.Frame()
 
 	if !app.WatchLater.OrphanDelete.Open {
@@ -1841,9 +1800,7 @@ func TestWatchLaterCachingProgressViewAndActions(t *testing.T) {
 
 	tt := newTestTester(app.View, 1280, 900)
 	tt.Frame()
-	if err := tt.Click("稍后再看分组：缓存中 / 失败"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("稍后再看分组：缓存中 / 失败"))
 	tt.Frame()
 
 	// Verify dedicated progress layout is rendered and irrelevant inbox/toolbar controls are absent.
@@ -1898,9 +1855,7 @@ func TestWatchLaterCachingProgressViewAndActions(t *testing.T) {
 	}
 
 	// Expand per-file detail on downloading task and verify file breakdown renders.
-	if err := tt.Click("展开稍后再看任务详情：dl-wl-active-1"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("展开稍后再看任务详情：dl-wl-active-1"))
 	tt.Frame()
 	if _, ok := tt.Find("稍后再看任务详情面板：dl-wl-active-1"); !ok {
 		t.Fatal("expected expanded task detail panel")
@@ -1911,30 +1866,20 @@ func TestWatchLaterCachingProgressViewAndActions(t *testing.T) {
 		}
 	}
 	// Collapse detail cleanly.
-	if err := tt.Click("展开稍后再看任务详情：dl-wl-active-1"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("展开稍后再看任务详情：dl-wl-active-1"))
 	tt.Frame()
 	if _, ok := tt.Find("稍后再看任务详情面板：dl-wl-active-1"); ok {
 		t.Fatal("expected task detail panel to collapse")
 	}
 
 	// Pause active task, resume paused task, cancel queued task, retry single failed task.
-	if err := tt.Click("暂停稍后再看任务：dl-wl-active-1"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("暂停稍后再看任务：dl-wl-active-1"))
 	tt.Frame()
-	if err := tt.Click("继续稍后再看任务：dl-wl-paused-3"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("继续稍后再看任务：dl-wl-paused-3"))
 	tt.Frame()
-	if err := tt.Click("取消稍后再看任务：dl-wl-queued-2"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("取消稍后再看任务：dl-wl-queued-2"))
 	tt.Frame()
-	if err := tt.Click("重试稍后再看任务：dl-wl-failed-4"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("重试稍后再看任务：dl-wl-failed-4"))
 	tt.Frame()
 
 	stub.mu.Lock()
@@ -1954,9 +1899,7 @@ func TestWatchLaterCachingProgressViewAndActions(t *testing.T) {
 
 	// Clicking "移出" on a rescued-offline partial item MUST open orphan delete protection modal
 	// with locally downloaded Bytes (not un-downloaded TotalBytes)!
-	if err := tt.Click("移出稍后再看条目：weibo:dynamic:5090000005"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("移出稍后再看条目：weibo:dynamic:5090000005"))
 	tt.Frame()
 	if !app.WatchLater.OrphanDelete.Open {
 		t.Fatal("expected orphan delete protection modal when removing rescued offline partial entry")
@@ -1996,9 +1939,7 @@ func TestWatchLaterCachingProgressViewAndActions(t *testing.T) {
 	if !tt.HasText("全部重试失败 (1)") {
 		t.Fatal("expected site-scoped button 全部重试失败 (1) under weibo filter")
 	}
-	if err := tt.Click("全部重试失败的稍后再看"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("全部重试失败的稍后再看"))
 	tt.Frame()
 	stub.mu.Lock()
 	retrySites := append([]string(nil), stub.retryAllFailedSites...)
@@ -2017,9 +1958,7 @@ func TestWatchLaterCachingProgressViewAndActions(t *testing.T) {
 	if !tt.HasText("全部继续 (1)") {
 		t.Fatal("expected 全部继续 (1) button while one task is paused")
 	}
-	if err := tt.Click("全部继续已暂停的稍后再看"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("全部继续已暂停的稍后再看"))
 	tt.Frame()
 	app.refreshWatchLaterTasksSync()
 	tt.Frame()
@@ -2041,9 +1980,7 @@ func TestWatchLaterCachingProgressViewAndActions(t *testing.T) {
 
 	// "全部继续缓存" asks for confirmation first, then turns on the force-continue
 	// override; the button flips to "恢复自动让步" which turns it back off.
-	if err := tt.Click("全部继续缓存稍后再看（包括正在直播的站点）"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("全部继续缓存稍后再看（包括正在直播的站点）"))
 	tt.Frame()
 	if _, ok := tt.Find("全部继续缓存确认弹窗"); !ok {
 		t.Fatal("全部继续缓存 should open a confirmation dialog before changing anything")
@@ -2054,18 +1991,14 @@ func TestWatchLaterCachingProgressViewAndActions(t *testing.T) {
 	if callsBeforeConfirm != 0 {
 		t.Fatalf("force-continue called before confirmation: %d calls", callsBeforeConfirm)
 	}
-	if err := tt.Click("确认全部继续缓存"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("确认全部继续缓存"))
 	tt.Frame()
 	app.refreshWatchLaterTasksSync()
 	tt.Frame()
 	if !tt.HasText("恢复自动让步") {
 		t.Fatal("after confirming, the progress bar should offer 恢复自动让步")
 	}
-	if err := tt.Click("恢复稍后再看自动让步"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("恢复稍后再看自动让步"))
 	tt.Frame()
 	stub.mu.Lock()
 	forceCalls := append([]bool(nil), stub.forceContinueCalls...)

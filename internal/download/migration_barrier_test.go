@@ -4,15 +4,15 @@ import (
 	"net/http"
 	"testing"
 	"time"
+
+	"trace.invalid/trace/internal/testutil"
 )
 
 func TestAcquireIdleBarrierBlocksNewWorkWithoutDeadlockingReadsOrPauseAll(t *testing.T) {
 	t.Parallel()
 	mgr, _, _ := setupDownloadEnv(t, http.NotFoundHandler(), 1)
 	pausedTask, err := mgr.enqueueSingleTask(Task{Kind: "video", TargetID: "BV1barrier001"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if _, err := mgr.Pause(pausedTask.TaskID); err != nil {
 		t.Fatal(err)
 	}

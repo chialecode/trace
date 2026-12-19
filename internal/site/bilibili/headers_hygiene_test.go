@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"trace.invalid/trace/internal/credential"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func TestBilibiliTransportsEnableHTTP2(t *testing.T) {
@@ -269,9 +270,7 @@ func TestBilibiliDynamicHeadersOriginAndNonChromiumGuard(t *testing.T) {
 
 	// Non-Chromium (Firefox) UA omits Sec-Ch-Ua* headers.
 	ffStore, _, err := credential.Open(filepath.Join(t.TempDir(), "bili.bin"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if _, err := ffStore.SaveManual("SESSDATA=s1; bili_jct=c1; DedeUserID=10001", ""); err != nil {
 		t.Fatal(err)
 	}
@@ -306,9 +305,7 @@ func TestBilibiliPacingJitterInjectable(t *testing.T) {
 	defer srv.Close()
 
 	store, _, err := credential.Open(filepath.Join(t.TempDir(), "bili.bin"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if _, err := store.SaveManual("SESSDATA=s1; bili_jct=c1; DedeUserID=10001", ""); err != nil {
 		t.Fatal(err)
 	}

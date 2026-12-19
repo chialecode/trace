@@ -10,6 +10,7 @@ import (
 	"trace.invalid/trace/internal/appdirs"
 	"trace.invalid/trace/internal/site/bilibili"
 	"trace.invalid/trace/internal/subscription"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func TestRuntimeLogsRedactSignedURLsAndCredentialFields(t *testing.T) {
@@ -36,9 +37,7 @@ func TestRuntimeLogsRedactSignedURLsAndCredentialFields(t *testing.T) {
 	b.logInfo("live recover discarded_empty: site=bilibili room=1001 part=part-002.mp4.part bytes=1147")
 	b.logInfo("live record stop: site=bilibili room=1001 reason=schema_changed parts=1 bytes=1024 err=直播播放列表结构不完整")
 	raw, err := os.ReadFile(b.logPath)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if strings.Contains(string(raw), "synthetic-secret") {
 		t.Fatal("runtime log writer saved a signed URL or credential field")
 	}
@@ -53,9 +52,7 @@ func TestRuntimeLogsRedactSignedURLsAndCredentialFields(t *testing.T) {
 		}
 	}
 	// Old runtime logs also pass through the same boundary when displayed/copied.
-	if err := os.WriteFile(b.logPath, []byte("old auth_key=synthetic-secret\nnormal line\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(b.logPath, []byte("old auth_key=synthetic-secret\nnormal line\n"), 0o600))
 	lines, err := b.RecentLogs(500)
 	if err != nil || len(lines) != 2 || strings.Contains(strings.Join(lines, "\n"), "synthetic-secret") {
 		t.Fatalf("old runtime log redaction failed: lines=%d err=%v", len(lines), err)
@@ -66,9 +63,7 @@ func TestRecentLogsReadOnlyBoundedTailAndRetainLatestLines(t *testing.T) {
 	t.Parallel()
 	b := &Backend{logPath: filepath.Join(t.TempDir(), "trace.log")}
 	raw := strings.Repeat("x", 2<<20) + "\n状态正常\r\n最后一行\r\n"
-	if err := os.WriteFile(b.logPath, []byte(raw), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(b.logPath, []byte(raw), 0o600))
 	lines, err := b.RecentLogs(500)
 	if err != nil || len(lines) != 2 || lines[0] != "状态正常" || lines[1] != "最后一行" {
 		t.Fatalf("recent log read included an unbounded old line or lost its Unicode tail: count=%d err=%v", len(lines), err)
@@ -77,9 +72,7 @@ func TestRecentLogsReadOnlyBoundedTailAndRetainLatestLines(t *testing.T) {
 	if err != nil || len(lines) != 1 || lines[0] != "最后一行" {
 		t.Fatalf("last-line limit was not respected: lines=%v err=%v", lines, err)
 	}
-	if err := os.WriteFile(b.logPath, []byte(strings.Repeat("normal\n", 600)), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(b.logPath, []byte(strings.Repeat("normal\n", 600)), 0o600))
 	lines, err = b.RecentLogs(1000)
 	if err != nil || len(lines) != 500 {
 		t.Fatalf("500-line upper bound was not respected: count=%d err=%v", len(lines), err)
@@ -91,7 +84,7 @@ func TestDiagnosticsUsesFullIndexCountAndReportsReadFailures(t *testing.T) {
 	root := t.TempDir()
 	b, err := NewBackend(Options{
 		Locations: appdirs.Locations{
-			AppName: "trace-dev", Channel: "dev", Mode: "dev", DataDir: filepath.Join(root, "data"),
+			AppName: "trace-test", Channel: "test", Mode: "installed", DataDir: filepath.Join(root, "data"),
 			DefaultCacheDir: filepath.Join(root, "cache"), CredentialsDir: filepath.Join(root, "data", "credentials"),
 			LogsDir: filepath.Join(root, "data", "logs"), LockFile: filepath.Join(root, "data", "app.lock"),
 		},
@@ -99,26 +92,20 @@ func TestDiagnosticsUsesFullIndexCountAndReportsReadFailures(t *testing.T) {
 		Desktop:          NewMockDesktop(),
 		DisableBgWorkers: true,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer b.Close()
 	if _, err := b.subs.Create("fixture person", "", []subscription.AccountRef{{Site: "bilibili", UID: "1"}}, subscription.SubRules{}); err != nil {
 		t.Fatal(err)
 	}
 	tx, err := b.db.Begin()
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer tx.Rollback()
 	for i := 0; i < 1101; i++ {
 		if _, err := tx.Exec(`INSERT INTO library_items (item_key, site, kind, raw_id, json_data) VALUES (?, 'bilibili', 'dynamic', ?, '{}')`, fmt.Sprintf("fixture-%d", i), fmt.Sprint(i)); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err := tx.Commit(); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tx.Commit())
 	diag := b.DiagnosticsSnapshot()
 	if diag.LibraryCount != 1101 || !strings.Contains(diag.IndexStatus, "1101") {
 		t.Fatalf("diagnostics used a page limit instead of actual index count: count=%d status=%q", diag.LibraryCount, diag.IndexStatus)

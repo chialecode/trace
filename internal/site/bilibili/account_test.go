@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"trace.invalid/trace/internal/site"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func writeBili(w http.ResponseWriter, data any) {
@@ -38,9 +39,7 @@ func TestFavFoldersDefaultFirstPrivateAndNullData(t *testing.T) {
 	})
 	c, _, _ := newTestLoggedClient(t, mux, -1)
 	got, err := c.FavFolders(context.Background(), 10001)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if len(got) != 3 || got[0].Title != "默认收藏夹" || !got[0].IsDefault || got[0].ID != "1052" {
 		t.Fatalf("default not first: %+v", got)
 	}
@@ -86,9 +85,7 @@ func TestFavResourcesPagingKindsAndInvalid(t *testing.T) {
 	c, _, _ := newTestLoggedClient(t, mux, -1)
 	ctx := context.Background()
 	p1, err := c.FavResources(ctx, "1052", 1)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if !p1.HasMore || len(p1.Items) != 3 || p1.Total != 4 {
 		t.Fatalf("page1 = %+v", p1)
 	}
@@ -141,9 +138,7 @@ func TestToViewWBIViewedAndProgress(t *testing.T) {
 	c, _, _ := newTestLoggedClient(t, mux, -1)
 	ctx := context.Background()
 	p, err := c.ToView(ctx, 1, false)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	q := seen[0]
 	for k, want := range map[string]string{"pn": "1", "ps": "20", "viewed": "0", "asc": "false", "need_split": "true", "web_location": "333.881", "wts": "1700000000"} {
 		if q.Get(k) != want {

@@ -107,7 +107,7 @@ func (w WatchLaterSettings) SiteEnabled(siteID string) bool {
 }
 
 // CompanionSettings configures the desktop mobile companion service (FR-MOB-001, FR-MOB-030).
-// Port == 0 uses the channel default (47381 stable, 47382 dev).
+// Port == 0 uses the default port (47381).
 // PreventSleep defaults to false and only inhibits idle sleep while at least one mobile client is connected.
 type CompanionSettings struct {
 	Enabled      bool `json:"enabled"`
@@ -291,6 +291,22 @@ func Default(defaultCacheDir string) Settings {
 	}
 }
 
+func sameDefaultCache(path, defaultPath string) bool {
+	path = filepath.Clean(path)
+	if path == defaultPath {
+		return true
+	}
+	if !strings.EqualFold(path, defaultPath) {
+		return false
+	}
+	a, err := os.Stat(path)
+	if err != nil {
+		return false
+	}
+	b, err := os.Stat(defaultPath)
+	return err == nil && os.SameFile(a, b)
+}
+
 // Normalize fills missing defaults, synchronizes top-level and nested fields, and validates fields.
 func Normalize(s Settings, defaultCacheDir string) (Settings, error) {
 	def := Default(defaultCacheDir)
@@ -302,7 +318,7 @@ func Normalize(s Settings, defaultCacheDir string) (Settings, error) {
 	if strings.TrimSpace(s.CacheRoot) != "" {
 		s.CacheRoot = filepath.Clean(strings.TrimSpace(s.CacheRoot))
 		s.CacheDir = s.CacheRoot
-	} else if strings.TrimSpace(s.CacheDir) != "" && filepath.Clean(s.CacheDir) != def.CacheDir {
+	} else if strings.TrimSpace(s.CacheDir) != "" && !sameDefaultCache(s.CacheDir, def.CacheDir) {
 		s.CacheDir = filepath.Clean(s.CacheDir)
 		s.CacheRoot = s.CacheDir
 	} else {

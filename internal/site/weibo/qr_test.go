@@ -21,6 +21,7 @@ import (
 
 	"trace.invalid/trace/internal/credential"
 	"trace.invalid/trace/internal/site"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func makeSyntheticQRPNG(t *testing.T, w, h int) []byte {
@@ -460,9 +461,7 @@ func TestWeiboQRPollStatesErrorsRiskControlAndLocalExpiry(t *testing.T) {
 
 				c := newFastQRTestClient(t, srv.URL, newTestWeiboStore(t, ""), nowFn)
 				sess, err := c.StartQR(context.Background())
-				if err != nil {
-					t.Fatal(err)
-				}
+				testutil.NoError(t, err)
 				res, err := c.PollQR(context.Background(), sess.FlowID)
 				if tc.wantKind != "" {
 					if !site.IsKind(err, tc.wantKind) {
@@ -500,9 +499,7 @@ func TestWeiboQRPollStatesErrorsRiskControlAndLocalExpiry(t *testing.T) {
 		cur := now
 		c := newFastQRTestClient(t, srv.URL, newTestWeiboStore(t, ""), func() time.Time { return cur })
 		sess, err := c.StartQR(context.Background())
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		cur = cur.Add(181 * time.Second)
 		res, err := c.PollQR(context.Background(), sess.FlowID)
 		if err != nil || res.State != "expired" {
@@ -547,9 +544,7 @@ func TestWeiboQRPollStatesErrorsRiskControlAndLocalExpiry(t *testing.T) {
 				store := newTestWeiboStore(t, "SUB=EXISTING_KEEP_SUB_001")
 				c := newFastQRTestClient(t, srv.URL, store, time.Now)
 				sess, err := c.StartQR(context.Background())
-				if err != nil {
-					t.Fatal(err)
-				}
+				testutil.NoError(t, err)
 				_, err = c.PollQR(context.Background(), sess.FlowID)
 				if !site.IsKind(err, tc.wantKind) {
 					t.Fatalf("%s: err = %v, want %s", tc.name, err, tc.wantKind)
@@ -606,9 +601,7 @@ func TestWeiboQRCancelSupersedeAndVerificationFailureNeverOverwriteCred(t *testi
 		store := newTestWeiboStore(t, "SUB=EXISTING_KEEP_SUB_002")
 		c := newFastQRTestClient(t, srv.URL, store, time.Now)
 		sess, err := c.StartQR(context.Background())
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 
 		resCh := make(chan QRPollResult, 1)
 		errCh := make(chan error, 1)
@@ -658,13 +651,9 @@ func TestWeiboQRCancelSupersedeAndVerificationFailureNeverOverwriteCred(t *testi
 		c := newFastQRTestClient(t, srv.URL, store, time.Now)
 
 		sess1, err := c.StartQR(context.Background())
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		sess2, err := c.StartQR(context.Background())
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 
 		// Polling superseded sess1 returns canceled without touching credentials.
 		oldRes, err := c.PollQR(context.Background(), sess1.FlowID)

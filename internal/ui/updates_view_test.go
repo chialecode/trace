@@ -6,7 +6,6 @@ import (
 	"testing"
 	"time"
 
-	"trace.invalid/trace/internal/appdirs"
 	"trace.invalid/trace/internal/service"
 	"trace.invalid/trace/internal/update"
 	"github.com/egoist/mygo/ui"
@@ -64,13 +63,12 @@ func (e *fakeUIUpdateEngine) Install(ctx context.Context, progress func(int64, i
 	return nil
 }
 
-type stubDevBackend struct {
+type stubBuildBackend struct {
 	service.BackendAPI
-	diag         service.Diagnostics
-	installedVer string
+	diag service.Diagnostics
 }
 
-func (s *stubDevBackend) DiagnosticsSnapshot() service.Diagnostics {
+func (s *stubBuildBackend) DiagnosticsSnapshot() service.Diagnostics {
 	d := s.BackendAPI.DiagnosticsSnapshot()
 	if s.diag.Version != "" {
 		d.Version = s.diag.Version
@@ -88,10 +86,6 @@ func (s *stubDevBackend) DiagnosticsSnapshot() service.Diagnostics {
 		d.DisplayName = s.diag.DisplayName
 	}
 	return d
-}
-
-func (s *stubDevBackend) InstalledDevVersion() string {
-	return s.installedVer
 }
 
 func assertSettingsNoOverflow(t *testing.T, tt *ui.Tester) {
@@ -327,7 +321,7 @@ func TestSettingsUpdateReleasePageCheckFlowAndHistoryM4K32(t *testing.T) {
 	assertSettingsNoOverflow(t, tt)
 }
 
-func TestSettingsUpdateDevPageNoCheckControlsAndInstalledVersionPromptM4K32(t *testing.T) {
+func TestSettingsOfflineUpdatePageKeepsLegacyHistory(t *testing.T) {
 	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
@@ -345,101 +339,53 @@ func TestSettingsUpdateDevPageNoCheckControlsAndInstalledVersionPromptM4K32(t *t
 		t.Fatal(err)
 	}
 
-	stub := &stubDevBackend{
+	stub := &stubBuildBackend{
 		BackendAPI: app.backend,
 		diag: service.Diagnostics{
 			Version:     "0.1.2-dev.202611151001",
 			Commit:      "7c164c9",
 			BuildTime:   "2026-11-15T10:01:00Z",
-			Channel:     "dev",
-			DisplayName: "TRACE Dev",
+			Channel:     "stable",
+			DisplayName: "TRACE",
 		},
-		installedVer: "",
 	}
 	app.backend = stub
 
-	devCtrl := update.NewController(update.Options{
+	offlineCtrl := update.NewController(update.Options{
 		Engine:         &fakeUIUpdateEngine{enabled: false},
-		Channel:        "dev",
+		Channel:        "stable",
 		CurrentVersion: "0.1.2-dev.202611151001",
 	})
-	app.BindUpdater(devCtrl)
+	app.BindUpdater(offlineCtrl)
 	app.SettingsCategory = "update"
 	app.Navigate(RouteSettings)
 
 	tt := newTestTester(app.View, 1280, 860)
 	tt.Frame()
 
-	// Dev build must NOT render check button or automatic switches.
+	// Offline build must NOT render check button or automatic switches.
 	for _, forbiddenLabel := range []string{"立即检查按钮", "检查更新按钮", "自动检查更新开关", "自动下载更新开关", "更新页下载并安装", "更新页重启以更新"} {
 		if _, ok := tt.Find(forbiddenLabel); ok {
-			t.Fatalf("dev 设置 › 更新 must not render %q", forbiddenLabel)
+			t.Fatalf("offline 设置 › 更新 must not render %q", forbiddenLabel)
 		}
 	}
 
 	// Case 1: Not installed locally.
 	for _, expected := range []string{
-		"TRACE Dev",
-		"版本 0.1.2-dev.202611151001（开发版）",
-		devUpdateMethodLine,
-		"本机安装的开发版：未在本机安装",
-		"开发版不会自己联网检查更新，无检查记录",
+		"TRACE",
+		"版本 0.1.2-dev.202611151001（正式版）",
+		"这个构建没有联网更新",
+
+		"暂无检查记录",
 		"从 0.1.2-dev.202611150900 到 0.1.2-dev.202611151001",
 		"本机打包安装",
 	} {
 		if !tt.HasText(expected) {
-			t.Fatalf("dev 设置 › 更新 (uninstalled) missing text %q", expected)
+			t.Fatalf("offline 设置 › 更新 (uninstalled) missing text %q", expected)
 		}
 	}
-	if tt.HasText("已安装更新的版本，重启 TRACE Dev 后生效") {
-		t.Fatal("uninstalled dev state must not show restart prompt")
+	if tt.HasText("TRACE Dev") {
+		t.Fatal("retired identity in settings")
 	}
-
-	// Case 2: Installed version matches running version -> no restart prompt.
-	stub.installedVer = "0.1.2-dev.202611151001"
-	tt.Frame()
-	if !tt.HasText("本机安装的开发版：0.1.2-dev.202611151001") {
-		t.Fatal("missing matching installed dev version")
-	}
-	if tt.HasText("已安装更新的版本，重启 TRACE Dev 后生效") {
-		t.Fatal("matching installed dev version must not show restart prompt")
-	}
-
-	// Case 3: Installed version is older than running version (e.g. unpacked newer build) -> no restart prompt.
-	stub.installedVer = "0.1.2-dev.202611150900"
-	tt.Frame()
-	if !tt.HasText("本机安装的开发版：0.1.2-dev.202611150900") {
-		t.Fatal("missing older installed dev version")
-	}
-	if tt.HasText("已安装更新的版本，重启 TRACE Dev 后生效") {
-		t.Fatal("older installed dev version must not claim a newer version is installed")
-	}
-
-	// Case 4: Installed version is newer than running version -> shows restart prompt.
-	stub.installedVer = "0.1.2-dev.202611151230"
-	tt.Frame()
-	if !tt.HasText("本机安装的开发版：0.1.2-dev.202611151230") {
-		t.Fatal("missing newer installed dev version")
-	}
-	if !tt.HasText("已安装更新的版本，重启 TRACE Dev 后生效") {
-		t.Fatal("missing prompt 已安装更新的版本，重启 TRACE Dev 后生效 when installed dev version is newer")
-	}
-
-	// Case 5: Unversioned source run (0.0.0-dev) -> no restart prompt.
-	unverCtrl := update.NewController(update.Options{
-		Engine:         &fakeUIUpdateEngine{enabled: false},
-		Channel:        "dev",
-		CurrentVersion: appdirs.UnversionedBuild,
-	})
-	app.BindUpdater(unverCtrl)
-	stub.diag.Version = appdirs.UnversionedBuild
-	tt.Frame()
-	if tt.HasText("已安装更新的版本，重启 TRACE Dev 后生效") {
-		t.Fatal("unversioned source build must not show restart prompt")
-	}
-	app.BindUpdater(devCtrl)
-	stub.diag.Version = "0.1.2-dev.202611151001"
-	tt.Frame()
-
 	assertSettingsNoOverflow(t, tt)
 }

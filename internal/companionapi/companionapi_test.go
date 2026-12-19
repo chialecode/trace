@@ -158,20 +158,13 @@ func TestChannelAndDefaultPorts(t *testing.T) {
 	if ch, ok := NormalizeChannel("release"); !ok || ch != ChannelStable {
 		t.Errorf("release -> (%q, %v)", ch, ok)
 	}
-	if ch, ok := NormalizeChannel("dev"); !ok || ch != ChannelDev {
-		t.Errorf("dev -> (%q, %v)", ch, ok)
+	for _, retired := range []string{"dev", "test", "development", "source"} {
+		if _, ok := NormalizeChannel(retired); ok {
+			t.Fatalf("unexpected channel %s", retired)
+		}
 	}
-	if ch, ok := NormalizeChannel("source"); !ok || ch != ChannelDev {
-		t.Errorf("source -> (%q, %v)", ch, ok)
-	}
-	if _, ok := NormalizeChannel("test"); ok {
-		t.Errorf("test channel should be rejected")
-	}
-	if got := DefaultPortForChannel(ChannelStable); got != 47381 {
-		t.Errorf("DefaultPortForChannel(stable) = %d, want 47381", got)
-	}
-	if got := DefaultPortForChannel(ChannelDev); got != 47382 {
-		t.Errorf("DefaultPortForChannel(dev) = %d, want 47382", got)
+	if DefaultStablePort != 47381 {
+		t.Fatalf("unexpected port %d", DefaultStablePort)
 	}
 }
 

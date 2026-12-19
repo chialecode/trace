@@ -27,17 +27,14 @@ import (
 	"trace.invalid/trace/internal/site/weibo"
 	"trace.invalid/trace/internal/site/x"
 	"trace.invalid/trace/internal/storage"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func writeVerifiedLocalFile(t *testing.T, dir, rel string, data []byte, role string, w, h, dur int) library.MediaFile {
 	t.Helper()
 	full := filepath.Join(dir, filepath.FromSlash(rel))
-	if err := os.MkdirAll(filepath.Dir(full), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(full, data, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(filepath.Dir(full), 0o700))
+	testutil.NoError(t, os.WriteFile(full, data, 0o600))
 	sum := sha256.Sum256(data)
 	return library.MediaFile{
 		Role:     role,
@@ -54,14 +51,10 @@ func TestCacheConflictsSchemaGuardCorruptRecoveryAndRemoteExclusion(t *testing.T
 	t.Parallel()
 	// 1. version > 1 in cache-conflicts.json is refused by GuardDataSchemas without modifying the file.
 	locNewer := testLocations(t)
-	if err := os.MkdirAll(locNewer.DataDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(locNewer.DataDir, 0o700))
 	newerPath := filepath.Join(locNewer.DataDir, "cache-conflicts.json")
 	newerPayload := []byte(`{"version":99,"conflicts":[]}`)
-	if err := os.WriteFile(newerPath, newerPayload, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(newerPath, newerPayload, 0o600))
 	_, err := NewBackend(Options{
 		Locations:        locNewer,
 		Desktop:          NewMockDesktop(),
@@ -78,12 +71,8 @@ func TestCacheConflictsSchemaGuardCorruptRecoveryAndRemoteExclusion(t *testing.T
 
 	// 2. Corrupt cache-conflicts.json is backed up and recovered cleanly on startup.
 	locCorrupt := testLocations(t)
-	if err := os.MkdirAll(locCorrupt.DataDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(locCorrupt.DataDir, "cache-conflicts.json"), []byte(`{"version":1,"conflicts":[broken`), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(locCorrupt.DataDir, 0o700))
+	testutil.NoError(t, os.WriteFile(filepath.Join(locCorrupt.DataDir, "cache-conflicts.json"), []byte(`{"version":1,"conflicts":[broken`), 0o600))
 	bCorrupt, err := NewBackend(Options{
 		Locations:        locCorrupt,
 		Desktop:          NewMockDesktop(),
@@ -99,21 +88,15 @@ func TestCacheConflictsSchemaGuardCorruptRecoveryAndRemoteExclusion(t *testing.T
 
 	// 3. Interrupted "resolving" conflict recovers to "pending" on startup.
 	locResolving := testLocations(t)
-	if err := os.MkdirAll(locResolving.DataDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(locResolving.DataDir, 0o700))
 	seedResolving := `{"version":1,"conflicts":[{"id":"cf_test01","itemKey":"bilibili:video:BV1xx411c7mD","site":"bilibili","kind":"video","targetId":"BV1xx411c7mD","title":"测试视频","detectedAt":"2026-06-01T10:00:00Z","reasonKind":"part_changed","localSummary":"共 2P","remoteSummary":"共 1P","remoteFingerprint":"fp_seed01","state":"resolving"}]}`
-	if err := os.WriteFile(filepath.Join(locResolving.DataDir, "cache-conflicts.json"), []byte(seedResolving), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(filepath.Join(locResolving.DataDir, "cache-conflicts.json"), []byte(seedResolving), 0o600))
 	bRecover, err := NewBackend(Options{
 		Locations:        locResolving,
 		Desktop:          NewMockDesktop(),
 		DisableBgWorkers: true,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer bRecover.Close()
 	list, err := bRecover.ListCacheConflicts()
 	if err != nil || len(list) != 1 || list[0].State != ConflictStatePending || list[0].ReasonLabel != "分P变更" {
@@ -402,17 +385,13 @@ func TestDouyinWorkPlanCacheAndFourSiteListDiffZeroExtraRequests(t *testing.T) {
 			MinInterval: -1, JitterMax: -1, AllowLocalhost: true,
 		},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer func() {
 		cancel()
 		_ = b.Close()
 	}()
-	if err := b.dl.Start(ctx); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, b.dl.Start(ctx))
 	if _, err := b.LoginWithCookie(ctx, "douyin", "sessionid=synth_dy_58; ttwid=ttwid_58", ""); err != nil {
 		t.Fatal(err)
 	}
@@ -669,13 +648,9 @@ func TestBilibiliVideosThreeGateCooldownAndConflictResolution(t *testing.T) {
 		}
 	)
 	vBytes, err := download.BuildSyntheticVideoM4S(60, 30)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	aBytes, err := download.BuildSyntheticAudioM4S(94)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	var biliSrv *httptest.Server
 	biliSrv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -803,17 +778,13 @@ func TestBilibiliVideosThreeGateCooldownAndConflictResolution(t *testing.T) {
 			PacingInterval: -1, AllowLocalhost: true,
 		},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer func() {
 		cancel()
 		_ = b.Close()
 	}()
-	if err := b.dl.Start(ctx); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, b.dl.Start(ctx))
 	if _, err := b.ImportCookie(ctx, "SESSDATA=synth_58; bili_jct=csrf_58; DedeUserID=778899", ""); err != nil {
 		t.Fatal(err)
 	}

@@ -3,6 +3,8 @@ package bilibili
 import (
 	"encoding/json"
 	"testing"
+
+	"trace.invalid/trace/internal/testutil"
 )
 
 func TestParseLiveRcmdDynamicVariants(t *testing.T) {
@@ -26,9 +28,7 @@ func TestParseLiveRcmdDynamicVariants(t *testing.T) {
 			}
 		}`
 		innerBytes, err := json.Marshal(inner)
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		rawJSON := `{
 			"id_str": "900000000000001001",
 			"type": "DYNAMIC_TYPE_LIVE_RCMD",
@@ -43,9 +43,7 @@ func TestParseLiveRcmdDynamicVariants(t *testing.T) {
 			}
 		}`
 		var raw rawDynamicEntry
-		if err := json.Unmarshal([]byte(rawJSON), &raw); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, json.Unmarshal([]byte(rawJSON), &raw))
 		got := parseDynamicEntry(raw)
 		if got.Degraded {
 			t.Fatalf("expected Degraded=false, got %+v", got)
@@ -86,9 +84,7 @@ func TestParseLiveRcmdDynamicVariants(t *testing.T) {
 			}
 		}`
 		innerBytes, err := json.Marshal(inner)
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		rawJSON := `{
 			"id_str": "900000000000001002",
 			"type": "DYNAMIC_TYPE_LIVE_RCMD",
@@ -103,9 +99,7 @@ func TestParseLiveRcmdDynamicVariants(t *testing.T) {
 			}
 		}`
 		var raw rawDynamicEntry
-		if err := json.Unmarshal([]byte(rawJSON), &raw); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, json.Unmarshal([]byte(rawJSON), &raw))
 		got := parseDynamicEntry(raw)
 		if got.Degraded || got.Live == nil || got.Live.RoomID != 778800 || got.Live.LiveStatus != 0 {
 			t.Fatalf("unexpected parsed offline live_rcmd: %+v", got)
@@ -118,9 +112,7 @@ func TestParseLiveRcmdDynamicVariants(t *testing.T) {
 	t.Run("forwarded_live_rcmd_origin_parses_natively", func(t *testing.T) {
 		inner := `{"live_play_info":{"room_id":554433,"title":"合成原直播间","cover":"http://i0.hdslb.com/bfs/live/orig.jpg@300w.webp","link":"//live.bilibili.com/554433?live_from=85002","area_name":"单机游戏","live_status":1,"watched_show":{"text_large":"2048人看过"}}}`
 		innerBytes, err := json.Marshal(inner)
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		rawJSON := `{
 			"id_str": "900000000000001003",
 			"type": "DYNAMIC_TYPE_FORWARD",
@@ -143,9 +135,7 @@ func TestParseLiveRcmdDynamicVariants(t *testing.T) {
 			}
 		}`
 		var raw rawDynamicEntry
-		if err := json.Unmarshal([]byte(rawJSON), &raw); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, json.Unmarshal([]byte(rawJSON), &raw))
 		got := parseDynamicEntry(raw)
 		if got.Origin == nil || got.Origin.Degraded || got.Origin.TypeLabel != "直播动态" {
 			t.Fatalf("expected non-degraded forwarded LIVE_RCMD origin, got %+v", got.Origin)
@@ -180,9 +170,7 @@ func TestParseLiveShareDynamicOfflineFallback(t *testing.T) {
 		}
 	}`
 	var raw rawDynamicEntry
-	if err := json.Unmarshal([]byte(rawJSON), &raw); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, json.Unmarshal([]byte(rawJSON), &raw))
 	got := parseDynamicEntry(raw)
 	if got.Degraded || got.TypeLabel != "直播分享" {
 		t.Fatalf("unexpected DYNAMIC_TYPE_LIVE result: %+v", got)
@@ -214,9 +202,7 @@ func TestParseLiveDynamicToleratesEmptyNonNumericAndNegativeFields(t *testing.T)
 			}
 		}`
 		innerBytes, err := json.Marshal(inner)
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		rawJSON := `{
 			"id_str": "900000000000001006",
 			"type": "DYNAMIC_TYPE_LIVE_RCMD",
@@ -231,9 +217,7 @@ func TestParseLiveDynamicToleratesEmptyNonNumericAndNegativeFields(t *testing.T)
 			}
 		}`
 		var raw rawDynamicEntry
-		if err := json.Unmarshal([]byte(rawJSON), &raw); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, json.Unmarshal([]byte(rawJSON), &raw))
 		got := parseDynamicEntry(raw)
 		if got.Degraded || got.Live == nil {
 			t.Fatalf("empty/placeholder optional numeric fields must not degrade live_rcmd: %+v", got)
@@ -280,9 +264,7 @@ func TestParseLiveDynamicToleratesEmptyNonNumericAndNegativeFields(t *testing.T)
 	t.Run("negative_room_id_and_start_time_clamped_to_zero", func(t *testing.T) {
 		inner := `{"live_play_info":{"room_id":-42,"title":"负值测试","cover":"http://i0.hdslb.com/bfs/live/neg.jpg","link":"","live_status":1,"live_start_time":-999}}`
 		innerBytes, err := json.Marshal(inner)
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		rawRcmdJSON := `{
 			"id_str": "900000000000001008",
 			"type": "DYNAMIC_TYPE_LIVE_RCMD",
@@ -297,9 +279,7 @@ func TestParseLiveDynamicToleratesEmptyNonNumericAndNegativeFields(t *testing.T)
 			}
 		}`
 		var rawRcmd rawDynamicEntry
-		if err := json.Unmarshal([]byte(rawRcmdJSON), &rawRcmd); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, json.Unmarshal([]byte(rawRcmdJSON), &rawRcmd))
 		gotRcmd := parseDynamicEntry(rawRcmd)
 		if gotRcmd.Live == nil || gotRcmd.Live.RoomID != 0 || gotRcmd.Live.LiveStartTime != 0 {
 			t.Fatalf("negative live_rcmd room_id/live_start_time must clamp to 0: %+v", gotRcmd.Live)
@@ -319,9 +299,7 @@ func TestParseLiveDynamicToleratesEmptyNonNumericAndNegativeFields(t *testing.T)
 			}
 		}`
 		var rawShare rawDynamicEntry
-		if err := json.Unmarshal([]byte(rawShareJSON), &rawShare); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, json.Unmarshal([]byte(rawShareJSON), &rawShare))
 		gotShare := parseDynamicEntry(rawShare)
 		if gotShare.Live == nil || gotShare.Live.RoomID != 0 {
 			t.Fatalf("negative major.live id must clamp to 0: %+v", gotShare.Live)
@@ -351,9 +329,7 @@ func TestParseLiveDynamicToleratesEmptyNonNumericAndNegativeFields(t *testing.T)
 			}
 		}`
 		var raw rawDynamicEntry
-		if err := json.Unmarshal([]byte(rawJSON), &raw); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, json.Unmarshal([]byte(rawJSON), &raw))
 		got := parseDynamicEntry(raw)
 		if !got.Degraded || got.Live != nil {
 			t.Fatalf("broken live_rcmd with non-live additional card must still set Degraded=true: %+v", got)

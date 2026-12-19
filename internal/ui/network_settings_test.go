@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"trace.invalid/trace/internal/site"
+	"trace.invalid/trace/internal/testutil"
 )
 
 // DEC-046 ⑤: Settings → 网络 offers 跟随系统 (default) / 不用代理 / 自定义; a
@@ -28,40 +29,28 @@ func TestNetworkSettingsProxyModes(t *testing.T) {
 	if _, ok := tt.Find("跟随系统代理说明"); !ok {
 		t.Fatal("following the system lacks its note")
 	}
-	if err := tt.Click("代理方式选择"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("代理方式选择"))
 	tt.Frame()
-	if err := tt.Click("自定义"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("自定义"))
 	tt.Frame()
 	if site.ProxyMode() != site.ProxySystem {
 		t.Fatal("choosing 自定义 switched before an address was saved")
 	}
 	app.ProxyDraftURL = "ftp://127.0.0.1:21"
-	if err := tt.Click("保存代理地址"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("保存代理地址"))
 	tt.Frame()
 	if _, ok := tt.Find("代理设置错误"); !ok || site.ProxyMode() != site.ProxySystem {
 		t.Fatal("a bad address was not refused in place")
 	}
 	app.ProxyDraftURL = "socks5://127.0.0.1:1080"
-	if err := tt.Click("保存代理地址"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("保存代理地址"))
 	tt.Frame()
 	if site.ProxyMode() != site.ProxyCustom || app.backend.GetSettings().Network.ProxyURL != "socks5://127.0.0.1:1080" {
 		t.Fatalf("custom proxy not applied: %q %+v", site.ProxyMode(), app.backend.GetSettings().Network)
 	}
-	if err := tt.Click("代理方式选择"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("代理方式选择"))
 	tt.Frame()
-	if err := tt.Click("不用代理"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("不用代理"))
 	tt.Frame()
 	if site.ProxyMode() != site.ProxyNone {
 		t.Fatalf("不用代理 not applied: %q", site.ProxyMode())

@@ -16,6 +16,7 @@ import (
 	"trace.invalid/trace/internal/library"
 	"trace.invalid/trace/internal/remote"
 	"trace.invalid/trace/internal/storage"
+	"trace.invalid/trace/internal/testutil"
 	"trace.invalid/trace/internal/upload/fakerclone"
 )
 
@@ -43,14 +44,10 @@ func newEnv(t *testing.T) *env {
 	dir := t.TempDir()
 	e := &env{t: t, dir: dir, export: filepath.Join(dir, "export"), cloud: filepath.Join(dir, "cloud"), logPath: filepath.Join(dir, "rclone.log")}
 	db, _, _, err := storage.OpenSQLite(filepath.Join(dir, "library.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	t.Cleanup(func() { db.Close() })
 	lib, err := library.OpenWithDataDir(db, e.export, dir)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	e.db, e.lib = db, lib
 	return e
 }
@@ -202,9 +199,7 @@ func TestUploadRecordingSegmentsThenFinal(t *testing.T) {
 	live := &library.LiveRecordingInfo{RoomID: 7, Segments: []library.LiveSegmentInfo{{File: "part-001.mp4", Bytes: int64(len(seg1)), SHA256: sum(seg1)}}}
 	meta, err := e.lib.SaveItem(itemDir, library.ItemMetadata{ID: "1", Site: "bilibili", Kind: "live", Status: "recording", Title: "live", Author: library.ItemAuthor{Mid: 1001, Name: "UP"},
 		Media: []library.MediaFile{{Role: "live_segment", Path: "part-001.mp4", Bytes: int64(len(seg1)), SHA256: sum(seg1)}, {Role: "cover", Path: "cover.jpg", Bytes: int64(len(cover))}}, Live: live})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	e.busy.Store(true)
 	u := e.uploader(true, "")
 	u.process(context.Background(), meta.ItemKey)
@@ -232,9 +227,7 @@ func TestUploadRecordingSegmentsThenFinal(t *testing.T) {
 	u.process(context.Background(), meta.ItemKey)
 	cloudDir := filepath.Join(e.cloud, "trace", "bilibili", "1001_UP", "lives", "live_1")
 	raw, err := os.ReadFile(filepath.Join(cloudDir, "item.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	up, _ := library.ParseItemMetadata(raw)
 	if len(up.Live.Segments) != 2 {
 		t.Fatalf("cloud item.json should list both segments: %+v", up.Live.Segments)
@@ -393,9 +386,7 @@ func TestWriteFilesFromFailsOnUnwritableDir(t *testing.T) {
 	t.Parallel()
 	// Passing a file path as temp dir makes os.CreateTemp fail cleanly before rclone runs.
 	f := filepath.Join(t.TempDir(), "not-a-dir")
-	if err := os.WriteFile(f, []byte("x"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(f, []byte("x"), 0o600))
 	if _, _, err := writeFilesFrom(f, []string{"P01.mp4"}); err == nil {
 		t.Fatal("expected writeFilesFrom error on non-directory")
 	}
@@ -407,9 +398,7 @@ func TestDrainDoesNotSpinOnBusyOrCorruptItem(t *testing.T) {
 	busyItem := e.video("BV1busy")
 	corruptItem := e.video("BV1corrupt")
 	readyItem := e.video("BV1ready")
-	if err := os.WriteFile(filepath.Join(corruptItem.ItemDir, "item.json"), []byte("{corrupt"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(filepath.Join(corruptItem.ItemDir, "item.json"), []byte("{corrupt"), 0o600))
 	var busyChecks atomic.Int32
 	now := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
 	u, err := New(Options{
@@ -426,9 +415,7 @@ func TestDrainDoesNotSpinOnBusyOrCorruptItem(t *testing.T) {
 		Env:    []string{"TRACE_FAKE_RCLONE=1", "TRACE_FAKE_RCLONE_ROOT=" + e.cloud, "TRACE_FAKE_RCLONE_LOG=" + e.logPath},
 		Runner: inProcessFakeRclone,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	u.Notify(busyItem)
 	u.Notify(corruptItem)
 	u.Notify(readyItem)
@@ -453,9 +440,7 @@ func TestDrainDoesNotSpinOnBusyOrCorruptItem(t *testing.T) {
 func TestStatusReportsQueuedBytesAndHandlesNilDB(t *testing.T) {
 	t.Parallel()
 	uNil, err := New(Options{Config: Config{Mode: remote.UploadNone}})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	_ = uNil.Status() // must not panic with nil DB
 
 	e := newEnv(t)
@@ -483,9 +468,7 @@ func TestUpdatedMediaUploadedBeforeNewItemJSON(t *testing.T) {
 	before := len(e.calls())
 	// Upgrade P01.mp4 with new content & bytes and re-save item.json.
 	newVideo := []byte("upgraded-higher-quality-video-bytes")
-	if err := os.WriteFile(filepath.Join(meta.ItemDir, "P01.mp4"), newVideo, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(filepath.Join(meta.ItemDir, "P01.mp4"), newVideo, 0o600))
 	meta.Media[0].Bytes = int64(len(newVideo))
 	meta.Media[0].SHA256 = sum(newVideo)
 	if _, err := e.lib.SaveItem(meta.ItemDir, meta); err != nil {

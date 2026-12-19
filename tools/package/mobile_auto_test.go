@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"trace.invalid/trace/internal/testutil"
 )
 
 func writeAutoFixture(t *testing.T, withAPK bool, commit string) (root, stage string) {
@@ -16,18 +18,12 @@ func writeAutoFixture(t *testing.T, withAPK bool, commit string) (root, stage st
 	root = t.TempDir()
 	stage = t.TempDir()
 	if withAPK {
-		if err := os.WriteFile(filepath.Join(stage, "trace-dev-0.1.1-dev.x-1-abcd1234.apk"), []byte("apk"), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.WriteFile(filepath.Join(stage, "trace-0.1.1-1-abcd1234.apk"), []byte("apk"), 0o600))
 	}
 	if commit != "" {
-		dir := filepath.Join(root, "dist", "trace-mobile", "dev")
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(dir, "VERSION.txt"), []byte(fmt.Sprintf("version=0.1.1-dev.x\ncommit=%s\nabis=arm64-v8a,armeabi-v7a,x86_64\napk_sha256=%x\n", commit, sha256.Sum256([]byte("apk")))), 0o644); err != nil {
-			t.Fatal(err)
-		}
+		dir := filepath.Join(root, "dist", "trace-mobile", "stable")
+		testutil.NoError(t, os.MkdirAll(dir, 0o755))
+		testutil.NoError(t, os.WriteFile(filepath.Join(dir, "VERSION.txt"), []byte(fmt.Sprintf("version=0.1.1\ncommit=%s\nabis=arm64-v8a,armeabi-v7a,x86_64\napk_sha256=%x\n", commit, sha256.Sum256([]byte("apk")))), 0o644))
 	}
 	return root, stage
 }
@@ -35,29 +31,23 @@ func writeAutoFixture(t *testing.T, withAPK bool, commit string) (root, stage st
 func TestHostedPackageAndABIRequiredForReuse(t *testing.T) {
 	root, stage := writeAutoFixture(t, true, "abc123")
 	deps := mobileAutoDeps{Root: root, StageDir: func() (string, error) { return stage, nil }, Git: func(string, ...string) (string, int, error) { return "", 0, nil }}
-	path := filepath.Join(root, "dist", "trace-mobile", "dev", "VERSION.txt")
+	path := filepath.Join(root, "dist", "trace-mobile", "stable", "VERSION.txt")
 	raw, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(path, bytes.ReplaceAll(raw, []byte(",armeabi-v7a,x86_64"), nil), 0600); err != nil {
-		t.Fatal(err)
-	}
-	if need, _ := devMobileNeedsRebuild(deps, "all"); !need {
+	testutil.NoError(t, err)
+	testutil.NoError(t, os.WriteFile(path, bytes.ReplaceAll(raw, []byte(",armeabi-v7a,x86_64"), nil), 0600))
+	if need, _ := mobileNeedsRebuild(deps, "all"); !need {
 		t.Fatal("single ABI package reused for all")
 	}
-	if need, _ := devMobileNeedsRebuild(deps, "arm64"); need {
+	if need, _ := mobileNeedsRebuild(deps, "arm64"); need {
 		t.Fatal("matching ABI not reused")
 	}
-	if err := os.WriteFile(filepath.Join(stage, "trace-dev-0.1.1-dev.x-1-abcd1234.apk"), []byte("old"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	if need, _ := devMobileNeedsRebuild(deps, "arm64"); !need {
+	testutil.NoError(t, os.WriteFile(filepath.Join(stage, "trace-0.1.1-1-abcd1234.apk"), []byte("old"), 0600))
+	if need, _ := mobileNeedsRebuild(deps, "arm64"); !need {
 		t.Fatal("different hosted APK reused")
 	}
 }
 
-func TestAutoStageDevMobileDecisions(t *testing.T) {
+func TestAutoStageMobileDecisions(t *testing.T) {
 	cases := []struct {
 		name      string
 		withAPK   bool
@@ -95,7 +85,7 @@ func TestAutoStageDevMobileDecisions(t *testing.T) {
 				BuildStage: func(string) error { built = true; return nil },
 			}
 			var out bytes.Buffer
-			runAutoStageDevMobile(deps, "all", &out)
+			runAutoStageMobile(deps, "all", &out)
 			if built != tc.wantBuild {
 				t.Fatalf("built=%v want %v; out=%s", built, tc.wantBuild, out.String())
 			}
@@ -108,10 +98,10 @@ func TestAutoStageDevMobileDecisions(t *testing.T) {
 	}
 }
 
-func TestAutoStageDevMobileBuildFailureOnlyWarns(t *testing.T) {
+func TestAutoStageMobileBuildFailureOnlyWarns(t *testing.T) {
 	root, stage := writeAutoFixture(t, false, "")
 	var out bytes.Buffer
-	runAutoStageDevMobile(mobileAutoDeps{
+	runAutoStageMobile(mobileAutoDeps{
 		Root:       root,
 		StageDir:   func() (string, error) { return stage, nil },
 		Git:        func(string, ...string) (string, int, error) { return "", 0, nil },
@@ -122,16 +112,16 @@ func TestAutoStageDevMobileBuildFailureOnlyWarns(t *testing.T) {
 	}
 }
 
-func TestAutoStageDevMobileSkipsWhenStageDirUnavailable(t *testing.T) {
+func TestAutoStageMobileSkipsWhenStageDirUnavailable(t *testing.T) {
 	built := false
 	var out bytes.Buffer
-	runAutoStageDevMobile(mobileAutoDeps{
+	runAutoStageMobile(mobileAutoDeps{
 		Root:       t.TempDir(),
-		StageDir:   func() (string, error) { return "", errors.New("not dev") },
+		StageDir:   func() (string, error) { return "", errors.New("unavailable") },
 		Git:        func(string, ...string) (string, int, error) { return "", 0, nil },
 		BuildStage: func(string) error { built = true; return nil },
 	}, "all", &out)
 	if built {
-		t.Fatal("must not build when the dev mobile-updates directory cannot be resolved")
+		t.Fatal("must not build when the mobile-updates directory cannot be resolved")
 	}
 }

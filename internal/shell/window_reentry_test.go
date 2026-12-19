@@ -148,7 +148,7 @@ func runBounded(t *testing.T, label string, fn func()) {
 // re-entrantly dispatches a second tray click or RunOnMain callback while the
 // first openOrRestoreMainWindow is still running.
 func TestOpenOrRestoreMainWindowReentrantTrayClickDoesNotDeadlock(t *testing.T) {
-	loc, b := newTestShellBackend(t, "dev")
+	loc, b := newTestShellBackend(t, "test")
 	s := NewShell(loc, b)
 	s.quiet = "" // interactive mode
 	suppressTestTrayNotification(t, s)
@@ -236,7 +236,7 @@ func TestOpenOrRestoreMainWindowReentrantTrayClickDoesNotDeadlock(t *testing.T) 
 // teardown() runs re-entrantly while a window is being constructed, the new
 // window is destroyed instead of leaked and runtime-window.json stays closed.
 func TestOpenOrRestoreMainWindowTeardownDuringCreateCleansUpWindow(t *testing.T) {
-	loc, b := newTestShellBackend(t, "dev")
+	loc, b := newTestShellBackend(t, "test")
 	s := NewShell(loc, b)
 	s.quiet = ""
 
@@ -281,7 +281,7 @@ func TestOpenOrRestoreMainWindowTeardownDuringCreateCleansUpWindow(t *testing.T)
 // windowOpen=true when Show() unwinds, and a stale OnClose on a closed window
 // is ignored via winClosed.
 func TestOpenOrRestoreMainWindowCloseToTrayDuringShowDoesNotClobberRuntimeState(t *testing.T) {
-	loc, b := newTestShellBackend(t, "dev")
+	loc, b := newTestShellBackend(t, "test")
 	s := NewShell(loc, b)
 	s.quiet = ""
 	suppressTestTrayNotification(t, s)
@@ -327,7 +327,7 @@ func TestOpenOrRestoreMainWindowCloseToTrayDuringShowDoesNotClobberRuntimeState(
 // new window opens re-entrantly during win.Close(), CloseToTray does not
 // overwrite runtime-window.json back to windowOpen=false.
 func TestCloseToTrayReentrantReopenDoesNotClobberRuntimeState(t *testing.T) {
-	loc, b := newTestShellBackend(t, "dev")
+	loc, b := newTestShellBackend(t, "test")
 	s := NewShell(loc, b)
 	s.quiet = ""
 	suppressTestTrayNotification(t, s)
@@ -363,7 +363,7 @@ func TestCloseToTrayReentrantReopenDoesNotClobberRuntimeState(t *testing.T) {
 // s.mu before querying backend active work, preventing AB-BA lock inversion
 // with backend/event callbacks that lock s.mu.
 func TestRequestQuitQueriesActiveWorkOffShellMutex(t *testing.T) {
-	loc, b := newTestShellBackend(t, "dev")
+	loc, b := newTestShellBackend(t, "test")
 	s := NewShell(loc, b)
 	s.quiet = ""
 
@@ -509,7 +509,7 @@ func TestRestoreFromTrayDefersHeavyQueriesUntilAfterShow(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			loc, b := newTestShellBackend(t, "dev")
+			loc, b := newTestShellBackend(t, "test")
 			if _, err := b.MutateUIState(func(st *uistate.State) {
 				st.LastRoute = tc.lastRoute
 				st.TrayNotified = true

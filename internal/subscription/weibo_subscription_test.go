@@ -19,6 +19,7 @@ import (
 	"trace.invalid/trace/internal/settings"
 	"trace.invalid/trace/internal/site"
 	"trace.invalid/trace/internal/storage"
+	"trace.invalid/trace/internal/testutil"
 )
 
 type syntheticSiteFetcher struct {
@@ -210,13 +211,9 @@ func TestSubscriptionsV2ToV3MigrationBackupAndNewerRejection(t *testing.T) {
 	vNextDir := t.TempDir()
 	vNextSubsPath := filepath.Join(vNextDir, "subscriptions.json")
 	vNextRaw := fmt.Sprintf(`{"version":%d,"subscriptions":[]}`, SubscriptionsSchemaVersion+1)
-	if err := os.WriteFile(vNextSubsPath, []byte(vNextRaw), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(vNextSubsPath, []byte(vNextRaw), 0o600))
 	vNextDB, _, _, err := storage.OpenSQLite(filepath.Join(vNextDir, "updates.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer vNextDB.Close()
 	if _, err := NewManagerWithUpdatesDB(vNextDB, vNextDB, vNextSubsPath, nil, nil, nil, settings.Default(vNextDir).Subscription, nil); !storage.IsNewerData(err) {
 		t.Fatalf("expected NewerDataError for subscriptions.json version %d, got %v", SubscriptionsSchemaVersion+1, err)
@@ -228,9 +225,7 @@ func TestSubscriptionsV2ToV3MigrationBackupAndNewerRejection(t *testing.T) {
 	// 6. Reject updates.db user_version > 2 with NewerDataError.
 	newerUpdDir := t.TempDir()
 	newerUpdDB, _, _, err := storage.OpenSQLite(filepath.Join(newerUpdDir, "updates.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer newerUpdDB.Close()
 	if _, err := newerUpdDB.Exec(`PRAGMA user_version = 3`); err != nil {
 		t.Fatal(err)
@@ -244,27 +239,19 @@ func TestPerSiteBranchValuesUnknownSiteRejectionAndThreeWayIsolation(t *testing.
 	t.Parallel()
 	tmp := t.TempDir()
 	db, _, _, err := storage.OpenSQLite(filepath.Join(tmp, "library.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer db.Close()
 	updatesDB, _, _, err := storage.OpenSQLite(filepath.Join(tmp, "updates.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer updatesDB.Close()
 	lib, err := library.Open(db, filepath.Join(tmp, "cache"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	cfg := settings.Default(tmp).Subscription
 	cfg.Enabled = true
 	cfg.IntervalMinutes = 60
 	mgr, err := NewManagerWithUpdatesDB(db, updatesDB, filepath.Join(tmp, "subscriptions.json"), lib, nil, nil, cfg, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	now := time.Date(2026, 11, 21, 10, 0, 0, 0, time.UTC)
 	mgr.SetNowFunc(func() time.Time { return now })
 
@@ -467,20 +454,14 @@ func TestMixedThreeSiteSubscriptionBaselinePinnedFastRetweetUncertainEmptyAndAut
 
 	tmp := t.TempDir()
 	db, _, _, err := storage.OpenSQLite(filepath.Join(tmp, "library.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer db.Close()
 	updatesDB, _, _, err := storage.OpenSQLite(filepath.Join(tmp, "updates.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer updatesDB.Close()
 
 	lib, err := library.Open(db, filepath.Join(tmp, "cache"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	cfg := settings.Default(tmp).Subscription
 	cfg.Enabled = true
@@ -895,14 +876,10 @@ func TestWeiboHourlyQuotaRoundCapPacingMaxPagesManualBypassAndCheckPlan(t *testi
 	t.Parallel()
 	tmp := t.TempDir()
 	db, _, _, err := storage.OpenSQLite(filepath.Join(tmp, "library.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer db.Close()
 	updatesDB, _, _, err := storage.OpenSQLite(filepath.Join(tmp, "updates.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer updatesDB.Close()
 
 	cfg := settings.Default(tmp).Subscription
@@ -910,9 +887,7 @@ func TestWeiboHourlyQuotaRoundCapPacingMaxPagesManualBypassAndCheckPlan(t *testi
 	cfg.Mode = "interval"
 	cfg.IntervalMinutes = 60
 	mgr, err := NewManagerWithUpdatesDB(db, updatesDB, filepath.Join(tmp, "subscriptions.json"), nil, nil, nil, cfg, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	now := time.Date(2026, 11, 21, 12, 0, 0, 0, time.UTC)
 	mgr.SetNowFunc(func() time.Time { return now })
@@ -1123,21 +1098,15 @@ func TestWeiboFollowingImportPreservesExistingAndExcludesAutoRecord(t *testing.T
 	t.Parallel()
 	tmp := t.TempDir()
 	db, _, _, err := storage.OpenSQLite(filepath.Join(tmp, "library.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer db.Close()
 	updatesDB, _, _, err := storage.OpenSQLite(filepath.Join(tmp, "updates.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer updatesDB.Close()
 
 	subsPath := filepath.Join(tmp, "subscriptions.json")
 	mgr, err := NewManagerWithUpdatesDB(db, updatesDB, subsPath, nil, nil, nil, settings.Default(tmp).Subscription, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	// Existing subscribed Weibo account (with a custom name, rule, and baseline watermark).
 	existingSub, err := mgr.Create("已存在微博博主", "keep me", []AccountRef{

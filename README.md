@@ -38,12 +38,12 @@
 
 ## 快速开始
 
-**1 · 获取并启动**。当前项目尚未发布公开安装包，先在 Windows 上从源码启动（数据隔离在临时目录，不触碰系统文件夹）：
+**1 · 获取并启动**。当前项目尚未发布公开安装包，在单独的 PowerShell 会话中从源码启动，使用临时数据和缓存目录：
 
 ```powershell
 git clone 本地工程记录
 cd trace
-$env:TRACE_DATA_DIR='tmp/dev-data'; go tool mygo dev
+$env:TRACE_CHANNEL='test'; $env:TRACE_DATA_DIR='tmp/dev-data'; $env:TRACE_CACHE_DIR='tmp/dev-cache'; go tool mygo dev
 ```
 
 <sub>需要 Windows 10/11（x64）与 Go 1.27.5（`go.mod` 自动锁定，基于 MyGo v0.11 原生渲染，无需 Node.js、CGO 或 WebView2）。如需构建本机每用户安装包，可运行 `go run ./tools/package -install`；在程序旁放置空白 `portable.flag` 或设 `TRACE_PORTABLE=1` 即可启用便携模式；通过系统“已安装的应用”卸载时，默认完整保留你的数据与媒体缓存。Linux 服务器与 Android 手机端安装步骤见下方[文档](#文档)。</sub>

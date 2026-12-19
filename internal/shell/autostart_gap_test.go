@@ -5,7 +5,9 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
+	"runtime"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -14,6 +16,7 @@ import (
 	"trace.invalid/trace/internal/service"
 	"trace.invalid/trace/internal/site/bilibili"
 	"trace.invalid/trace/internal/subscription"
+	"trace.invalid/trace/internal/testutil"
 	"trace.invalid/trace/internal/uistate"
 	"github.com/egoist/mygo"
 	mygoui "github.com/egoist/mygo/ui"
@@ -84,21 +87,19 @@ func TestShellBackgroundLaunchDeliversOfflineLiveNoticeOnceWithZeroRequests(t *t
 
 	root := t.TempDir()
 	loc := appdirs.Locations{
-		Channel:         "dev",
+		Channel:         "test",
 		Mode:            "installed",
-		AppName:         "trace-dev",
-		DisplayName:     "TRACE Dev",
-		Identifier:      appdirs.IdentifierForChannel("dev"),
-		InstallDir:      filepath.Join(root, "Programs", "trace-dev"),
-		DataDir:         filepath.Join(root, "trace-dev"),
+		AppName:         "trace-test",
+		DisplayName:     "TRACE Test",
+		Identifier:      appdirs.IdentifierForChannel("test"),
+		InstallDir:      filepath.Join(root, "Programs", "trace-test"),
+		DataDir:         filepath.Join(root, "trace-test"),
 		DefaultCacheDir: filepath.Join(root, "cache"),
-		CredentialsDir:  filepath.Join(root, "trace-dev", "credentials"),
-		LogsDir:         filepath.Join(root, "trace-dev", "logs"),
-		LockFile:        filepath.Join(root, "trace-dev", "app.lock"),
+		CredentialsDir:  filepath.Join(root, "trace-test", "credentials"),
+		LogsDir:         filepath.Join(root, "trace-test", "logs"),
+		LockFile:        filepath.Join(root, "trace-test", "app.lock"),
 	}
-	if err := appdirs.EnsureDirectories(loc); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, appdirs.EnsureDirectories(loc))
 
 	b, err := service.NewBackend(service.Options{
 		Locations:        loc,
@@ -118,9 +119,7 @@ func TestShellBackgroundLaunchDeliversOfflineLiveNoticeOnceWithZeroRequests(t *t
 			AllowLocalhost: true,
 		},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer b.Close()
 
 	if _, err := b.ImportCookie(context.Background(), "SESSDATA=fixture; DedeUserID=12345", ""); err != nil {
@@ -219,5 +218,37 @@ func TestSelectAutostartRegistryDefenseInDepth(t *testing.T) {
 	}
 	if reg := selectAutostartRegistry(installedLoc, "", ""); reg != nil {
 		t.Fatalf("empty build version must not connect to real system registry, got %T", reg)
+	}
+}
+
+func TestFinishLegacyStartupOnlyRemovesImportedCommand(t *testing.T) {
+	local := t.TempDir()
+	dir := filepath.Join(local, "TRACE")
+	testutil.NoError(t, os.Mkdir(dir, 0700))
+	reg := service.NewMemoryAutostartRegistry()
+	name := appdirs.LegacyIdentifier
+	cmd, err := service.BuildAutostartCommand(filepath.Join(local, "Programs", "trace-dev", "trace.exe"), runtime.GOOS)
+	testutil.NoError(t, err)
+	testutil.NoError(t, reg.Set(name, cmd))
+	testutil.NoError(t, finishLegacyStartup(local, reg))
+	if reg.Snapshot()[name] != cmd {
+		t.Fatal("touched an unrelated installation")
+	}
+	marker := filepath.Join(dir, appdirs.LegacyStartupPending)
+	testutil.NoError(t, os.WriteFile(marker, nil, 0600))
+	reg.DelErr = os.ErrPermission
+	if finishLegacyStartup(local, reg) == nil {
+		t.Fatal("lost error")
+	}
+	reg.DelErr = nil
+	testutil.NoError(t, finishLegacyStartup(local, reg))
+	if _, ok := reg.Snapshot()[name]; ok {
+		t.Fatal("duplicate startup")
+	}
+	testutil.NoError(t, os.WriteFile(marker, nil, 0600))
+	testutil.NoError(t, reg.Set(name, "custom"))
+	testutil.NoError(t, finishLegacyStartup(local, reg))
+	if reg.Snapshot()[name] != "custom" {
+		t.Fatal("removed custom command")
 	}
 }

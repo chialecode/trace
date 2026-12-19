@@ -13,30 +13,23 @@ import (
 
 	"trace.invalid/trace/internal/companionapi"
 	"trace.invalid/trace/internal/library"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func TestLibraryItemDetailIncludesSanitizedXArticleAndFallbackCover(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	store, err := OpenStore(dir, "node-x-article")
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, token, err := store.AddDevice("Phone", "Pixel", "android", companionapi.ChannelDev, "192.168.1.50", time.Now())
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
+	_, token, err := store.AddDevice("Phone", "Pixel", "android", companionapi.ChannelStable, "192.168.1.50", time.Now())
+	testutil.NoError(t, err)
 
 	backend := newTestCompanionBackend(t, true)
 	defer backend.Close()
 
 	postDir, err := library.XPostDir(backend.LibraryStore().CacheDir(), "1000000000000000001", "1000000000000000701", false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(filepath.Join(postDir, "images"), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
+	testutil.NoError(t, os.MkdirAll(filepath.Join(postDir, "images"), 0o700))
 	imgBytes := synthJPEG(320, 200)
 	_ = os.WriteFile(filepath.Join(postDir, "cover.jpg"), imgBytes, 0o600)
 	_ = os.WriteFile(filepath.Join(postDir, "images", "01.jpg"), imgBytes, 0o600)
@@ -79,7 +72,7 @@ func TestLibraryItemDetailIncludesSanitizedXArticleAndFallbackCover(t *testing.T
 		Store:   store,
 		Pairing: newPairingManager(nil, nil),
 		Hub:     newEventHub(nil, nil),
-		Channel: companionapi.ChannelDev,
+		Channel: companionapi.ChannelStable,
 		Version: "0.1.0-dev",
 	})
 
@@ -87,7 +80,7 @@ func TestLibraryItemDetailIncludesSanitizedXArticleAndFallbackCover(t *testing.T
 	req.RemoteAddr = "192.168.1.50:45123"
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set(companionapi.HeaderProtocol, companionapi.ProtocolVersion)
-	req.Header.Set(companionapi.HeaderChannel, companionapi.ChannelDev)
+	req.Header.Set(companionapi.HeaderChannel, companionapi.ChannelStable)
 	rec := httptest.NewRecorder()
 	srv.ServeHTTP(rec, req)
 
@@ -117,7 +110,7 @@ func TestLibraryItemDetailIncludesSanitizedXArticleAndFallbackCover(t *testing.T
 	feedReq.RemoteAddr = "192.168.1.50:45124"
 	feedReq.Header.Set("Authorization", "Bearer "+token)
 	feedReq.Header.Set(companionapi.HeaderProtocol, companionapi.ProtocolVersion)
-	feedReq.Header.Set(companionapi.HeaderChannel, companionapi.ChannelDev)
+	feedReq.Header.Set(companionapi.HeaderChannel, companionapi.ChannelStable)
 	feedRec := httptest.NewRecorder()
 	srv.ServeHTTP(feedRec, feedReq)
 	if feedRec.Code != http.StatusOK {

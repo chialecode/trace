@@ -19,6 +19,7 @@ import (
 	"trace.invalid/trace/internal/library"
 	"trace.invalid/trace/internal/settings"
 	"trace.invalid/trace/internal/storage"
+	"trace.invalid/trace/internal/testutil"
 )
 
 // Media reads have only an idle timeout, never a total timeout.
@@ -73,20 +74,14 @@ func TestSlowMediaUsesIdleTimeoutNotTotalTimeout(t *testing.T) {
 
 			tmp := t.TempDir()
 			db, _, _, err := storage.OpenSQLite(filepath.Join(tmp, "library.db"))
-			if err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, err)
 			t.Cleanup(func() { _ = db.Close() })
 			cacheDir := filepath.Join(tmp, "cache")
 			lib, err := library.Open(db, cacheDir)
-			if err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, err)
 			client := newTestDownloadHTTPClient(srv.URL, idle)
 			mgr, err := NewManager(db, lib, client, settings.Default(cacheDir).Download, nil)
-			if err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, err)
 			mgr.SetBackoffScale(time.Millisecond)
 			mgr.SetChunkSize(int64(len(payload))) // one segment for the whole file
 

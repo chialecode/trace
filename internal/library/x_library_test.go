@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"trace.invalid/trace/internal/storage"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func TestXKeysDirectoriesSanitizationRebuildCountsAndMediaFilters(t *testing.T) {
@@ -15,21 +16,15 @@ func TestXKeysDirectoriesSanitizationRebuildCountsAndMediaFilters(t *testing.T) 
 	dataDir := t.TempDir()
 	cacheDir := filepath.Join(dataDir, "cache")
 	db, _, _, err := storage.OpenSQLite(filepath.Join(dataDir, "library.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer db.Close()
 
 	store, err := OpenWithDataDir(db, cacheDir, dataDir)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	// Verify library.db stays on schema version 2 (no unnecessary bump for X).
 	var userVersion int
-	if err := db.QueryRow(`PRAGMA user_version`).Scan(&userVersion); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, db.QueryRow(`PRAGMA user_version`).Scan(&userVersion))
 	if CurrentSchemaVersion != 2 {
 		t.Fatalf("CurrentSchemaVersion = %d, want 2", CurrentSchemaVersion)
 	}
@@ -67,22 +62,16 @@ func TestXKeysDirectoriesSanitizationRebuildCountsAndMediaFilters(t *testing.T) 
 
 	// 2. Save an X single-video post (itemKey = x:dynamic:<status_id>) with X secrets/signed URLs to scrub.
 	vidPostDir, err := XPostDir(cacheDir, "00"+uidAuthor, "1000000000000000011", false)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if filepath.Clean(vidPostDir) != filepath.Clean(filepath.Join(cacheDir, "x", uidAuthor, "posts", "1000000000000000011")) {
 		t.Fatalf("XPostDir = %q", vidPostDir)
 	}
-	if err := os.MkdirAll(vidPostDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(vidPostDir, 0o700))
 	for rel, body := range map[string]string{
 		"video.mp4": "synthetic-x-video",
 		"cover.jpg": "synthetic-x-cover",
 	} {
-		if err := os.WriteFile(filepath.Join(vidPostDir, rel), []byte(body), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.WriteFile(filepath.Join(vidPostDir, rel), []byte(body), 0o600))
 	}
 	savedVidPost, err := store.SaveItem(vidPostDir, ItemMetadata{
 		Version:     1,
@@ -118,9 +107,7 @@ func TestXKeysDirectoriesSanitizationRebuildCountsAndMediaFilters(t *testing.T) 
 		t.Fatalf("signed X author face must be scrubbed, got %q", savedVidPost.Author.Face)
 	}
 	rawVidManifest, err := os.ReadFile(filepath.Join(vidPostDir, "item.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	for _, forbidden := range []string{"XSECRET_AUTH01", "XSECRET_CT001", "XSIG01", "XSIG02", "video.twimg.com", "pbs.twimg.com"} {
 		if strings.Contains(string(rawVidManifest), forbidden) {
 			t.Fatalf("item.json leaked forbidden X URL/secret %q:\n%s", forbidden, rawVidManifest)
@@ -129,19 +116,13 @@ func TestXKeysDirectoriesSanitizationRebuildCountsAndMediaFilters(t *testing.T) 
 
 	// 3. Save an X multi-image + long note_tweet + author self-reply thread post.
 	imgPostDir, err := XPostDir(cacheDir, uidAuthor, "1000000000000000012", false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(filepath.Join(imgPostDir, "images"), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
+	testutil.NoError(t, os.MkdirAll(filepath.Join(imgPostDir, "images"), 0o700))
 	for rel, body := range map[string]string{
 		"images/01.jpg": "x-img-01",
 		"images/02.png": "x-img-02",
 	} {
-		if err := os.WriteFile(filepath.Join(imgPostDir, filepath.FromSlash(rel)), []byte(body), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.WriteFile(filepath.Join(imgPostDir, filepath.FromSlash(rel)), []byte(body), 0o600))
 	}
 	savedImgPost, err := store.SaveItem(imgPostDir, ItemMetadata{
 		Version:     1,
@@ -187,19 +168,13 @@ func TestXKeysDirectoriesSanitizationRebuildCountsAndMediaFilters(t *testing.T) 
 
 	// 4. Save an X pure GIF post (images/01.mp4 with role="video", gif=true -> appears in "image", NOT "video").
 	gifPostDir, err := XPostDir(cacheDir, uidAuthor, "1000000000000000014", false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(filepath.Join(gifPostDir, "images"), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
+	testutil.NoError(t, os.MkdirAll(filepath.Join(gifPostDir, "images"), 0o700))
 	for rel, body := range map[string]string{
 		"images/01.jpg": "x-gif-poster",
 		"images/01.mp4": "x-gif-mp4",
 	} {
-		if err := os.WriteFile(filepath.Join(gifPostDir, filepath.FromSlash(rel)), []byte(body), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.WriteFile(filepath.Join(gifPostDir, filepath.FromSlash(rel)), []byte(body), 0o600))
 	}
 	if _, err := store.SaveItem(gifPostDir, ItemMetadata{
 		Version:     1,
@@ -224,12 +199,8 @@ func TestXKeysDirectoriesSanitizationRebuildCountsAndMediaFilters(t *testing.T) 
 
 	// 5. Save an X mixed-media post (photo + GIF + real video -> appears in BOTH "image" and "video").
 	mixPostDir, err := XPostDir(cacheDir, uidAuthor, "1000000000000000015", false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(filepath.Join(mixPostDir, "images"), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
+	testutil.NoError(t, os.MkdirAll(filepath.Join(mixPostDir, "images"), 0o700))
 	for rel, body := range map[string]string{
 		"images/01.jpg": "mix-photo",
 		"images/02.jpg": "mix-gif-cover",
@@ -237,9 +208,7 @@ func TestXKeysDirectoriesSanitizationRebuildCountsAndMediaFilters(t *testing.T) 
 		"images/03.jpg": "mix-vid-cover",
 		"images/03.mp4": "mix-vid-mp4",
 	} {
-		if err := os.WriteFile(filepath.Join(mixPostDir, filepath.FromSlash(rel)), []byte(body), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.WriteFile(filepath.Join(mixPostDir, filepath.FromSlash(rel)), []byte(body), 0o600))
 	}
 	if _, err := store.SaveItem(mixPostDir, ItemMetadata{
 		Version:     1,
@@ -269,18 +238,12 @@ func TestXKeysDirectoriesSanitizationRebuildCountsAndMediaFilters(t *testing.T) 
 
 	// 6. Save an X retweet/quote under forwarder's forwards/ folder with via (DEC-056).
 	fwdDir, err := XPostDir(cacheDir, uidForwarder, "1000000000000000016", true)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if filepath.Clean(fwdDir) != filepath.Clean(filepath.Join(cacheDir, "x", uidForwarder, "forwards", "1000000000000000016")) {
 		t.Fatalf("XPostDir(forward) = %q", fwdDir)
 	}
-	if err := os.MkdirAll(filepath.Join(fwdDir, "images"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(fwdDir, "images", "01.jpg"), []byte("fwd-img"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(filepath.Join(fwdDir, "images"), 0o700))
+	testutil.NoError(t, os.WriteFile(filepath.Join(fwdDir, "images", "01.jpg"), []byte("fwd-img"), 0o600))
 	if _, err := store.SaveItem(fwdDir, ItemMetadata{
 		Version:     1,
 		ID:          "1000000000000000016",
@@ -307,31 +270,17 @@ func TestXKeysDirectoriesSanitizationRebuildCountsAndMediaFilters(t *testing.T) 
 	// 7. External cache folder containing x/<rest_id>/posts/<id>/item.json & forwards/<id>/item.json for AddLibraryRoot + RebuildIndex.
 	extRoot := t.TempDir()
 	extPostDir, err := XPostDir(extRoot, uidAuthor, "1000000000000000017", false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(extPostDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(extPostDir, "video.mp4"), []byte("ext-x-video"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
+	testutil.NoError(t, os.MkdirAll(extPostDir, 0o700))
+	testutil.NoError(t, os.WriteFile(filepath.Join(extPostDir, "video.mp4"), []byte("ext-x-video"), 0o600))
 	extManifest := `{"version":1,"id":"1000000000000000017","site":"x","kind":"dynamic","title":"外部目录 X 视频","pubTs":1763800600,"author":{"site":"x","uid":"1000000000000000001","name":"合成创作者一"},"media":[{"role":"video","path":"video.mp4"}]}`
-	if err := os.WriteFile(filepath.Join(extPostDir, "item.json"), []byte(extManifest), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(filepath.Join(extPostDir, "item.json"), []byte(extManifest), 0o600))
 
 	extFwdDir, err := XPostDir(extRoot, uidForwarder, "1000000000000000018", true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(extFwdDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
+	testutil.NoError(t, os.MkdirAll(extFwdDir, 0o700))
 	extFwdManifest := `{"version":1,"id":"1000000000000000018","site":"x","kind":"dynamic","dynamicType":"forward","title":"外部目录 X 引用帖","text":"引用外层正文","pubTs":1763800700,"author":{"site":"x","uid":"1000000000000000002","name":"转发者二"},"via":{"reason":"forward","site":"x","uid":"1000000000000000002","name":"转发者二","dynamicId":"1000000000000000018"}}`
-	if err := os.WriteFile(filepath.Join(extFwdDir, "item.json"), []byte(extFwdManifest), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(filepath.Join(extFwdDir, "item.json"), []byte(extFwdManifest), 0o600))
 
 	addRep, err := store.AddLibraryRoot(extRoot)
 	if err != nil || addRep.Added != 2 {
@@ -460,15 +409,11 @@ func TestXOriginThreadGIFSanitizationMergePortableAndLiveLastSequenceAt(t *testi
 	dataDir := t.TempDir()
 	cacheDir := filepath.Join(dataDir, "cache")
 	db, _, _, err := storage.OpenSQLite(filepath.Join(dataDir, "library.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer db.Close()
 
 	store, err := OpenWithDataDir(db, cacheDir, dataDir)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	const (
 		subUID  = "1000000000000000031"
@@ -476,12 +421,8 @@ func TestXOriginThreadGIFSanitizationMergePortableAndLiveLastSequenceAt(t *testi
 	)
 
 	fwdDir, err := XPostDir(cacheDir, subUID, "1000000000000000041", true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(filepath.Join(fwdDir, "images"), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
+	testutil.NoError(t, os.MkdirAll(filepath.Join(fwdDir, "images"), 0o700))
 	_ = os.WriteFile(filepath.Join(fwdDir, "images", "01.jpg"), []byte("gif-cover"), 0o600)
 	_ = os.WriteFile(filepath.Join(fwdDir, "images", "01.mp4"), []byte("gif-mp4"), 0o600)
 
@@ -538,9 +479,7 @@ func TestXOriginThreadGIFSanitizationMergePortableAndLiveLastSequenceAt(t *testi
 	}
 
 	raw, err := os.ReadFile(filepath.Join(fwdDir, "item.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	for _, secret := range []string{
 		"SYNTHAUTH999", "SYNTHCT0999", "SYNTHKDT999", "SYNTHBEARER999999999999999999999999",
 		"SYNTHCSRF999", "SYNTHCT0THREAD", "SYNTHORIGURL", "SYNTHORIGFACE", "SYNTHORIGCSRF",
@@ -591,9 +530,7 @@ func TestXOriginThreadGIFSanitizationMergePortableAndLiveLastSequenceAt(t *testi
 		LastSequenceAt: "2026-11-22T14:10:31Z",
 	}
 	portableBytes, err := PortableManifest(merged)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	reparsed, err := ParseItemMetadata(portableBytes)
 	if err != nil {
 		t.Fatalf("ParseItemMetadata(portable): %v", err)
@@ -626,15 +563,11 @@ func TestXReplyContextThreadPartOriginAndNestedOriginDepthCap(t *testing.T) {
 	dataDir := t.TempDir()
 	cacheDir := filepath.Join(dataDir, "cache")
 	db, _, _, err := storage.OpenSQLite(filepath.Join(dataDir, "library.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer db.Close()
 
 	store, err := OpenWithDataDir(db, cacheDir, dataDir)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	const (
 		uidAuthor = "1000000000000000061"
@@ -652,12 +585,8 @@ func TestXReplyContextThreadPartOriginAndNestedOriginDepthCap(t *testing.T) {
 
 	// 2. Save item with InReplyTo, Thread[].Origin, and 3-level nested Origin -> depth > 1 MUST be stripped.
 	postDir, err := XPostDir(cacheDir, uidAuthor, "1000000000000000602", true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(postDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
+	testutil.NoError(t, os.MkdirAll(postDir, 0o700))
 	saved, err := store.SaveItem(postDir, ItemMetadata{
 		Version:     1,
 		ID:          "1000000000000000602",
@@ -733,9 +662,7 @@ func TestXReplyContextThreadPartOriginAndNestedOriginDepthCap(t *testing.T) {
 	}
 
 	raw, err := os.ReadFile(filepath.Join(postDir, "item.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	for _, forbidden := range []string{"SECRET_REPLY", "SECRET_INNER_CT0", "SECRET_THREAD_TOK", "SHOULD_BE_STRIPPED_DEPTH2", "auth_token=", "ct0="} {
 		if strings.Contains(string(raw), forbidden) {
 			t.Fatalf("item.json leaked forbidden token %q:\n%s", forbidden, raw)
@@ -824,15 +751,11 @@ func TestXFromNestedOriginSanitizeMergePortableArchiveAndLegacy(t *testing.T) {
 	dataDir := t.TempDir()
 	cacheDir := filepath.Join(dataDir, "cache")
 	db, _, _, err := storage.OpenSQLite(filepath.Join(dataDir, "library.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer db.Close()
 
 	store, err := OpenWithDataDir(db, cacheDir, dataDir)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	// 1. Legacy v1 manifest without fromNestedOrigin parses cleanly (default false).
 	legacyJSON := `{"version":1,"id":"dynamic:1000000000000000901","site":"x","kind":"dynamic","status":"complete","title":"RT","author":{"site":"x","uid":"1000000000000000091","name":"RT"},"media":[{"role":"image","path":"images/01.jpg","fromOrigin":true,"bytes":5}],"notePages":[{"index":1,"kind":"image","image":"images/01.jpg","fromOrigin":true}]}`
@@ -868,18 +791,10 @@ func TestXFromNestedOriginSanitizeMergePortableArchiveAndLegacy(t *testing.T) {
 
 	// 3. SaveItem + RebuildIndex + GetItem + PortableManifest + ArchiveItemSnapshot preserve FromNestedOrigin.
 	postDir, err := XPostDir(cacheDir, "1000000000000000091", "1000000000000000903", true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(filepath.Join(postDir, "images"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(postDir, "images", "01.jpg"), []byte("mid-img"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(postDir, "images", "02.jpg"), []byte("inner-img"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
+	testutil.NoError(t, os.MkdirAll(filepath.Join(postDir, "images"), 0o700))
+	testutil.NoError(t, os.WriteFile(filepath.Join(postDir, "images", "01.jpg"), []byte("mid-img"), 0o600))
+	testutil.NoError(t, os.WriteFile(filepath.Join(postDir, "images", "02.jpg"), []byte("inner-img"), 0o600))
 	saved, err := store.SaveItem(postDir, ItemMetadata{
 		Version:     1,
 		ID:          "dynamic:1000000000000000903",

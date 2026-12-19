@@ -11,6 +11,7 @@ import (
 	"trace.invalid/trace/internal/library"
 	"trace.invalid/trace/internal/site/x"
 	"trace.invalid/trace/internal/storage"
+	"trace.invalid/trace/internal/testutil"
 )
 
 const (
@@ -233,12 +234,8 @@ func TestStockSelfHealXUnidentifiedQuoteSeedsRecheckOnce(t *testing.T) {
 	nowStart := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
 	clock := newFakeQueueClock(nowStart)
 	loc := testLocations(t)
-	if err := os.MkdirAll(loc.DataDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(loc.DefaultCacheDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(loc.DataDir, 0o700))
+	testutil.NoError(t, os.MkdirAll(loc.DefaultCacheDir, 0o700))
 	done := SelfHealMarkerRecord{CompletedAt: nowStart.Add(-48 * time.Hour).Format(time.RFC3339)}
 	preSH := selfHealFile{Version: selfHealSchemaVersion, Markers: map[string]SelfHealMarkerRecord{}}
 	for _, m := range []string{
@@ -255,14 +252,10 @@ func TestStockSelfHealXUnidentifiedQuoteSeedsRecheckOnce(t *testing.T) {
 	} {
 		preSH.Markers[m] = done
 	}
-	if err := storage.WriteJSONAtomic(filepath.Join(loc.DataDir, selfHealFileName), preSH, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, storage.WriteJSONAtomic(filepath.Join(loc.DataDir, selfHealFileName), preSH, 0o600))
 
 	db, _, _, err := storage.OpenSQLite(filepath.Join(loc.DataDir, "library.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	libStore, err := library.OpenWithOptions(db, loc.DefaultCacheDir, loc.DataDir, library.OpenOptions{DeferSwapRecovery: true})
 	if err != nil {
 		_ = db.Close()
@@ -271,9 +264,7 @@ func TestStockSelfHealXUnidentifiedQuoteSeedsRecheckOnce(t *testing.T) {
 	save := func(id string, links []library.ItemLink, origin *library.ItemOrigin) {
 		t.Helper()
 		dir := filepath.Join(loc.DefaultCacheDir, "x", "9300", "forwards", id)
-		if err := os.MkdirAll(dir, 0o700); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.MkdirAll(dir, 0o700))
 		if _, err := libStore.SaveItem(dir, library.ItemMetadata{
 			Version: 1, ID: "dynamic:" + id, Site: "x", Kind: "dynamic", Status: "complete",
 			Title: "quote " + id, Text: "quote comment", PubTs: nowStart.Add(-30 * 24 * time.Hour).Unix(),
@@ -308,9 +299,7 @@ func TestStockSelfHealXUnidentifiedQuoteSeedsRecheckOnce(t *testing.T) {
 			CacheQueueClock:  clock,
 			CacheQueueRand:   func(int) int { return 0 },
 		})
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		if err := b.WaitBackgroundSelfHeal(context.Background()); err != nil {
 			_ = b.Close()
 			t.Fatalf("WaitBackgroundSelfHeal: %v", err)
@@ -363,9 +352,7 @@ func TestStockSelfHealXUnidentifiedQuoteSeedsRecheckOnce(t *testing.T) {
 func TestXInspectUnidentifiedQuoteWithoutConflict(t *testing.T) {
 	t.Parallel()
 	b, err := NewBackend(Options{Locations: testLocations(t), Desktop: NewMockDesktop(), DisableBgWorkers: true})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer b.Close()
 
 	outerLocal := library.ItemMetadata{
@@ -386,9 +373,7 @@ func TestXInspectUnidentifiedQuoteWithoutConflict(t *testing.T) {
 	}
 
 	dir := filepath.Join(b.lib.CacheDir(), "x", "9300", "forwards", "1909700000000000320")
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(dir, 0o700))
 	nestedLocal, err := b.lib.SaveItem(dir, library.ItemMetadata{
 		Version: 1, ID: "dynamic:1909700000000000320", Site: "x", Kind: "dynamic", Status: "complete",
 		Text: "RT", CacheStandardVersion: library.XCacheStandardVersion,
@@ -398,9 +383,7 @@ func TestXInspectUnidentifiedQuoteWithoutConflict(t *testing.T) {
 			Links: quoteLinks(synthXQuotedID), Origin: unidentifiedXOrigin(),
 		},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	nestedRemote := x.Post{
 		ID: "1909700000000000320", Text: "RT", IsRetweet: true,
 		Author: x.AuthorSummary{RestID: "9300", ScreenName: "rt_user"},

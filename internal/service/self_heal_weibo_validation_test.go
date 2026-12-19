@@ -20,6 +20,7 @@ import (
 	"trace.invalid/trace/internal/site/weibo"
 	"trace.invalid/trace/internal/storage"
 	"trace.invalid/trace/internal/subscription"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func seedEarlierSelfHealMarkersBeforeWeiboValidation(t *testing.T, dataDir string) {
@@ -59,18 +60,14 @@ func TestWeiboVideoValidationBackfillPassSeedingExclusionsAndIdempotency(t *test
 		CredentialsDir:  filepath.Join(dataDir, "credentials"),
 		LogsDir:         filepath.Join(dataDir, "logs"),
 	}
-	if err := appdirs.EnsureDirectories(loc); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, appdirs.EnsureDirectories(loc))
 	if _, _, _, err := settings.Open(filepath.Join(dataDir, "settings.json"), cacheDir); err != nil {
 		t.Fatal(err)
 	}
 	seedEarlierSelfHealMarkersBeforeWeiboValidation(t, dataDir)
 
 	db, _, _, err := storage.OpenSQLite(filepath.Join(dataDir, "library.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	libStore, err := library.OpenWithOptions(db, cacheDir, dataDir, library.OpenOptions{DeferSwapRecovery: true})
 	if err != nil {
 		db.Close()
@@ -97,12 +94,8 @@ func TestWeiboVideoValidationBackfillPassSeedingExclusionsAndIdempotency(t *test
 	saveWeiboPartial := func(mid string, skipAuto bool, missingReason string) library.ItemMetadata {
 		t.Helper()
 		dir, err := library.WeiboPostDir(cacheDir, uid, mid, false)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
+		testutil.NoError(t, os.MkdirAll(dir, 0o755))
 		skipVer := 0
 		if skipAuto {
 			skipVer = library.WeiboCacheStandardVersion
@@ -293,9 +286,7 @@ func TestWeiboQualityRecheckResolvesLegacyBlockedExternalVideoTask(t *testing.T)
 		CredentialsDir:  filepath.Join(dataDir, "credentials"),
 		LogsDir:         filepath.Join(dataDir, "logs"),
 	}
-	if err := appdirs.EnsureDirectories(loc); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, appdirs.EnsureDirectories(loc))
 	if _, _, _, err := settings.Open(filepath.Join(dataDir, "settings.json"), cacheDir); err != nil {
 		t.Fatal(err)
 	}
@@ -363,12 +354,8 @@ func TestWeiboQualityRecheckResolvesLegacyBlockedExternalVideoTask(t *testing.T)
 
 	// Seed a partial Weibo item + failed(blocked) download task matching #2/#3/#4/#7/#8.
 	itemDir, err := library.WeiboPostDir(cacheDir, uid, mid, false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(itemDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
+	testutil.NoError(t, os.MkdirAll(itemDir, 0o755))
 	saved, err := b.lib.SaveItemMetadataOnly(itemDir, library.ItemMetadata{
 		Version:     1,
 		ID:          "dynamic:" + mid,
@@ -382,9 +369,7 @@ func TestWeiboQualityRecheckResolvesLegacyBlockedExternalVideoTask(t *testing.T)
 		Author:      library.ItemAuthor{Site: "weibo", UID: uid, Name: "合成测试博主"},
 		Missing:     []library.MissingRecord{{Item: "video.mp4", Reason: "视频尚未完成 (blocked)"}},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if _, err := b.db.Exec(`
 		INSERT INTO download_tasks (
 			task_id, site, kind, source, target_id, cid, page, title, part_title,

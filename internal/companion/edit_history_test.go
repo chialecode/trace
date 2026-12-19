@@ -13,30 +13,23 @@ import (
 
 	"trace.invalid/trace/internal/companionapi"
 	"trace.invalid/trace/internal/library"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func TestLibraryItemDetailIncludesWeiboEditHistoryAndServesEditImages(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	store, err := OpenStore(dir, "node-wb-eh")
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, token, err := store.AddDevice("Phone", "Pixel", "android", companionapi.ChannelDev, "192.168.1.55", time.Now())
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
+	_, token, err := store.AddDevice("Phone", "Pixel", "android", companionapi.ChannelStable, "192.168.1.55", time.Now())
+	testutil.NoError(t, err)
 
 	backend := newTestCompanionBackend(t, true)
 	defer backend.Close()
 
 	postDir, err := library.WeiboPostDir(backend.LibraryStore().CacheDir(), "500000001", "5009001002003088", false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(filepath.Join(postDir, "images"), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
+	testutil.NoError(t, os.MkdirAll(filepath.Join(postDir, "images"), 0o700))
 	imgBytes := synthJPEG(320, 200)
 	_ = os.WriteFile(filepath.Join(postDir, "images", "01.jpg"), imgBytes, 0o600)
 	_ = os.WriteFile(filepath.Join(postDir, "images", "edit_v01_01.jpg"), imgBytes, 0o600)
@@ -84,7 +77,7 @@ func TestLibraryItemDetailIncludesWeiboEditHistoryAndServesEditImages(t *testing
 		Store:   store,
 		Pairing: newPairingManager(nil, nil),
 		Hub:     newEventHub(nil, nil),
-		Channel: companionapi.ChannelDev,
+		Channel: companionapi.ChannelStable,
 		Version: "0.1.0-dev",
 	})
 
@@ -92,7 +85,7 @@ func TestLibraryItemDetailIncludesWeiboEditHistoryAndServesEditImages(t *testing
 	req.RemoteAddr = "192.168.1.55:45123"
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set(companionapi.HeaderProtocol, companionapi.ProtocolVersion)
-	req.Header.Set(companionapi.HeaderChannel, companionapi.ChannelDev)
+	req.Header.Set(companionapi.HeaderChannel, companionapi.ChannelStable)
 	rec := httptest.NewRecorder()
 	srv.ServeHTTP(rec, req)
 
@@ -118,7 +111,7 @@ func TestLibraryItemDetailIncludesWeiboEditHistoryAndServesEditImages(t *testing
 	mediaReq.RemoteAddr = "192.168.1.55:45124"
 	mediaReq.Header.Set("Authorization", "Bearer "+token)
 	mediaReq.Header.Set(companionapi.HeaderProtocol, companionapi.ProtocolVersion)
-	mediaReq.Header.Set(companionapi.HeaderChannel, companionapi.ChannelDev)
+	mediaReq.Header.Set(companionapi.HeaderChannel, companionapi.ChannelStable)
 	mediaRec := httptest.NewRecorder()
 	srv.ServeHTTP(mediaRec, mediaReq)
 	if mediaRec.Code != http.StatusOK || mediaRec.Body.Len() == 0 {

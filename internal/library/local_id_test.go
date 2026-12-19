@@ -8,6 +8,7 @@ import (
 
 	"trace.invalid/trace/internal/site"
 	"trace.invalid/trace/internal/storage"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func TestIsSyntheticLocalIDAndFeedUpgradeExclusions(t *testing.T) {
@@ -67,12 +68,8 @@ func TestIsSyntheticLocalIDAndFeedUpgradeExclusions(t *testing.T) {
 	saveVideo := func(rawID string, skip bool, skipVer int) ItemMetadata {
 		t.Helper()
 		dir := filepath.Join(cacheDir, "bilibili", "1001", "videos", rawID)
-		if err := os.MkdirAll(dir, 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(dir, "P01.mp4"), []byte("synthetic-mp4-"+rawID), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.MkdirAll(dir, 0o700))
+		testutil.NoError(t, os.WriteFile(filepath.Join(dir, "P01.mp4"), []byte("synthetic-mp4-"+rawID), 0o600))
 		meta := ItemMetadata{
 			Version:                1,
 			ID:                     "video:" + rawID,

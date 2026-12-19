@@ -22,6 +22,7 @@ import (
 	"trace.invalid/trace/internal/site/douyin"
 	"trace.invalid/trace/internal/site/weibo"
 	"trace.invalid/trace/internal/storage"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func TestDouyinOriginalRetryBackoffPreflightAndCapInService(t *testing.T) {
@@ -121,17 +122,13 @@ func TestDouyinOriginalRetryBackoffPreflightAndCapInService(t *testing.T) {
 			AllowLocalhost: true,
 		},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer func() {
 		cancel()
 		_ = b.Close()
 	}()
-	if err := b.dl.Start(ctx); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, b.dl.Start(ctx))
 	if _, err := b.LoginWithCookie(ctx, "douyin", "sessionid=synth_299; ttwid=t299; msToken=m299", ""); err != nil {
 		t.Fatal(err)
 	}
@@ -146,12 +143,8 @@ func TestDouyinOriginalRetryBackoffPreflightAndCapInService(t *testing.T) {
 	seedDY := func(rawID, reason, at string, retryCount int) library.ItemMetadata {
 		t.Helper()
 		dir := filepath.Join(b.GetSettings().CacheDir, "douyin", site.DouyinAuthorDir(secUID), "works", rawID)
-		if err := os.MkdirAll(dir, 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(dir, "video.mp4"), mp4_1080, 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.MkdirAll(dir, 0o700))
+		testutil.NoError(t, os.WriteFile(filepath.Join(dir, "video.mp4"), mp4_1080, 0o600))
 		saved, sErr := b.lib.SaveItem(dir, library.ItemMetadata{
 			Version:              1,
 			ID:                   "video:" + rawID,
@@ -385,18 +378,14 @@ func TestWeiboCheckedRetryBackoffVerifiedCeilingAndCapInService(t *testing.T) {
 			AllowLocalhost: true,
 		},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer func() {
 		cancel()
 		_ = b.Close()
 	}()
 	b.dl.SetMediaTransportWrap(func(_ http.RoundTripper) http.RoundTripper { return mediaRT })
-	if err := b.dl.Start(ctx); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, b.dl.Start(ctx))
 	b.queue.Start(ctx)
 	if _, err := b.LoginWithCookie(ctx, "weibo", "SUB=synth_wb_299; SUBP=synth_subp", ""); err != nil {
 		t.Fatal(err)
@@ -410,12 +399,8 @@ func TestWeiboCheckedRetryBackoffVerifiedCeilingAndCapInService(t *testing.T) {
 	seedWB := func(mid, picID, title, reason, at string, retryCount int) library.ItemMetadata {
 		t.Helper()
 		dir := filepath.Join(b.GetSettings().CacheDir, "weibo", uid, "posts", mid)
-		if err := os.MkdirAll(filepath.Join(dir, "images"), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(dir, "images", "01.jpg"), jpg720, 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.MkdirAll(filepath.Join(dir, "images"), 0o700))
+		testutil.NoError(t, os.WriteFile(filepath.Join(dir, "images", "01.jpg"), jpg720, 0o600))
 		saved, sErr := b.lib.SaveItem(dir, library.ItemMetadata{
 			Version:              1,
 			ID:                   "dynamic:" + mid,
@@ -542,12 +527,8 @@ func TestStockSelfHealDouyinWeiboRetryRecheckSeedOnceAndOffline(t *testing.T) {
 	hJpg720Hex := hex.EncodeToString(hJpg720[:])
 	jpg1080 := synthJPEGBytes(t, 1080, 1920)
 
-	if err := os.MkdirAll(loc.DataDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(loc.DefaultCacheDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(loc.DataDir, 0o700))
+	testutil.NoError(t, os.MkdirAll(loc.DefaultCacheDir, 0o700))
 	// Pre-mark prior self-heal passes so only #299's stock_dy_wb_retry_recheck_seed_v1 runs!
 	preSH := selfHealFile{
 		Version: selfHealSchemaVersion,
@@ -561,14 +542,10 @@ func TestStockSelfHealDouyinWeiboRetryRecheckSeedOnceAndOffline(t *testing.T) {
 			selfHealMarkerVideoQualityMetadataBackfillV1: {CompletedAt: nowStart.Add(-48 * time.Hour).Format(time.RFC3339)},
 		},
 	}
-	if err := storage.WriteJSONAtomic(filepath.Join(loc.DataDir, selfHealFileName), preSH, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, storage.WriteJSONAtomic(filepath.Join(loc.DataDir, selfHealFileName), preSH, 0o600))
 
 	db, _, _, err := storage.OpenSQLite(filepath.Join(loc.DataDir, "library.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	libStore, err := library.OpenWithOptions(db, loc.DefaultCacheDir, loc.DataDir, library.OpenOptions{DeferSwapRecovery: true})
 	if err != nil {
 		_ = db.Close()
@@ -577,12 +554,8 @@ func TestStockSelfHealDouyinWeiboRetryRecheckSeedOnceAndOffline(t *testing.T) {
 	saveStock := func(relDir, relFile string, body []byte, meta library.ItemMetadata) library.ItemMetadata {
 		t.Helper()
 		dir := filepath.Join(loc.DefaultCacheDir, relDir)
-		if err := os.MkdirAll(filepath.Dir(filepath.Join(dir, relFile)), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(dir, relFile), body, 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.MkdirAll(filepath.Dir(filepath.Join(dir, relFile)), 0o700))
+		testutil.NoError(t, os.WriteFile(filepath.Join(dir, relFile), body, 0o600))
 		saved, sErr := libStore.SaveItem(dir, meta)
 		if sErr != nil {
 			t.Fatal(sErr)
@@ -725,9 +698,7 @@ func TestStockSelfHealDouyinWeiboRetryRecheckSeedOnceAndOffline(t *testing.T) {
 		CacheQueueClock:  clock,
 		CacheQueueRand:   func(int) int { return 0 },
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if err := b1.WaitBackgroundSelfHeal(context.Background()); err != nil {
 		_ = b1.Close()
 		t.Fatalf("WaitBackgroundSelfHeal b1: %v", err)
@@ -937,9 +908,7 @@ func TestStockSelfHealDouyinWeiboRetryRecheckSeedOnceAndOffline(t *testing.T) {
 			AllowLocalhost: true,
 		},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer func() {
 		cancel()
@@ -953,9 +922,7 @@ func TestStockSelfHealDouyinWeiboRetryRecheckSeedOnceAndOffline(t *testing.T) {
 			return base.RoundTrip(req)
 		})
 	})
-	if err := b2.dl.Start(ctx); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, b2.dl.Start(ctx))
 	if _, err := b2.LoginWithCookie(ctx, "douyin", "sessionid=s299; ttwid=t299; msToken=m299", ""); err != nil {
 		t.Fatal(err)
 	}
@@ -1021,9 +988,7 @@ func TestStockSelfHealDouyinWeiboRetryRecheckSeedOnceAndOffline(t *testing.T) {
 		CacheQueueClock:  clock,
 		CacheQueueRand:   func(int) int { return 0 },
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer func() { _ = b3.Close() }()
 	if err := b3.WaitBackgroundSelfHeal(context.Background()); err != nil {
 		t.Fatalf("WaitBackgroundSelfHeal b3: %v", err)

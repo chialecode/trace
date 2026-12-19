@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"trace.invalid/trace/internal/storage"
+	"trace.invalid/trace/internal/testutil"
 )
 
 // A collaboration video cached for a member (not the uploader) belongs to that
@@ -16,20 +17,14 @@ func TestCollabVideoBelongsToMemberItWasCachedFor(t *testing.T) {
 	t.Parallel()
 	tmp := t.TempDir()
 	db, _, _, err := storage.OpenSQLite(filepath.Join(tmp, "library.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer db.Close()
 	store, err := OpenWithDataDir(db, filepath.Join(tmp, "cache"), tmp)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	save := func(mid, bvid string, author ItemAuthor, via *ItemVia) {
 		t.Helper()
 		dir := filepath.Join(store.CacheDir(), "bilibili", mid, "videos", bvid)
-		if err := os.MkdirAll(dir, 0o700); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.MkdirAll(dir, 0o700))
 		if _, err := store.SaveItem(dir, ItemMetadata{Site: "bilibili", Kind: "video", ID: bvid, Title: bvid, PubTs: 100, Author: author, Via: via}); err != nil {
 			t.Fatal(err)
 		}
@@ -40,9 +35,7 @@ func TestCollabVideoBelongsToMemberItWasCachedFor(t *testing.T) {
 	save("555", "BV1other", ItemAuthor{Mid: 555, Name: "Other"}, nil)
 
 	stats, err := store.Statistics()
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	owners := map[string]int{}
 	for _, a := range stats.Authors {
 		owners[a.UID]++
@@ -55,9 +48,7 @@ func TestCollabVideoBelongsToMemberItWasCachedFor(t *testing.T) {
 	}
 
 	page, err := store.FeedPage(FeedPageRequest{Order: "newest", Direction: "older", Limit: 10, AuthorRefs: []AuthorRef{{Site: "bilibili", UID: "1382"}}})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	got := map[string]bool{}
 	for _, it := range page.Items {
 		got[it.RawID] = true
@@ -76,9 +67,7 @@ func TestCollabVideoBelongsToMemberItWasCachedFor(t *testing.T) {
 	}
 
 	counts, err := store.CountCachedWorks([]AuthorRef{{Site: "bilibili", UID: "1382"}, {Site: "bilibili", UID: "479"}, {Site: "bilibili", UID: "9"}})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if counts["bilibili:1382"] != 2 || counts["bilibili:479"] != 1 || counts["bilibili:9"] != 0 {
 		t.Fatalf("cached works = %+v", counts)
 	}
@@ -92,19 +81,13 @@ func TestForwardVideoBelongsToForwarderNotUploaderInLibrary(t *testing.T) {
 	t.Parallel()
 	tmp := t.TempDir()
 	db, _, _, err := storage.OpenSQLite(filepath.Join(tmp, "library.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer db.Close()
 	store, err := OpenWithDataDir(db, filepath.Join(tmp, "cache"), tmp)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	fwdDir := filepath.Join(store.CacheDir(), "bilibili", "3546", "forwards", "BV1fwdvid")
-	if err := os.MkdirAll(fwdDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(fwdDir, 0o700))
 	if _, err := store.SaveItem(fwdDir, ItemMetadata{
 		Site:         "bilibili",
 		Kind:         "video",
@@ -120,9 +103,7 @@ func TestForwardVideoBelongsToForwarderNotUploaderInLibrary(t *testing.T) {
 	}
 
 	dynDir := filepath.Join(store.CacheDir(), "bilibili", "3546", "dynamics", "127286")
-	if err := os.MkdirAll(dynDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(dynDir, 0o700))
 	if _, err := store.SaveItem(dynDir, ItemMetadata{
 		Site:         "bilibili",
 		Kind:         "dynamic",
@@ -139,9 +120,7 @@ func TestForwardVideoBelongsToForwarderNotUploaderInLibrary(t *testing.T) {
 
 	// 1. Statistics(): forwarder appears once, original uploader does NOT appear at all.
 	stats, err := store.Statistics()
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	owners := map[string]int{}
 	for _, a := range stats.Authors {
 		owners[a.UID]++
@@ -155,25 +134,19 @@ func TestForwardVideoBelongsToForwarderNotUploaderInLibrary(t *testing.T) {
 
 	// 2. ListItems(): forwarder sees both dynamic & forwarded video; original uploader sees neither.
 	fwdItems, err := store.ListItems(FeedFilter{Site: "bilibili", AuthorUID: "3546"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if len(fwdItems) != 2 {
 		t.Fatalf("ListItems(forwarder) = %d items (%+v), want 2", len(fwdItems), fwdItems)
 	}
 	uploaderItems, err := store.ListItems(FeedFilter{Site: "bilibili", AuthorUID: "9999"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if len(uploaderItems) != 0 {
 		t.Fatalf("ListItems(original uploader) = %+v, want 0", uploaderItems)
 	}
 
 	// 3. LatestPubByAuthor(): must not attribute forwarded video to original uploader.
 	latestRows, err := store.LatestPubByAuthor()
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	latest := map[string]int64{}
 	for _, a := range latestRows {
 		latest[a.Site+":"+a.UID] = a.LatestPubTs
@@ -190,9 +163,7 @@ func TestForwardVideoBelongsToForwarderNotUploaderInLibrary(t *testing.T) {
 		{Site: "bilibili", UID: "3546"},
 		{Site: "bilibili", UID: "9999"},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if counts["bilibili:9999"] != 0 {
 		t.Fatalf("CountCachedWorks(uploader) = %d, want 0", counts["bilibili:9999"])
 	}
@@ -202,21 +173,15 @@ func TestRecentAppClosedLiveAuthors(t *testing.T) {
 	t.Parallel()
 	tmp := t.TempDir()
 	db, _, _, err := storage.OpenSQLite(filepath.Join(tmp, "library.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer db.Close()
 	store, err := OpenWithDataDir(db, filepath.Join(tmp, "cache"), tmp)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	now := time.Date(2026, 12, 5, 14, 0, 0, 0, time.UTC)
 	saveLive := func(siteID, uid, roomID string, pubTs int64, stopReason string, endedAt time.Time) {
 		t.Helper()
 		dir := filepath.Join(store.CacheDir(), siteID, uid, "lives", SanitizeFileName(roomID))
-		if err := os.MkdirAll(dir, 0o700); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.MkdirAll(dir, 0o700))
 		if _, err := store.SaveItem(dir, ItemMetadata{
 			Version: 1,
 			ID:      "live:" + roomID,

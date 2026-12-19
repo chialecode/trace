@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"trace.invalid/trace/internal/site"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func TestParseAwemeWorkPropagatesNeedSetToken(t *testing.T) {
@@ -16,13 +17,9 @@ func TestParseAwemeWorkPropagatesNeedSetToken(t *testing.T) {
 	parse := func(raw string) *WorkDetail {
 		t.Helper()
 		var node rawAwemeNode
-		if err := json.Unmarshal([]byte(raw), &node); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, json.Unmarshal([]byte(raw), &node))
 		w, err := parseAwemeWork(&node, StreamSelectOptions{}, false, false)
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		return w
 	}
 

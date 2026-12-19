@@ -17,6 +17,7 @@ import (
 	"trace.invalid/trace/internal/service"
 	"trace.invalid/trace/internal/site"
 	"trace.invalid/trace/internal/subscription"
+	"trace.invalid/trace/internal/testutil"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -82,9 +83,7 @@ func (b *collabAvatarStub) OpenLink(_ context.Context, raw string) (*service.Ope
 
 func writeSolidPNG(t *testing.T, dir, name string, col color.RGBA) string {
 	t.Helper()
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(dir, 0o755))
 	path := filepath.Join(dir, name)
 	img := image.NewRGBA(image.Rect(0, 0, 64, 64))
 	for y := 0; y < 64; y++ {
@@ -93,16 +92,12 @@ func writeSolidPNG(t *testing.T, dir, name string, col color.RGBA) string {
 		}
 	}
 	f, err := os.Create(path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if err := png.Encode(f, img); err != nil {
 		_ = f.Close()
 		t.Fatal(err)
 	}
-	if err := f.Close(); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, f.Close())
 	return path
 }
 
@@ -163,15 +158,11 @@ func TestDouyinCollabAvatarUsesCachedViaAccountOnHomeAndSubDetail(t *testing.T) 
 	subVia, err := raw.CreateSubscription("猫九酱", "", []subscription.AccountRef{
 		{Site: "douyin", UID: viaUID, Name: "猫九酱抖音"},
 	}, subscription.SubRules{ScheduledCheck: true})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	lib := raw.LibraryStore()
 	workDir := filepath.Join(lib.CacheDir(), "douyin", "via_hash", "works", awemeID)
-	if err := os.MkdirAll(workDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(workDir, 0o755))
 	saved, err := lib.SaveItem(workDir, library.ItemMetadata{
 		Version: 1,
 		Site:    "douyin",
@@ -196,9 +187,7 @@ func TestDouyinCollabAvatarUsesCachedViaAccountOnHomeAndSubDetail(t *testing.T) 
 		},
 		DouyinVideo: &library.DouyinVideoInfo{QualityName: "原画", Codec: "hevc"},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	app.RefreshData()
 	app.RestartHomeSession()
@@ -250,9 +239,7 @@ func TestDouyinCollabAvatarUsesCachedViaAccountOnHomeAndSubDetail(t *testing.T) 
 	subCo, err := raw.CreateSubscription("悠长假期订阅", "", []subscription.AccountRef{
 		{Site: "douyin", UID: coCreatorUID, Name: "悠长假期"},
 	}, subscription.SubRules{ScheduledCheck: true})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	stub.mu.Lock()
 	stub.avatars["douyin:"+coCreatorUID] = coPNG
 	stub.mu.Unlock()
@@ -338,9 +325,7 @@ func TestBilibiliCollabLegacyMidSubscriptionMatchesViaAndRendersViaAvatar(t *tes
 
 	lib := raw.LibraryStore()
 	vidDir := filepath.Join(lib.CacheDir(), "bilibili", "1382015878", "videos", bvid)
-	if err := os.MkdirAll(vidDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(vidDir, 0o755))
 	saved, err := lib.SaveItem(vidDir, library.ItemMetadata{
 		Version: 1,
 		Site:    "bilibili",
@@ -365,9 +350,7 @@ func TestBilibiliCollabLegacyMidSubscriptionMatchesViaAndRendersViaAvatar(t *tes
 		},
 		Parts: []library.VideoPartRecord{{Page: 1, Duration: 90}},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	app.RefreshData()
 	// Inject legacy Mid-only subscription (Accounts intentionally empty) plus co-creator sub.
@@ -433,15 +416,11 @@ func TestCollabAvatarMultiAccountFallbackAndUnsubscribedClickAndWeiboFastRetweet
 		{Site: "bilibili", UID: biliPrimaryUID, Name: "主账号B站"},
 		{Site: "douyin", UID: dyViaUID, Name: "副账号抖音"},
 	}, subscription.SubRules{ScheduledCheck: true})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	subWb, err := raw.CreateSubscription("微博转发订阅", "", []subscription.AccountRef{
 		{Site: "weibo", UID: wbFwdUID, Name: "转发博主"},
 	}, subscription.SubRules{ScheduledCheck: true})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	lib := raw.LibraryStore()
 	dyDir := filepath.Join(lib.CacheDir(), "douyin", "multi_hash", "works", "7399880002")
@@ -452,9 +431,7 @@ func TestCollabAvatarMultiAccountFallbackAndUnsubscribedClickAndWeiboFastRetweet
 		Author: library.ItemAuthor{Site: "douyin", UID: dyCoUID, Name: "外部共创者"},
 		Via:    &library.ItemVia{Reason: library.ViaCollab, Site: "douyin", UID: dyViaUID},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	app.RefreshData()
 	app.RestartHomeSession()
@@ -506,9 +483,7 @@ func TestCollabAvatarMultiAccountFallbackAndUnsubscribedClickAndWeiboFastRetweet
 	}
 
 	// 3. Home collab post when !homeSubOK && !post.Offline: clicking avatar opens via's user page (not co-creator's).
-	if err := raw.DeleteSubscription(subMulti.ID); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, raw.DeleteSubscription(subMulti.ID))
 	app.RefreshData()
 	app.Navigate(RouteHome)
 	settle(tt, 2)
@@ -574,9 +549,7 @@ func TestCollabAvatarAsyncDecodeDoesNotPrematurelyFallbackOrFetchRemote(t *testi
 		Author: library.ItemAuthor{Site: "douyin", UID: dyCoUID, Name: "共创发布者", Face: "https://example.invalid/co.jpg"},
 		Via:    &library.ItemVia{Reason: library.ViaCollab, Site: "douyin", UID: dyViaUID, Name: "副账号抖音"},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	app.RefreshData()
 	app.RestartHomeSession()

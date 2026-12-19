@@ -16,6 +16,6 @@ Closes #
 
 <!-- 接口、数据、权限、兼容与恢复的变化；是否碰了高风险清单（docs/dev-rules/workflow.md#high-risk），碰了就加 risk:high 标签。 -->
 
-风险等级：低风险 / 高风险（选一，删掉另一项；高风险需加 `risk:high` 标签，完成审核前本机 dev 安装并等用户测试后合并）
+风险等级：低风险 / 高风险（选一，删掉另一项；高风险需加 `risk:high` 标签，完成审核前本机正式版安装并等用户测试后合并）
 
 每个提交都带 `Signed-off-by`（`git commit -s`）。

@@ -16,6 +16,7 @@ import (
 
 	"trace.invalid/trace/internal/library"
 	"trace.invalid/trace/internal/site"
+	"trace.invalid/trace/internal/testutil"
 )
 
 type fakeXSitePlanner struct {
@@ -889,9 +890,7 @@ func TestXMultiImageOrigFallbackGIFMixedThreadPartialForwardsAndNoMove(t *testin
 		t.Fatalf("recache status=%s err=%s", doneRecache.Status, doneRecache.ErrorMessage)
 	}
 	metaRecache, _, err := libStore.GetItem("x:dynamic:" + idRetweet)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if filepath.Clean(metaRecache.ItemDir) != filepath.Clean(wantRTDir) || metaRecache.Via == nil || metaRecache.Via.UID != forwarderRestID {
 		t.Fatalf("re-caching moved directory or altered via: dir=%q via=%+v", metaRecache.ItemDir, metaRecache.Via)
 	}

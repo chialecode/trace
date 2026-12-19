@@ -8,32 +8,20 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"trace.invalid/trace/internal/testutil"
 )
 
 func TestScanDirForSecrets(t *testing.T) {
 	t.Run("clean directory passes", func(t *testing.T) {
 		dir := t.TempDir()
-		if err := os.MkdirAll(filepath.Join(dir, "logs"), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.MkdirAll(filepath.Join(dir, "credentials"), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(dir, "logs", "app.log"), []byte("2026-11-22T12:00:00Z INFO startup ok site=douyin site=weibo site=x state=logged_in\n"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(dir, "ui-state.json"), []byte(`{"activeRoute":"/home","siteFilter":"x"}`), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(dir, "credentials", "douyin.bin"), []byte{0x01, 0x00, 0xfe, 0x99, 0x42, 0xaa, 0xbb, 0xcc}, 0o600); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(dir, "credentials", "weibo.bin"), []byte{0x02, 0x00, 0xfd, 0x88, 0x53, 0xdd, 0xee, 0xff}, 0o600); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(dir, "credentials", "x.bin"), []byte{0x03, 0x00, 0xfc, 0x77, 0x64, 0x11, 0x22, 0x33}, 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.MkdirAll(filepath.Join(dir, "logs"), 0o755))
+		testutil.NoError(t, os.MkdirAll(filepath.Join(dir, "credentials"), 0o755))
+		testutil.NoError(t, os.WriteFile(filepath.Join(dir, "logs", "app.log"), []byte("2026-11-22T12:00:00Z INFO startup ok site=douyin site=weibo site=x state=logged_in\n"), 0o600))
+		testutil.NoError(t, os.WriteFile(filepath.Join(dir, "ui-state.json"), []byte(`{"activeRoute":"/home","siteFilter":"x"}`), 0o600))
+		testutil.NoError(t, os.WriteFile(filepath.Join(dir, "credentials", "douyin.bin"), []byte{0x01, 0x00, 0xfe, 0x99, 0x42, 0xaa, 0xbb, 0xcc}, 0o600))
+		testutil.NoError(t, os.WriteFile(filepath.Join(dir, "credentials", "weibo.bin"), []byte{0x02, 0x00, 0xfd, 0x88, 0x53, 0xdd, 0xee, 0xff}, 0o600))
+		testutil.NoError(t, os.WriteFile(filepath.Join(dir, "credentials", "x.bin"), []byte{0x03, 0x00, 0xfc, 0x77, 0x64, 0x11, 0x22, 0x33}, 0o600))
 
 		if err := scanDirForSecrets(dir); err != nil {
 			t.Fatalf("expected clean directory to pass secret scan, got: %v", err)
@@ -55,9 +43,7 @@ func TestScanDirForSecrets(t *testing.T) {
 			`https://video.twimg.com/ext_tw_video/1000000000000000009/pu/pl/synth.m3u8?tag=12&token=<合成签名>`,
 			`https://ton.x.com/i/ton/data/<合成路径>`,
 		}, "\n")
-		if err := os.WriteFile(filepath.Join(dir, "x-safe.log"), []byte(cleanText), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.WriteFile(filepath.Join(dir, "x-safe.log"), []byte(cleanText), 0o600))
 		if err := scanDirForSecrets(dir); err != nil {
 			t.Fatalf("expected X placeholders & public URLs to pass without false positives, got: %v", err)
 		}
@@ -258,9 +244,7 @@ func TestScanDirForSecrets(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
 			target := filepath.Join(dir, tc.fileName)
-			if err := os.WriteFile(target, []byte(tc.content), 0o600); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, os.WriteFile(target, []byte(tc.content), 0o600))
 			err := scanDirForSecrets(dir)
 			if err == nil {
 				t.Fatalf("expected scanDirForSecrets to fail for %s, got nil", tc.name)
@@ -317,15 +301,11 @@ func TestCleanArtifactsOutDir(t *testing.T) {
 	distDir := filepath.Join(repo, "dist")
 
 	for _, d := range []string{smokeDir, siblingDir, distDir} {
-		if err := os.MkdirAll(d, 0o755); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.MkdirAll(d, 0o755))
 	}
 	mustWrite := func(path, data string) {
 		t.Helper()
-		if err := os.WriteFile(path, []byte(data), 0o644); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.WriteFile(path, []byte(data), 0o644))
 	}
 	mustWrite(filepath.Join(repo, "keep-root.txt"), "root")
 	mustWrite(filepath.Join(distDir, "keep-dist.txt"), "dist")
@@ -383,9 +363,7 @@ func TestCleanArtifactsOutDir(t *testing.T) {
 	t.Run("refuses symlinked output dir and symlinked ancestor", func(t *testing.T) {
 		outside := filepath.Join(t.TempDir(), "victim")
 		nested := filepath.Join(outside, "sub")
-		if err := os.MkdirAll(nested, 0o755); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.MkdirAll(nested, 0o755))
 		mustWrite(filepath.Join(outside, "precious.txt"), "keep")
 		mustWrite(filepath.Join(nested, "precious-sub.txt"), "keep-sub")
 
@@ -409,9 +387,7 @@ func TestCleanArtifactsOutDir(t *testing.T) {
 	t.Run("refuses symlinked artifacts root", func(t *testing.T) {
 		outside := filepath.Join(t.TempDir(), "outside-artifacts")
 		sub := filepath.Join(outside, "smoke")
-		if err := os.MkdirAll(sub, 0o755); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.MkdirAll(sub, 0o755))
 		mustWrite(filepath.Join(sub, "keep.txt"), "keep")
 		linkRoot := filepath.Join(t.TempDir(), "artifacts-link")
 		makeDirLink(t, outside, linkRoot)
@@ -440,9 +416,9 @@ func TestBuildSmokeChildEnvForcesQuiet(t *testing.T) {
 }
 
 func TestFormatSmokeFailureIncludesEarlyError(t *testing.T) {
-	earlyErr := errors.New("missing trace.exe in /pkg")
+	earlyErr := errors.New("missing TRACE.exe in /pkg")
 	msg := formatSmokeFailure(SmokeReceipt{DurationMs: 12}, earlyErr)
-	if !strings.Contains(msg, "missing trace.exe") || strings.Contains(msg, "[]") {
+	if !strings.Contains(msg, "missing TRACE.exe") || strings.Contains(msg, "[]") {
 		t.Fatalf("unexpected failure message: %q", msg)
 	}
 }

@@ -18,6 +18,7 @@ import (
 
 	"trace.invalid/trace/internal/library"
 	"trace.invalid/trace/internal/site"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func TestDownloadRangeSkipsSameOriginHostAfterRedirectBlocked(t *testing.T) {
@@ -326,25 +327,17 @@ func TestDownloadRangeWithRefreshExcludesRedirectBlockedHostsWhenAlternatesExist
 func TestBilibiliAudioOnlyUpgradeValidatesAudioBeforeDownloadingVideo(t *testing.T) {
 	t.Parallel()
 	vBytes, err := BuildSyntheticVideoM4S(60, 30)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	aBytes, err := BuildSyntheticAudioM4S(94)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	seedCachedVideo := func(t *testing.T, libStore *library.Store, mid int64, bvid string, cid int64, videoQn, videoW, videoH, audioQn int) (string, string, []byte) {
 		t.Helper()
 		itemDir := filepath.Join(libStore.CacheDir(), "bilibili", "94001", "videos", bvid)
-		if err := os.MkdirAll(itemDir, 0o700); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.MkdirAll(itemDir, 0o700))
 		origMP4 := filepath.Join(itemDir, "P01.mp4")
 		origBody := []byte("protected-cached-mp4-" + bvid)
-		if err := os.WriteFile(origMP4, origBody, 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.WriteFile(origMP4, origBody, 0o600))
 		if _, err := libStore.SaveItem(itemDir, library.ItemMetadata{
 			Version: 1, ID: "video:" + bvid, Site: "bilibili", Kind: "video", Status: "complete",
 			Title: "AudioFirstUpgrade", Author: library.ItemAuthor{Mid: mid, Name: "SynthAudioFirst"},
@@ -438,9 +431,7 @@ func TestBilibiliAudioOnlyUpgradeValidatesAudioBeforeDownloadingVideo(t *testing
 			t.Fatalf("original P01.mp4 altered: err=%v", err)
 		}
 		entries, err := os.ReadDir(itemDir)
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		for _, e := range entries {
 			if strings.HasPrefix(e.Name(), ".trace-") {
 				t.Fatalf("unexpected temp file %q left in %s", e.Name(), itemDir)

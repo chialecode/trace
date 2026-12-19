@@ -15,6 +15,7 @@ import (
 	"trace.invalid/trace/internal/credential"
 	"trace.invalid/trace/internal/site"
 	"trace.invalid/trace/internal/site/douyin/sign"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func TestDouyinSecurityAndProtocolRegressions(t *testing.T) {
@@ -29,9 +30,7 @@ func TestDouyinSecurityAndProtocolRegressions(t *testing.T) {
 		defer srv.Close()
 
 		store, _, err := credential.OpenDouyin(filepath.Join(t.TempDir(), "douyin.bin"))
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		client := NewClient(ClientOptions{
 			CredStore:      store,
 			AllowLocalhost: true,
@@ -56,9 +55,7 @@ func TestDouyinSecurityAndProtocolRegressions(t *testing.T) {
 
 	t.Run("classifyHTTPAndEnvelopeError inspects nested data challenge even when status_msg is non-empty", func(t *testing.T) {
 		store, _, err := credential.OpenDouyin(filepath.Join(t.TempDir(), "douyin.bin"))
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		if _, err := store.SaveDouyinManual("sessionid=synth_sess_02; ttwid=synth_ttwid"); err != nil {
 			t.Fatal(err)
 		}
@@ -82,9 +79,7 @@ func TestDouyinSecurityAndProtocolRegressions(t *testing.T) {
 	t.Run("doAPIRequest checks auth and context before burning automatic budget", func(t *testing.T) {
 		var budgetChecks atomic.Int32
 		store, _, err := credential.OpenDouyin(filepath.Join(t.TempDir(), "douyin.bin"))
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		client := NewClient(ClientOptions{
 			CredStore:   store,
 			MinInterval: -1,
@@ -123,9 +118,7 @@ func TestDouyinSecurityAndProtocolRegressions(t *testing.T) {
 	t.Run("SelectLiveStream and CheckLiveStatus honor round-stop without extra requests or cache wipe", func(t *testing.T) {
 		var calls atomic.Int32
 		store, _, err := credential.OpenDouyin(filepath.Join(t.TempDir(), "douyin.bin"))
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		if _, err := store.SaveDouyinManual("sessionid=synth_sess_04; ttwid=synth_ttwid"); err != nil {
 			t.Fatal(err)
 		}
@@ -184,9 +177,7 @@ func TestDouyinSecurityAndProtocolRegressions(t *testing.T) {
 	t.Run("expandShortLink classifies 429 and 403 and reports automatic error", func(t *testing.T) {
 		var reported atomic.Int32
 		store, _, err := credential.OpenDouyin(filepath.Join(t.TempDir(), "douyin.bin"))
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		if _, err := store.SaveDouyinManual("sessionid=synth_sess_05; ttwid=synth_ttwid"); err != nil {
 			t.Fatal(err)
 		}
@@ -229,9 +220,7 @@ func TestDouyinSecurityAndProtocolRegressions(t *testing.T) {
 			},
 		}
 		raw, err := json.Marshal(w)
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		if strings.Contains(string(raw), "SECRET_SIG") || strings.Contains(string(raw), "SECRET_COVER") {
 			t.Fatalf("WorkDetail JSON leaked signed URLs: %s", string(raw))
 		}
@@ -253,9 +242,7 @@ func TestDouyinSecurityAndProtocolRegressions(t *testing.T) {
 
 	t.Run("AllowLocalhost wraps real transport with LoopbackTransport", func(t *testing.T) {
 		store, _, err := credential.OpenDouyin(filepath.Join(t.TempDir(), "douyin.bin"))
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		if _, err := store.SaveDouyinManual("sessionid=synth_sess_06; ttwid=synth_ttwid"); err != nil {
 			t.Fatal(err)
 		}

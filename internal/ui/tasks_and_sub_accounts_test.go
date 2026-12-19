@@ -20,6 +20,7 @@ import (
 	"trace.invalid/trace/internal/service"
 	"trace.invalid/trace/internal/site/bilibili"
 	"trace.invalid/trace/internal/subscription"
+	"trace.invalid/trace/internal/testutil"
 	"trace.invalid/trace/internal/uistate"
 )
 
@@ -33,9 +34,7 @@ func TestHomeAvatarOpensTheSubscription(t *testing.T) {
 	app.Navigate(RouteHome)
 	tt := newTestTester(app.View, 1280, 860)
 	settle(tt, 2)
-	if err := tt.Click("作者头像：bilibili:dynamic:d2"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("作者头像：bilibili:dynamic:d2"))
 	tt.Frame()
 	if app.CurrentRoute != RouteSubscriptions || !app.SubDetailOpen || app.SelectedSubID != subs["未读乙"].ID {
 		t.Fatalf("avatar opened route=%s detail=%v sub=%s, want the subscription %s", app.CurrentRoute, app.SubDetailOpen, app.SelectedSubID, subs["未读乙"].ID)
@@ -52,16 +51,12 @@ func TestSubscriptionAccountsBySite(t *testing.T) {
 	app.Navigate(RouteSubscriptions)
 	tt := newTestTester(app.View, 1280, 860)
 	tt.Frame()
-	if err := tt.Click("订阅侧栏：全部账号"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("订阅侧栏：全部账号"))
 	tt.Frame()
 	if !tt.HasText("6 个账号") {
 		t.Fatal("全部 does not count the six subscribed accounts")
 	}
-	if err := tt.Click("订阅账号站点筛选：抖音"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("订阅账号站点筛选：抖音"))
 	tt.Frame()
 	if !tt.HasText("1 个账号") {
 		t.Fatal("the Douyin filter does not list exactly the one Douyin account")
@@ -72,9 +67,7 @@ func TestSubscriptionAccountsBySite(t *testing.T) {
 	if _, ok := tt.Find("所属订阅：douyin:MS4wLjABAAAA_synth_unread_c"); !ok || !tt.HasText("未读丙") {
 		t.Fatal("the account does not name its subscription")
 	}
-	if err := tt.Click("订阅账号：douyin:MS4wLjABAAAA_synth_unread_c"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("订阅账号：douyin:MS4wLjABAAAA_synth_unread_c"))
 	tt.Frame()
 	if !app.SubDetailOpen || app.SubAccountsOpen || app.SelectedSubID != subs["未读丙"].ID {
 		t.Fatalf("the row opened detail=%v accounts=%v sub=%s", app.SubDetailOpen, app.SubAccountsOpen, app.SelectedSubID)
@@ -83,9 +76,7 @@ func TestSubscriptionAccountsBySite(t *testing.T) {
 	app.SubDetailOpen = false
 	narrow := newTestTester(app.View, 720, 860)
 	narrow.Frame()
-	if err := narrow.Click("订阅页全部账号"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, narrow.Click("订阅页全部账号"))
 	narrow.Frame()
 	if _, ok := narrow.Find("订阅账号列表"); !ok {
 		t.Fatal("the narrow window cannot open 全部账号")
@@ -116,25 +107,19 @@ func TestLibraryForwardFilter(t *testing.T) {
 	app.Navigate(RouteLibrary)
 	tt := newTestTester(app.View, 1280, 860)
 	tt.Frame()
-	if err := tt.Click("筛选类型：转发"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("筛选类型：转发"))
 	tt.Frame()
 	if len(app.LibraryItems) != 1 || app.LibraryItems[0].RawID != "fw1" {
 		t.Fatalf("转发 lists %+v", app.LibraryItems)
 	}
-	if err := tt.Click("筛选类型：图片"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("筛选类型：图片"))
 	tt.Frame()
 	for _, it := range app.LibraryItems {
 		if it.RawID == "fw1" {
 			t.Fatal("图片 lists forwarded content")
 		}
 	}
-	if err := tt.Click("筛选类型：全部类型"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("筛选类型：全部类型"))
 	tt.Frame()
 	found := 0
 	for _, it := range app.LibraryItems {
@@ -368,9 +353,7 @@ func TestSubscribeAsksExistingOrNew(t *testing.T) {
 	app.CurrentRoute = RouteUser
 	tt := newTestTester(app.View, 1280, 860)
 	settle(tt, 2)
-	if err := tt.Click("订阅该 UP 主"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("订阅该 UP 主"))
 	tt.Frame()
 	if _, ok := tt.Find("加入订阅对话框"); !ok {
 		t.Fatal("订阅 did not ask which subscription to join")
@@ -384,17 +367,13 @@ func TestSubscribeAsksExistingOrNew(t *testing.T) {
 		}
 	}
 	// Search narrows the list.
-	if err := tt.Click("加入订阅搜索框"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("加入订阅搜索框"))
 	tt.Type("未读乙")
 	settle(tt, 2)
 	if _, ok := tt.Find("加入现有订阅：" + subs["未读甲"].ID); ok {
 		t.Fatal("search did not narrow the subscriptions")
 	}
-	if err := tt.Click("加入现有订阅：" + subs["未读乙"].ID); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("加入现有订阅："+subs["未读乙"].ID))
 	tt.Frame()
 	if app.SubscribePicker.Open {
 		t.Fatalf("the dialog stayed open: %q", app.SubscribePicker.Error)
@@ -411,16 +390,12 @@ func TestSubscribeAsksExistingOrNew(t *testing.T) {
 	// join another, and the dialog stays open.
 	app.OpenSubscribePicker(subscription.AccountRef{Site: "bilibili", UID: "3001", Name: "未读甲"})
 	tt.Frame()
-	if err := tt.Click("加入现有订阅：" + subs["未读乙"].ID); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("加入现有订阅："+subs["未读乙"].ID))
 	tt.Frame()
 	if !app.SubscribePicker.Open || app.SubscribePicker.Error == "" {
 		t.Fatal("joining with an account owned elsewhere did not report an error")
 	}
-	if err := tt.Click("取消加入订阅"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("取消加入订阅"))
 	tt.Frame()
 	if app.SubscribePicker.Open {
 		t.Fatal("取消 did not close the dialog")

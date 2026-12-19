@@ -27,6 +27,7 @@ import (
 	"trace.invalid/trace/internal/site/x"
 	"trace.invalid/trace/internal/storage"
 	"trace.invalid/trace/internal/subscription"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func TestDelayedQualityRecheckWindowEligibilityAndFullCacheCoordination(t *testing.T) {
@@ -140,21 +141,15 @@ func TestDelayedQualityRecheckWindowEligibilityAndFullCacheCoordination(t *testi
 		CacheQueueClock:  clock,
 		CacheQueueRand:   func(int) int { return 0 },
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer func() { _ = b.Close() }()
 
 	mp41080 := synthDouyinMP4WithDims(t, 1080, 1920, 0)
 	h1080 := sha256.Sum256(mp41080)
 	secUID := "MS4wLjABAAAA_SYNTH_DY_FC_COORD"
 	itemDir := filepath.Join(b.GetSettings().CacheDir, "douyin", "coord001", "works", "7630000000000009010")
-	if err := os.MkdirAll(itemDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(itemDir, "video.mp4"), mp41080, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(itemDir, 0o700))
+	testutil.NoError(t, os.WriteFile(filepath.Join(itemDir, "video.mp4"), mp41080, 0o600))
 	saved, err := b.lib.SaveItem(itemDir, library.ItemMetadata{
 		Version:              1,
 		ID:                   "video:7630000000000009010",
@@ -178,9 +173,7 @@ func TestDelayedQualityRecheckWindowEligibilityAndFullCacheCoordination(t *testi
 			SHA256: hex.EncodeToString(h1080[:]), Width: 1080, Height: 1920, Duration: 2,
 		}},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	sameDetail := douyin.WorkDetail{
 		ID: "7630000000000009010", Kind: douyin.WorkKindVideo, Desc: "full_cache 协调测试", DurationSec: 2,
 		Author: douyin.AuthorSummary{SecUID: secUID, Nickname: "合成作者"},
@@ -221,12 +214,8 @@ func TestDelayedQualityRecheckWindowEligibilityAndFullCacheCoordination(t *testi
 
 	// Weibo LegacyFallback timeline payload during full_cache must NOT falsely stamp QualityRecheckedAt.
 	wbDir := filepath.Join(b.GetSettings().CacheDir, "weibo", "100009001", "posts", "5000000000009011")
-	if err := os.MkdirAll(wbDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(wbDir, "video.mp4"), mp41080, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(wbDir, 0o700))
+	testutil.NoError(t, os.WriteFile(filepath.Join(wbDir, "video.mp4"), mp41080, 0o600))
 	wbSaved, err := b.lib.SaveItem(wbDir, library.ItemMetadata{
 		Version: 1, ID: "dynamic:5000000000009011", Site: "weibo", Kind: "dynamic", Status: "complete",
 		Title: "微博视频测试", Text: "微博视频测试", Duration: 2, PubTs: pubTs,
@@ -236,9 +225,7 @@ func TestDelayedQualityRecheckWindowEligibilityAndFullCacheCoordination(t *testi
 		DouyinVideo: &library.DouyinVideoInfo{MediaID: "1034:5000000000009011", File: "video.mp4", Width: 720, Height: 1280},
 		Media:       []library.MediaFile{{Role: "video", Path: "video.mp4", Bytes: int64(len(mp41080)), SHA256: hex.EncodeToString(h1080[:]), Width: 720, Height: 1280, Duration: 2}},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	legacyPost := weibo.Post{
 		Mid: "5000000000009011", Text: "微博视频测试",
 		Video: &weibo.VideoAsset{
@@ -257,12 +244,8 @@ func TestDelayedQualityRecheckWindowEligibilityAndFullCacheCoordination(t *testi
 
 	// X post inspected by full_cache after delayed window stamps QualityRecheckedAt cleanly.
 	xDir := filepath.Join(b.GetSettings().CacheDir, "x", "100009002", "posts", "1900000000000009012")
-	if err := os.MkdirAll(xDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(xDir, "video.mp4"), mp41080, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(xDir, 0o700))
+	testutil.NoError(t, os.WriteFile(filepath.Join(xDir, "video.mp4"), mp41080, 0o600))
 	xSaved, err := b.lib.SaveItem(xDir, library.ItemMetadata{
 		Version: 1, ID: "dynamic:1900000000000009012", Site: "x", Kind: "dynamic", Status: "complete",
 		Title: "X视频测试", Text: "X视频测试", Duration: 2, PubTs: pubTs,
@@ -272,9 +255,7 @@ func TestDelayedQualityRecheckWindowEligibilityAndFullCacheCoordination(t *testi
 		DouyinVideo: &library.DouyinVideoInfo{MediaID: "7_1900000000000009012", File: "video.mp4", Width: 1080, Height: 1920, Bitrate: 2500000},
 		Media:       []library.MediaFile{{Role: "video", Path: "video.mp4", Bytes: int64(len(mp41080)), SHA256: hex.EncodeToString(h1080[:]), Width: 1080, Height: 1920, Duration: 2}},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	xRemote := x.Post{
 		ID: "1900000000000009012", Text: "X视频测试",
 		Media: []x.MediaItem{{
@@ -301,13 +282,9 @@ func TestDelayedQualityRecheckE2EUpgradeNoOpAndDegradedProtection(t *testing.T) 
 	clock := newFakeQueueClock(nowStart)
 
 	biliVideoM4S, err := download.BuildSyntheticVideoM4S(30, 30)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	biliAudioM4S, err := download.BuildSyntheticAudioM4S(47)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	dy720 := synthDouyinMP4WithDims(t, 720, 1280, 0)
 	dy1080 := synthDouyinMP4WithDims(t, 1080, 1920, 128<<10)
 	h720 := sha256.Sum256(dy720)
@@ -491,17 +468,13 @@ func TestDelayedQualityRecheckE2EUpgradeNoOpAndDegradedProtection(t *testing.T) 
 			AllowLocalhost: true,
 		},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer func() {
 		cancel()
 		_ = b.Close()
 	}()
-	if err := b.dl.Start(ctx); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, b.dl.Start(ctx))
 	b.queue.Start(ctx)
 
 	if _, err := b.ImportCookie(ctx, "SESSDATA=synth_dq; bili_jct=csrf_dq; DedeUserID=9101", ""); err != nil {
@@ -525,12 +498,8 @@ func TestDelayedQualityRecheckE2EUpgradeNoOpAndDegradedProtection(t *testing.T) 
 	// Seed 1 Bilibili video cached at PubTs+1h in 1080P (with ProbedAt=PubTs+1h, BestVideo=80)
 	// and NO full_cache subscription (manual cache).
 	biliDir := filepath.Join(b.GetSettings().CacheDir, "bilibili", "9101", "videos", biliBVID)
-	if err := os.MkdirAll(biliDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(biliDir, "P01.mp4"), dy720, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(biliDir, 0o700))
+	testutil.NoError(t, os.WriteFile(filepath.Join(biliDir, "P01.mp4"), dy720, 0o600))
 	biliMeta, err := b.lib.SaveItem(biliDir, library.ItemMetadata{
 		Version: 1, ID: "video:" + biliBVID, Site: "bilibili", Kind: "video", Status: "complete",
 		Title: "刚发布1080P延迟升级4K测试", Desc: "简介", Duration: 1, DirectCached: true,
@@ -556,20 +525,14 @@ func TestDelayedQualityRecheckE2EUpgradeNoOpAndDegradedProtection(t *testing.T) 
 			Role: "video", Path: "P01.mp4", Bytes: int64(len(dy720)), SHA256: h720Hex, Width: 1920, Height: 1080, Duration: 1,
 		}},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	// Seed 3 Douyin videos (manual cache, no full_cache subscription): upgrade, no-op, deleted/degraded.
 	seedDouyin := func(rawID, desc, mediaID string, pubOffset time.Duration) library.ItemMetadata {
 		t.Helper()
 		dir := filepath.Join(b.GetSettings().CacheDir, "douyin", "unsub001", "works", rawID)
-		if err := os.MkdirAll(dir, 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(dir, "video.mp4"), dy720, 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.MkdirAll(dir, 0o700))
+		testutil.NoError(t, os.WriteFile(filepath.Join(dir, "video.mp4"), dy720, 0o600))
 		saved, sErr := b.lib.SaveItem(dir, library.ItemMetadata{
 			Version: 1, ID: "video:" + rawID, Site: "douyin", Kind: "video", Status: "complete",
 			Title: desc, Desc: desc, Duration: 2, DirectCached: true,
@@ -716,9 +679,7 @@ func TestDelayedQualityRecheckSettingToggleDisablesAndPauses(t *testing.T) {
 			AllowLocalhost: true,
 		},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer func() { _ = b.Close() }()
 	ctx := context.Background()
 	if _, err := b.LoginWithCookie(ctx, "douyin", "sessionid=synth_tog; ttwid=t1; msToken=m1", ""); err != nil {
@@ -727,12 +688,8 @@ func TestDelayedQualityRecheckSettingToggleDisablesAndPauses(t *testing.T) {
 
 	mp4Bytes := synthDouyinMP4WithDims(t, 720, 1280, 0)
 	dir := filepath.Join(b.GetSettings().CacheDir, "douyin", "tog001", "works", "7630000000000009201")
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "video.mp4"), mp4Bytes, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(dir, 0o700))
+	testutil.NoError(t, os.WriteFile(filepath.Join(dir, "video.mp4"), mp4Bytes, 0o600))
 	_, err = b.lib.SaveItem(dir, library.ItemMetadata{
 		Version: 1, ID: "video:7630000000000009201", Site: "douyin", Kind: "video", Status: "complete",
 		PubTs: pubAt.Unix(), CachedAt: pubAt.Add(1 * time.Hour).Format(time.RFC3339),
@@ -740,9 +697,7 @@ func TestDelayedQualityRecheckSettingToggleDisablesAndPauses(t *testing.T) {
 		DouyinVideo: &library.DouyinVideoInfo{File: "video.mp4", Width: 720, Height: 1280},
 		Media:       []library.MediaFile{{Role: "video", Path: "video.mp4", Bytes: int64(len(mp4Bytes))}},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	// Disable DelayedQualityRecheck -> scheduler must enqueue nothing.
 	cfg := b.GetSettings()
@@ -890,17 +845,13 @@ func TestDelayedQualityRecheckQuotaBackoffAndSubscribedTimelineReuse(t *testing.
 			AllowLocalhost: true,
 		},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer func() {
 		cancel()
 		_ = b.Close()
 	}()
-	if err := b.dl.Start(ctx); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, b.dl.Start(ctx))
 	if _, err := b.LoginWithCookie(ctx, "douyin", "sessionid=synth_sub; ttwid=t1; msToken=m1", ""); err != nil {
 		t.Fatal(err)
 	}
@@ -918,12 +869,8 @@ func TestDelayedQualityRecheckQuotaBackoffAndSubscribedTimelineReuse(t *testing.
 	// Seed 2 items owned by subSecUID.
 	for i, rawID := range []string{id1, id2} {
 		dir := filepath.Join(b.GetSettings().CacheDir, "douyin", "subbatch", "works", rawID)
-		if err := os.MkdirAll(dir, 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(dir, "video.mp4"), dy720, 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.MkdirAll(dir, 0o700))
+		testutil.NoError(t, os.WriteFile(filepath.Join(dir, "video.mp4"), dy720, 0o600))
 		_, sErr := b.lib.SaveItem(dir, library.ItemMetadata{
 			Version: 1, ID: "video:" + rawID, Site: "douyin", Kind: "video", Status: "complete",
 			Title: fmt.Sprintf("已订阅批量作品%d", i+1), Desc: fmt.Sprintf("已订阅批量作品%d", i+1), Duration: 2,
@@ -1073,16 +1020,10 @@ func TestStockQualityRecheckSelfHealSelectionMarkerAndRestartResume(t *testing.T
 	hImg := sha256.Sum256(imgBytes)
 	hImgHex := hex.EncodeToString(hImg[:])
 
-	if err := os.MkdirAll(loc.DataDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(loc.DefaultCacheDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(loc.DataDir, 0o700))
+	testutil.NoError(t, os.MkdirAll(loc.DefaultCacheDir, 0o700))
 	db, _, _, err := storage.OpenSQLite(filepath.Join(loc.DataDir, "library.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	libStore, err := library.OpenWithOptions(db, loc.DefaultCacheDir, loc.DataDir, library.OpenOptions{DeferSwapRecovery: true})
 	if err != nil {
 		_ = db.Close()
@@ -1092,18 +1033,12 @@ func TestStockQualityRecheckSelfHealSelectionMarkerAndRestartResume(t *testing.T
 		t.Helper()
 		fullDir := filepath.Join(loc.DefaultCacheDir, relDir)
 		if fileName != "" {
-			if err := os.MkdirAll(filepath.Dir(filepath.Join(fullDir, fileName)), 0o700); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, os.MkdirAll(filepath.Dir(filepath.Join(fullDir, fileName)), 0o700))
 			if len(content) > 0 {
-				if err := os.WriteFile(filepath.Join(fullDir, fileName), content, 0o600); err != nil {
-					t.Fatal(err)
-				}
+				testutil.NoError(t, os.WriteFile(filepath.Join(fullDir, fileName), content, 0o600))
 			}
 		} else {
-			if err := os.MkdirAll(fullDir, 0o700); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, os.MkdirAll(fullDir, 0o700))
 		}
 		if _, err := libStore.SaveItem(fullDir, meta); err != nil {
 			t.Fatal(err)
@@ -1215,9 +1150,7 @@ func TestStockQualityRecheckSelfHealSelectionMarkerAndRestartResume(t *testing.T
 		CacheQueueClock:  clock,
 		CacheQueueRand:   func(int) int { return 0 },
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if err := b1.WaitBackgroundSelfHeal(context.Background()); err != nil {
 		_ = b1.Close()
 		t.Fatalf("WaitBackgroundSelfHeal: %v", err)
@@ -1351,9 +1284,7 @@ func TestStockQualityRecheckSelfHealSelectionMarkerAndRestartResume(t *testing.T
 			AllowLocalhost: true,
 		},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	ctx2, cancel2 := context.WithCancel(context.Background())
 	if _, err := b2.LoginWithCookie(ctx2, "douyin", "sessionid=synth_resume; ttwid=t1; msToken=m1", ""); err != nil {
 		cancel2()
@@ -1382,13 +1313,9 @@ func TestStockQualityRecheckSelfHealSelectionMarkerAndRestartResume(t *testing.T
 
 	// Verify persisted cache-queue.json shrunk Douyin RecheckItemKeys to ONLY item #2!
 	rawAfter1, err := os.ReadFile(filepath.Join(loc.DataDir, cacheQueueFileName))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	var qAfter1 cacheQueueFile
-	if err := json.Unmarshal(rawAfter1, &qAfter1); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, json.Unmarshal(rawAfter1, &qAfter1))
 	var dyRecAfter1 cacheQueueRecord
 	for _, r := range qAfter1.Tasks {
 		if r.Site == "douyin" && isQualityRecheckRecord(r) {
@@ -1428,9 +1355,7 @@ func TestStockQualityRecheckSelfHealSelectionMarkerAndRestartResume(t *testing.T
 			AllowLocalhost: true,
 		},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	ctx3, cancel3 := context.WithCancel(context.Background())
 	defer func() {
 		cancel3()
@@ -1470,13 +1395,9 @@ func TestDelayedQualityRecheckBilibiliPre72hProbedAtGuard(t *testing.T) {
 	clock := newFakeQueueClock(nowStart)
 
 	biliVideoM4S, err := download.BuildSyntheticVideoM4S(30, 30)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	biliAudioM4S, err := download.BuildSyntheticAudioM4S(47)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	mp4Bytes := synthDouyinMP4WithDims(t, 720, 1280, 0)
 	hMP4 := sha256.Sum256(mp4Bytes)
 	hHex := hex.EncodeToString(hMP4[:])
@@ -1548,16 +1469,10 @@ func TestDelayedQualityRecheckBilibiliPre72hProbedAtGuard(t *testing.T) {
 	// whose RecheckedAt & UpgradeCheckedAt were already written at PubTs+15d by an older 0-PlayURL
 	// full_cache sweep. Startup stock_quality_recheck_seed_v1 MUST still select it and upgrade to 4K.
 	loc := testLocations(t)
-	if err := os.MkdirAll(loc.DataDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(loc.DefaultCacheDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(loc.DataDir, 0o700))
+	testutil.NoError(t, os.MkdirAll(loc.DefaultCacheDir, 0o700))
 	db, _, _, err := storage.OpenSQLite(filepath.Join(loc.DataDir, "library.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	libStore, err := library.OpenWithOptions(db, loc.DefaultCacheDir, loc.DataDir, library.OpenOptions{DeferSwapRecovery: true})
 	if err != nil {
 		_ = db.Close()
@@ -1599,17 +1514,11 @@ func TestDelayedQualityRecheckBilibiliPre72hProbedAtGuard(t *testing.T) {
 		}
 	}
 	stockDir := filepath.Join(loc.DefaultCacheDir, "bilibili", "9601", "videos", bvidStock)
-	if err := os.MkdirAll(stockDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(stockDir, "P01.mp4"), mp4Bytes, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(stockDir, 0o700))
+	testutil.NoError(t, os.WriteFile(filepath.Join(stockDir, "P01.mp4"), mp4Bytes, 0o600))
 	sweptAt := pubAt.Add(15 * 24 * time.Hour).Format(time.RFC3339)
 	stockSaved, err := libStore.SaveItem(stockDir, makeBiliMeta(bvidStock, pubAt.Add(1*time.Hour), sweptAt))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	_ = db.Close()
 
 	if !itemDelayedQualityRecheckDue(stockSaved, nowStart) {
@@ -1646,9 +1555,7 @@ func TestDelayedQualityRecheckBilibiliPre72hProbedAtGuard(t *testing.T) {
 			AllowLocalhost: true,
 		},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer func() {
 		cancel()
@@ -1660,9 +1567,7 @@ func TestDelayedQualityRecheckBilibiliPre72hProbedAtGuard(t *testing.T) {
 	if marker, ok := b.selfHeal.marker(selfHealMarkerStockQualityRecheckSeedV1); !ok || marker.Stats["bilibili"] != 1 {
 		t.Fatalf("expected stock_quality_recheck_seed_v1 to seed pre-72h Bilibili item despite old RecheckedAt, ok=%v stats=%+v", ok, marker.Stats)
 	}
-	if err := b.dl.Start(ctx); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, b.dl.Start(ctx))
 	if _, err := b.ImportCookie(ctx, "SESSDATA=synth_pre72; bili_jct=csrf_pre72; DedeUserID=9601", ""); err != nil {
 		t.Fatal(err)
 	}
@@ -1704,12 +1609,8 @@ func TestDelayedQualityRecheckBilibiliPre72hProbedAtGuard(t *testing.T) {
 	saveBili := func(bvid string, probedAt time.Time) library.ItemMetadata {
 		t.Helper()
 		dir := filepath.Join(b.GetSettings().CacheDir, "bilibili", "9601", "videos", bvid)
-		if err := os.MkdirAll(dir, 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(dir, "P01.mp4"), mp4Bytes, 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.MkdirAll(dir, 0o700))
+		testutil.NoError(t, os.WriteFile(filepath.Join(dir, "P01.mp4"), mp4Bytes, 0o600))
 		saved, sErr := b.lib.SaveItem(dir, makeBiliMeta(bvid, probedAt, ""))
 		if sErr != nil {
 			t.Fatal(sErr)
@@ -2094,17 +1995,13 @@ func TestDelayedQualityRecheckTier1FallbackWeiboRetweetXAndBiliDyn(t *testing.T)
 			},
 		},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer func() {
 		cancel()
 		_ = b.Close()
 	}()
-	if err := b.dl.Start(ctx); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, b.dl.Start(ctx))
 	if _, err := b.ImportCookie(ctx, "SESSDATA=synth_t1fb; bili_jct=csrf_t1fb; DedeUserID=9503", ""); err != nil {
 		t.Fatal(err)
 	}
@@ -2129,12 +2026,8 @@ func TestDelayedQualityRecheckTier1FallbackWeiboRetweetXAndBiliDyn(t *testing.T)
 
 	// Seed 1) Weibo retweeted 720p video
 	wbDir := filepath.Join(b.GetSettings().CacheDir, "weibo", wbUID, "posts", wbRetMid)
-	if err := os.MkdirAll(wbDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(wbDir, "video.mp4"), dy720, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(wbDir, 0o700))
+	testutil.NoError(t, os.WriteFile(filepath.Join(wbDir, "video.mp4"), dy720, 0o600))
 	wbSaved, err := b.lib.SaveItem(wbDir, library.ItemMetadata{
 		Version: 1, ID: "dynamic:" + wbRetMid, Site: "weibo", Kind: "dynamic", Status: "complete",
 		Title: "转发测试视频", Text: "转发测试视频", Duration: 2, PubTs: pubAt.Unix(),
@@ -2149,18 +2042,12 @@ func TestDelayedQualityRecheckTier1FallbackWeiboRetweetXAndBiliDyn(t *testing.T)
 			Role: "video", Path: "video.mp4", Bytes: int64(len(dy720)), SHA256: h720Hex, Width: 720, Height: 1280, Duration: 2,
 		}},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	// Seed 2) X 720p video post
 	xDir := filepath.Join(b.GetSettings().CacheDir, "x", synthXCreatorRestID, "posts", xPostID)
-	if err := os.MkdirAll(xDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(xDir, "video.mp4"), dy720, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(xDir, 0o700))
+	testutil.NoError(t, os.WriteFile(filepath.Join(xDir, "video.mp4"), dy720, 0o600))
 	xSaved, err := b.lib.SaveItem(xDir, library.ItemMetadata{
 		Version: 1, ID: "dynamic:" + xPostID, Site: "x", Kind: "dynamic", Status: "complete",
 		Title: "X完整视频帖", Text: "X完整视频帖", Duration: 2, PubTs: pubAt.Unix(),
@@ -2174,18 +2061,12 @@ func TestDelayedQualityRecheckTier1FallbackWeiboRetweetXAndBiliDyn(t *testing.T)
 			Role: "video", Path: "video.mp4", Bytes: int64(len(dy720)), SHA256: h720Hex, Width: 720, Height: 1280, Duration: 2,
 		}},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	// Seed 3) Bilibili image dynamic
 	biliDynDir := filepath.Join(b.GetSettings().CacheDir, "bilibili", "9503", "dynamics", biliDynID)
-	if err := os.MkdirAll(filepath.Join(biliDynDir, "images"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(biliDynDir, "images", "01.jpg"), imgBytes, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(filepath.Join(biliDynDir, "images"), 0o700))
+	testutil.NoError(t, os.WriteFile(filepath.Join(biliDynDir, "images", "01.jpg"), imgBytes, 0o600))
 	biliDynSaved, err := b.lib.SaveItem(biliDynDir, library.ItemMetadata{
 		Version: 1, ID: "dynamic:" + biliDynID, Site: "bilibili", Kind: "dynamic", Status: "complete",
 		Title: "完整动态图文", Text: "完整动态图文", PubTs: pubAt.Unix(),
@@ -2196,9 +2077,7 @@ func TestDelayedQualityRecheckTier1FallbackWeiboRetweetXAndBiliDyn(t *testing.T)
 			Role: "image", Path: "images/01.jpg", Bytes: int64(len(imgBytes)), SHA256: hImgHex, Width: 64, Height: 64,
 		}},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	// Defense-in-depth unit assertions on executeMatchedQualityRecheckItem:
 	// unverified payloads MUST return verified=false without stamping QualityRecheckedAt.
@@ -2340,9 +2219,7 @@ func TestDelayedQualityRecheckSettingDisabledPersistsAcrossRestartAndPauseForSit
 	}
 
 	b1, err := NewBackend(newOpts())
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	ctx1 := context.Background()
 	if _, err := b1.LoginWithCookie(ctx1, "douyin", "sessionid=synth_sd; ttwid=t1; msToken=m1", ""); err != nil {
 		_ = b1.Close()
@@ -2396,9 +2273,7 @@ func TestDelayedQualityRecheckSettingDisabledPersistsAcrossRestartAndPauseForSit
 	_ = b1.Close()
 
 	b2, err := NewBackend(newOpts())
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	ctx2, cancel2 := context.WithCancel(context.Background())
 	defer func() {
 		cancel2()
@@ -2474,9 +2349,7 @@ func TestDelayedQualityRecheckWeiboStandaloneVideoConflictHasFingerprint(t *test
 			AllowLocalhost: true,
 		},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer func() { _ = b.Close() }()
 	ctx := context.Background()
 	if _, err := b.LoginWithCookie(ctx, "weibo", synthWeiboCookie(), ""); err != nil {
@@ -2484,12 +2357,8 @@ func TestDelayedQualityRecheckWeiboStandaloneVideoConflictHasFingerprint(t *test
 	}
 
 	dir := filepath.Join(b.GetSettings().CacheDir, "weibo", "5100009801", "videos", rawOID)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "video.mp4"), mp4Bytes, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(dir, 0o700))
+	testutil.NoError(t, os.WriteFile(filepath.Join(dir, "video.mp4"), mp4Bytes, 0o600))
 	saved, err := b.lib.SaveItem(dir, library.ItemMetadata{
 		Version: 1, ID: "video:" + rawOID, Site: "weibo", Kind: "video", Status: "complete",
 		Title: "独立合成微博视频", Duration: 2, PubTs: pubAt.Unix(),
@@ -2499,9 +2368,7 @@ func TestDelayedQualityRecheckWeiboStandaloneVideoConflictHasFingerprint(t *test
 		DouyinVideo: &library.DouyinVideoInfo{MediaID: apiOID, File: "video.mp4", Width: 720, Height: 1280},
 		Media:       []library.MediaFile{{Role: "video", Path: "video.mp4", Bytes: int64(len(mp4Bytes)), SHA256: hHex, Width: 720, Height: 1280, Duration: 2}},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	_, _, conflictRec, err := b.executeOneQualityRecheckItem(ctx, site.Weibo, CacheQueueOriginDelayedRecheck, saved)
 	if err != nil {
@@ -2532,26 +2399,18 @@ func TestScheduleDueDelayedQualityRechecksPreFilterParityWithFullScan(t *testing
 		Desktop:          NewMockDesktop(),
 		DisableBgWorkers: true,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer func() { _ = b.Close() }()
 
 	cacheDir := b.GetSettings().CacheDir
 	save := func(subPath string, meta library.ItemMetadata) {
 		t.Helper()
 		dir := filepath.Join(cacheDir, filepath.FromSlash(subPath))
-		if err := os.MkdirAll(dir, 0o700); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.MkdirAll(dir, 0o700))
 		for _, mf := range meta.Media {
 			full := filepath.Join(dir, filepath.FromSlash(mf.Path))
-			if err := os.MkdirAll(filepath.Dir(full), 0o700); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(full, []byte("synth-"+meta.ID), 0o600); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, os.MkdirAll(filepath.Dir(full), 0o700))
+			testutil.NoError(t, os.WriteFile(full, []byte("synth-"+meta.ID), 0o600))
 		}
 		if _, err := b.lib.SaveItem(dir, meta); err != nil {
 			t.Fatalf("SaveItem(%s): %v", meta.ID, err)

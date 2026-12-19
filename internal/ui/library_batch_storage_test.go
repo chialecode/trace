@@ -15,6 +15,7 @@ import (
 	"trace.invalid/trace/internal/library"
 	"trace.invalid/trace/internal/service"
 	"trace.invalid/trace/internal/subscription"
+	"trace.invalid/trace/internal/testutil"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -30,17 +31,11 @@ func (b *libraryOfflineGuardBackend) FetchImage(context.Context, string) ([]byte
 
 func seedLibraryBytesItem(t *testing.T, lib *library.Store, dir string, meta library.ItemMetadata, files map[string][]byte) library.ItemMetadata {
 	t.Helper()
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(dir, 0o700))
 	for rel, data := range files {
 		p := filepath.Join(dir, filepath.FromSlash(rel))
-		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(p, data, 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.MkdirAll(filepath.Dir(p), 0o700))
+		testutil.NoError(t, os.WriteFile(p, data, 0o600))
 	}
 	for i := range meta.Media {
 		if data, ok := files[meta.Media[i].Path]; ok {
@@ -50,9 +45,7 @@ func seedLibraryBytesItem(t *testing.T, lib *library.Store, dir string, meta lib
 		}
 	}
 	saved, err := lib.SaveItem(dir, meta)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	return saved
 }
 
@@ -69,9 +62,7 @@ func TestLibrarySidebarStorageUsageSortingFilteringAndOfflineZeroNetwork(t *test
 		{Site: "bilibili", UID: "3001", Name: "B站号A", Face: "https://image.example.invalid/face_a.png"},
 		{Site: "douyin", UID: "sec_dy_a", Name: "抖音号A", Face: "https://image.example.invalid/face_dy_a.png"},
 	}, subscription.SubRules{})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	seedLibraryBytesItem(t, lib, filepath.Join(lib.CacheDir(), "bilibili", "3001", "videos", "BV1subA01"), library.ItemMetadata{
 		Version: 1, Site: "bilibili", Kind: "video", ID: "BV1subA01", Title: "订阅A B站视频", PubTs: 1700000100,
 		Author: library.ItemAuthor{Site: "bilibili", Mid: 3001, UID: "3001", Name: "B站号A", Face: "https://image.example.invalid/face_a.png"},
@@ -356,9 +347,7 @@ func TestLibraryMultiSelectTileSyncBatchDeleteAndBatchExport(t *testing.T) {
 	// Re-open batch export and run real export.
 	posted := make(chan func(), 64)
 	app.BindEventLoop(func(fn func()) { posted <- fn })
-	if err := tt.Click("媒体库批量导出"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("媒体库批量导出"))
 	drainPosted(posted)
 	tt.Frame()
 	exportDir := filepath.Join(t.TempDir(), "ui-batch-export")

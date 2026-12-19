@@ -11,20 +11,17 @@ import (
 	"trace.invalid/trace/internal/settings"
 	"trace.invalid/trace/internal/site"
 	"trace.invalid/trace/internal/storage"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func regressionSubscriptions(t *testing.T) *Manager {
 	t.Helper()
 	dir := t.TempDir()
 	db, _, _, err := storage.OpenSQLite(filepath.Join(dir, "library.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	t.Cleanup(func() { _ = db.Close() })
 	mgr, err := NewManagerWithUpdatesDB(db, db, filepath.Join(dir, "subscriptions.json"), nil, nil, &fakeBiliClient{allowLocalhost: true}, settings.Default(dir).Subscription, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	return mgr
 }
 
@@ -32,13 +29,9 @@ func TestSubscriptionFileFailureRestoresOnlyChangedRows(t *testing.T) {
 	t.Parallel()
 	mgr := regressionSubscriptions(t)
 	first, err := mgr.Create("first", "", []AccountRef{{Site: "bilibili", UID: "1001"}}, SubRules{})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	second, err := mgr.Create("second", "", []AccountRef{{Site: "bilibili", UID: "2002"}}, SubRules{})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	mgr.subsPath = t.TempDir()
 	if _, err := mgr.Move("bilibili", "1001", second.ID); err == nil {
 		t.Fatal("failed file write reported success")
@@ -57,13 +50,9 @@ func TestMoveSQLFailurePreservesBothSubscriptions(t *testing.T) {
 	t.Parallel()
 	mgr := regressionSubscriptions(t)
 	first, err := mgr.Create("first", "", []AccountRef{{Site: "bilibili", UID: "1001"}}, SubRules{})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	second, err := mgr.Create("second", "", []AccountRef{{Site: "bilibili", UID: "2002"}}, SubRules{})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if _, err := mgr.db.Exec(`CREATE TEMP TRIGGER fail_destination BEFORE UPDATE ON subscriptions WHEN NEW.sub_id = '` + second.SubID + `' BEGIN SELECT RAISE(ABORT, 'synthetic move failure'); END`); err != nil {
 		t.Fatal(err)
 	}
@@ -83,13 +72,9 @@ func TestSubscriptionUpdatePaginationFiltersBeforeLimit(t *testing.T) {
 	t.Parallel()
 	mgr := regressionSubscriptions(t)
 	selected, err := mgr.Create("selected", "", []AccountRef{{Site: "bilibili", UID: "1001"}}, SubRules{})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	tx, err := mgr.updatesDB.Begin()
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer tx.Rollback()
 	for i := 0; i < 450; i++ {
 		uid := "2002"
@@ -100,9 +85,7 @@ func TestSubscriptionUpdatePaginationFiltersBeforeLimit(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := tx.Commit(); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tx.Commit())
 	first, err := mgr.ListUpdatesPage(selected.ID, 200, 0)
 	if err != nil || len(first) != 200 {
 		t.Fatalf("other accounts crowded out selected updates: %d %v", len(first), err)
@@ -120,9 +103,7 @@ func TestSubscriptionReloadFailureDoesNotEmptyExistingView(t *testing.T) {
 		t.Fatal(err)
 	}
 	raw, err := os.ReadFile(mgr.subsPath)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if _, err := mgr.db.Exec(`CREATE TEMP TRIGGER fail_import BEFORE INSERT ON subscriptions BEGIN SELECT RAISE(ABORT, 'synthetic import failure'); END`); err != nil {
 		t.Fatal(err)
 	}
@@ -160,23 +141,15 @@ func TestNewlyLinkedAccountGetsIndependentBaseline(t *testing.T) {
 	}
 	root := t.TempDir()
 	db, _, _, err := storage.OpenSQLite(filepath.Join(root, "library.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer db.Close()
 	lib, err := library.Open(db, filepath.Join(root, "cache"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	mgr, err := NewManager(db, lib, nil, client, settings.Default(lib.CacheDir()).Subscription, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	mgr.SetAccountInterval(0)
 	sub, err := mgr.Create("person", "", []AccountRef{{Site: "bilibili", UID: "1", Name: "first"}}, SubRules{ScheduledCheck: true})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if sum, err := mgr.CheckSubscription(context.Background(), sub.ID); err != nil || sum.BaselineInitialized != 1 {
 		t.Fatalf("first baseline: %+v %v", sum, err)
 	}
@@ -208,9 +181,7 @@ func TestLegacyBaselineSnapshotsStayOutOfUpdatesWithoutDeletingRows(t *testing.T
 	t.Parallel()
 	mgr := regressionSubscriptions(t)
 	sub, err := mgr.Create("person", "", []AccountRef{{Site: "bilibili", UID: "1001"}}, SubRules{})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	// Recreate the exact legacy table, including an already-viewed incremental
 	// update. Migration must distinguish the initial snapshot without using seen_at.
 	if _, err := mgr.updatesDB.Exec(`DROP TABLE update_item;
@@ -228,9 +199,7 @@ func TestLegacyBaselineSnapshotsStayOutOfUpdatesWithoutDeletingRows(t *testing.T
 	}
 	for attempt := 0; attempt < 2; attempt++ {
 		reopened, err := NewManagerWithUpdatesDB(mgr.db, mgr.updatesDB, mgr.subsPath, nil, nil, mgr.client, mgr.subSettings, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		updates, err := reopened.ListUpdatesPage(sub.ID, 200, 0)
 		if err != nil || len(updates) != 1 || updates[0].DynID != "incremental" {
 			t.Fatalf("legacy baseline appeared as a new update: %+v err=%v", updates, err)

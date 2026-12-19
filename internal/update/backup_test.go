@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"trace.invalid/trace/internal/storage"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func createTestDirLink(t *testing.T, linkPath, target string) {
@@ -35,12 +36,8 @@ func TestCreatePreUpdateBackupExcludesCredentialsAndWritesManifest(t *testing.T)
 	mustWrite := func(rel, body string) {
 		t.Helper()
 		full := filepath.Join(dataDir, filepath.FromSlash(rel))
-		if err := os.MkdirAll(filepath.Dir(full), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(full, []byte(body), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.MkdirAll(filepath.Dir(full), 0o700))
+		testutil.NoError(t, os.WriteFile(full, []byte(body), 0o600))
 	}
 
 	mustWrite("settings.json", `{"version":1}`)
@@ -149,9 +146,7 @@ func TestCreatePreUpdateBackupExcludesCredentialsAndWritesManifest(t *testing.T)
 		}
 	}
 	entries, err := os.ReadDir(filepath.Join(dataDir, backupRootDirName))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	count := 0
 	for _, e := range entries {
 		if e.IsDir() && strings.HasPrefix(e.Name(), backupDirPrefix) {
@@ -169,9 +164,7 @@ func TestCreatePreUpdateBackupFailsClosedOnCorruptSQLite(t *testing.T) {
 	for i := 16; i < len(corrupt); i++ {
 		corrupt[i] = 0xFF
 	}
-	if err := os.WriteFile(filepath.Join(dataDir, "library.db"), corrupt, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(filepath.Join(dataDir, "library.db"), corrupt, 0o600))
 	_, err := CreatePreUpdateBackup(dataDir, "0.1.2", time.Now())
 	if !errors.Is(err, ErrBackupFailed) {
 		t.Fatalf("expected ErrBackupFailed on corrupt SQLite DB, got: %v", err)
@@ -182,9 +175,7 @@ func TestCreatePreUpdateBackupRejectsSymlinkAndJunctionEscapes(t *testing.T) {
 	t.Run("rejects backups dir being a junction or symlink BEFORE mkdir/writes", func(t *testing.T) {
 		dataDir := t.TempDir()
 		outside := t.TempDir()
-		if err := os.WriteFile(filepath.Join(dataDir, "settings.json"), []byte(`{}`), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.WriteFile(filepath.Join(dataDir, "settings.json"), []byte(`{}`), 0o600))
 		createTestDirLink(t, filepath.Join(dataDir, backupRootDirName), outside)
 
 		_, err := CreatePreUpdateBackup(dataDir, "0.1.2", time.Now())
@@ -204,9 +195,7 @@ func TestCreatePreUpdateBackupRejectsSymlinkAndJunctionEscapes(t *testing.T) {
 	t.Run("rejects junction or symlink nested inside dataDir", func(t *testing.T) {
 		dataDir := t.TempDir()
 		outside := t.TempDir()
-		if err := os.WriteFile(filepath.Join(outside, "escape.txt"), []byte("secret"), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.WriteFile(filepath.Join(outside, "escape.txt"), []byte("secret"), 0o600))
 		createTestDirLink(t, filepath.Join(dataDir, "escaped"), outside)
 
 		_, err := CreatePreUpdateBackup(dataDir, "0.1.2", time.Now())

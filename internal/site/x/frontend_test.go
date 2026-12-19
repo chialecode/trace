@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"trace.invalid/trace/internal/site"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func mustReadTestdata(t *testing.T, name string) []byte {
@@ -953,9 +954,7 @@ func TestFrontendDiscoveryParseFailuresAndBearerSentinelNeverInErrors(t *testing
 func TestFrontendStripStaticAuthHeadersIncludesRefererAndOrigin(t *testing.T) {
 	t.Parallel()
 	req, err := http.NewRequest(http.MethodGet, "https://abs.twimg.com/responsive-web/client-web/main.synth01a.js", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	req.Header.Set("Cookie", "auth_token=SYNTH; ct0=SYNTH")
 	req.Header.Set("Authorization", "Bearer SYNTH")
 	req.Header.Set("X-Csrf-Token", "SYNTH")

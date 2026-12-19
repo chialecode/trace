@@ -8,6 +8,8 @@ import (
 	"testing"
 
 	"trace.invalid/trace/tools/internal/build"
+
+	"trace.invalid/trace/internal/testutil"
 )
 
 func TestMain(m *testing.M) {
@@ -54,34 +56,28 @@ func boolStr(v bool) string {
 
 func TestRunPatchesNSIAndWritesReceipt(t *testing.T) {
 	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	// Make a distinct hardlink/copy so sameExecutable(self, real) is false.
 	dir := t.TempDir()
 	fakeExe := filepath.Join(dir, filepath.Base(self)+".fake")
 	rawSelf, err := os.ReadFile(self)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(fakeExe, rawSelf, 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
+	testutil.NoError(t, os.WriteFile(fakeExe, rawSelf, 0o755))
 
 	nsi := filepath.Join(dir, "installer.nsi")
 	orig := append([]byte{0xEF, 0xBB, 0xBF}, []byte(
 		"Section\n"+
+			"  SetOutPath \"$INSTDIR\"\n"+
 			"  WriteUninstaller \"$INSTDIR\\Uninstall.exe\"\n"+
 			"  Delete \"$SMPROGRAMS\\trace.lnk\"\n"+
 			"  IfFileExists \"$DESKTOP\\trace.lnk\" 0 +3\n"+
 			"  Delete \"$DESKTOP\\trace.lnk\"\n"+
 			"  Call CreateDesktopShortcut\n"+
-			"  CreateShortCut \"$SMPROGRAMS\\TRACE Dev.lnk\" \"$INSTDIR\\trace.exe\"\n"+
-			"SectionEnd\n",
+			"  CreateShortCut \"$SMPROGRAMS\\TRACE Test.lnk\" \"$INSTDIR\\trace.exe\"\n"+
+			"SectionEnd\n"+
+			"Section \"Uninstall\"\n  RMDir /r \"$INSTDIR\"\nSectionEnd\n",
 	)...)
-	if err := os.WriteFile(nsi, orig, 0o644); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(nsi, orig, 0o644))
 
 	logPath := filepath.Join(dir, "fake.log")
 	receipt := filepath.Join(dir, "patched.ok")
@@ -107,9 +103,7 @@ func TestRunPatchesNSIAndWritesReceipt(t *testing.T) {
 		t.Fatalf("-V2 nsi exit code = %d, want 0", code)
 	}
 	logRaw, err := os.ReadFile(logPath)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	logText := string(logRaw)
 	for _, want := range []string{
 		"args=-V2|" + nsi,
@@ -132,9 +126,7 @@ func TestRunPatchesNSIAndWritesReceipt(t *testing.T) {
 
 	// Failing real makensis forwards exit code and does not write receipt.
 	_ = os.Remove(receipt)
-	if err := os.WriteFile(nsi, orig, 0o644); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(nsi, orig, 0o644))
 	t.Setenv("TRACE_TEST_MAKENSIS_FAIL", "1")
 	if code := run([]string{"-V2", nsi}); code != 7 {
 		t.Fatalf("failed makensis exit code = %d, want 7", code)
@@ -146,9 +138,7 @@ func TestRunPatchesNSIAndWritesReceipt(t *testing.T) {
 	// Unpatchable script fails before calling real makensis.
 	t.Setenv("TRACE_TEST_MAKENSIS_FAIL", "")
 	_ = os.Remove(logPath)
-	if err := os.WriteFile(nsi, []byte("Section\nSectionEnd\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(nsi, []byte("Section\nSectionEnd\n"), 0o644))
 	if code := run([]string{"-V2", nsi}); code == 0 {
 		t.Fatal("expected non-zero exit for unpatchable .nsi")
 	}
@@ -186,9 +176,7 @@ func TestRunRejectsMissingOrSelfRealMakensis(t *testing.T) {
 		t.Fatal("expected error when TRACE_REAL_MAKENSIS is empty")
 	}
 	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	t.Setenv(build.EnvRealMakensis, self)
 	if code := run([]string{"-VERSION"}); code == 0 {
 		t.Fatal("expected error when TRACE_REAL_MAKENSIS points to wrapper itself")

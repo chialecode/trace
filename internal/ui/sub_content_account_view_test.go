@@ -15,6 +15,7 @@ import (
 	"trace.invalid/trace/internal/site"
 	"trace.invalid/trace/internal/site/bilibili"
 	"trace.invalid/trace/internal/subscription"
+	"trace.invalid/trace/internal/testutil"
 )
 
 type fourSiteAccountNavStub struct {
@@ -158,26 +159,18 @@ func TestSubscriptionContentAccountFilterAndDirectProfileNavigation(t *testing.T
 		{Site: "weibo", UID: wbUID, Name: "微博创作者"},
 		{Site: "x", UID: xUID, UniqueID: "alpha_x", Name: "X创作者"},
 	}, subscription.SubRules{ScheduledCheck: true})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	subXOnly, err := raw.CreateSubscription("单账号X订阅", "", []subscription.AccountRef{
 		{Site: "x", UID: xOnlyID, UniqueID: "solo_x", Name: "独苗X博主"},
 	}, subscription.SubRules{ScheduledCheck: true})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	subMixedEmpty, err := raw.CreateSubscription("部分有缓存订阅", "", []subscription.AccountRef{
 		{Site: "x", UID: "1900000000000000003", UniqueID: "has_x", Name: "有缓存X号"},
 		{Site: "weibo", UID: emptyWB, Name: "无缓存微博号"},
 	}, subscription.SubRules{ScheduledCheck: true})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	subNoAccounts, err := raw.CreateSubscription("零账号订阅", "", nil, subscription.EmptySubRules())
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	lib := raw.LibraryStore()
 	seedPost := func(siteID, uid string, mid int64, uniqueID, id, authorName, title string, pubTs int64) library.ItemMetadata {
@@ -188,9 +181,7 @@ func TestSubscriptionContentAccountFilterAndDirectProfileNavigation(t *testing.T
 			Title: title, Text: title, PubTs: pubTs, CachedAt: "2026-11-28T06:00:00Z",
 			Author: library.ItemAuthor{Site: siteID, UID: uid, Mid: mid, UniqueID: uniqueID, Name: authorName},
 		})
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		return saved
 	}
 
@@ -289,9 +280,7 @@ func TestSubscriptionContentAccountFilterAndDirectProfileNavigation(t *testing.T
 				if app.CurrentRoute != RouteXPost {
 					t.Fatalf("expected RouteXPost, got %s", app.CurrentRoute)
 				}
-				if err := tt.Click("返回"); err != nil {
-					t.Fatal(err)
-				}
+				testutil.NoError(t, tt.Click("返回"))
 				tt.Frame()
 				if app.CurrentRoute != RouteXUser {
 					t.Fatalf("first Back expected RouteXUser, got %s", app.CurrentRoute)
@@ -314,9 +303,7 @@ func TestSubscriptionContentAccountFilterAndDirectProfileNavigation(t *testing.T
 
 	// Switch back to "全部" restores all 4 posts with 0 network calls.
 	netBeforeAll := stub.netCalls.Load()
-	if err := tt.Click("订阅内容账号筛选：全部"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("订阅内容账号筛选：全部"))
 	tt.Frame()
 	if stub.netCalls.Load() != netBeforeAll {
 		t.Fatal("switching back to 全部 must not trigger network calls")
@@ -361,9 +348,7 @@ func TestSubscriptionContentAccountFilterAndDirectProfileNavigation(t *testing.T
 	}
 
 	// Clicking author nickname in Subscription Detail › 内容 (with X filtered) opens RouteXUser and Back keeps X filter.
-	if err := tt.Click("订阅内容账号筛选：x:" + xUID); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("订阅内容账号筛选：x:"+xUID))
 	tt.Frame()
 	if err := tt.Click("X发帖作者"); err != nil {
 		t.Fatalf("click author nickname on content tab: %v", err)
@@ -373,9 +358,7 @@ func TestSubscriptionContentAccountFilterAndDirectProfileNavigation(t *testing.T
 	if app.CurrentRoute != RouteXUser {
 		t.Fatalf("clicking author nickname on content tab opened %s, want RouteXUser", app.CurrentRoute)
 	}
-	if err := tt.Click("返回"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("返回"))
 	tt.Frame()
 	if app.CurrentRoute != RouteSubscriptions || !app.SubDetailOpen || app.SubFeedAccountKey != "x:"+xUID {
 		t.Fatalf("Back after nickname click lost X filter: route=%s open=%v acct=%q", app.CurrentRoute, app.SubDetailOpen, app.SubFeedAccountKey)
@@ -419,9 +402,7 @@ func TestSubscriptionContentAccountFilterAndDirectProfileNavigation(t *testing.T
 	if app.CurrentRoute != RouteXUser {
 		t.Fatalf("single-account 打开账号主页 navigated to %s, want RouteXUser", app.CurrentRoute)
 	}
-	if err := tt.Click("返回"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("返回"))
 	tt.Frame()
 	if app.CurrentRoute != RouteSubscriptions || !app.SubDetailOpen || app.SelectedSubID != subXOnly.ID || app.SubDetailTab != "content" {
 		t.Fatalf("Back from single-account XUser failed: route=%s open=%v sub=%q tab=%q",
@@ -431,9 +412,7 @@ func TestSubscriptionContentAccountFilterAndDirectProfileNavigation(t *testing.T
 	// 4. Multi-account subscription filtering to an account with 0 cached items shows tailored empty state + 打开账号主页.
 	app.OpenSubscriptionDetail(subMixedEmpty)
 	tt.Frame()
-	if err := tt.Click("订阅内容账号筛选：weibo:" + emptyWB); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("订阅内容账号筛选：weibo:"+emptyWB))
 	tt.Frame()
 	if len(app.SubFeedItems) != 0 || !tt.HasText("还没有缓存「无缓存微博号」的内容") {
 		t.Fatalf("expected single-account empty state, items=%d texts=%v", len(app.SubFeedItems), tt.Texts())
@@ -461,9 +440,7 @@ func TestSubscriptionContentAccountFilterAndDirectProfileNavigation(t *testing.T
 	if app.CurrentRoute != RouteXUser {
 		t.Fatalf("accounts tab inline 打开主页 opened %s, want RouteXUser", app.CurrentRoute)
 	}
-	if err := tt.Click("返回"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("返回"))
 	tt.Frame()
 	if app.CurrentRoute != RouteSubscriptions || !app.SubDetailOpen || app.SubDetailTab != "accounts" {
 		t.Fatalf("Back from accounts tab inline button failed: route=%s open=%v tab=%q",
@@ -489,9 +466,7 @@ func TestSubscriptionContentAccountFilterAndDirectProfileNavigation(t *testing.T
 	if app.CurrentRoute != RouteXUser {
 		t.Fatalf("all accounts menu 打开账号主页 opened %s, want RouteXUser", app.CurrentRoute)
 	}
-	if err := tt.Click("返回"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("返回"))
 	tt.Frame()
 	if app.CurrentRoute != RouteSubscriptions || !app.SubAccountsOpen || app.SubDetailOpen {
 		t.Fatalf("Back from all accounts 打开账号主页 failed: route=%s accounts=%v detail=%v",
@@ -515,15 +490,11 @@ func TestSubscriptionContentAccountBarResponsiveZeroOverflow(t *testing.T) {
 		{Site: "weibo", UID: "500000199", Name: "超长名称微博摄影日常主号"},
 		{Site: "x", UID: "1900000000000000199", UniqueID: "long_x_account_name", Name: "超长名称X技术专栏主号"},
 	}, subscription.SubRules{ScheduledCheck: true})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	subSolo, err := raw.CreateSubscription("超长名称单账号X测试订阅", "", []subscription.AccountRef{
 		{Site: "x", UID: "1900000000000000200", UniqueID: "solo_long_x", Name: "超长名称单账号X创作者专栏"},
 	}, subscription.SubRules{ScheduledCheck: true})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	app.CompleteLogin()
 

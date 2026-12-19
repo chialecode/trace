@@ -12,6 +12,7 @@ import (
 
 	"trace.invalid/trace/internal/library"
 	"trace.invalid/trace/internal/site"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func TestBackfillWeiboOSLargeCapsProbesAndAbortsAfterConsecutive404s(t *testing.T) {
@@ -35,18 +36,14 @@ func TestBackfillWeiboOSLargeCapsProbesAndAbortsAfterConsecutive404s(t *testing.
 
 	itemDir := filepath.Join(lib.CacheDir(), "weibo", "1000000001", "posts", "Qstorm001")
 	imgDir := filepath.Join(itemDir, "images")
-	if err := os.MkdirAll(imgDir, 0700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(imgDir, 0700))
 
 	var media []library.MediaFile
 	var pages []library.NotePageRecord
 	var overrides []WeiboBackfillSlotOverride
 	for i := 1; i <= 6; i++ {
 		rel := fmt.Sprintf("images/%02d.jpg", i)
-		if err := os.WriteFile(filepath.Join(itemDir, rel), origJPG, 0600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.WriteFile(filepath.Join(itemDir, rel), origJPG, 0600))
 		picID := fmt.Sprintf("pic000000000000000000%d", i)
 		media = append(media, library.MediaFile{
 			Role:   "image",

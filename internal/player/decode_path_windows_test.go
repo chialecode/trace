@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"trace.invalid/trace/internal/download"
+	"trace.invalid/trace/internal/testutil"
 )
 
 // The GPU/RGBA reader path must show the same picture as the original
@@ -99,19 +100,11 @@ func syntheticMuxedMP4(t *testing.T) string {
 	aPath := filepath.Join(tmp, "audio.m4s")
 	mp4Path := filepath.Join(tmp, "muxed.mp4")
 	vBytes, err := download.BuildSyntheticVideoM4S(30, 30)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	aBytes, err := download.BuildSyntheticAudioM4S(45)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := writeTestFile(vPath, vBytes); err != nil {
-		t.Fatal(err)
-	}
-	if err := writeTestFile(aPath, aBytes); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
+	testutil.NoError(t, writeTestFile(vPath, vBytes))
+	testutil.NoError(t, writeTestFile(aPath, aBytes))
 	if _, err := download.MuxDASHFiles(vPath, aPath, mp4Path); err != nil {
 		t.Fatal(err)
 	}
@@ -146,9 +139,7 @@ func TestPreviewAndAudioSeekOnMediaFoundation(t *testing.T) {
 	split.MFDecoder.mu.Lock()
 	videoAt := split.MFDecoder.lastVideoPos
 	split.MFDecoder.mu.Unlock()
-	if err := split.SeekAudio(100 * time.Millisecond); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, split.SeekAudio(100*time.Millisecond))
 	split.MFDecoder.mu.Lock()
 	after := split.MFDecoder.lastVideoPos
 	split.MFDecoder.mu.Unlock()

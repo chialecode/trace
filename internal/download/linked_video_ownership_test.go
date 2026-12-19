@@ -16,18 +16,15 @@ import (
 
 	"trace.invalid/trace/internal/library"
 	"trace.invalid/trace/internal/site"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func TestBilibiliDynamicLinkedVideoSkipsPausedSiblingVideoTaskAndPreservesPartAndMissing(t *testing.T) {
 	t.Parallel()
 	vBytes, err := BuildSyntheticVideoM4S(30, 30)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	aBytes, err := BuildSyntheticAudioM4S(47)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	imgBytes := syntheticJPEGMini()
 	chunkSize := int64(len(vBytes) / 3)
 	if chunkSize <= 0 {
@@ -142,9 +139,7 @@ func TestBilibiliDynamicLinkedVideoSkipsPausedSiblingVideoTaskAndPreservesPartAn
 
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	if err := mgr.Start(ctx); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, mgr.Start(ctx))
 	defer mgr.Stop()
 
 	// 1. Standalone video task downloads chunk 1 into .part and pauses due to network failure.
@@ -302,12 +297,8 @@ func TestBilibiliStagedDynamicLinkedVideoSkipsPausedSiblingVideoTask(t *testing.
 
 	// Pre-populate protected local dynamic (triggers executeBilibiliDynamicStaged).
 	dynDir := filepath.Join(libStore.CacheDir(), "bilibili", "900102", "dynamics", "910000002")
-	if err := os.MkdirAll(filepath.Join(dynDir, "images"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dynDir, "images", "01.jpg"), imgBytes, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(filepath.Join(dynDir, "images"), 0o700))
+	testutil.NoError(t, os.WriteFile(filepath.Join(dynDir, "images", "01.jpg"), imgBytes, 0o600))
 	if _, err := libStore.SaveItem(dynDir, library.ItemMetadata{
 		Version:     1,
 		ID:          "dynamic:910000002",
@@ -327,13 +318,9 @@ func TestBilibiliStagedDynamicLinkedVideoSkipsPausedSiblingVideoTask(t *testing.
 
 	// Pre-populate paused sibling video task + partial manifest + .part file.
 	vidDir := filepath.Join(libStore.CacheDir(), "bilibili", "900102", "videos", "BV1sib000002")
-	if err := os.MkdirAll(vidDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(vidDir, 0o700))
 	partPath := filepath.Join(vidDir, ".trace-P01.video-80-7.m4s.part")
-	if err := os.WriteFile(partPath, []byte("resumable-sibling-part"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(partPath, []byte("resumable-sibling-part"), 0o600))
 	if _, err := libStore.SaveItem(vidDir, library.ItemMetadata{
 		Version:       1,
 		ID:            "video:BV1sib000002",
@@ -369,9 +356,7 @@ func TestBilibiliStagedDynamicLinkedVideoSkipsPausedSiblingVideoTask(t *testing.
 
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	if err := mgr.Start(ctx); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, mgr.Start(ctx))
 	defer mgr.Stop()
 
 	dynTask, err := mgr.EnqueueDynamic(ctx, DynamicEnqueueRequest{
@@ -400,13 +385,9 @@ func TestBilibiliStagedDynamicLinkedVideoSkipsPausedSiblingVideoTask(t *testing.
 func TestBilibiliDynamicLinkedVideoMultiPageSkipsPausedPageCachesOtherPage(t *testing.T) {
 	t.Parallel()
 	vBytes, err := BuildSyntheticVideoM4S(30, 30)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	aBytes, err := BuildSyntheticAudioM4S(47)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	var (
 		p1PlayHits atomic.Int32
 		p2PlayHits atomic.Int32
@@ -485,13 +466,9 @@ func TestBilibiliDynamicLinkedVideoMultiPageSkipsPausedPageCachesOtherPage(t *te
 	srvURL = srv.URL
 
 	vidDir := filepath.Join(libStore.CacheDir(), "bilibili", "900103", "videos", "BV1sib000003")
-	if err := os.MkdirAll(vidDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(vidDir, 0o700))
 	p1Part := filepath.Join(vidDir, ".trace-P01.video-80-7.m4s.part")
-	if err := os.WriteFile(p1Part, []byte("p1-network-paused"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(p1Part, []byte("p1-network-paused"), 0o600))
 	if _, err := libStore.SaveItem(vidDir, library.ItemMetadata{
 		Version:       1,
 		ID:            "video:BV1sib000003",
@@ -527,9 +504,7 @@ func TestBilibiliDynamicLinkedVideoMultiPageSkipsPausedPageCachesOtherPage(t *te
 
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	if err := mgr.Start(ctx); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, mgr.Start(ctx))
 	defer mgr.Stop()
 
 	dynTask, err := mgr.EnqueueDynamic(ctx, DynamicEnqueueRequest{
@@ -603,23 +578,15 @@ func TestClaimTaskFileSiblingOwnershipVsUntrackedUserFileAndVideoDefer(t *testin
 	srvURL = srv.URL
 
 	vidDir := filepath.Join(libStore.CacheDir(), "bilibili", "900104", "videos", "BV1sib000004")
-	if err := os.MkdirAll(filepath.Join(vidDir, "personal"), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(filepath.Join(vidDir, "personal"), 0o700))
 	partRel := ".trace-P01.video-80-7.m4s"
 	partFull := filepath.Join(vidDir, partRel+".part")
 	// Use 0-byte .part to also verify codec fallback guard even when hasNonEmptyPartFile is false.
-	if err := os.WriteFile(partFull, nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(partFull, nil, 0o600))
 	userFile := filepath.Join(vidDir, "P02.mp4")
-	if err := os.WriteFile(userFile, []byte("foreign-user-video"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(userFile, []byte("foreign-user-video"), 0o600))
 	nestedUserFile := filepath.Join(vidDir, "personal", "P01.mp4")
-	if err := os.WriteFile(nestedUserFile, []byte("nested-user-video"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(nestedUserFile, []byte("nested-user-video"), 0o600))
 
 	if _, err := libStore.SaveItem(vidDir, library.ItemMetadata{
 		Version:       1,
@@ -744,9 +711,7 @@ func TestClaimTaskFilePreservesRunningStatusAgainstPrematureTerminalMutation(t *
 		ItemKey:  "weibo:dynamic:910000005",
 		ItemDir:  itemDir,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if _, err := mgr.db.Exec(`UPDATE download_tasks SET status = 'running' WHERE task_id = ?`, task.TaskID); err != nil {
 		t.Fatal(err)
 	}

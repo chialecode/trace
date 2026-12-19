@@ -16,6 +16,7 @@ import (
 	"trace.invalid/trace/internal/site/bilibili"
 	"trace.invalid/trace/internal/site/douyin"
 	"trace.invalid/trace/internal/subscription"
+	"trace.invalid/trace/internal/testutil"
 )
 
 // Sentinels that must never reach a file or the log.
@@ -181,9 +182,7 @@ func newAccountHarness(t *testing.T) *accountHarness {
 		},
 		DisableBgWorkers: true,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	t.Cleanup(func() { _ = b.Close() })
 	h.b = b
 	return h
@@ -320,9 +319,7 @@ func TestAccountBilibiliListsMapping(t *testing.T) {
 		t.Fatalf("followings = %+v err=%v", f1, err)
 	}
 	sub, err := h.b.CreateSubscription("订阅甲", "", []subscription.AccountRef{{Site: "bilibili", UID: "12345", Name: "甲"}}, subscription.SubRules{})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	f1, _ = h.b.AccountPage(ctx, "bilibili", AccountFollowing, AccountFolderAll, "")
 	if f1.Items[0].OwnerID != sub.ID || f1.Items[0].OwnerName != "订阅甲" {
 		t.Fatalf("owner after subscribe = %+v", f1.Items[0])

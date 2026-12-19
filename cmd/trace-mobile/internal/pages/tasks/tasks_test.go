@@ -25,6 +25,7 @@ import (
 	"trace.invalid/trace/cmd/trace-mobile/internal/theme"
 	"trace.invalid/trace/internal/companionapi"
 	"trace.invalid/trace/internal/companionclient"
+	"trace.invalid/trace/internal/testutil"
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 )
@@ -50,8 +51,8 @@ func newFakeHost(cli *companionclient.Client) *fakeHost {
 		desktop: pagekit.DesktopSnapshot{
 			ComputerName: "Studio-PC",
 			Version:      "0.1.0-dev",
-			Channel:      "dev",
-			ChannelLabel: "开发版",
+			Channel:      "stable",
+			ChannelLabel: "正式版",
 			LoggedIn:     true,
 		},
 		client:   cli,
@@ -185,12 +186,12 @@ func startFakeCompanionServer(t *testing.T, handler http.HandlerFunc) (*companio
 	rec := companionclient.PairingRecord{
 		Node:     "node-1",
 		Name:     "Studio-PC",
-		Channel:  "dev",
+		Channel:  "stable",
 		FP:       fp,
 		Addrs:    []string{addr},
 		LastAddr: addr,
 	}
-	cli, err := companionclient.NewClient(rec, "tok-test-tasks-12345678901234", "0.1.0-dev", "dev")
+	cli, err := companionclient.NewClient(rec, "tok-test-tasks-12345678901234", "0.1.0-dev", "stable")
 	if err != nil {
 		srv.Close()
 		t.Fatal(err)
@@ -231,17 +232,11 @@ func saveShotIfRequested(t *testing.T, tt *ui.Tester, name string) {
 	if dir == "" {
 		return
 	}
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(dir, 0o755))
 	f, err := os.Create(filepath.Join(dir, name+".png"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer f.Close()
-	if err := png.Encode(f, tt.Image()); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, png.Encode(f, tt.Image()))
 }
 
 func TestAllowedActionsStrictlyPerState(t *testing.T) {
@@ -574,9 +569,7 @@ func TestTasksAllSegmentsActionsReadOnlyAndErrors(t *testing.T) {
 	saveShotIfRequested(t, tt, "tasks-active-412x915")
 
 	// Expand cache queue recent items.
-	if err := tt.Click("展开或收起缓存队列：q-run"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("展开或收起缓存队列：q-run"))
 	tt.Frame()
 	if !tt.HasText("第 12 期实测") {
 		t.Fatalf("expected expanded recent cached item, got %v", tt.Texts())
@@ -584,9 +577,7 @@ func TestTasksAllSegmentsActionsReadOnlyAndErrors(t *testing.T) {
 
 	// Test every download action strictly per state via ActionSheet (rendered last/on top):
 	// - running -> pause
-	if err := tt.Click("下载任务更多操作：dl-run"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("下载任务更多操作：dl-run"))
 	settleAnim(tt)
 	clickLastByName(t, tt, "暂停")
 	settleAnim(tt)
@@ -597,9 +588,7 @@ func TestTasksAllSegmentsActionsReadOnlyAndErrors(t *testing.T) {
 	})
 
 	// - queued -> cancel
-	if err := tt.Click("下载任务更多操作：dl-queue"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("下载任务更多操作：dl-queue"))
 	settleAnim(tt)
 	clickLastByName(t, tt, "取消")
 	settleAnim(tt)
@@ -610,9 +599,7 @@ func TestTasksAllSegmentsActionsReadOnlyAndErrors(t *testing.T) {
 	})
 
 	// - paused -> resume
-	if err := tt.Click("下载任务更多操作：dl-paused"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("下载任务更多操作：dl-paused"))
 	settleAnim(tt)
 	clickLastByName(t, tt, "继续")
 	settleAnim(tt)
@@ -627,9 +614,7 @@ func TestTasksAllSegmentsActionsReadOnlyAndErrors(t *testing.T) {
 	nextActionCode = http.StatusPreconditionFailed
 	nextActionErr = &companionapi.ErrorDetail{Code: companionapi.CodeAuthRequired, Site: "weibo", Message: "请先在电脑上登录微博"}
 	mu.Unlock()
-	if err := tt.Click("下载任务更多操作：dl-fail"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("下载任务更多操作：dl-fail"))
 	settleAnim(tt)
 	clickLastByName(t, tt, "重试")
 	settleAnim(tt)
@@ -641,9 +626,7 @@ func TestTasksAllSegmentsActionsReadOnlyAndErrors(t *testing.T) {
 	}
 
 	// - failed -> retry (success)
-	if err := tt.Click("下载任务更多操作：dl-fail"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("下载任务更多操作：dl-fail"))
 	settleAnim(tt)
 	clickLastByName(t, tt, "重试")
 	settleAnim(tt)
@@ -654,18 +637,14 @@ func TestTasksAllSegmentsActionsReadOnlyAndErrors(t *testing.T) {
 	})
 
 	// - failed -> remove (inline confirm)
-	if err := tt.Click("下载任务更多操作：dl-fail"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("下载任务更多操作：dl-fail"))
 	settleAnim(tt)
 	clickLastByName(t, tt, "移除")
 	settleAnim(tt)
 	if !tt.HasText("确认移除该任务") {
 		t.Fatalf("expected inline remove confirmation for failed download")
 	}
-	if err := tt.Click("确认移除任务：dl-fail"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("确认移除任务：dl-fail"))
 	pumpUntil(func() bool {
 		mu.Lock()
 		defer mu.Unlock()
@@ -673,9 +652,7 @@ func TestTasksAllSegmentsActionsReadOnlyAndErrors(t *testing.T) {
 	})
 
 	// - clear finished
-	if err := tt.Click("清除已结束的下载任务"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("清除已结束的下载任务"))
 	pumpUntil(func() bool {
 		mu.Lock()
 		defer mu.Unlock()
@@ -712,9 +689,7 @@ func TestTasksAllSegmentsActionsReadOnlyAndErrors(t *testing.T) {
 	// Scroll back to top and tap download card -> opens per-file detail /download/dl-run.
 	tt.Scroll(200, 450, 0, -600)
 	settleAnim(tt)
-	if err := tt.Click("查看下载详情：正在下载的4K视频"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("查看下载详情：正在下载的4K视频"))
 	pumpUntil(func() bool { return pg.detailResp != nil })
 	settleAnim(tt)
 	for _, want := range []string{"逐文件进度（3 个文件）", "P01.video.m4s", "P01.audio.m4s", "P01.danmaku.xml", "upos-sz-mirror.example.com"} {
@@ -742,9 +717,7 @@ func TestTasksAllSegmentsActionsReadOnlyAndErrors(t *testing.T) {
 		t.Fatal("finished recording must NOT have 停止录制 button")
 	}
 	// Expand inline incidents.
-	if err := tt.Click("展开或收起录制异常：rec-active-1"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("展开或收起录制异常：rec-active-1"))
 	tt.Frame()
 	if !tt.HasText("上游波动已自动重连") {
 		t.Fatalf("expected inline expanded live incident text, got %v", tt.Texts())
@@ -754,9 +727,7 @@ func TestTasksAllSegmentsActionsReadOnlyAndErrors(t *testing.T) {
 	saveShotIfRequested(t, tt, "tasks-live-412x915")
 
 	// Stop active recording.
-	if err := tt.Click("停止直播录制：科技评测B站"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("停止直播录制：科技评测B站"))
 	pumpUntil(func() bool {
 		mu.Lock()
 		defer mu.Unlock()
@@ -779,9 +750,7 @@ func TestTasksAllSegmentsActionsReadOnlyAndErrors(t *testing.T) {
 	mu.Lock()
 	removeBeforePending := countStr(dlActions, "dl-fail/remove")
 	mu.Unlock()
-	if err := tt.Click("待处理移除任务：dl-fail"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("待处理移除任务：dl-fail"))
 	tt.Frame()
 	if !tt.HasText("确认移除该任务") {
 		t.Fatal("expected inline remove confirmation in 待处理 before deleting failed download")
@@ -792,9 +761,7 @@ func TestTasksAllSegmentsActionsReadOnlyAndErrors(t *testing.T) {
 	if removeMidPending != removeBeforePending {
 		t.Fatal("failed download in 待处理 must NOT be removed before inline confirmation")
 	}
-	if err := tt.Click("待处理确认移除任务：dl-fail"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("待处理确认移除任务：dl-fail"))
 	pumpUntil(func() bool {
 		mu.Lock()
 		defer mu.Unlock()
@@ -933,9 +900,7 @@ func TestDownloadDetailRemoveConfirmAndBackClearsStalePolling(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 
-	if err := tt.Click("查看下载详情：失败任务详情测试"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("查看下载详情：失败任务详情测试"))
 	deadline = time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
 		host.drainUpdates()
@@ -950,18 +915,14 @@ func TestDownloadDetailRemoveConfirmAndBackClearsStalePolling(t *testing.T) {
 	settleAnim(tt)
 
 	// Clicking 移除 in /download/{id} must show inline confirmation first without immediately removing.
-	if err := tt.Click("详情移除任务"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("详情移除任务"))
 	tt.Frame()
 	if !tt.HasText("确认移除该任务") || removeHits.Load() != 0 {
 		t.Fatalf("expected inline confirmation with 0 remove hits, hits=%d", removeHits.Load())
 	}
 
 	// Cancel confirmation, then navigate back to root -> detailTaskID cleared & WS task:changed stops polling old detail.
-	if err := tt.Click("详情取消移除任务"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("详情取消移除任务"))
 	host.Back()
 	settleAnim(tt)
 	host.drainUpdates()
@@ -978,9 +939,7 @@ func TestDownloadDetailRemoveConfirmAndBackClearsStalePolling(t *testing.T) {
 	}
 
 	// Re-open detail and confirm inline removal executes POST .../remove.
-	if err := tt.Click("查看下载详情：失败任务详情测试"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("查看下载详情：失败任务详情测试"))
 	deadline = time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
 		host.drainUpdates()
@@ -993,13 +952,9 @@ func TestDownloadDetailRemoveConfirmAndBackClearsStalePolling(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	settleAnim(tt)
-	if err := tt.Click("详情移除任务"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("详情移除任务"))
 	tt.Frame()
-	if err := tt.Click("详情确认移除任务：dl-fail-detail"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("详情确认移除任务：dl-fail-detail"))
 	deadline = time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
 		host.drainUpdates()
@@ -1188,9 +1143,7 @@ func TestTasksV2ConflictsResolutionPasteLinkAndLivePreview(t *testing.T) {
 	if _, ok := tt.Find("实时预览直播录制：已结束主播"); ok {
 		t.Fatal("ended recording must NOT show 实时预览 button")
 	}
-	if err := tt.Click("实时预览直播录制：直播测试主"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("实时预览直播录制：直播测试主"))
 	mu.Lock()
 	gotPrev := append([]string(nil), previewOpened...)
 	mu.Unlock()
@@ -1204,9 +1157,7 @@ func TestTasksV2ConflictsResolutionPasteLinkAndLivePreview(t *testing.T) {
 	saveShotIfRequested(t, tt, "tasks-pending-conflicts-v2-412x915")
 
 	// 2a. keep_both
-	if err := tt.Click("解决冲突保留两版：cf-both"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("解决冲突保留两版：cf-both"))
 	pumpUntil(func() bool {
 		mu.Lock()
 		defer mu.Unlock()
@@ -1217,9 +1168,7 @@ func TestTasksV2ConflictsResolutionPasteLinkAndLivePreview(t *testing.T) {
 	}
 
 	// 2b. keep_local
-	if err := tt.Click("解决冲突保留本地：cf-local"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("解决冲突保留本地：cf-local"))
 	pumpUntil(func() bool {
 		mu.Lock()
 		defer mu.Unlock()
@@ -1227,9 +1176,7 @@ func TestTasksV2ConflictsResolutionPasteLinkAndLivePreview(t *testing.T) {
 	})
 
 	// 2c. use_remote MUST show inline confirmation first and NOT execute before confirming!
-	if err := tt.Click("解决冲突用新版替换：cf-remote"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("解决冲突用新版替换：cf-remote"))
 	tt.Frame()
 	if !tt.HasText("确认用源站新版替换本地已缓存内容") {
 		t.Fatalf("expected inline confirmation before use_remote, texts=%v", tt.Texts())
@@ -1240,9 +1187,7 @@ func TestTasksV2ConflictsResolutionPasteLinkAndLivePreview(t *testing.T) {
 	if preConfirm {
 		t.Fatal("use_remote must NOT execute before inline confirmation")
 	}
-	if err := tt.Click("确认用新版替换：cf-remote"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("确认用新版替换：cf-remote"))
 	pumpUntil(func() bool {
 		mu.Lock()
 		defer mu.Unlock()
@@ -1250,9 +1195,7 @@ func TestTasksV2ConflictsResolutionPasteLinkAndLivePreview(t *testing.T) {
 	})
 
 	// 3. In-app "粘贴链接让电脑缓存" sheet + IME composition guard + submit.
-	if err := tt.Click("粘贴链接让电脑缓存"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("粘贴链接让电脑缓存"))
 	settleAnim(tt)
 	_ = tt.Click("粘贴链接或分享文案输入框")
 	tt.Compose("bilibili", 8)
@@ -1267,9 +1210,7 @@ func TestTasksV2ConflictsResolutionPasteLinkAndLivePreview(t *testing.T) {
 	tt.Compose("", 0)
 	pg.pasteSheet.Open("https://www.bilibili.com/video/BV1PASTE")
 	settleAnim(tt)
-	if err := tt.Click("发送到电脑缓存"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("发送到电脑缓存"))
 	pumpUntil(func() bool {
 		mu.Lock()
 		sent := len(parseInputs) == 1

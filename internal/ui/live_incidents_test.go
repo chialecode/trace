@@ -9,6 +9,7 @@ import (
 	"trace.invalid/trace/internal/library"
 	"trace.invalid/trace/internal/live"
 	"trace.invalid/trace/internal/service"
+	"trace.invalid/trace/internal/testutil"
 )
 
 // Live recording settings and Tasks › 录制异常 UI (DEC-051 ③, DEC-057 ①):
@@ -59,9 +60,7 @@ func TestSettingsNoRecordingLimitAndTasksLiveIncidentsUI(t *testing.T) {
 	if tt.HasText("待处理（0）") || tt.HasText("待处理(0)") {
 		t.Fatal("when N == 0, sidebar must show '待处理' WITHOUT '(0)'")
 	}
-	if err := tt.Click("任务侧栏：待处理"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("任务侧栏：待处理"))
 	tt.Frame()
 	if _, ok := tt.Find("待处理空状态"); !ok || !tt.HasText("目前没有需要处理的事项") {
 		t.Fatal("expected empty state 目前没有需要处理的事项 when no attention items exist")
@@ -161,9 +160,7 @@ func TestSettingsNoRecordingLimitAndTasksLiveIncidentsUI(t *testing.T) {
 	partPath := filepath.Join(activeRecDir, "part-001.mp4.part")
 	initAndFirst, _ := buildGrowingVideoPartChunks(t, 1)
 	writerFile, err := os.OpenFile(partPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer func() { _ = writerFile.Close() }()
 	if _, err := writerFile.Write(initAndFirst); err != nil {
 		t.Fatal(err)
@@ -233,9 +230,7 @@ func TestSettingsNoRecordingLimitAndTasksLiveIncidentsUI(t *testing.T) {
 	}
 
 	// --- 4. Open live preview on active .part, toggle inline incidents without closing preview, then leave "直播" -> immediate handle release! ---
-	if err := tt.Click("预览直播录制：bilibili:live:9101"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("预览直播录制：bilibili:live:9101"))
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
 		drainPosted(posted)
@@ -253,9 +248,7 @@ func TestSettingsNoRecordingLimitAndTasksLiveIncidentsUI(t *testing.T) {
 	}
 
 	// Click "⚠ 2 处异常" on the active row -> toggles inline expandable incident list directly under row while staying in "live" & keeping preview open!
-	if err := tt.Click("录制行异常：bilibili:live:9101"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("录制行异常：bilibili:live:9101"))
 	tt.Frame()
 	if app.effectiveTasksSection() != TasksSectionLive {
 		t.Fatalf("expected TasksSection == 'live' after inline expand, got %q", app.effectiveTasksSection())
@@ -273,18 +266,14 @@ func TestSettingsNoRecordingLimitAndTasksLiveIncidentsUI(t *testing.T) {
 		t.Fatal("inline incident drawer missing Chinese detail text")
 	}
 	// Clicking pill again collapses inline incident drawer.
-	if err := tt.Click("录制行异常：bilibili:live:9101"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("录制行异常：bilibili:live:9101"))
 	tt.Frame()
 	if _, ok := tt.Find("行内录制异常列表：bilibili:live:9101"); ok {
 		t.Fatal("expected second click on incident pill to collapse inline incident drawer")
 	}
 
 	// Expand inline incidents on recently finished recording row -> shows 删除异常记录 action.
-	if err := tt.Click("录制行异常：douyin:live:79001"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("录制行异常：douyin:live:79001"))
 	tt.Frame()
 	if _, ok := tt.Find("行内录制异常列表：douyin:live:79001"); !ok {
 		t.Fatal("expected inline incident list under recently finished recording row")
@@ -294,9 +283,7 @@ func TestSettingsNoRecordingLimitAndTasksLiveIncidentsUI(t *testing.T) {
 	}
 
 	// Switching via context sidebar to "待处理" immediately closes live preview and releases the .part file handle on Windows!
-	if err := tt.Click("任务侧栏：待处理"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("任务侧栏：待处理"))
 	tt.Frame()
 	if app.effectiveTasksSection() != TasksSectionAttention {
 		t.Fatalf("expected TasksSection == 'attention', got %q", app.effectiveTasksSection())
@@ -309,9 +296,7 @@ func TestSettingsNoRecordingLimitAndTasksLiveIncidentsUI(t *testing.T) {
 	if err := os.Rename(partPath, renamedCheck); err != nil {
 		t.Fatalf("switching to '待处理' leaked .part file handle on Windows: %v", err)
 	}
-	if err := os.Rename(renamedCheck, partPath); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.Rename(renamedCheck, partPath))
 
 	// --- 5. Verify "待处理" recent recording incidents content & zero-network offline 录像详情 navigation ---
 	for _, wantText := range []string{
@@ -337,9 +322,7 @@ func TestSettingsNoRecordingLimitAndTasksLiveIncidentsUI(t *testing.T) {
 	}
 
 	spy.siteCalls.Store(0)
-	if err := tt.Click("打开异常录像详情：douyin:live:79001"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("打开异常录像详情：douyin:live:79001"))
 	tt.Frame()
 	if app.CurrentRoute != RouteLibraryItem {
 		t.Fatalf("expected finished incident recording to navigate to %q (/library/item), got %q", RouteLibraryItem, app.CurrentRoute)
@@ -356,9 +339,7 @@ func TestSettingsNoRecordingLimitAndTasksLiveIncidentsUI(t *testing.T) {
 	if _, ok := narrowTT.Find("任务分段：待处理"); !ok || !narrowTT.HasText("待处理（2）") {
 		t.Fatal("expected narrow <1000 top segmented selector to expose '待处理（2）'")
 	}
-	if err := narrowTT.Click("任务分段：待处理"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, narrowTT.Click("任务分段：待处理"))
 	narrowTT.Frame()
 	if app.effectiveTasksSection() != TasksSectionAttention || !narrowTT.HasText("技术主播_Alpha · 高码率直播测试") {
 		t.Fatal("expected narrow segmented selector click to open 待处理 view")
@@ -370,9 +351,7 @@ func TestSettingsNoRecordingLimitAndTasksLiveIncidentsUI(t *testing.T) {
 	app.backend = rawBackend
 	app.selectTasksLive()
 	tt.Frame()
-	if err := tt.Click("移除最近结束的录制：douyin:live:79001"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("移除最近结束的录制：douyin:live:79001"))
 	tt.Frame()
 	if _, ok := tt.Find("最近结束录制行：douyin:live:79001"); ok {
 		t.Fatal("the removed recording is still under 最近结束的录制")
@@ -389,9 +368,7 @@ func TestSettingsNoRecordingLimitAndTasksLiveIncidentsUI(t *testing.T) {
 	if _, ok := tt.Find("删除录制异常记录：bilibili:live:9101"); ok {
 		t.Fatal("a session still recording offers to delete its incident records")
 	}
-	if err := tt.Click("删除录制异常记录：douyin:live:79001"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("删除录制异常记录：douyin:live:79001"))
 	tt.Frame()
 	if _, ok := tt.Find("录制异常场次：douyin:live:79001"); ok {
 		t.Fatal("the session whose records were deleted is still listed")

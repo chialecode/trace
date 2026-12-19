@@ -56,7 +56,7 @@ func TestBridgeUnsupportedOnNonAndroidAndTestHook(t *testing.T) {
 
 	fake := &fakeUpdater{
 		info: AppInfo{
-			PackageName:               companionapi.AndroidPackageDev,
+			PackageName:               companionapi.AndroidPackageStable,
 			VersionName:               "0.1.1-dev.202612170600",
 			VersionCode:               179749000,
 			SupportedABIs:             []string{"x86_64", "arm64-v8a"},
@@ -66,7 +66,7 @@ func TestBridgeUnsupportedOnNonAndroidAndTestHook(t *testing.T) {
 			SDKInt:                    36,
 		},
 		archive: ArchiveInfo{
-			PackageName: companionapi.AndroidPackageDev,
+			PackageName: companionapi.AndroidPackageStable,
 			VersionName: "0.1.1-dev.202612170610",
 			VersionCode: 179749010,
 			CertSHA256:  strings.Repeat("A", 64),
@@ -133,7 +133,7 @@ func TestCheckCompatibilityAndVerifyDownloadedArchive(t *testing.T) {
 	certB := strings.Repeat("b", 64)
 
 	info := AppInfo{
-		PackageName:   companionapi.AndroidPackageDev,
+		PackageName:   companionapi.AndroidPackageStable,
 		VersionName:   "0.1.1-dev.1",
 		VersionCode:   100,
 		SupportedABIs: []string{"arm64-v8a", "armeabi-v7a"},
@@ -142,8 +142,8 @@ func TestCheckCompatibilityAndVerifyDownloadedArchive(t *testing.T) {
 	}
 	goodRemote := companionapi.MobileUpdateResponse{
 		Available:   true,
-		Channel:     companionapi.ChannelDev,
-		PackageName: companionapi.AndroidPackageDev,
+		Channel:     companionapi.ChannelStable,
+		PackageName: companionapi.AndroidPackageStable,
 		VersionName: "0.1.1-dev.2",
 		VersionCode: 105,
 		MinSDK:      26,
@@ -160,7 +160,7 @@ func TestCheckCompatibilityAndVerifyDownloadedArchive(t *testing.T) {
 
 	// Channel/package mismatch
 	crossChannel := goodRemote
-	crossChannel.PackageName = companionapi.AndroidPackageStable
+	crossChannel.PackageName = "app.desktop.trace.dev"
 	if ok, reason := CheckCompatibility(info, crossChannel); ok || !strings.Contains(reason, "通道") {
 		t.Fatalf("expected channel mismatch rejection, got ok=%v reason=%q", ok, reason)
 	}
@@ -188,7 +188,7 @@ func TestCheckCompatibilityAndVerifyDownloadedArchive(t *testing.T) {
 
 	// VerifyDownloadedArchive checks
 	goodArch := ArchiveInfo{
-		PackageName: companionapi.AndroidPackageDev,
+		PackageName: companionapi.AndroidPackageStable,
 		VersionName: "0.1.1-dev.2",
 		VersionCode: 105,
 		CertSHA256:  certA,
@@ -228,7 +228,7 @@ func TestCheckCompatibilityAndVerifyDownloadedArchive(t *testing.T) {
 	}
 
 	wrongPkgArch := goodArch
-	wrongPkgArch.PackageName = companionapi.AndroidPackageStable
+	wrongPkgArch.PackageName = "app.desktop.trace.dev"
 	if err := VerifyDownloadedArchive(info, goodRemote, wrongPkgArch); err == nil || !strings.Contains(err.Error(), "应用标识") {
 		t.Fatalf("expected package mismatch rejection, got %v", err)
 	}

@@ -16,6 +16,7 @@ import (
 	"trace.invalid/trace/internal/library"
 	"trace.invalid/trace/internal/site/bilibili"
 	"trace.invalid/trace/internal/subscription"
+	"trace.invalid/trace/internal/testutil"
 )
 
 // countingBili answers nav for any SESSDATA and counts the requests by
@@ -55,9 +56,7 @@ func remoteTestBackend(t *testing.T, srvURL string) (*Backend, string) {
 		},
 		DisableBgWorkers: true,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	t.Cleanup(func() { _ = b.Close() })
 	return b, export
 }
@@ -131,9 +130,7 @@ func TestCachedByNodeIsStableAndOldItemsStillLoad(t *testing.T) {
 	loc := testLocations(t)
 	open := func() *Backend {
 		b, err := NewBackend(Options{Locations: loc, Desktop: NewMockDesktop(), DisableBgWorkers: true, NodeName: "台式机"})
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		return b
 	}
 	b := open()
@@ -145,9 +142,7 @@ func TestCachedByNodeIsStableAndOldItemsStillLoad(t *testing.T) {
 	_ = os.MkdirAll(itemDir, 0o700)
 	_ = os.WriteFile(filepath.Join(itemDir, "P01.mp4"), []byte("v"), 0o600)
 	meta, err := b.LibraryStore().SaveItem(itemDir, library.ItemMetadata{ID: "video:BV1node", Site: "bilibili", Kind: "video", Title: "t", Media: []library.MediaFile{{Role: "video", Path: "P01.mp4", Bytes: 1}}})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if meta.CachedBy == nil || meta.CachedBy.Node != node.Node {
 		t.Fatalf("cachedBy = %+v, want %s", meta.CachedBy, node.Node)
 	}

@@ -5,7 +5,9 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 
+	"trace.invalid/trace/internal/brandicon"
 	"trace.invalid/trace/internal/credential"
 	"trace.invalid/trace/internal/library"
 	"trace.invalid/trace/internal/subscription"
@@ -125,6 +127,11 @@ func (a *App) primaryAccountSummary() (acct credential.Status, acctSite, uid, na
 	return acct, acctSite, uid, name, tip
 }
 
+// Use a 2x bitmap for high-DPI displays and share it across frames.
+var railLogo = sync.OnceValue(func() *ui.Bitmap {
+	return ui.NewBitmap(brandicon.Draw(64, brandicon.Options{}))
+})
+
 // renderRail draws the icon rail: the pages, then the account and Settings
 // at the bottom. Every entry is an icon with its name as tooltip and label.
 func (a *App) renderRail(c *ui.Context) {
@@ -134,9 +141,7 @@ func (a *App) renderRail(c *ui.Context) {
 	// first page button lines up with the panel's first row.
 	ui.Column(c).Fill().Padding(12, 0, 12, 0).AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
 		ui.Column(c).AlignItems(ui.Center).Gap(6).Children(func() {
-			ui.Box(c).Label("TRACE 标志").Size(40, 32).Center().Children(func() {
-				ui.Text(c, "T").FontSize(20).FontWeight(700).TextColor(ColorTextMain).SingleLine()
-			})
+			ui.Image(c, railLogo()).Label("TRACE 标志").Size(40, 32).Fit(ui.Contain)
 			for _, item := range mainNavItems {
 				nav := item
 				active := a.CurrentRoute == nav.Route ||

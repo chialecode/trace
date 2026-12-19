@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"trace.invalid/trace/internal/subscription"
+	"trace.invalid/trace/internal/testutil"
 )
 
 // A post's avatar on a subscription's feed opens the subscription; leaving
@@ -17,9 +18,7 @@ func TestHomeAvatarClickInSubscriptionFeedDoesNotCrash(t *testing.T) {
 	defer cleanup()
 	seedUIFeed(t, app, 12)
 	sub, err := app.backend.CreateSubscription("synthetic author", "", []subscription.AccountRef{{Site: "bilibili", UID: "1001", Name: "synthetic author"}}, subscription.SubRules{})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	app.refreshSubscriptions()
 	app.openHomeActorFeed(HomeUpdatedActor{Key: "sub:" + sub.ID, SubID: sub.ID, Mid: 1001, Name: "synthetic author", Authors: []int64{1001}})
 	if app.HomeActorFilter == nil || len(app.FeedItems) == 0 {

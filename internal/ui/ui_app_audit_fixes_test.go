@@ -21,6 +21,7 @@ import (
 	"trace.invalid/trace/internal/site"
 	"trace.invalid/trace/internal/site/bilibili"
 	"trace.invalid/trace/internal/subscription"
+	"trace.invalid/trace/internal/testutil"
 	"trace.invalid/trace/internal/transfer"
 	"trace.invalid/trace/internal/update"
 	"github.com/egoist/mygo/ui"
@@ -199,12 +200,8 @@ func writeTinyPNG(t *testing.T, path string) {
 		}
 	}
 	var buf bytes.Buffer
-	if err := png.Encode(&buf, img); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(path, buf.Bytes(), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, png.Encode(&buf, img))
+	testutil.NoError(t, os.WriteFile(path, buf.Bytes(), 0o600))
 }
 
 func TestRemoteConnectClearsSecretsImmediatelyAndOnNavigate(t *testing.T) {
@@ -435,9 +432,7 @@ func TestAccountAvatarCachingNegativeMissPurgeAndBoundedRead(t *testing.T) {
 	// 3. readBoundedImageFile refuses files larger than maxImageReadBytes.
 	hugePath := filepath.Join(t.TempDir(), "huge.bin")
 	f, err := os.Create(hugePath)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if err := f.Truncate(maxImageReadBytes + 1024); err != nil {
 		_ = f.Close()
 		t.Fatal(err)
@@ -485,9 +480,7 @@ func TestStaleRemoteStatusAndSubImportPreviewDropped(t *testing.T) {
 
 	// 1. Disconnect while RemoteStatus is in-flight -> late status must be dropped.
 	app.fetchRemoteStatus()
-	if err := app.backend.RemoveRemote(); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, app.backend.RemoveRemote())
 	app.remoteGen++
 	app.Remote = RemoteUIState{}
 	stub.statusGate <- struct{}{}
@@ -1027,9 +1020,7 @@ func TestDecodeImageBytesToBitmapBoundsTallLongImagesAndHighMegapixelOriginals(t
 
 	// Also verify loadThumbBitmap handles the same tall long image cleanly.
 	tallPath := filepath.Join(t.TempDir(), "long_weibo.png")
-	if err := os.WriteFile(tallPath, tallRaw, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(tallPath, tallRaw, 0o600))
 	if thumbBMP := loadThumbBitmap(tallPath, thumbMaxEdge); thumbBMP == nil {
 		t.Fatal("expected loadThumbBitmap to decode 1080x25000 Weibo long image")
 	} else if tw, th := thumbBMP.Size(); th != thumbMaxEdge || tw <= 0 {

@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"net/url"
 	"testing"
+
+	"trace.invalid/trace/internal/testutil"
 )
 
 func withSystemProxy(t *testing.T, fn func(*http.Request) (*url.URL, error)) {
@@ -35,21 +37,15 @@ func TestProxyModes(t *testing.T) {
 	if got, _ := Proxy(local); got != nil {
 		t.Fatalf("loopback target proxied: %v", got)
 	}
-	if err := SetProxy(ProxyNone, ""); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, SetProxy(ProxyNone, ""))
 	if got, _ := Proxy(req); got != nil {
 		t.Fatalf("none mode proxy = %v", got)
 	}
-	if err := SetProxy(ProxyCustom, "socks5://127.0.0.1:1080"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, SetProxy(ProxyCustom, "socks5://127.0.0.1:1080"))
 	if got, _ := Proxy(req); got == nil || got.String() != "socks5://127.0.0.1:1080" {
 		t.Fatalf("custom proxy = %v", got)
 	}
-	if err := SetProxy(ProxyCustom, "127.0.0.1:7890"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, SetProxy(ProxyCustom, "127.0.0.1:7890"))
 	if got, _ := Proxy(req); got == nil || got.String() != "http://127.0.0.1:7890" {
 		t.Fatalf("custom proxy without scheme = %v", got)
 	}
@@ -73,9 +69,7 @@ func TestProxyModes(t *testing.T) {
 // still refuses media hosts that resolve to private addresses.
 func TestGuardedMediaDialerTrustsCustomProxy(t *testing.T) {
 	withSystemProxy(t, func(*http.Request) (*url.URL, error) { return nil, nil })
-	if err := SetProxy(ProxyCustom, "http://127.0.0.1:7890"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, SetProxy(ProxyCustom, "http://127.0.0.1:7890"))
 	g := NewGuardedMediaDialer(Douyin, false, &net.Dialer{}, "blocked")
 	g.resolver = func(_ context.Context, host string) ([]net.IPAddr, error) {
 		if host == "inner.example" {
@@ -96,9 +90,7 @@ func TestGuardedMediaDialerTrustsCustomProxy(t *testing.T) {
 		t.Fatal("a private media host passed through the proxy")
 	}
 	// Switching to ProxyNone must immediately revoke trust for the old proxy address.
-	if err := SetProxy(ProxyNone, ""); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, SetProxy(ProxyNone, ""))
 	if g.isTrustedProxyAddr("127.0.0.1:7890") {
 		t.Fatal("old proxy address remained trusted after switching to ProxyNone")
 	}

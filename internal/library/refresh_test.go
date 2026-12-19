@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"trace.invalid/trace/internal/storage"
+	"trace.invalid/trace/internal/testutil"
 )
 
 // The media library's "刷新": files deleted in Explorer are reported once —
@@ -15,25 +16,17 @@ func TestRefreshIndexReportsFilesDeletedOutsideTrace(t *testing.T) {
 	t.Parallel()
 	tmp := t.TempDir()
 	db, _, _, err := storage.OpenSQLite(filepath.Join(tmp, "library.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer db.Close()
 	cacheDir := filepath.Join(tmp, "cache")
 	store, err := OpenWithDataDir(db, cacheDir, tmp)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	save := func(id, title string, files ...string) string {
 		dir := filepath.Join(cacheDir, "bilibili", "1_UP", id)
-		if err := os.MkdirAll(dir, 0o700); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.MkdirAll(dir, 0o700))
 		var media []MediaFile
 		for _, f := range files {
-			if err := os.WriteFile(filepath.Join(dir, f), []byte("data-"+f), 0o600); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, os.WriteFile(filepath.Join(dir, f), []byte("data-"+f), 0o600))
 			media = append(media, MediaFile{Role: "image", Path: f})
 		}
 		if _, err := store.SaveItem(dir, ItemMetadata{Version: 1, ID: "dynamic:" + id, Site: "bilibili", Kind: "dynamic", Title: title, PubTs: 1700000000, Author: ItemAuthor{Mid: 1, Name: "UP"}, Media: media}); err != nil {
@@ -45,16 +38,10 @@ func TestRefreshIndexReportsFilesDeletedOutsideTrace(t *testing.T) {
 	gone := save("200", "整个删掉的动态", "b.jpg")
 	partly := save("300", "删了一张图的动态", "c.jpg", "d.jpg")
 
-	if err := os.RemoveAll(gone); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Remove(filepath.Join(partly, "d.jpg")); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.RemoveAll(gone))
+	testutil.NoError(t, os.Remove(filepath.Join(partly, "d.jpg")))
 	rep, err := store.RefreshIndex()
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if len(rep.Removed) != 1 || rep.Removed[0].Title != "整个删掉的动态" || rep.Removed[0].ItemDir != filepath.Clean(gone) {
 		t.Fatalf("removed = %+v", rep.Removed)
 	}

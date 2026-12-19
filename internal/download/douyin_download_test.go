@@ -20,6 +20,7 @@ import (
 	"trace.invalid/trace/internal/settings"
 	"trace.invalid/trace/internal/site"
 	"trace.invalid/trace/internal/storage"
+	"trace.invalid/trace/internal/testutil"
 )
 
 type fakeDouyinWorkPlanner struct {
@@ -1059,9 +1060,7 @@ func TestDouyinVideoPrefersOriginalThenFallsBack(t *testing.T) {
 			}
 		}
 		info, err := os.Stat(filepath.Join(done.ItemDir, "video.mp4"))
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		if tc.wantGear == douyinOriginalGear && info.Size() <= int64(len(videoMP4)) {
 			t.Fatalf("%s: cached %d bytes, want the larger original", tc.id, info.Size())
 		}

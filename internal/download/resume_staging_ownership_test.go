@@ -17,6 +17,7 @@ import (
 
 	"trace.invalid/trace/internal/library"
 	"trace.invalid/trace/internal/site"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func TestXRetweetSingleVideoChunkPauseResumePreservesStagePartOwnership(t *testing.T) {
@@ -114,9 +115,7 @@ func TestXRetweetSingleVideoChunkPauseResumePreservesStagePartOwnership(t *testi
 
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	if err := mgr.Start(ctx); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, mgr.Start(ctx))
 	defer mgr.Stop()
 
 	tk1, err := mgr.EnqueueXWork(ctx, XWorkEnqueueRequest{
@@ -243,13 +242,9 @@ func TestFailedAndPartialRetryPreservesTempStagingOwnershipAcrossSites(t *testin
 
 	// 1. Bilibili failed/partial retry with on-disk .trace-P01.video-80-7.m4s.part.
 	biliDir := filepath.Join(libStore.CacheDir(), "bilibili", "30001", "videos", "BV1stageOwn01")
-	if err := os.MkdirAll(biliDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(biliDir, 0o700))
 	biliPart := filepath.Join(biliDir, ".trace-P01.video-80-7.m4s.part")
-	if err := os.WriteFile(biliPart, bytes.Repeat([]byte("m"), 2048), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(biliPart, bytes.Repeat([]byte("m"), 2048), 0o600))
 
 	// Verify sanitizeAndRecomputeTerminalTask preserves owned on-disk temp staging rows
 	// (normalized to waiting so recalculateTaskProgress does not count them as active).
@@ -315,13 +310,9 @@ func TestFailedAndPartialRetryPreservesTempStagingOwnershipAcrossSites(t *testin
 	// must be cleaned from disk on Resume and RetryActionable so claimTaskFile never trips storage.
 	for _, viaBatch := range []bool{false, true} {
 		tmpDir := filepath.Join(libStore.CacheDir(), "bilibili", "30002", "videos", "BV1failedTmp"+strconv.FormatBool(viaBatch))
-		if err := os.MkdirAll(tmpDir, 0o700); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.MkdirAll(tmpDir, 0o700))
 		failedTmp := filepath.Join(tmpDir, ".trace-P01.audio-30280.m4s.part")
-		if err := os.WriteFile(failedTmp, []byte("dead-failed-temp"), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.WriteFile(failedTmp, []byte("dead-failed-temp"), 0o600))
 		taskID := "dl-bili-failed-tmp-" + strconv.FormatBool(viaBatch)
 		filesJSON, _ := json.Marshal([]TaskFileProgress{
 			{Owned: true, Role: "audio_stream", Path: ".trace-P01.audio-30280.m4s", Status: "failed", DownloadedBytes: 16, TotalBytes: 100},
@@ -365,9 +356,7 @@ func TestFailedAndPartialRetryPreservesTempStagingOwnershipAcrossSites(t *testin
 	// 3. All double-.part staging suffixes (.stage.part.part, .orig.part.part, .img.part.part, .aud.part.part)
 	// must be detected by taskFileExistsOnDisk, preserved across failed/partial retry, and cleaned on cancel.
 	multiDir := filepath.Join(libStore.CacheDir(), "douyin", "40001", "videos", "7400000000000000001")
-	if err := os.MkdirAll(multiDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(multiDir, 0o700))
 	suffixCases := []struct {
 		rel      string
 		diskName string
@@ -383,9 +372,7 @@ func TestFailedAndPartialRetryPreservesTempStagingOwnershipAcrossSites(t *testin
 		if taskFileExistsOnDisk(multiDir, f) {
 			t.Fatalf("taskFileExistsOnDisk(%s) = true before creating file", sc.rel)
 		}
-		if err := os.WriteFile(filepath.Join(multiDir, sc.diskName), bytes.Repeat([]byte("x"), 1024), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.WriteFile(filepath.Join(multiDir, sc.diskName), bytes.Repeat([]byte("x"), 1024), 0o600))
 		if !taskFileExistsOnDisk(multiDir, f) {
 			t.Fatalf("taskFileExistsOnDisk(%s) = false when %s exists on disk", sc.rel, sc.diskName)
 		}
@@ -456,23 +443,13 @@ func TestAlreadyWedgedTaskWithStaleCoverBytesAndOrphanedStagePartHealsOnRetry(t 
 	seedWedgedRetweet := func(taskID, rtID, rtUID, rtName, videoPath string) string {
 		t.Helper()
 		itemDir, err := library.XPostDir(libStore.CacheDir(), rtUID, rtID, true)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := os.MkdirAll(itemDir, 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(itemDir, "cover.jpg"), jpegPayload, 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
+		testutil.NoError(t, os.MkdirAll(itemDir, 0o700))
+		testutil.NoError(t, os.WriteFile(filepath.Join(itemDir, "cover.jpg"), jpegPayload, 0o600))
 		// Orphaned 4 KiB video.mp4.stage.part.part from an earlier interrupted run.
-		if err := os.WriteFile(filepath.Join(itemDir, "video.mp4"+stageSuffix+".part"), mp4Payload[:partialBytes], 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.WriteFile(filepath.Join(itemDir, "video.mp4"+stageSuffix+".part"), mp4Payload[:partialBytes], 0o600))
 		coverSHA, _, err := hashFileSHA256(filepath.Join(itemDir, "cover.jpg"))
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		now := time.Now().UTC().Format(time.RFC3339)
 		meta := library.ItemMetadata{
 			Version:     1,
@@ -575,9 +552,7 @@ func TestAlreadyWedgedTaskWithStaleCoverBytesAndOrphanedStagePartHealsOnRetry(t 
 
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	if err := mgr.Start(ctx); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, mgr.Start(ctx))
 	defer mgr.Stop()
 
 	// Path A: Direct Retry of the wedged task heals it and resumes from offset 4096 without truncating.
@@ -650,9 +625,7 @@ func TestClaimTaskFileINV09UnownedFileProtectionAndActualSiteError(t *testing.T)
 		dir := t.TempDir()
 		userFile := filepath.Join(dir, "video.mp4")
 		const sentinel = "USER_OWNED_DATA_DO_NOT_TOUCH"
-		if err := os.WriteFile(userFile, []byte(sentinel), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.WriteFile(userFile, []byte(sentinel), 0o600))
 		task := Task{Site: tc.siteID, ItemDir: dir}
 		err := mgr.claimTaskFile(&task, dir, "video.mp4", userFile)
 		if err == nil {
@@ -674,18 +647,12 @@ func TestClaimTaskFileINV09UnownedFileProtectionAndActualSiteError(t *testing.T)
 	// nor an unowned stage file when base "video.mp4" is NOT owned.
 	dir := t.TempDir()
 	otherDir := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(dir, "sub"), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(filepath.Join(dir, "sub"), 0o700))
 
 	subStagePart := filepath.Join(dir, "sub", "video.mp4"+stageSuffix+".part")
-	if err := os.WriteFile(subStagePart, []byte("foreign-sub"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(subStagePart, []byte("foreign-sub"), 0o600))
 	otherStagePart := filepath.Join(otherDir, "video.mp4"+stageSuffix+".part")
-	if err := os.WriteFile(otherStagePart, []byte("foreign-other"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(otherStagePart, []byte("foreign-other"), 0o600))
 
 	ownedTask := Task{
 		Site:    "x",
@@ -702,9 +669,7 @@ func TestClaimTaskFileINV09UnownedFileProtectionAndActualSiteError(t *testing.T)
 	// 3. Unowned video.mp4.stage.part.part without any owned video.mp4 entry must still be refused.
 	unownedDir := t.TempDir()
 	unownedStagePart := filepath.Join(unownedDir, "video.mp4"+stageSuffix+".part")
-	if err := os.WriteFile(unownedStagePart, []byte("unowned-stage"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(unownedStagePart, []byte("unowned-stage"), 0o600))
 	emptyTask := Task{Site: "x", ItemDir: unownedDir}
 	if err := mgr.claimTaskFile(&emptyTask, unownedDir, "video.mp4"+stageSuffix, filepath.Join(unownedDir, "video.mp4"+stageSuffix)); err == nil || !site.IsKind(err, site.ErrKindStorage) || !strings.HasPrefix(err.Error(), "x [storage]:") {
 		t.Fatalf("unowned stage.part.part must be refused with x [storage], got err=%v", err)
@@ -716,9 +681,7 @@ func TestClaimTaskFileINV09UnownedFileProtectionAndActualSiteError(t *testing.T)
 	// 4. Owning "video.mp4" in the same directory authorizes "video.mp4.stage.part"
 	// even when "video.mp4.stage.part.part" already exists on disk.
 	sameStagePart := filepath.Join(dir, "video.mp4"+stageSuffix+".part")
-	if err := os.WriteFile(sameStagePart, []byte("resumable-stage"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(sameStagePart, []byte("resumable-stage"), 0o600))
 	if err := mgr.claimTaskFile(&ownedTask, dir, "video.mp4"+stageSuffix, filepath.Join(dir, "video.mp4"+stageSuffix)); err != nil {
 		t.Fatalf("owning dir/video.mp4 should authorize dir/video.mp4.stage.part, got err=%v", err)
 	}
@@ -847,9 +810,7 @@ func TestBilibiliDASHPausedStreamResumesFromByteOffsetWithoutWipingPart(t *testi
 
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	if err := mgr.Start(ctx); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, mgr.Start(ctx))
 	defer mgr.Stop()
 
 	tasks, err := mgr.EnqueueVideo(ctx, VideoEnqueueRequest{BVID: "BV1dashPause1", Source: "manual"})
@@ -913,13 +874,9 @@ func TestBilibiliDASHPausedStreamResumesFromByteOffsetWithoutWipingPart(t *testi
 	// Also verify a pre-existing paused Bilibili task from an earlier build whose .trace-*.m4s row
 	// was already persisted as Status="failed" still keeps its .part checkpoint on Resume.
 	legacyDir := filepath.Join(libStore.CacheDir(), "bilibili", "889", "videos", "BV1legacyPaused")
-	if err := os.MkdirAll(legacyDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(legacyDir, 0o700))
 	legacyPart := filepath.Join(legacyDir, vRel+".part")
-	if err := os.WriteFile(legacyPart, vBytes[:chunkSize], 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(legacyPart, vBytes[:chunkSize], 0o600))
 	now := time.Now().UTC().Format(time.RFC3339)
 	legacyFiles, _ := json.Marshal([]TaskFileProgress{
 		{Owned: true, Role: "video_stream", Path: vRel, Status: "failed", DownloadedBytes: chunkSize, TotalBytes: int64(len(vBytes))},
@@ -955,13 +912,9 @@ func TestBilibiliDASHPausedStreamResumesFromByteOffsetWithoutWipingPart(t *testi
 
 	// Verify activeRun guard: resumeInternal must not delete temp files while m.activeRun[taskID] is still live.
 	activeDir := filepath.Join(libStore.CacheDir(), "bilibili", "889", "videos", "BV1activeGuard")
-	if err := os.MkdirAll(activeDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(activeDir, 0o700))
 	activePart := filepath.Join(activeDir, ".trace-P01.audio-30280.m4s.part")
-	if err := os.WriteFile(activePart, []byte("in-flight-worker-temp"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(activePart, []byte("in-flight-worker-temp"), 0o600))
 	activeFiles, _ := json.Marshal([]TaskFileProgress{
 		{Owned: true, Role: "audio_stream", Path: ".trace-P01.audio-30280.m4s", Status: "failed", DownloadedBytes: 21, TotalBytes: 100},
 	})

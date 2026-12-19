@@ -8,28 +8,23 @@ import (
 	"trace.invalid/trace/internal/settings"
 	"trace.invalid/trace/internal/site"
 	"trace.invalid/trace/internal/storage"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func TestSitePolicyDynamicQuotaRoundCapBackoffAndDecay(t *testing.T) {
 	t.Parallel()
 	tmp := t.TempDir()
 	db, _, _, err := storage.OpenSQLite(filepath.Join(tmp, "library.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer db.Close()
 	updatesDB, _, _, err := storage.OpenSQLite(filepath.Join(tmp, "updates.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer updatesDB.Close()
 
 	cfg := settings.Default(tmp).Subscription
 	cfg.IntervalMinutes = 120
 	mgr, err := NewManagerWithUpdatesDB(db, updatesDB, filepath.Join(tmp, "subscriptions.json"), nil, nil, nil, cfg, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	now := time.Date(2026, 11, 29, 10, 0, 0, 0, time.UTC)
 	mgr.SetNowFunc(func() time.Time { return now })

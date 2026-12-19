@@ -16,6 +16,7 @@ import (
 	"trace.invalid/trace/internal/service"
 	"trace.invalid/trace/internal/settings"
 	"trace.invalid/trace/internal/storage"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func bindTestMainQueue(app *App) func() {
@@ -59,16 +60,10 @@ func seedUICachedVideoOnDisk(t *testing.T, b service.BackendAPI, bvid string) {
 	t.Helper()
 	cacheDir := b.GetSettings().CacheDir
 	itemDir := filepath.Join(cacheDir, "bilibili", "1001", "videos", bvid)
-	if err := os.MkdirAll(itemDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(itemDir, "P01.mp4"), []byte("synthetic-ui-mig-mp4-"+bvid), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(itemDir, 0o700))
+	testutil.NoError(t, os.WriteFile(filepath.Join(itemDir, "P01.mp4"), []byte("synthetic-ui-mig-mp4-"+bvid), 0o600))
 	manifest := `{"version":1,"site":"bilibili","kind":"video","id":"` + bvid + `","title":"UI 迁移测试","status":"complete","pubTs":1710000000,"directCached":true,"author":{"site":"bilibili","mid":1001,"uid":"1001","name":"UP"},"media":[{"role":"video","path":"P01.mp4"}],"parts":[{"cid":1,"page":1,"file":"P01.mp4"}]}`
-	if err := storage.WriteFileAtomic(filepath.Join(itemDir, "item.json"), []byte(manifest), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, storage.WriteFileAtomic(filepath.Join(itemDir, "item.json"), []byte(manifest), 0o600))
 	if _, err := b.RebuildLibraryIndex(); err != nil {
 		t.Fatalf("RebuildLibraryIndex: %v", err)
 	}

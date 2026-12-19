@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"trace.invalid/trace/internal/storage"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func readRootsLedgerFixture(t *testing.T, dataDir string) []string {
@@ -62,13 +63,9 @@ func seedAllFourSitesItems(t *testing.T, store *Store, rootDir string) []ItemMet
 	t.Helper()
 
 	biliDir := filepath.Join(rootDir, "bilibili", "1001", "videos", "BV1pruneAll01")
-	if err := os.MkdirAll(biliDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(biliDir, 0o700))
 	biliBytes := []byte("synthetic-bili-mp4-prune")
-	if err := os.WriteFile(filepath.Join(biliDir, "P01.mp4"), biliBytes, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(filepath.Join(biliDir, "P01.mp4"), biliBytes, 0o600))
 	biliItem, err := store.SaveItem(biliDir, ItemMetadata{
 		Version:      1,
 		Site:         "bilibili",
@@ -87,13 +84,9 @@ func seedAllFourSitesItems(t *testing.T, store *Store, rootDir string) []ItemMet
 	}
 
 	dyDir := filepath.Join(rootDir, "douyin", "aabbcc112233", "works", "73001001")
-	if err := os.MkdirAll(dyDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(dyDir, 0o700))
 	dyBytes := []byte("synthetic-douyin-mp4-prune")
-	if err := os.WriteFile(filepath.Join(dyDir, "video.mp4"), dyBytes, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(filepath.Join(dyDir, "video.mp4"), dyBytes, 0o600))
 	dyItem, err := store.SaveItem(dyDir, ItemMetadata{
 		Version:     1,
 		Site:        "douyin",
@@ -111,13 +104,9 @@ func seedAllFourSitesItems(t *testing.T, store *Store, rootDir string) []ItemMet
 	}
 
 	wbDir := filepath.Join(rootDir, "weibo", "50001", "posts", "51000001")
-	if err := os.MkdirAll(filepath.Join(wbDir, "images"), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(filepath.Join(wbDir, "images"), 0o700))
 	wbBytes := []byte("synthetic-weibo-img-prune")
-	if err := os.WriteFile(filepath.Join(wbDir, "images", "01.jpg"), wbBytes, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(filepath.Join(wbDir, "images", "01.jpg"), wbBytes, 0o600))
 	wbItem, err := store.SaveItem(wbDir, ItemMetadata{
 		Version: 1,
 		Site:    "weibo",
@@ -134,13 +123,9 @@ func seedAllFourSitesItems(t *testing.T, store *Store, rootDir string) []ItemMet
 	}
 
 	xDir := filepath.Join(rootDir, "x", "80001", "posts", "180000001")
-	if err := os.MkdirAll(filepath.Join(xDir, "images"), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(filepath.Join(xDir, "images"), 0o700))
 	xBytes := []byte("synthetic-x-img-prune")
-	if err := os.WriteFile(filepath.Join(xDir, "images", "01.jpg"), xBytes, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(filepath.Join(xDir, "images", "01.jpg"), xBytes, 0o600))
 	xItem, err := store.SaveItem(xDir, ItemMetadata{
 		Version: 1,
 		Site:    "x",
@@ -225,12 +210,8 @@ func TestMigrateCacheDirPreservesUserFilesWhilePruningOldRootFromLedger(t *testi
 
 		rootUserFile := filepath.Join(oldRoot, "user-root-note.txt")
 		siteUserFile := filepath.Join(oldRoot, "bilibili", "user-site-note.txt")
-		if err := os.WriteFile(rootUserFile, []byte("keep-root-user-file"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(siteUserFile, []byte("keep-site-user-file"), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.WriteFile(rootUserFile, []byte("keep-root-user-file"), 0o600))
+		testutil.NoError(t, os.WriteFile(siteUserFile, []byte("keep-site-user-file"), 0o600))
 
 		newRoot := filepath.Join(t.TempDir(), "migrated-with-user-files")
 		if _, err := store.MigrateCacheDirContext(context.Background(), newRoot, true, CacheMigrationOptions{}); err != nil {
@@ -276,9 +257,7 @@ func TestMigrateCacheDirPreservesUserFilesWhilePruningOldRootFromLedger(t *testi
 		oldRoot := store.CacheDir()
 		item := regressionItem(t, store, "BV1userItem01")
 		userNote := filepath.Join(item.ItemDir, "my-clip-notes.txt")
-		if err := os.WriteFile(userNote, []byte("personal-item-note"), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.WriteFile(userNote, []byte("personal-item-note"), 0o600))
 
 		newRoot := filepath.Join(t.TempDir(), "migrated-item-user-file")
 		if _, err := store.MigrateCacheDirContext(context.Background(), newRoot, true, CacheMigrationOptions{}); err != nil {
@@ -335,9 +314,7 @@ func TestMigrateCacheDirDeferredCleanupKeepsOldRootUntilNextStartupPrunes(t *tes
 	dbPath := filepath.Join(tmp, "library.db")
 
 	db, _, _, err := storage.OpenSQLite(dbPath)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	store, err := OpenWithDataDir(db, oldRoot, tmp)
 	if err != nil {
 		_ = db.Close()
@@ -387,9 +364,7 @@ func TestMigrateCacheDirDeferredCleanupKeepsOldRootUntilNextStartupPrunes(t *tes
 	// Next startup: OpenWithDataDir runs cleanupPendingDeletesLocked, which deletes
 	// the last :migrated deferred file and empty author/kind dirs, leaving only empty site dirs.
 	db2, _, _, err := storage.OpenSQLite(dbPath)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer db2.Close()
 
 	store2, err := OpenWithDataDir(db2, newRoot, tmp)
@@ -454,9 +429,7 @@ func TestChangeCacheDirWithoutMovingKeepsOldRootUntouched(t *testing.T) {
 		store := regressionStore(t)
 		oldRoot := store.CacheDir()
 		dataDir := store.dataDir
-		if err := os.MkdirAll(oldRoot, 0o700); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.MkdirAll(oldRoot, 0o700))
 
 		newRoot := filepath.Join(t.TempDir(), "switched-from-blank")
 		if err := store.ChangeCacheDir(newRoot, nil); err != nil {
@@ -480,23 +453,17 @@ func TestPruneEmptyMigratedExtraRootsStartupSelfHeal(t *testing.T) {
 	tmp := t.TempDir()
 	activeDir := filepath.Join(tmp, "active-cache")
 	// Active cacheDir itself contains ONLY an empty bilibili/ dir; it must NEVER be touched!
-	if err := os.MkdirAll(filepath.Join(activeDir, "bilibili"), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(filepath.Join(activeDir, "bilibili"), 0o700))
 
 	// 1. Pre-existing empty 4-site-dir shell -> MUST be pruned from disk & ledger.
 	shell4 := filepath.Join(tmp, "shell-4-sites")
 	for _, sName := range knownSiteDirNames {
-		if err := os.MkdirAll(filepath.Join(shell4, sName), 0o700); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.MkdirAll(filepath.Join(shell4, sName), 0o700))
 	}
 
 	// 2. Pre-existing empty 1-site-dir shell -> MUST be pruned from disk & ledger.
 	shell1 := filepath.Join(tmp, "shell-1-site")
-	if err := os.MkdirAll(filepath.Join(shell1, "weibo"), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(filepath.Join(shell1, "weibo"), 0o700))
 
 	// 3. Vanished empty extraRoot (manually deleted, 0 indexed, 0 pending) -> MUST be pruned from ledger.
 	vanishedEmpty := filepath.Join(tmp, "vanished-empty-root")
@@ -506,32 +473,20 @@ func TestPruneEmptyMigratedExtraRootsStartupSelfHeal(t *testing.T) {
 
 	// 5. Root with empty site dir + user file directly in root -> MUST stay intact.
 	rootWithUserFile := filepath.Join(tmp, "root-with-user-file")
-	if err := os.MkdirAll(filepath.Join(rootWithUserFile, "bilibili"), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(filepath.Join(rootWithUserFile, "bilibili"), 0o700))
 	userInRoot := filepath.Join(rootWithUserFile, "readme.txt")
-	if err := os.WriteFile(userInRoot, []byte("keep-me"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(userInRoot, []byte("keep-me"), 0o600))
 
 	// 6. Root with user file inside a site dir -> MUST stay intact.
 	rootWithSiteUserFile := filepath.Join(tmp, "root-with-site-user-file")
-	if err := os.MkdirAll(filepath.Join(rootWithSiteUserFile, "douyin"), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(filepath.Join(rootWithSiteUserFile, "douyin"), 0o700))
 	userInSite := filepath.Join(rootWithSiteUserFile, "douyin", "notes.txt")
-	if err := os.WriteFile(userInSite, []byte("keep-site-me"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(userInSite, []byte("keep-site-me"), 0o600))
 
 	// 7. Root with empty site dir + unknown subdirectory -> MUST stay intact.
 	rootWithUnknownDir := filepath.Join(tmp, "root-with-unknown-subdir")
-	if err := os.MkdirAll(filepath.Join(rootWithUnknownDir, "bilibili"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(filepath.Join(rootWithUnknownDir, "my-archive"), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(filepath.Join(rootWithUnknownDir, "bilibili"), 0o700))
+	testutil.NoError(t, os.MkdirAll(filepath.Join(rootWithUnknownDir, "my-archive"), 0o700))
 
 	// 8. Root with an unindexed item.json inside site dir -> MUST stay intact.
 	rootWithManifest := filepath.Join(tmp, "root-with-unindexed-manifest")
@@ -543,15 +498,11 @@ func TestPruneEmptyMigratedExtraRootsStartupSelfHeal(t *testing.T) {
 
 	// 9. Completely blank extraRoot (0 subdirs) -> MUST stay intact.
 	blankRoot := filepath.Join(tmp, "blank-extra-root")
-	if err := os.MkdirAll(blankRoot, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(blankRoot, 0o700))
 
 	// 10. Empty 4-site shell that still has a pending-deletes record pointing under it -> MUST stay intact.
 	pendingShell := filepath.Join(tmp, "pending-delete-shell")
-	if err := os.MkdirAll(filepath.Join(pendingShell, "bilibili"), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(filepath.Join(pendingShell, "bilibili"), 0o700))
 	// Put an uncertain corrupt item.json in a second pending root? Here test pending record with un-removable/outside path
 	// so OpenWithDataDir retains the pending record under pendingShell.
 	pendingEscapingDir := filepath.Join(pendingShell, "bilibili", "1009", "videos", "BV1pendKeep")
@@ -581,9 +532,7 @@ func TestPruneEmptyMigratedExtraRootsStartupSelfHeal(t *testing.T) {
 	var symlinkRoot, symlinkTarget string
 	if runtime.GOOS != "windows" {
 		symlinkTarget = filepath.Join(tmp, "symlink-target-shell")
-		if err := os.MkdirAll(filepath.Join(symlinkTarget, "bilibili"), 0o700); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.MkdirAll(filepath.Join(symlinkTarget, "bilibili"), 0o700))
 		symlinkRoot = filepath.Join(tmp, "symlink-extra-root")
 		if err := os.Symlink(symlinkTarget, symlinkRoot); err != nil {
 			t.Fatalf("os.Symlink: %v", err)
@@ -594,9 +543,7 @@ func TestPruneEmptyMigratedExtraRootsStartupSelfHeal(t *testing.T) {
 	writeRootsLedgerFixture(t, tmp, allRoots)
 
 	db, _, _, err := storage.OpenSQLite(filepath.Join(tmp, "library.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer db.Close()
 
 	store, err := OpenWithDataDir(db, activeDir, tmp)
@@ -691,19 +638,13 @@ func TestPruneEmptyMigratedExtraRootsDeferredSkipsUntilRebuildSucceeds(t *testin
 	t.Parallel()
 	tmp := t.TempDir()
 	activeDir := filepath.Join(tmp, "active-cache")
-	if err := os.MkdirAll(activeDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(activeDir, 0o700))
 	shell := filepath.Join(tmp, "legacy-shell")
-	if err := os.MkdirAll(filepath.Join(shell, "bilibili"), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(filepath.Join(shell, "bilibili"), 0o700))
 	writeRootsLedgerFixture(t, tmp, []string{activeDir, shell})
 
 	db, _, _, err := storage.OpenSQLite(filepath.Join(tmp, "library.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer db.Close()
 
 	store, err := OpenWithOptions(db, activeDir, tmp, OpenOptions{DeferPendingDeletes: true})
@@ -735,19 +676,13 @@ func TestPruneEmptyMigratedExtraRootsSaveFailurePreservesRootOnDisk(t *testing.T
 	t.Parallel()
 	tmp := t.TempDir()
 	activeDir := filepath.Join(tmp, "active-cache")
-	if err := os.MkdirAll(activeDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(activeDir, 0o700))
 	shell := filepath.Join(tmp, "save-fail-shell")
-	if err := os.MkdirAll(filepath.Join(shell, "bilibili"), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(filepath.Join(shell, "bilibili"), 0o700))
 	writeRootsLedgerFixture(t, tmp, []string{activeDir, shell})
 
 	db, _, _, err := storage.OpenSQLite(filepath.Join(tmp, "library.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer db.Close()
 
 	store, err := OpenWithDataDir(db, activeDir, tmp)
@@ -792,9 +727,7 @@ func TestMigrateCacheDirPrunesEmptyNestedKindShells(t *testing.T) {
 		filepath.Join(oldRoot, "x", "80099", "forwards"),
 	}
 	for _, dir := range nestedShells {
-		if err := os.MkdirAll(dir, 0o700); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.MkdirAll(dir, 0o700))
 	}
 
 	newRoot := filepath.Join(t.TempDir(), "migrated-nested-kind-dest")
@@ -836,28 +769,18 @@ func TestMigrateCacheDirPreservesCustomEmptyAndUserFilesWithNestedKindShells(t *
 
 	// Empty known shell that SHOULD be removed cleanly:
 	emptyLives := filepath.Join(oldRoot, "bilibili", "90001", "lives")
-	if err := os.MkdirAll(emptyLives, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(emptyLives, 0o700))
 	// Empty user folder directly inside <site>/ with NO known <kind> subdir -> MUST be preserved!
 	customEmpty := filepath.Join(oldRoot, "bilibili", "custom_empty")
-	if err := os.MkdirAll(customEmpty, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(customEmpty, 0o700))
 	// File inside <site>/<author>/lives/ -> MUST be preserved!
 	livesNoteDir := filepath.Join(oldRoot, "bilibili", "90002", "lives")
-	if err := os.MkdirAll(livesNoteDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(livesNoteDir, 0o700))
 	livesNote := filepath.Join(livesNoteDir, "note.txt")
-	if err := os.WriteFile(livesNote, []byte("keep-live-note"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(livesNote, []byte("keep-live-note"), 0o600))
 	// Unknown kind folder inside <site>/<author>/ -> MUST be preserved!
 	unknownKind := filepath.Join(oldRoot, "bilibili", "90003", "custom_kind")
-	if err := os.MkdirAll(unknownKind, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(unknownKind, 0o700))
 
 	newRoot := filepath.Join(t.TempDir(), "migrated-preserve-custom-dest")
 	if _, err := store.MigrateCacheDirContext(context.Background(), newRoot, true, CacheMigrationOptions{}); err != nil {
@@ -892,20 +815,14 @@ func TestPruneEmptyMigratedExtraRootsNestedKindShellsAndProtections(t *testing.T
 	tmp := t.TempDir()
 	activeDir := filepath.Join(tmp, "active-cache")
 	// Active cacheDir has an empty bilibili/<author>/lives/ shell -> MUST NEVER be touched!
-	if err := os.MkdirAll(filepath.Join(activeDir, "bilibili", "90001", "lives"), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(filepath.Join(activeDir, "bilibili", "90001", "lives"), 0o700))
 
 	// 1. Empty 4-site shell with nested bilibili/<author>/lives/ -> MUST be pruned.
 	nestedLivesShell := filepath.Join(tmp, "nested-lives-shell")
 	for _, sName := range knownSiteDirNames {
-		if err := os.MkdirAll(filepath.Join(nestedLivesShell, sName), 0o700); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.MkdirAll(filepath.Join(nestedLivesShell, sName), 0o700))
 	}
-	if err := os.MkdirAll(filepath.Join(nestedLivesShell, "bilibili", "90001", "lives"), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(filepath.Join(nestedLivesShell, "bilibili", "90001", "lives"), 0o700))
 
 	// 2. Empty nested shells across all 4 sites and all known <kind> dirs -> MUST be pruned.
 	nestedAllSitesShell := filepath.Join(tmp, "nested-all-sites-shell")
@@ -921,52 +838,34 @@ func TestPruneEmptyMigratedExtraRootsNestedKindShellsAndProtections(t *testing.T
 		"x/81001/posts",
 		"x/81001/forwards",
 	} {
-		if err := os.MkdirAll(filepath.Join(nestedAllSitesShell, filepath.FromSlash(rel)), 0o700); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.MkdirAll(filepath.Join(nestedAllSitesShell, filepath.FromSlash(rel)), 0o700))
 	}
 
 	// 3. Empty custom folder directly under <site>/ (no <kind> subdir) -> MUST be preserved!
 	customEmptyRoot := filepath.Join(tmp, "custom-empty-under-site")
-	if err := os.MkdirAll(filepath.Join(customEmptyRoot, "bilibili", "custom_empty"), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(filepath.Join(customEmptyRoot, "bilibili", "custom_empty"), 0o700))
 
 	// 4. File inside <site>/<author>/lives/note.txt -> MUST be preserved!
 	livesNoteRoot := filepath.Join(tmp, "lives-note-root")
 	livesNotePath := filepath.Join(livesNoteRoot, "bilibili", "92001", "lives", "note.txt")
-	if err := os.MkdirAll(filepath.Dir(livesNotePath), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(livesNotePath, []byte("keep-nested-note"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(filepath.Dir(livesNotePath), 0o700))
+	testutil.NoError(t, os.WriteFile(livesNotePath, []byte("keep-nested-note"), 0o600))
 
 	// 5. Empty subdir inside <kind> (depth 4, e.g. empty item folder) -> MUST be preserved!
 	livesSubdirRoot := filepath.Join(tmp, "lives-subdir-root")
-	if err := os.MkdirAll(filepath.Join(livesSubdirRoot, "bilibili", "92002", "lives", "empty_room"), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(filepath.Join(livesSubdirRoot, "bilibili", "92002", "lives", "empty_room"), 0o700))
 
 	// 6. Unknown kind directory / mismatched site-kind -> MUST be preserved!
 	unknownKindRoot := filepath.Join(tmp, "unknown-kind-root")
-	if err := os.MkdirAll(filepath.Join(unknownKindRoot, "bilibili", "92003", "my_custom_dir"), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(filepath.Join(unknownKindRoot, "bilibili", "92003", "my_custom_dir"), 0o700))
 	wrongSiteKindRoot := filepath.Join(tmp, "wrong-site-kind-root")
-	if err := os.MkdirAll(filepath.Join(wrongSiteKindRoot, "weibo", "52001", "lives"), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(filepath.Join(wrongSiteKindRoot, "weibo", "52001", "lives"), 0o700))
 
 	// 7. Author dir containing empty lives/ PLUS a user file directly in author dir -> MUST be preserved!
 	mixedAuthorRoot := filepath.Join(tmp, "mixed-author-root")
-	if err := os.MkdirAll(filepath.Join(mixedAuthorRoot, "bilibili", "92004", "lives"), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(filepath.Join(mixedAuthorRoot, "bilibili", "92004", "lives"), 0o700))
 	mixedAuthorNote := filepath.Join(mixedAuthorRoot, "bilibili", "92004", "author-note.txt")
-	if err := os.WriteFile(mixedAuthorNote, []byte("keep-author-note"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(mixedAuthorNote, []byte("keep-author-note"), 0o600))
 
 	allRoots := []string{
 		activeDir,
@@ -984,25 +883,17 @@ func TestPruneEmptyMigratedExtraRootsNestedKindShellsAndProtections(t *testing.T
 	var symAuthorRoot, symAuthorTarget, symKindRoot, symKindTarget string
 	if runtime.GOOS != "windows" {
 		symAuthorTarget = filepath.Join(tmp, "sym-author-target")
-		if err := os.MkdirAll(filepath.Join(symAuthorTarget, "lives"), 0o700); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.MkdirAll(filepath.Join(symAuthorTarget, "lives"), 0o700))
 		symAuthorRoot = filepath.Join(tmp, "sym-author-root")
-		if err := os.MkdirAll(filepath.Join(symAuthorRoot, "bilibili"), 0o700); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.MkdirAll(filepath.Join(symAuthorRoot, "bilibili"), 0o700))
 		if err := os.Symlink(symAuthorTarget, filepath.Join(symAuthorRoot, "bilibili", "93001")); err != nil {
 			t.Fatalf("os.Symlink author: %v", err)
 		}
 
 		symKindTarget = filepath.Join(tmp, "sym-kind-target")
-		if err := os.MkdirAll(symKindTarget, 0o700); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.MkdirAll(symKindTarget, 0o700))
 		symKindRoot = filepath.Join(tmp, "sym-kind-root")
-		if err := os.MkdirAll(filepath.Join(symKindRoot, "bilibili", "93002"), 0o700); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.MkdirAll(filepath.Join(symKindRoot, "bilibili", "93002"), 0o700))
 		if err := os.Symlink(symKindTarget, filepath.Join(symKindRoot, "bilibili", "93002", "lives")); err != nil {
 			t.Fatalf("os.Symlink kind: %v", err)
 		}
@@ -1012,9 +903,7 @@ func TestPruneEmptyMigratedExtraRootsNestedKindShellsAndProtections(t *testing.T
 	writeRootsLedgerFixture(t, tmp, allRoots)
 
 	db, _, _, err := storage.OpenSQLite(filepath.Join(tmp, "library.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer db.Close()
 
 	store, err := OpenWithDataDir(db, activeDir, tmp)
@@ -1096,9 +985,7 @@ func TestPruneEmptyMigratedExtraRootsNestedKindShellsAndProtections(t *testing.T
 	// Save failure on a nested shell must leave ALL nested dirs completely untouched on disk.
 	saveFailNested := filepath.Join(tmp, "save-fail-nested-shell")
 	saveFailLives := filepath.Join(saveFailNested, "bilibili", "94001", "lives")
-	if err := os.MkdirAll(saveFailLives, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(saveFailLives, 0o700))
 	store.mu.Lock()
 	store.extraRoots = append(store.extraRoots, saveFailNested)
 	store.rootsFilePath = t.TempDir()

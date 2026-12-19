@@ -18,7 +18,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"syscall"
-	"time"
 
 	"trace.invalid/trace/internal/appdirs"
 )
@@ -28,7 +27,6 @@ const Repository = "release-owner/trace"
 
 // Channels of a build.
 const (
-	ChannelDev    = "dev"
 	ChannelStable = "stable"
 	ChannelTest   = "test"
 )
@@ -41,29 +39,30 @@ type Info struct {
 	BuildTime string // UTC, RFC 3339
 }
 
-// Identity is the per-channel naming of the app (DEC-029).
+// Identity is the per-channel naming of the app (DEC-117).
 type Identity struct {
-	Slug        string
-	Identifier  string
-	DisplayName string
-	InstallDir  string
-	Icon        string
-	// InstallerInclude is the channel's windows.installerInclude: the
-	// shortcut rules of assets/installer/shortcuts.nsh with the channel's
-	// shortcut name, and for dev the desktop shortcut made again on every
-	// silent over-install.
+	Slug             string
+	Identifier       string
+	DisplayName      string
+	InstallDir       string
+	Icon             string
 	InstallerInclude string
 }
 
 // IdentityOf returns the naming of a channel.
 func IdentityOf(channel string) Identity {
-	switch channel {
-	case ChannelDev:
-		return Identity{Slug: "trace-dev", Identifier: appdirs.IdentifierForChannel("dev"), DisplayName: "TRACE Dev", InstallDir: "trace-dev", Icon: "assets/icon-dev.png", InstallerInclude: "assets/installer/dev.nsh"}
-	case ChannelTest:
-		return Identity{Slug: "trace-test", Identifier: appdirs.IdentifierForChannel("test"), DisplayName: "TRACE Test", InstallDir: "trace-test", Icon: "assets/icon-dev.png", InstallerInclude: "assets/installer/test.nsh"}
-	default:
-		return Identity{Slug: "trace", Identifier: appdirs.IdentifierForChannel("stable"), DisplayName: "TRACE", InstallDir: "trace", Icon: "assets/icon.png", InstallerInclude: "assets/installer/stable.nsh"}
+	icon, include := "assets/icon.png", "assets/installer/stable.nsh"
+	if channel == ChannelTest {
+		icon, include = "assets/icon-test.png", "assets/installer/test.nsh"
+	} else {
+		channel = ChannelStable
+	}
+	return Identity{
+		Slug:        appdirs.AppNameForChannel(channel),
+		Identifier:  appdirs.IdentifierForChannel(channel),
+		DisplayName: appdirs.DisplayNameForChannel(channel),
+		InstallDir:  appdirs.BrandDirForChannel(channel),
+		Icon:        icon, InstallerInclude: include,
 	}
 }
 
@@ -89,6 +88,18 @@ func VersionLine(configVersion string) (string, error) {
 		}
 	}
 	return parts[0] + "." + parts[1], nil
+}
+
+// StableVersion uses the configured patch as the floor for local installs
+// and publication. A published tag always advances to the next patch.
+func StableVersion(configVersion, line string, tags []string) string {
+	next := NextStable(line, tags)
+	patch, _ := strconv.Atoi(strings.TrimPrefix(configVersion, line+"."))
+	nextPatch, _ := strconv.Atoi(strings.TrimPrefix(next, line+"."))
+	if patch > nextPatch {
+		return configVersion
+	}
+	return next
 }
 
 // NextStable returns the next release of the line from the release tags:
@@ -126,12 +137,6 @@ func LatestTag(line string, tags []string) string {
 		}
 	}
 	return latest
-}
-
-// DevVersion is the version of a development build: the next release with
-// the UTC minute it was built, as 0.1.1-dev.202611091530.
-func DevVersion(nextStable string, t time.Time) string {
-	return nextStable + "-dev." + t.UTC().Format("200601021504")
 }
 
 // LineTags returns the release tags of the line, sorted.
@@ -238,8 +243,11 @@ func ChannelConfigWithResources(base []byte, channel, version, out string, updat
 	if err := json.Unmarshal(base, &cfg); err != nil {
 		return nil, fmt.Errorf("parse mygo.json: %w", err)
 	}
+	if channel != ChannelStable && channel != ChannelTest {
+		return nil, fmt.Errorf("unsupported build identity %q", channel)
+	}
 	id := IdentityOf(channel)
-	cfg["name"] = "trace"
+	cfg["name"] = strings.TrimSuffix(appdirs.Executable, ".exe")
 	cfg["slug"] = id.Slug
 	cfg["identifier"] = id.Identifier
 	cfg["version"] = version

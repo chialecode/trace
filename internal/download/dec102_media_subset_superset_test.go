@@ -14,6 +14,7 @@ import (
 
 	"trace.invalid/trace/internal/library"
 	"trace.invalid/trace/internal/site"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func TestDEC102PureDeletionAndPureAdditionClassificationAllSites(t *testing.T) {
@@ -22,16 +23,10 @@ func TestDEC102PureDeletionAndPureAdditionClassificationAllSites(t *testing.T) {
 	imgBytes := buildSynthJPEG(t, 40, 30)
 	for _, rel := range []string{"images/01.jpg", "images/02.jpg", "images/03.jpg", "P01.mp4", "P02.mp4", "P03.mp4"} {
 		full := filepath.Join(dir, filepath.FromSlash(rel))
-		if err := os.MkdirAll(filepath.Dir(full), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(full, imgBytes, 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.MkdirAll(filepath.Dir(full), 0o700))
+		testutil.NoError(t, os.WriteFile(full, imgBytes, 0o600))
 	}
-	if err := os.WriteFile(filepath.Join(dir, "item.json"), []byte(`{"version":1}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(filepath.Join(dir, "item.json"), []byte(`{"version":1}`), 0o600))
 
 	// 1. Bilibili video (CID-based pure addition, pure deletion, reorder, replacement, mixed delete+add, degraded).
 	localVideo := library.ItemMetadata{
@@ -449,18 +444,14 @@ func TestDEC102BilibiliVideoPureDeletionUpgradeAndSupplement(t *testing.T) {
 
 	// Seed local 3-part 720P video [P01:101, P02:102, P03:103].
 	dir := filepath.Join(lib.CacheDir(), "bilibili", "5102", "videos", "BV1dec102upg1")
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(dir, 0o700))
 	p02Payload := []byte("author-removed-p02-local-payload")
 	for _, rel := range []string{"P01.mp4", "P02.mp4", "P03.mp4"} {
 		payload := []byte("local-720p-mp4")
 		if rel == "P02.mp4" {
 			payload = p02Payload
 		}
-		if err := os.WriteFile(filepath.Join(dir, rel), payload, 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.WriteFile(filepath.Join(dir, rel), payload, 0o600))
 	}
 	if _, err := lib.SaveItem(dir, library.ItemMetadata{
 		Version: 1, Site: "bilibili", Kind: "video", ID: "video:BV1dec102upg1",
@@ -483,9 +474,7 @@ func TestDEC102BilibiliVideoPureDeletionUpgradeAndSupplement(t *testing.T) {
 
 	runCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	if err := mgr.Start(runCtx); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, mgr.Start(runCtx))
 	defer mgr.Stop()
 
 	// 1. Upgrade must skip author-deleted CID 102, upgrade CID 101 & CID 103 to 1080P, and keep P02.mp4 untouched!
@@ -554,9 +543,7 @@ func TestDEC102BilibiliDynamicPureDeletionPreservesSlotOrder(t *testing.T) {
 
 	runCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	if err := mgr.Start(runCtx); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, mgr.Start(runCtx))
 	defer mgr.Stop()
 
 	// Step 1: Cache 3-image dynamic [imgA, imgB, imgC].
@@ -572,9 +559,7 @@ func TestDEC102BilibiliDynamicPureDeletionPreservesSlotOrder(t *testing.T) {
 		CanonicalURL: "https://t.bilibili.com/99102001",
 	}
 	tk1, err := mgr.EnqueueDynamic(runCtx, DynamicEnqueueRequest{DynamicID: "99102001", Item: item1})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if err := mgr.WaitTasks(runCtx, tk1.TaskID); err != nil {
 		t.Fatalf("initial dynamic WaitTasks: %v", err)
 	}
@@ -587,9 +572,7 @@ func TestDEC102BilibiliDynamicPureDeletionPreservesSlotOrder(t *testing.T) {
 		{URL: srv.URL + "/bfs/new_dyn/imgC.jpg", Width: 48, Height: 36},
 	}
 	tk2, err := mgr.EnqueueDynamic(runCtx, DynamicEnqueueRequest{DynamicID: "99102001", Item: &item2})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if err := mgr.WaitTasks(runCtx, tk2.TaskID); err != nil {
 		t.Fatalf("pure deletion dynamic WaitTasks: %v", err)
 	}
@@ -648,9 +631,7 @@ func TestDEC102DouyinAndXWritersPureDeletionAndExplicitReplaceIsolation(t *testi
 		},
 	}
 	t1, err := mgr.EnqueueDouyinWork(context.Background(), DouyinWorkEnqueueRequest{AwemeID: "7300102001", Plan: &dyInit})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if done := waitForTaskTerminal(t, mgr, t1.TaskID, 10*time.Second); done.Status != "completed" {
 		t.Fatalf("dy init: %s (%s)", done.Status, done.ErrorMessage)
 	}
@@ -660,9 +641,7 @@ func TestDEC102DouyinAndXWritersPureDeletionAndExplicitReplaceIsolation(t *testi
 		{Index: 2, Kind: "image", MediaID: "dy_c", ImageURLs: []string{srv.URL + "/c.jpg"}, Width: 48, Height: 36},
 	}
 	t2, err := mgr.EnqueueDouyinWork(context.Background(), DouyinWorkEnqueueRequest{AwemeID: "7300102001", Plan: &dyDel})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if done := waitForTaskTerminal(t, mgr, t2.TaskID, 10*time.Second); done.Status != "completed" {
 		t.Fatalf("dy pure deletion: %s (%s)", done.Status, done.ErrorMessage)
 	}
@@ -674,9 +653,7 @@ func TestDEC102DouyinAndXWritersPureDeletionAndExplicitReplaceIsolation(t *testi
 	dyReplace := dyDel
 	dyReplace.ConflictResolution = ConflictResolveUseRemote
 	t3, err := mgr.EnqueueDouyinWork(WithConflictResolution(context.Background(), ConflictResolveUseRemote), DouyinWorkEnqueueRequest{AwemeID: "7300102001", Plan: &dyReplace})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if done := waitForTaskTerminal(t, mgr, t3.TaskID, 10*time.Second); done.Status != "completed" {
 		t.Fatalf("dy explicit use_remote: %s (%s)", done.Status, done.ErrorMessage)
 	}
@@ -698,9 +675,7 @@ func TestDEC102DouyinAndXWritersPureDeletionAndExplicitReplaceIsolation(t *testi
 		},
 	}
 	tx1, err := mgr.EnqueueXWork(context.Background(), XWorkEnqueueRequest{TargetID: "1990102001", Plan: &xInit})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if done := waitForTaskTerminal(t, mgr, tx1.TaskID, 10*time.Second); done.Status != "completed" {
 		t.Fatalf("x init: %s (%s)", done.Status, done.ErrorMessage)
 	}
@@ -710,9 +685,7 @@ func TestDEC102DouyinAndXWritersPureDeletionAndExplicitReplaceIsolation(t *testi
 		{Index: 2, Kind: "image", MediaID: "3_xc", ImageURLs: []string{srv.URL + "/c.jpg"}, Width: 48, Height: 36},
 	}
 	tx2, err := mgr.EnqueueXWork(context.Background(), XWorkEnqueueRequest{TargetID: "1990102001", Plan: &xDel})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if done := waitForTaskTerminal(t, mgr, tx2.TaskID, 10*time.Second); done.Status != "completed" {
 		t.Fatalf("x pure deletion: %s (%s)", done.Status, done.ErrorMessage)
 	}

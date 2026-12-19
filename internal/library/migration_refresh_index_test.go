@@ -7,17 +7,15 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+
+	"trace.invalid/trace/internal/testutil"
 )
 
 func seedHashedVideoItem(t *testing.T, store *Store, rootDir, bvid string, mp4Bytes, coverBytes []byte, directCached bool) ItemMetadata {
 	t.Helper()
 	itemDir := filepath.Join(rootDir, "bilibili", "1001", "videos", bvid)
-	if err := os.MkdirAll(itemDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(itemDir, "P01.mp4"), mp4Bytes, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(itemDir, 0o700))
+	testutil.NoError(t, os.WriteFile(filepath.Join(itemDir, "P01.mp4"), mp4Bytes, 0o600))
 	media := []MediaFile{{
 		Role:   "video",
 		Path:   "P01.mp4",
@@ -25,9 +23,7 @@ func seedHashedVideoItem(t *testing.T, store *Store, rootDir, bvid string, mp4By
 		SHA256: testSHA256Hex(mp4Bytes),
 	}}
 	if len(coverBytes) > 0 {
-		if err := os.WriteFile(filepath.Join(itemDir, "cover.jpg"), coverBytes, 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.WriteFile(filepath.Join(itemDir, "cover.jpg"), coverBytes, 0o600))
 		media = append(media, MediaFile{
 			Role:   "cover",
 			Path:   "cover.jpg",
@@ -73,9 +69,7 @@ func TestMigrateCacheDirContextCopyStrictlyVerifiesSHA256AndRollsBack(t *testing
 		t.Fatalf("fixture length mismatch: %d vs %d", len(corrupted), len(origBadBytes))
 	}
 	badMP4 := filepath.Join(itemBad.ItemDir, "P01.mp4")
-	if err := os.WriteFile(badMP4, corrupted, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(badMP4, corrupted, 0o600))
 
 	dest := filepath.Join(t.TempDir(), "corrupt-rollback-dest")
 	persistCalled := false
@@ -131,13 +125,9 @@ func TestMigrateCacheDirContextPostCommitRefreshIndexSkipsRehashAndUpdatesAllTab
 	vidItem := seedHashedVideoItem(t, store, oldRoot, "BV1migFast001", vidBytes, coverBytes, false)
 
 	dynDir := filepath.Join(oldRoot, "bilibili", "1001", "dynamics", "77001122")
-	if err := os.MkdirAll(filepath.Join(dynDir, "images"), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(filepath.Join(dynDir, "images"), 0o700))
 	imgBytes := []byte("synthetic-dynamic-image-01")
-	if err := os.WriteFile(filepath.Join(dynDir, "images", "01.jpg"), imgBytes, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(filepath.Join(dynDir, "images", "01.jpg"), imgBytes, 0o600))
 	dynItem, err := store.SaveItem(dynDir, ItemMetadata{
 		Version: 1,
 		Site:    "bilibili",
@@ -162,14 +152,10 @@ func TestMigrateCacheDirContextPostCommitRefreshIndexSkipsRehashAndUpdatesAllTab
 
 	// 2. Seed a previously missing_files item whose media file was restored before migration.
 	dyDir := filepath.Join(oldRoot, "douyin", "sec001", "works", "88001122")
-	if err := os.MkdirAll(dyDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(dyDir, 0o700))
 	dyBytes := []byte("synthetic-douyin-restored-video")
 	dyFile := filepath.Join(dyDir, "video.mp4")
-	if err := os.WriteFile(dyFile, dyBytes, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(dyFile, dyBytes, 0o600))
 	dyItem, err := store.SaveItem(dyDir, ItemMetadata{
 		Version: 1,
 		Site:    "douyin",
@@ -190,26 +176,18 @@ func TestMigrateCacheDirContextPostCommitRefreshIndexSkipsRehashAndUpdatesAllTab
 	if err != nil {
 		t.Fatalf("SaveItem douyin: %v", err)
 	}
-	if err := os.Remove(dyFile); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.Remove(dyFile))
 	if _, err := store.RefreshIndex(); err != nil {
 		t.Fatalf("RefreshIndex mark missing: %v", err)
 	}
-	if err := os.WriteFile(dyFile, dyBytes, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(dyFile, dyBytes, 0o600))
 
 	// 3. Seed an untouched extra library root item to confirm it stays indexed without re-hashing.
 	extraRoot := filepath.Join(t.TempDir(), "extra-root")
 	extraItemDir := filepath.Join(extraRoot, "weibo", "51001", "posts", "99001122")
-	if err := os.MkdirAll(filepath.Join(extraItemDir, "images"), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(filepath.Join(extraItemDir, "images"), 0o700))
 	extraBytes := []byte("synthetic-extra-root-image")
-	if err := os.WriteFile(filepath.Join(extraItemDir, "images", "01.jpg"), extraBytes, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(filepath.Join(extraItemDir, "images", "01.jpg"), extraBytes, 0o600))
 	extraManifest := `{
   "version": 1,
   "site": "weibo",
@@ -221,9 +199,7 @@ func TestMigrateCacheDirContextPostCommitRefreshIndexSkipsRehashAndUpdatesAllTab
   "author": {"site": "weibo", "uid": "51001", "name": "微博作者"},
   "media": [{"role": "image", "path": "images/01.jpg", "bytes": 26, "sha256": "` + testSHA256Hex(extraBytes) + `"}]
 }`
-	if err := os.WriteFile(filepath.Join(extraItemDir, "item.json"), []byte(extraManifest), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(filepath.Join(extraItemDir, "item.json"), []byte(extraManifest), 0o600))
 	if addRep, err := store.AddLibraryRoot(extraRoot); err != nil || addRep.Added != 1 {
 		t.Fatalf("AddLibraryRoot = %+v err=%v", addRep, err)
 	}
@@ -231,12 +207,8 @@ func TestMigrateCacheDirContextPostCommitRefreshIndexSkipsRehashAndUpdatesAllTab
 
 	// 4. Plant a corrupt item.json in oldRoot to confirm post-commit RefreshIndex still backs it up.
 	corruptDir := filepath.Join(oldRoot, "bilibili", "1001", "dynamics", "corrupt_mig")
-	if err := os.MkdirAll(corruptDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(corruptDir, "item.json"), []byte("{not-json"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(corruptDir, 0o700))
+	testutil.NoError(t, os.WriteFile(filepath.Join(corruptDir, "item.json"), []byte("{not-json"), 0o600))
 
 	// Count all verifyFileSHA256 disk-hash calls during migration.
 	var hashCalls atomic.Int32
@@ -404,9 +376,7 @@ func TestMigrateCacheDirContextPostCommitRefreshIndexSkipsRehashAndUpdatesAllTab
 	// RefreshIndex skips content hash (stays complete), whereas explicit RebuildIndex detects mismatch!
 	tampered := append([]byte(nil), vidBytes...)
 	tampered[0] ^= 0xff
-	if err := os.WriteFile(filepath.Join(wantVidDir, "P01.mp4"), tampered, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(filepath.Join(wantVidDir, "P01.mp4"), tampered, 0o600))
 	if _, err := store.RefreshIndex(); err != nil {
 		t.Fatalf("RefreshIndex after same-size tamper: %v", err)
 	}

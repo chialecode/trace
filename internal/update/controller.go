@@ -46,10 +46,10 @@ const (
 
 // User-facing messages.
 const (
-	MsgRejected    = "更新包校验失败，已保留当前版本"
-	MsgUpToDate    = "已是最新版本"
-	MsgDevChannel  = "开发版由本机打包自动更新"
-	msgCheckFailed = "检查更新失败"
+	MsgRejected        = "更新包校验失败，已保留当前版本"
+	MsgUpToDate        = "已是最新版本"
+	MsgUpdatesDisabled = "此版本未启用在线更新"
+	msgCheckFailed     = "检查更新失败"
 )
 
 // Prefs are the user's update preferences (settings.json).
@@ -292,7 +292,7 @@ func (c *Controller) Tick(ctx context.Context) {
 func (c *Controller) CheckNow(ctx context.Context) {
 	if !c.State().Enabled {
 		c.mu.Lock()
-		c.state.Message, c.state.MessageError = MsgDevChannel, false
+		c.state.Message, c.state.MessageError = MsgUpdatesDisabled, false
 		c.mu.Unlock()
 		c.changed()
 		return

@@ -3,6 +3,8 @@ package douyin
 import (
 	"encoding/json"
 	"testing"
+
+	"trace.invalid/trace/internal/testutil"
 )
 
 // A note whose music.play_url has no address takes its music from the
@@ -14,13 +16,9 @@ func TestNoteMusicFallsBackToTopLevelPlayAddr(t *testing.T) {
 	parse := func(raw string) *WorkDetail {
 		t.Helper()
 		var node rawAwemeNode
-		if err := json.Unmarshal([]byte(raw), &node); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, json.Unmarshal([]byte(raw), &node))
 		w, err := parseAwemeWork(&node, StreamSelectOptions{}, false, false)
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		return w
 	}
 	const images = `"images":[{"uri":"img1","width":1080,"height":1440,"url_list":["https://p3-sign.douyinpic.com/img1.webp"]}]`

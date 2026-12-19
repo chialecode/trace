@@ -12,6 +12,7 @@ import (
 
 	"trace.invalid/trace/internal/library"
 	"trace.invalid/trace/internal/site"
+	"trace.invalid/trace/internal/testutil"
 )
 
 // DEC-056 ①: a forward is stored in the forwarder's forwards/ folder, and the
@@ -93,9 +94,7 @@ func TestForwardIsStoredInForwarderFolderApartFromOwnPosts(t *testing.T) {
 	defer mgr.Stop()
 
 	task, err := mgr.EnqueueDynamic(ctx, DynamicEnqueueRequest{DynamicID: "900100", CacheLinkedVideos: true})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	waitForTaskStatus(t, mgr, task.TaskID, "completed", 5*time.Second)
 
 	root := lib.CacheDir()

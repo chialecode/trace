@@ -14,6 +14,7 @@ import (
 
 	"trace.invalid/trace/internal/library"
 	"trace.invalid/trace/internal/service"
+	"trace.invalid/trace/internal/testutil"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -83,9 +84,7 @@ func seedMultiImageSavedItem(t *testing.T, app *App, idSuffix string, count, w, 
 	}
 	cacheDir := b.GetSettings().CacheDir
 	itemDir := filepath.Join(cacheDir, "weibo", "1000000002", "posts", "500000000001"+idSuffix)
-	if err := os.MkdirAll(filepath.Join(itemDir, "images"), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(filepath.Join(itemDir, "images"), 0o700))
 	raw := makeValidColoredPNGBytes(t, w, h, color.RGBA{R: 70, G: 130, B: 200, A: 255})
 	sum := sha256.Sum256(raw)
 	sumHex := hex.EncodeToString(sum[:])
@@ -96,9 +95,7 @@ func seedMultiImageSavedItem(t *testing.T, app *App, idSuffix string, count, w, 
 	for i := 0; i < count; i++ {
 		rel := fmt.Sprintf("images/%02d.png", i+1)
 		rels[i] = rel
-		if err := os.WriteFile(filepath.Join(itemDir, filepath.FromSlash(rel)), raw, 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.WriteFile(filepath.Join(itemDir, filepath.FromSlash(rel)), raw, 0o600))
 		media[i] = library.MediaFile{
 			Role:   "image",
 			Path:   rel,
@@ -316,9 +313,7 @@ func TestImageViewerOfflineViewingWithoutLogin(t *testing.T) {
 		t.Fatal("expected fresh test app to start logged out")
 	}
 	imgPath := filepath.Join(t.TempDir(), "local_preview.png")
-	if err := os.WriteFile(imgPath, makeValidPNGBytes(t, 40, 30), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(imgPath, makeValidPNGBytes(t, 40, 30), 0o600))
 
 	posted := make(chan func(), 8)
 	app.dispatch = func(fn func()) { posted <- fn }

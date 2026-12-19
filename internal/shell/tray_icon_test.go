@@ -10,14 +10,14 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+
+	"trace.invalid/trace/internal/testutil"
 )
 
 func decodeTrayIcon(t *testing.T, badge, active bool) image.Image {
 	t.Helper()
 	img, err := png.Decode(bytes.NewReader(RenderTrayIconPNG(badge, active)))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if img.Bounds().Dx() != trayIconSize || img.Bounds().Dy() != trayIconSize {
 		t.Fatalf("tray icon is %v, want %dx%d", img.Bounds(), trayIconSize, trayIconSize)
 	}
@@ -25,7 +25,7 @@ func decodeTrayIcon(t *testing.T, badge, active bool) image.Image {
 }
 
 // amberIn reports whether the rectangle holds an amber pixel (#f3a115 within
-// antialiasing): the lower-right DEV badge or the upper-right corner.
+// antialiasing): the lower-right TEST badge or the upper-right corner.
 func amberIn(img image.Image, r image.Rectangle) bool {
 	for y := r.Min.Y; y < r.Max.Y; y++ {
 		for x := r.Min.X; x < r.Max.X; x++ {
@@ -42,7 +42,7 @@ func amberIn(img image.Image, r image.Rectangle) bool {
 // the tray icon stays static without an upper-right amber activity dot even
 // while cache tasks or live recordings run.
 func TestTrayIconBadgeFollowsChannelAndNeverDrawsActivityDot(t *testing.T) {
-	for ch, want := range map[string]bool{"dev": true, "test": true, "stable": false, "": false} {
+	for ch, want := range map[string]bool{"dev": false, "test": true, "stable": false, "": false} {
 		if got := trayBadge(ch); got != want {
 			t.Errorf("trayBadge(%q) = %v, want %v", ch, got, want)
 		}
@@ -69,7 +69,7 @@ func TestTrayIconBadgeFollowsChannelAndNeverDrawsActivityDot(t *testing.T) {
 }
 
 func TestTrayTooltipIsPlainDisplayNameAndQuitStillConfirmsActiveWork(t *testing.T) {
-	for _, displayName := range []string{"TRACE", "TRACE Dev"} {
+	for _, displayName := range []string{"TRACE", "TRACE Test"} {
 		for _, counts := range [][2]int{{0, 0}, {3, 0}, {0, 2}, {3, 1}} {
 			got := formatTrayStatusLabel(displayName, counts[0], counts[1])
 			if got != displayName {
@@ -78,11 +78,9 @@ func TestTrayTooltipIsPlainDisplayNameAndQuitStillConfirmsActiveWork(t *testing.
 		}
 	}
 
-	loc, b := newTestShellBackend(t, "dev")
+	loc, b := newTestShellBackend(t, "test")
 	db, err := sql.Open("sqlite", filepath.Join(loc.DataDir, "library.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	now := time.Now().UTC().Format(time.RFC3339)
 	if _, err := db.Exec(`INSERT INTO download_tasks (task_id, site, kind, target_id, status, created_at, updated_at) VALUES ('t_active','bilibili','video','BV1','running',?,?)`, now, now); err != nil {
 		_ = db.Close()
@@ -100,7 +98,7 @@ func TestTrayTooltipIsPlainDisplayNameAndQuitStillConfirmsActiveWork(t *testing.
 	// Tray refresh keeps plain DisplayName tooltip even when tasks run.
 	s.tray = &mygo.Tray{}
 	s.trayHasState = true
-	s.trayLastTooltip = "TRACE Dev"
+	s.trayLastTooltip = "TRACE Test"
 	dispatched := make(chan struct{}, 1)
 	s.trayDispatchMain = func(fn func()) {
 		dispatched <- struct{}{}
@@ -111,8 +109,8 @@ func TestTrayTooltipIsPlainDisplayNameAndQuitStillConfirmsActiveWork(t *testing.
 		t.Fatal("expected static plain tooltip not to re-dispatch unnecessary tray update")
 	default:
 	}
-	if s.trayLastTooltip != "TRACE Dev" {
-		t.Fatalf("tray tooltip = %q, want plain %q", s.trayLastTooltip, "TRACE Dev")
+	if s.trayLastTooltip != "TRACE Test" {
+		t.Fatalf("tray tooltip = %q, want plain %q", s.trayLastTooltip, "TRACE Test")
 	}
 
 	// Quit confirmation still triggers in interactive mode when active work exists.
@@ -124,8 +122,8 @@ func TestTrayTooltipIsPlainDisplayNameAndQuitStillConfirmsActiveWork(t *testing.
 	s.RequestQuit(false)
 	select {
 	case opts := <-prompted:
-		if opts.Title != "确认退出 TRACE Dev" {
-			t.Fatalf("quit confirm title = %q, want %q", opts.Title, "确认退出 TRACE Dev")
+		if opts.Title != "确认退出 TRACE Test" {
+			t.Fatalf("quit confirm title = %q, want %q", opts.Title, "确认退出 TRACE Test")
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("RequestQuit(false) did not prompt confirmation when active work exists")

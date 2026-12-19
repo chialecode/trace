@@ -19,6 +19,7 @@ import (
 	"trace.invalid/trace/internal/settings"
 	"trace.invalid/trace/internal/site"
 	"trace.invalid/trace/internal/storage"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func regressionRecorder(t *testing.T, handler http.Handler) (*Manager, *library.Store, string) {
@@ -27,14 +28,10 @@ func regressionRecorder(t *testing.T, handler http.Handler) (*Manager, *library.
 	t.Cleanup(server.Close)
 	dir := t.TempDir()
 	db, _, _, err := storage.OpenSQLite(filepath.Join(dir, "library.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	t.Cleanup(func() { _ = db.Close() })
 	lib, err := library.OpenWithDataDir(db, filepath.Join(dir, "cache"), dir)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	client := newTestLiveHTTPClient(server.URL)
 	mgr := NewManager(lib, nil, client, settings.Default(lib.CacheDir()).Live, nil, nil)
 	mgr.minFreeBytes, mgr.hlsPollInterval = 0, time.Millisecond
@@ -44,33 +41,21 @@ func regressionRecorder(t *testing.T, handler http.Handler) (*Manager, *library.
 func regressionLiveSamples(t *testing.T) ([]byte, []byte) {
 	t.Helper()
 	raw, err := download.BuildSyntheticVideoM4S(30, 30)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	file, err := mp4.DecodeFile(bytes.NewReader(raw), mp4.WithDecodeFlags(mp4.DecStartOnMoof))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	var init, fragment bytes.Buffer
-	if err := file.Init.Encode(&init); err != nil {
-		t.Fatal(err)
-	}
-	if err := file.Segments[0].Fragments[0].Encode(&fragment); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, file.Init.Encode(&init))
+	testutil.NoError(t, file.Segments[0].Fragments[0].Encode(&fragment))
 	return init.Bytes(), fragment.Bytes()
 }
 
 func regressionLiveSession(t *testing.T, lib *library.Store) *recordSession {
 	t.Helper()
 	dir := filepath.Join(lib.CacheDir(), "broadcast")
-	if err := os.MkdirAll(dir, 0700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(dir, 0700))
 	meta, err := lib.SaveItem(dir, library.ItemMetadata{Site: "bilibili", Kind: "live", ID: "live:42:100", Status: "recording", Live: &library.LiveRecordingInfo{RoomID: 42, LiveSince: 100}, PendingParts: []string{"part-001.mp4.part"}})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	return &recordSession{roomID: 42, itemDir: dir, itemMeta: meta, nextPart: 1, startedAt: time.Now(), doneCh: make(chan struct{})}
 }
 
@@ -196,13 +181,9 @@ func TestRecoveryUsesRegisteredPartAndTruncatesAfterCheckpoint(t *testing.T) {
 	session := regressionLiveSession(t, lib)
 	raw := append(append([]byte(nil), init...), fragment...)
 	part := filepath.Join(session.itemDir, "part-001.mp4.part")
-	if err := os.WriteFile(part, append(raw, []byte("unfinished tail")...), 0600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(part, append(raw, []byte("unfinished tail")...), 0600))
 	personal := filepath.Join(session.itemDir, "part-999.mp4.part")
-	if err := os.WriteFile(personal, []byte("personal file"), 0600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(personal, []byte("personal file"), 0600))
 	session.itemMeta.Live.PendingFile, session.itemMeta.Live.PendingBytes, session.itemMeta.Live.PendingDuration = "part-001.mp4.part", int64(len(raw)), 1
 	if _, err := lib.SaveItem(session.itemDir, session.itemMeta); err != nil {
 		t.Fatal(err)
@@ -232,9 +213,7 @@ func TestRecordingPreservesUserOwnedTargetName(t *testing.T) {
 		t.Fatal(err)
 	}
 	path := filepath.Join(session.itemDir, "part-001.mp4")
-	if err := os.WriteFile(path, []byte("personal recording"), 0600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(path, []byte("personal recording"), 0600))
 	mgr.mu.Lock()
 	mgr.registerSessionLocked(session)
 	mgr.states[42] = RoomState{RoomID: 42}

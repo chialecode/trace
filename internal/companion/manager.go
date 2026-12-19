@@ -197,7 +197,7 @@ func NewManager(opt ManagerOptions) (*Manager, error) {
 		mdnsFactory:        opt.MDNSFactory,
 		store:              store,
 		thumbs:             newThumbCache(opt.DataDir),
-		port:               companionapi.DefaultPortForChannel(ch),
+		port:               companionapi.DefaultStablePort,
 	}
 
 	notify := func() {
@@ -275,7 +275,7 @@ func (m *Manager) ApplySettings(enabled bool, port int) error {
 		return nil
 	}
 	if port <= 0 {
-		port = companionapi.DefaultPortForChannel(m.channel)
+		port = companionapi.DefaultStablePort
 	}
 	if port < 1 || port > 65535 {
 		return fmt.Errorf("端口 %d 不正确，请输入 1～65535 之间的数字", port)
@@ -1018,7 +1018,7 @@ func (m *Manager) Status() StatusSnapshot {
 		PreventSleep:   m.preventSleep,
 		SleepInhibited: sleepInhibited,
 		Port:           m.port,
-		DefaultPort:    companionapi.DefaultPortForChannel(m.channel),
+		DefaultPort:    companionapi.DefaultStablePort,
 		Channel:        m.channel,
 		NodeID:         m.store.NodeID(),
 		NodeName:       m.nodeName,

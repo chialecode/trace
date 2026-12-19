@@ -19,6 +19,7 @@ import (
 	"trace.invalid/trace/internal/site/weibo"
 	"trace.invalid/trace/internal/site/x"
 	"trace.invalid/trace/internal/subscription"
+	"trace.invalid/trace/internal/testutil"
 )
 
 type dec089RTFunc func(*http.Request) (*http.Response, error)
@@ -161,17 +162,11 @@ func TestWeiboSingleAccountUncertainEmptyAndMutedDoNotTripSiteBackoff(t *testing
 	}
 
 	qMuted, err := b.EnqueueCacheQueue(ctx, CacheQueueRequest{Site: "weibo", List: "posts", User: uidMuted, UserName: "禁言博主"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	qUncertain, err := b.EnqueueCacheQueue(ctx, CacheQueueRequest{Site: "weibo", List: "posts", User: uidUncertain, UserName: "私密博主"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	qHealthy, err := b.EnqueueCacheQueue(ctx, CacheQueueRequest{Site: "weibo", List: "posts", User: uidHealthy, UserName: "正常博主"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	doneMuted := waitQueueTerminal(t, b, qMuted.ID)
 	doneUncertain := waitQueueTerminal(t, b, qUncertain.ID)

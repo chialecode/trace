@@ -101,8 +101,7 @@ type identitySnapshot map[string]build.InstallEntry
 
 func snapshotOthers() identitySnapshot {
 	snap := identitySnapshot{}
-	for _, ch := range []string{"stable", "dev"} {
-		id := appdirs.IdentifierForChannel(ch)
+	for _, id := range []string{appdirs.Identifier, appdirs.LegacyIdentifier} {
 		if e, ok, err := build.LookupInstall(id); err == nil && ok {
 			snap[id] = e
 		} else {
@@ -241,7 +240,7 @@ func (r *rehearsal) run() error {
 	}
 
 	if err := r.step("拒绝被篡改的更新包", func() (string, error) {
-		want, err := build.SHA256File(filepath.Join(newDir, "trace.exe"))
+		want, err := build.SHA256File(filepath.Join(newDir, "TRACE.exe"))
 		if err != nil {
 			return "", err
 		}
@@ -270,7 +269,7 @@ func (r *rehearsal) run() error {
 			return "", err
 		}
 		if got != want {
-			return "", errors.New("trace.exe changed after the tampered update")
+			return "", errors.New("TRACE.exe changed after the tampered update")
 		}
 		return "日志记下拒绝，程序文件仍是 " + r.res.NewVersion, nil
 	}); err != nil {
@@ -301,7 +300,7 @@ func (r *rehearsal) clearEarlier() (string, error) {
 	if e, ok, err := build.LookupInstall(testIdentifier); err != nil {
 		return "", err
 	} else if ok {
-		r.dir, r.exe = e.Location, filepath.Join(e.Location, "trace.exe")
+		r.dir, r.exe = e.Location, filepath.Join(e.Location, "TRACE.exe")
 		if running, _ := build.RunningIn(r.dir); running {
 			if _, err := r.quit(); err != nil {
 				return "", err
@@ -332,7 +331,7 @@ func (r *rehearsal) clearEarlier() (string, error) {
 // immediately upon finding the uninstall entry so cleanup() still uninstalls
 // trace-test if the DisplayVersion check fails.
 func (r *rehearsal) recordInstalledOld(e build.InstallEntry) (string, error) {
-	r.dir, r.exe = e.Location, filepath.Join(e.Location, "trace.exe")
+	r.dir, r.exe = e.Location, filepath.Join(e.Location, "TRACE.exe")
 	r.res.InstallDir = e.Location
 	if e.Version != r.res.OldVersion {
 		return "", fmt.Errorf("DisplayVersion %q", e.Version)
@@ -384,7 +383,7 @@ func (r *rehearsal) uninstall() error {
 	deadline := time.Now().Add(time.Minute)
 	for {
 		_, still, _ := build.LookupInstall(testIdentifier)
-		_, statErr := os.Stat(filepath.Join(e.Location, "trace.exe"))
+		_, statErr := os.Stat(filepath.Join(e.Location, "TRACE.exe"))
 		if !still && errors.Is(statErr, os.ErrNotExist) {
 			return nil
 		}

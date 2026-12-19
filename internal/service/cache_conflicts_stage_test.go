@@ -22,19 +22,16 @@ import (
 	"trace.invalid/trace/internal/site"
 	"trace.invalid/trace/internal/site/bilibili"
 	"trace.invalid/trace/internal/subscription"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func TestConflictStageAutoPreCacheOfflineDiffAndCommitAfterSourceDeletedAndLogout(t *testing.T) {
 	t.Parallel()
 
 	v2VideoBytes, err := download.BuildSyntheticVideoM4S(60, 30)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	v2AudioBytes, err := download.BuildSyntheticAudioM4S(94)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	var remoteDeleted atomic.Bool
 	var viewCalls atomic.Int32
@@ -114,9 +111,7 @@ func TestConflictStageAutoPreCacheOfflineDiffAndCommitAfterSourceDeletedAndLogou
 			PacingInterval: -1, AllowLocalhost: true,
 		},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer func() { _ = b.Close() }()
 
 	ctx := context.Background()
@@ -149,9 +144,7 @@ func TestConflictStageAutoPreCacheOfflineDiffAndCommitAfterSourceDeletedAndLogou
 		}},
 		ExpectedPages: []int{1}, RemotePartCount: 1, DirectCached: true,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	// Emit conflict notice carrying prefetched VideoDetail -> background conflictStageScheduler must auto pre-cache!
 	readyCh := make(chan struct{}, 1)
@@ -212,9 +205,7 @@ func TestConflictStageAutoPreCacheOfflineDiffAndCommitAfterSourceDeletedAndLogou
 
 	// Verify cache-conflicts.json stays schema version 1 and contains zero URLs/queries/cookies.
 	rawConflicts, err := os.ReadFile(filepath.Join(loc.DataDir, cacheConflictsFileName))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	rawStr := string(rawConflicts)
 	if !strings.Contains(rawStr, `"version": 1`) {
 		t.Fatalf("expected schema version 1 in cache-conflicts.json: %s", rawStr)
@@ -324,9 +315,7 @@ func TestConflictStageChoiceCopyStartupRecoveryDeleteAndCacheMigration(t *testin
 	}
 
 	b, err := NewBackend(newOpts())
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	bClosed := false
 	t.Cleanup(func() {
 		if !bClosed {
@@ -371,9 +360,7 @@ func TestConflictStageChoiceCopyStartupRecoveryDeleteAndCacheMigration(t *testin
 		ItemKey: m1.ItemKey, Site: "bilibili", Kind: "video", TargetID: "BV17x411w7D1",
 		ReasonKind: ConflictReasonParts, LocalSummary: "共 1 P", RemoteSummary: "共 2 P", RemoteFingerprint: "fp_d1",
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	kbErr := b.ResolveCacheConflict(ctx, rec1.ID, ConflictKeepBoth)
 	if !errors.Is(kbErr, ErrRemoteDegradedRefused) {
 		t.Fatalf("keep_both on deleted remote err = %v, want ErrRemoteDegradedRefused", kbErr)
@@ -392,14 +379,10 @@ func TestConflictStageChoiceCopyStartupRecoveryDeleteAndCacheMigration(t *testin
 			t.Fatal(dErr)
 		}
 		stageDir := filepath.Join(meta.ItemDir, dirName)
-		if err := os.MkdirAll(stageDir, 0o700); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.MkdirAll(stageDir, 0o700))
 		v2Data := []byte("V2_STAGED_" + newTitle)
 		partPath := filepath.Join(stageDir, "P01.mp4.part")
-		if err := os.WriteFile(partPath, v2Data, 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.WriteFile(partPath, v2Data, 0o600))
 		v2MF := writeVerifiedLocalFile(t, t.TempDir(), "P01.mp4", v2Data, "video", 16, 16, 2)
 		manifest := download.ConflictStageManifest{
 			Version:           download.ConflictStageManifestVer,
@@ -421,12 +404,8 @@ func TestConflictStageChoiceCopyStartupRecoveryDeleteAndCacheMigration(t *testin
 			},
 		}
 		raw, err := json.MarshalIndent(manifest, "", "  ")
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(stageDir, download.ConflictStageManifestFile), raw, 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
+		testutil.NoError(t, os.WriteFile(filepath.Join(stageDir, download.ConflictStageManifestFile), raw, 0o600))
 		return dirName
 	}
 
@@ -435,9 +414,7 @@ func TestConflictStageChoiceCopyStartupRecoveryDeleteAndCacheMigration(t *testin
 		ItemKey: m2.ItemKey, Site: "bilibili", Kind: "video", TargetID: "BV17x411w7D2",
 		ReasonKind: ConflictReasonParts, LocalSummary: "共 1 P", RemoteSummary: "共 1 P", RemoteFingerprint: "fp_d2",
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	stage2 := writeStage(m2, rec2.ID, "fp_d2", "V2 Delete Test")
 	b.conflicts.mu.Lock()
 	for i := range b.conflicts.records {
@@ -466,17 +443,11 @@ func TestConflictStageChoiceCopyStartupRecoveryDeleteAndCacheMigration(t *testin
 		ItemKey: m3.ItemKey, Site: "bilibili", Kind: "video", TargetID: "BV17x411w7D3",
 		ReasonKind: ConflictReasonParts, LocalSummary: "共 1 P", RemoteSummary: "共 1 P", RemoteFingerprint: "fp_d3",
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	stage3 := writeStage(m3, rec3.ID, "fp_d3", "V2 Migrated Title")
 	orphanStage := filepath.Join(m3.ItemDir, library.ConflictStageDirPrefix+"orphan-12345678")
-	if err := os.MkdirAll(orphanStage, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(orphanStage, "stale.part"), []byte("x"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(orphanStage, 0o700))
+	testutil.NoError(t, os.WriteFile(filepath.Join(orphanStage, "stale.part"), []byte("x"), 0o600))
 	b.conflicts.mu.Lock()
 	for i := range b.conflicts.records {
 		switch b.conflicts.records[i].ID {
@@ -492,15 +463,11 @@ func TestConflictStageChoiceCopyStartupRecoveryDeleteAndCacheMigration(t *testin
 	b.conflicts.mu.Unlock()
 
 	bClosed = true
-	if err := b.Close(); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, b.Close())
 
 	// Reopen Backend -> startup load resets rec1 "downloading" -> "pending", and Phase 2 sweeps orphanStage!
 	b2, err := NewBackend(newOpts())
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer func() { _ = b2.Close() }()
 
 	if r1After, ok := b2.conflicts.recordByID(rec1.ID); !ok || r1After.StageState != ConflictStageStatePending {
@@ -594,13 +561,9 @@ func TestConflictStageStartupReconcileProtectsInFlightAndFreshStageWhileSweeping
 			t.Fatal(dErr)
 		}
 		stageDir := filepath.Join(meta.ItemDir, dirName)
-		if err := os.MkdirAll(stageDir, 0o700); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.MkdirAll(stageDir, 0o700))
 		v2Data := []byte("V2_FRESH_" + conflictID)
-		if err := os.WriteFile(filepath.Join(stageDir, "P01.mp4.part"), v2Data, 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.WriteFile(filepath.Join(stageDir, "P01.mp4.part"), v2Data, 0o600))
 		v2MF := writeVerifiedLocalFile(t, t.TempDir(), "P01.mp4", v2Data, "video", 16, 16, 2)
 		manifest := download.ConflictStageManifest{
 			Version:           download.ConflictStageManifestVer,
@@ -622,12 +585,8 @@ func TestConflictStageStartupReconcileProtectsInFlightAndFreshStageWhileSweeping
 			},
 		}
 		raw, err := json.MarshalIndent(manifest, "", "  ")
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(stageDir, download.ConflictStageManifestFile), raw, 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
+		testutil.NoError(t, os.WriteFile(filepath.Join(stageDir, download.ConflictStageManifestFile), raw, 0o600))
 		return dirName
 	}
 
@@ -638,31 +597,21 @@ func TestConflictStageStartupReconcileProtectsInFlightAndFreshStageWhileSweeping
 	// 1. Seed a genuine orphan stage dir on mFresh, then hold dl.LockItem to simulate
 	//    an active stage writing a brand-new stage dir while reconcileConflictStagesStartup runs.
 	orphanDir := filepath.Join(mFresh.ItemDir, library.ConflictStageDirPrefix+"orphan-deadbeef")
-	if err := os.MkdirAll(orphanDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(orphanDir, "stale.part"), []byte("x"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(orphanDir, 0o700))
+	testutil.NoError(t, os.WriteFile(filepath.Join(orphanDir, "stale.part"), []byte("x"), 0o600))
 
 	// 2. Seed mActive with StageState="downloading" and an uncommitted in-progress stage dir.
 	recActive, _, err := b.conflicts.recordOrUpdate(cacheConflictRecord{
 		ItemKey: mActive.ItemKey, Site: "bilibili", Kind: "video", TargetID: "BV17x411w7R2",
 		ReasonKind: ConflictReasonParts, LocalSummary: "共 1 P", RemoteSummary: "共 2 P", RemoteFingerprint: "fp_active_r2",
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if _, marked, mErr := b.conflicts.markStageDownloading(recActive.ID); mErr != nil || !marked {
 		t.Fatalf("markStageDownloading: marked=%v err=%v", marked, mErr)
 	}
 	inProgressStage := filepath.Join(mActive.ItemDir, library.ConflictStageDirPrefix+"active-11223344")
-	if err := os.MkdirAll(inProgressStage, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(inProgressStage, "P01.mp4.part"), []byte("partial"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(inProgressStage, 0o700))
+	testutil.NoError(t, os.WriteFile(filepath.Join(inProgressStage, "P01.mp4.part"), []byte("partial"), 0o600))
 
 	unlockFresh, err := b.dl.LockItem(ctx, mFresh.ItemKey)
 	if err != nil {
@@ -755,13 +704,9 @@ func TestConflictStageDeferErrorsKeepPendingZeroAutoRetryAndResume(t *testing.T)
 	//    site worker pauses immediately with 0 calls on conflict #2,
 	//    and raising hourly quota via UpdateSettings wakes scheduler to stage BOTH to "ready".
 	v2VideoBytes, err := download.BuildSyntheticVideoM4S(60, 30)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	v2AudioBytes, err := download.BuildSyntheticAudioM4S(94)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	var viewCalls atomic.Int32
 	var biliSrv *httptest.Server
@@ -858,16 +803,12 @@ func TestConflictStageDeferErrorsKeepPendingZeroAutoRetryAndResume(t *testing.T)
 		ItemKey: m1.ItemKey, Site: "bilibili", Kind: "video", TargetID: "BV17x411w7Q1",
 		ReasonKind: ConflictReasonParts, LocalSummary: "共 1 P", RemoteSummary: "共 1 P", RemoteFingerprint: "fp_q1",
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	c2, _, err := b.conflicts.recordOrUpdate(cacheConflictRecord{
 		ItemKey: m2.ItemKey, Site: "bilibili", Kind: "video", TargetID: "BV17x411w7Q2",
 		ReasonKind: ConflictReasonParts, LocalSummary: "共 1 P", RemoteSummary: "共 1 P", RemoteFingerprint: "fp_q2",
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	b.notifyConflictPreCache("bilibili")
 
 	// Wait until site worker hits ErrKindQuota and sets sitePause[bilibili] = true.
@@ -959,17 +900,13 @@ func TestResolveCacheConflictAwaitsInFlightStageAndCommitsOfflineWithoutTOCTOU(t
 			Audio: library.PartAudioInfo{Quality: 30280, SavedAs: "P01.mp4"},
 		}},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	rec, _, err := b.conflicts.recordOrUpdate(cacheConflictRecord{
 		ItemKey: saved.ItemKey, Site: "bilibili", Kind: "video", TargetID: "BV17x411w7T1",
 		ReasonKind: ConflictReasonParts, LocalSummary: "共 1 P", RemoteSummary: "共 1 P", RemoteFingerprint: "fp_toctou",
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if _, marked, mErr := b.conflicts.markStageDownloading(rec.ID); mErr != nil || !marked {
 		t.Fatalf("markStageDownloading: marked=%v err=%v", marked, mErr)
 	}
@@ -991,17 +928,11 @@ func TestResolveCacheConflictAwaitsInFlightStageAndCommitsOfflineWithoutTOCTOU(t
 	// Finish staging asynchronously while ResolveCacheConflict is waiting, with site logged OUT.
 	time.Sleep(30 * time.Millisecond)
 	dirName, err := download.ConflictStageDirName(rec.ID, "fp_toctou")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	stageDir := filepath.Join(saved.ItemDir, dirName)
-	if err := os.MkdirAll(stageDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(stageDir, 0o700))
 	v2Data := []byte("V2_TOCTOU_OFFLINE")
-	if err := os.WriteFile(filepath.Join(stageDir, "P01.mp4.part"), v2Data, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(filepath.Join(stageDir, "P01.mp4.part"), v2Data, 0o600))
 	v2MF := writeVerifiedLocalFile(t, t.TempDir(), "P01.mp4", v2Data, "video", 16, 16, 2)
 	manifest := download.ConflictStageManifest{
 		Version:           download.ConflictStageManifestVer,
@@ -1023,12 +954,8 @@ func TestResolveCacheConflictAwaitsInFlightStageAndCommitsOfflineWithoutTOCTOU(t
 		},
 	}
 	raw, err := json.MarshalIndent(manifest, "", "  ")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(stageDir, download.ConflictStageManifestFile), raw, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
+	testutil.NoError(t, os.WriteFile(filepath.Join(stageDir, download.ConflictStageManifestFile), raw, 0o600))
 	if _, _, _, err := b.conflicts.applyStageSuccess(rec.ID, "fp_toctou", download.ConflictStageResult{
 		StageDirName: dirName, Status: download.ConflictStageStatusReady, FileCount: 1, TotalBytes: int64(len(v2Data)),
 	}); err != nil {

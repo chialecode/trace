@@ -6,6 +6,7 @@ import (
 
 	"trace.invalid/trace/internal/service"
 	"trace.invalid/trace/internal/subscription"
+	"trace.invalid/trace/internal/testutil"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -104,9 +105,7 @@ func TestSubscriptionCustomLinksAddEditRemoveClickIMEAndNarrowLayout(t *testing.
 		app.SubLinks.NewLabel = item.Label
 		app.SubLinks.NewURL = item.URL
 		tt.Frame()
-		if err := tt.Click("确认添加订阅链接"); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, tt.Click("确认添加订阅链接"))
 		tt.Frame()
 	}
 	if len(app.SubLinks.Links) != 4 {
@@ -114,9 +113,7 @@ func TestSubscriptionCustomLinksAddEditRemoveClickIMEAndNarrowLayout(t *testing.
 	}
 
 	// Close modal and verify chips in Subscription Detail header + click records URL in MockDesktop.
-	if err := tt.Click("关闭自定义链接对话框"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("关闭自定义链接对话框"))
 	tt.Frame()
 	if app.SubLinks.Open {
 		t.Fatal("expected custom links modal closed")
@@ -134,13 +131,9 @@ func TestSubscriptionCustomLinksAddEditRemoveClickIMEAndNarrowLayout(t *testing.
 		}
 	}
 
-	if err := tt.Click("打开订阅链接：linktr.ee/creator_one"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("打开订阅链接：linktr.ee/creator_one"))
 	tt.Frame()
-	if err := tt.Click("打开订阅链接：Link3 聚合"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("打开订阅链接：Link3 聚合"))
 	tt.Frame()
 
 	acts := desk.Actions()
@@ -170,20 +163,14 @@ func TestSubscriptionCustomLinksAddEditRemoveClickIMEAndNarrowLayout(t *testing.
 	}
 
 	// 8. Reopen via "管理订阅自定义链接" chip, edit link 1, delete remaining links, verify persistence.
-	if err := tt.Click("管理订阅自定义链接"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("管理订阅自定义链接"))
 	tt.Frame()
-	if err := tt.Click("编辑订阅链接 1"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("编辑订阅链接 1"))
 	tt.Frame()
 	app.SubLinks.EditLabel = "Linktree 主页"
 	app.SubLinks.EditURL = "https://linktr.ee/creator_updated"
 	tt.Frame()
-	if err := tt.Click("保存编辑订阅链接"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("保存编辑订阅链接"))
 	tt.Frame()
 	if app.SubLinks.EditIndex != -1 || app.SubLinks.Links[0].Label != "Linktree 主页" || app.SubLinks.Links[0].URL != "https://linktr.ee/creator_updated" {
 		t.Fatalf("edit did not persist properly: %+v", app.SubLinks)
@@ -191,14 +178,10 @@ func TestSubscriptionCustomLinksAddEditRemoveClickIMEAndNarrowLayout(t *testing.
 
 	// Remove all 4 links one by one; header custom links bar disappears when empty.
 	for len(app.SubLinks.Links) > 0 {
-		if err := tt.Click("删除订阅链接 1"); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, tt.Click("删除订阅链接 1"))
 		tt.Frame()
 	}
-	if err := tt.Click("关闭自定义链接对话框"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("关闭自定义链接对话框"))
 	tt.Frame()
 	if _, ok := tt.Find("订阅自定义链接栏"); ok {
 		t.Fatal("expected 订阅自定义链接栏 hidden after removing all custom links")

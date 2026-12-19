@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"trace.invalid/trace/internal/site"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func TestXArticleDownloadCoverInlineImagesDEC075AndZeroRemoteURLsInManifest(t *testing.T) {
@@ -208,9 +209,7 @@ func TestXArticleDownloadCoverInlineImagesDEC075AndZeroRemoteURLsInManifest(t *t
 
 	// Verify ZERO remote CDN URLs or secret tokens persisted in raw item.json!
 	rawManifest, err := os.ReadFile(filepath.Join(meta.ItemDir, "item.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	rawStr := string(rawManifest)
 	for _, forbidden := range []string{"pbs.twimg.com", secretTok, "SynthArtCover", "SynthArtInline", "?format="} {
 		if strings.Contains(rawStr, forbidden) {

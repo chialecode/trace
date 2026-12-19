@@ -22,6 +22,7 @@ import (
 
 	"trace.invalid/trace/internal/credential"
 	"trace.invalid/trace/internal/site"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func newTestWeiboStore(t *testing.T, rawCookie string) *credential.Store {
@@ -748,17 +749,13 @@ func TestFetchImageRecoversFromPlaceholderViaPublicCDNFallbackWithoutCookie(t *t
 	}
 	phImg := image.NewPaletted(image.Rect(0, 0, 480, 360), palette)
 	var phBuf bytes.Buffer
-	if err := gif.Encode(&phBuf, phImg, nil); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, gif.Encode(&phBuf, phImg, nil))
 	placeholderGIF := phBuf.Bytes()
 
 	realImg := image.NewNRGBA(image.Rect(0, 0, 32, 32))
 	realImg.SetNRGBA(0, 0, color.NRGBA{R: 10, G: 120, B: 220, A: 255})
 	var pngBuf bytes.Buffer
-	if err := png.Encode(&pngBuf, realImg); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, png.Encode(&pngBuf, realImg))
 	realPNG := pngBuf.Bytes()
 
 	var (

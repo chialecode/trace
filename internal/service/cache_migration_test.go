@@ -17,18 +17,15 @@ import (
 	"trace.invalid/trace/internal/settings"
 	"trace.invalid/trace/internal/site"
 	"trace.invalid/trace/internal/storage"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func seedSyntheticCachedVideo(t *testing.T, b *Backend, bvid string) library.ItemMetadata {
 	t.Helper()
 	itemDir := filepath.Join(b.lib.CacheDir(), "bilibili", "1001", "videos", bvid)
-	if err := os.MkdirAll(itemDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(itemDir, 0o700))
 	mediaPath := filepath.Join(itemDir, "P01.mp4")
-	if err := os.WriteFile(mediaPath, []byte("synthetic-mp4-payload-"+bvid), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(mediaPath, []byte("synthetic-mp4-payload-"+bvid), 0o600))
 	meta, err := b.lib.SaveItem(itemDir, library.ItemMetadata{
 		Version:      1,
 		Site:         "bilibili",
@@ -42,9 +39,7 @@ func seedSyntheticCachedVideo(t *testing.T, b *Backend, bvid string) library.Ite
 		Media:        []library.MediaFile{{Role: "video", Path: "P01.mp4"}},
 		Parts:        []library.VideoPartRecord{{CID: 1, Page: 1, File: "P01.mp4"}},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	return meta
 }
 
@@ -83,9 +78,7 @@ func TestCacheRootMigrationSingleFlightBarrierProgressAndCompletion(t *testing.T
 		Desktop:          NewMockDesktop(),
 		DisableBgWorkers: true,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer b.Close()
 	seedBiliLogin(t, b)
 	item := seedSyntheticCachedVideo(t, b, "BV1migSvc0001")
@@ -233,9 +226,7 @@ func TestCacheRootMigrationExplicitCancelRollsBackCleanly(t *testing.T) {
 		Desktop:          NewMockDesktop(),
 		DisableBgWorkers: true,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer b.Close()
 	seedBiliLogin(t, b)
 	item := seedSyntheticCachedVideo(t, b, "BV1migCan0001")
@@ -316,9 +307,7 @@ func TestCacheRootMigrationExitGracefullyAndCloseRollBackWithoutDeadlock(t *test
 				Desktop:          NewMockDesktop(),
 				DisableBgWorkers: true,
 			})
-			if err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, err)
 			if tc.name != "BackendClose" {
 				defer b.Close()
 			}
@@ -367,16 +356,12 @@ func TestCacheRootMigrationExitGracefullyAndCloseRollBackWithoutDeadlock(t *test
 
 func TestCacheRootMigrationCancelsBackgroundSelfHealBeforeCopying(t *testing.T) {
 	loc := testLocations(t)
-	if err := appdirs.EnsureDirectories(loc); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, appdirs.EnsureDirectories(loc))
 	if _, _, _, err := settings.Open(filepath.Join(loc.DataDir, "settings.json"), loc.DefaultCacheDir); err != nil {
 		t.Fatal(err)
 	}
 	db, _, _, err := storage.OpenSQLite(filepath.Join(loc.DataDir, "library.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	libStore, err := library.OpenWithOptions(db, loc.DefaultCacheDir, loc.DataDir, library.OpenOptions{DeferSwapRecovery: true})
 	if err != nil {
 		_ = db.Close()
@@ -407,9 +392,7 @@ func TestCacheRootMigrationCancelsBackgroundSelfHealBeforeCopying(t *testing.T) 
 		Parts:        []library.VideoPartRecord{{CID: 1, Page: 1, File: "P01.mp4"}},
 	})
 	_ = db.Close()
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	selfHealEntered := make(chan struct{}, 2)
 	var selfHealExited atomic.Bool
@@ -477,9 +460,7 @@ func TestCacheRootMigrationBlocksLibraryMutatorsAndConcurrentConflicts(t *testin
 		Desktop:          NewMockDesktop(),
 		DisableBgWorkers: true,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer b.Close()
 	seedBiliLogin(t, b)
 	item := seedSyntheticCachedVideo(t, b, "BV1migGuard01")
@@ -584,9 +565,7 @@ func TestCacheRootMigrationDeferredCleanupReportsCompletedAndPublishesEvents(t *
 		Desktop:          NewMockDesktop(),
 		DisableBgWorkers: true,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer b.Close()
 	seedBiliLogin(t, b)
 	item := seedSyntheticCachedVideo(t, b, "BV1migDefer01")
@@ -667,9 +646,7 @@ func TestCacheRootMigrationConcurrentUpdateSettingsNoDeadlock(t *testing.T) {
 		Desktop:          NewMockDesktop(),
 		DisableBgWorkers: true,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer b.Close()
 	seedBiliLogin(t, b)
 	seedSyntheticCachedVideo(t, b, "BV1migRace001")
@@ -729,13 +706,9 @@ func TestCacheRootMigrationConcurrentUpdateSettingsNoDeadlock(t *testing.T) {
 func seedSyntheticHashedVideo(t *testing.T, b *Backend, bvid string) library.ItemMetadata {
 	t.Helper()
 	itemDir := filepath.Join(b.lib.CacheDir(), "bilibili", "1001", "videos", bvid)
-	if err := os.MkdirAll(itemDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(itemDir, 0o700))
 	payload := []byte("synthetic-hashed-mp4-payload-" + bvid)
-	if err := os.WriteFile(filepath.Join(itemDir, "P01.mp4"), payload, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(filepath.Join(itemDir, "P01.mp4"), payload, 0o600))
 	meta, err := b.lib.SaveItem(itemDir, library.ItemMetadata{
 		Version:      1,
 		Site:         "bilibili",
@@ -754,9 +727,7 @@ func seedSyntheticHashedVideo(t *testing.T, b *Backend, bvid string) library.Ite
 		}},
 		Parts: []library.VideoPartRecord{{CID: 1, Page: 1, File: "P01.mp4"}},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	return meta
 }
 
@@ -766,9 +737,7 @@ func TestCacheRootMigrationSkipsPostCommitRehashWhileRebuildLibraryIndexHashes(t
 		Desktop:          NewMockDesktop(),
 		DisableBgWorkers: true,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer b.Close()
 	seedBiliLogin(t, b)
 
@@ -858,9 +827,7 @@ func TestCacheRootMigrationSkipsPostCommitRehashWhileRebuildLibraryIndexHashes(t
 func TestBackendStartupPrunesEmptyMigratedExtraRootsAndDeferredMigrationShell(t *testing.T) {
 	t.Run("startup_heals_preexisting_empty_shell_and_vanished_root", func(t *testing.T) {
 		loc := testLocations(t)
-		if err := appdirs.EnsureDirectories(loc); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, appdirs.EnsureDirectories(loc))
 		if _, _, _, err := settings.Open(filepath.Join(loc.DataDir, "settings.json"), loc.DefaultCacheDir); err != nil {
 			t.Fatal(err)
 		}
@@ -868,16 +835,12 @@ func TestBackendStartupPrunesEmptyMigratedExtraRootsAndDeferredMigrationShell(t 
 		// Plant a healthy item in active cacheDir + a pre-existing 4-site empty shell + a vanished empty root.
 		legacyShell := filepath.Join(t.TempDir(), "legacy-migrated-shell")
 		for _, siteDir := range []string{"bilibili", "douyin", "weibo", "x"} {
-			if err := os.MkdirAll(filepath.Join(legacyShell, siteDir), 0o700); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, os.MkdirAll(filepath.Join(legacyShell, siteDir), 0o700))
 		}
 		vanishedRoot := filepath.Join(t.TempDir(), "manually-deleted-old-root")
 
 		db, _, _, err := storage.OpenSQLite(filepath.Join(loc.DataDir, "library.db"))
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		libStore, err := library.OpenWithDataDir(db, loc.DefaultCacheDir, loc.DataDir)
 		if err != nil {
 			_ = db.Close()
@@ -912,12 +875,8 @@ func TestBackendStartupPrunesEmptyMigratedExtraRootsAndDeferredMigrationShell(t 
 			Version: 1,
 			Roots:   []string{loc.DefaultCacheDir, legacyShell, vanishedRoot},
 		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(loc.DataDir, "library-roots.json"), rootsBytes, 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
+		testutil.NoError(t, os.WriteFile(filepath.Join(loc.DataDir, "library-roots.json"), rootsBytes, 0o600))
 
 		b, err := NewBackend(Options{
 			Locations:        loc,
@@ -952,9 +911,7 @@ func TestBackendStartupPrunesEmptyMigratedExtraRootsAndDeferredMigrationShell(t 
 			Desktop:          NewMockDesktop(),
 			DisableBgWorkers: true,
 		})
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		seedBiliLogin(t, b)
 		item := seedSyntheticCachedVideo(t, b, "BV1migRestart")
 		oldDir := b.lib.CacheDir()
@@ -1015,31 +972,21 @@ func TestBackendStartupPrunesEmptyMigratedExtraRootsAndDeferredMigrationShell(t 
 
 	t.Run("corrupt_db_rebuild_then_prunes_empty_migration_shell", func(t *testing.T) {
 		loc := testLocations(t)
-		if err := appdirs.EnsureDirectories(loc); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, appdirs.EnsureDirectories(loc))
 		if _, _, _, err := settings.Open(filepath.Join(loc.DataDir, "settings.json"), loc.DefaultCacheDir); err != nil {
 			t.Fatal(err)
 		}
 
 		// Write an item directly on disk in activeDir and a leftover empty shell in extraRoots.
 		itemDir := filepath.Join(loc.DefaultCacheDir, "bilibili", "1001", "videos", "BV1corruptRec")
-		if err := os.MkdirAll(itemDir, 0o700); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.MkdirAll(itemDir, 0o700))
 		payload := []byte("synthetic-corrupt-db-video")
-		if err := os.WriteFile(filepath.Join(itemDir, "P01.mp4"), payload, 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.WriteFile(filepath.Join(itemDir, "P01.mp4"), payload, 0o600))
 		manifest := `{"version":1,"site":"bilibili","kind":"video","id":"BV1corruptRec","title":"损坏库恢复测试","status":"complete","pubTs":1710000910,"directCached":true,"author":{"site":"bilibili","mid":1001,"uid":"1001","name":"合成作者"},"media":[{"role":"video","path":"P01.mp4"}],"parts":[{"cid":1,"page":1,"file":"P01.mp4"}]}`
-		if err := os.WriteFile(filepath.Join(itemDir, "item.json"), []byte(manifest), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.WriteFile(filepath.Join(itemDir, "item.json"), []byte(manifest), 0o600))
 
 		legacyShell := filepath.Join(t.TempDir(), "corrupt-db-empty-shell")
-		if err := os.MkdirAll(filepath.Join(legacyShell, "bilibili"), 0o700); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.MkdirAll(filepath.Join(legacyShell, "bilibili"), 0o700))
 		rootsBytes, err := json.Marshal(struct {
 			Version int      `json:"version"`
 			Roots   []string `json:"roots"`
@@ -1047,16 +994,10 @@ func TestBackendStartupPrunesEmptyMigratedExtraRootsAndDeferredMigrationShell(t 
 			Version: 1,
 			Roots:   []string{loc.DefaultCacheDir, legacyShell},
 		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(loc.DataDir, "library-roots.json"), rootsBytes, 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
+		testutil.NoError(t, os.WriteFile(filepath.Join(loc.DataDir, "library-roots.json"), rootsBytes, 0o600))
 		// Plant corrupt library.db to force needsRebuild=true.
-		if err := os.WriteFile(filepath.Join(loc.DataDir, "library.db"), []byte("corrupt-sqlite-bytes"), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.WriteFile(filepath.Join(loc.DataDir, "library.db"), []byte("corrupt-sqlite-bytes"), 0o600))
 
 		b, err := NewBackend(Options{
 			Locations:        loc,
@@ -1083,9 +1024,7 @@ func TestBackendStartupPrunesEmptyMigratedExtraRootsAndDeferredMigrationShell(t 
 
 	t.Run("startup_heals_nested_author_lives_shell_and_preserves_custom_or_nonempty", func(t *testing.T) {
 		loc := testLocations(t)
-		if err := appdirs.EnsureDirectories(loc); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, appdirs.EnsureDirectories(loc))
 		if _, _, _, err := settings.Open(filepath.Join(loc.DataDir, "settings.json"), loc.DefaultCacheDir); err != nil {
 			t.Fatal(err)
 		}
@@ -1093,34 +1032,22 @@ func TestBackendStartupPrunesEmptyMigratedExtraRootsAndDeferredMigrationShell(t 
 		// 1. Pre-existing migrated shell with 4 site dirs plus nested empty bilibili/<author>/lives/ -> MUST be pruned.
 		nestedShell := filepath.Join(t.TempDir(), "legacy-nested-lives-shell")
 		for _, siteDir := range []string{"bilibili", "douyin", "weibo", "x"} {
-			if err := os.MkdirAll(filepath.Join(nestedShell, siteDir), 0o700); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, os.MkdirAll(filepath.Join(nestedShell, siteDir), 0o700))
 		}
-		if err := os.MkdirAll(filepath.Join(nestedShell, "bilibili", "70001", "lives"), 0o700); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.MkdirAll(filepath.Join(nestedShell, "bilibili", "70001", "lives"), 0o700))
 
 		// 2. Extra root with user-created empty folder directly under bilibili/ (no known <kind>) -> MUST stay.
 		customEmptyShell := filepath.Join(t.TempDir(), "custom-empty-folder-root")
-		if err := os.MkdirAll(filepath.Join(customEmptyShell, "bilibili", "custom_empty"), 0o700); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.MkdirAll(filepath.Join(customEmptyShell, "bilibili", "custom_empty"), 0o700))
 
 		// 3. Extra root with a user file inside bilibili/<author>/lives/note.txt -> MUST stay.
 		livesNoteShell := filepath.Join(t.TempDir(), "lives-note-root")
 		livesNotePath := filepath.Join(livesNoteShell, "bilibili", "70002", "lives", "note.txt")
-		if err := os.MkdirAll(filepath.Dir(livesNotePath), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(livesNotePath, []byte("keep-user-live-note"), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.MkdirAll(filepath.Dir(livesNotePath), 0o700))
+		testutil.NoError(t, os.WriteFile(livesNotePath, []byte("keep-user-live-note"), 0o600))
 
 		db, _, _, err := storage.OpenSQLite(filepath.Join(loc.DataDir, "library.db"))
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		libStore, err := library.OpenWithDataDir(db, loc.DefaultCacheDir, loc.DataDir)
 		if err != nil {
 			_ = db.Close()
@@ -1155,12 +1082,8 @@ func TestBackendStartupPrunesEmptyMigratedExtraRootsAndDeferredMigrationShell(t 
 			Version: 1,
 			Roots:   []string{loc.DefaultCacheDir, nestedShell, customEmptyShell, livesNoteShell},
 		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(loc.DataDir, "library-roots.json"), rootsBytes, 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
+		testutil.NoError(t, os.WriteFile(filepath.Join(loc.DataDir, "library-roots.json"), rootsBytes, 0o600))
 
 		b, err := NewBackend(Options{
 			Locations:        loc,

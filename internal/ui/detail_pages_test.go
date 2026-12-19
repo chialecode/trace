@@ -16,6 +16,7 @@ import (
 	"trace.invalid/trace/internal/live"
 	"trace.invalid/trace/internal/service"
 	"trace.invalid/trace/internal/site/bilibili"
+	"trace.invalid/trace/internal/testutil"
 )
 
 // gatedOpenBackend holds every OpenLink until the test releases it, and
@@ -125,17 +126,11 @@ func TestOpeningFromCardShowsPageBeforeOpenLinkReturns(t *testing.T) {
 func savePlayableItem(t *testing.T, app *App) library.ItemMetadata {
 	t.Helper()
 	itemDir := filepath.Join(t.TempDir(), "bilibili", "8888_测试UP主", "2026-03-01_video_BV1play0001_播放")
-	if err := os.MkdirAll(itemDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(itemDir, 0o700))
 	vBytes, err := download.BuildSyntheticVideoM4S(30, 30)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	aBytes, err := download.BuildSyntheticAudioM4S(15)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	vPath, aPath := filepath.Join(itemDir, "v.m4s"), filepath.Join(itemDir, "a.m4s")
 	_ = os.WriteFile(vPath, vBytes, 0o600)
 	_ = os.WriteFile(aPath, aBytes, 0o600)
@@ -151,9 +146,7 @@ func savePlayableItem(t *testing.T, app *App) library.ItemMetadata {
 		Media: []library.MediaFile{{Role: "video", Path: "P01.mp4"}, {Role: "danmaku", Path: "P01.danmaku.xml"}},
 		Parts: []library.VideoPartRecord{{CID: 1, Page: 1, File: "P01.mp4", Danmaku: "P01.danmaku.xml"}},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	return item
 }
 
@@ -252,9 +245,7 @@ func TestSettingsSidebarShowsNamesOnly(t *testing.T) {
 	if _, ok := tt.Find("最小化到托盘（推荐）"); !ok {
 		t.Fatal("the close action does not show its name")
 	}
-	if err := tt.Click("返回"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("返回"))
 	if app.CurrentRoute != RouteHome {
 		t.Fatalf("leaving settings went to %s", app.CurrentRoute)
 	}

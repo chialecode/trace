@@ -27,6 +27,7 @@ import (
 	"trace.invalid/trace/internal/site"
 	"trace.invalid/trace/internal/site/bilibili"
 	"trace.invalid/trace/internal/subscription"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func localImportTestBackend(t *testing.T, optsOverride func(*Options)) (*Backend, *atomic.Int32) {
@@ -40,10 +41,10 @@ func localImportTestBackend(t *testing.T, optsOverride func(*Options)) (*Backend
 
 	root := t.TempDir()
 	loc := appdirs.Locations{
-		Channel:         "dev",
-		Mode:            "dev",
-		AppName:         "trace-dev",
-		DisplayName:     "TRACE Dev",
+		Channel:         "test",
+		Mode:            "installed",
+		AppName:         "trace-test",
+		DisplayName:     "TRACE Test",
 		DataDir:         filepath.Join(root, "data"),
 		DefaultCacheDir: filepath.Join(root, "cache"),
 		CredentialsDir:  filepath.Join(root, "data", "credentials"),
@@ -274,9 +275,7 @@ func TestScanLocalBilibiliLayoutsDateAndIDParsing(t *testing.T) {
 	writeTestFile(t, filepath.Join(multiRoot, "测试作者甲", "2008-01-01 过早日期 av170001", "1-切片.mp4"), mp4B)
 	writeTestFile(t, filepath.Join(multiRoot, "测试作者甲", "2099-12-31 未来日期", "无前缀.mp4"), mp4C)
 	writeTestFile(t, filepath.Join(multiRoot, "测试作者乙", "无日期标题", "P1 主视频.mp4"), mp4D)
-	if err := os.MkdirAll(filepath.Join(multiRoot, "测试作者乙", "2024-06-02 空目录"), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(filepath.Join(multiRoot, "测试作者乙", "2024-06-02 空目录"), 0o700))
 	// 0-byte .mp4 folder should also be classified as empty_dir.
 	writeTestFile(t, filepath.Join(multiRoot, "测试作者乙", "2024-06-03 零字节视频", "1 空文件.mp4"), nil)
 
@@ -447,9 +446,7 @@ func TestScanAndApplyMultiPGapsDedupStrayCoverFastStartAndSidecars(t *testing.T)
 	// Record source invariants before scan/apply.
 	origP1SHA := sha256HexBytes(p1Raw)
 	origStat, err := os.Stat(p1Path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	plan, err := b.ScanLocalBilibiliVideos(context.Background(), srcRoot, LocalBilibiliScanOptions{}, nil)
 	if err != nil {
@@ -485,13 +482,9 @@ func TestScanAndApplyMultiPGapsDedupStrayCoverFastStartAndSidecars(t *testing.T)
 
 	// Verify source file completely untouched (bytes + mtime).
 	afterRaw, err := os.ReadFile(p1Path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	afterStat, err := os.Stat(p1Path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if sha256HexBytes(afterRaw) != origP1SHA || !afterStat.ModTime().Equal(origStat.ModTime()) {
 		t.Fatal("source file was modified during local import")
 	}
@@ -1159,9 +1152,7 @@ func TestScanLocalBilibiliSubscriptionGroupingAndMultiAccount(t *testing.T) {
 	writeTestFile(t, filepath.Join(root, "曾用旧名", "2024-05-12 改名静音片段", "1 无音频.m4s"), m4sSilent)
 	// Account 2 (folder "科技副号" -> subscription UID 61002 -> subMulti): 1 ready, 1 empty dir.
 	writeTestFile(t, filepath.Join(root, "科技副号", "2024-05-13 副号新视频", "1 正片.mp4"), mp4Sub2)
-	if err := os.MkdirAll(filepath.Join(root, "科技副号", "2024-05-14 副号空目录"), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(filepath.Join(root, "科技副号", "2024-05-14 副号空目录"), 0o700))
 	// Extra subscription: override (61003), sidecar (61004), library_name (61005).
 	writeTestFile(t, filepath.Join(root, "手工目录", "2024-05-15 覆盖条目", "1 正片.mp4"), mp4Override)
 	writeTestFile(t, filepath.Join(root, "侧车目录", "2024-05-16 侧车条目", "1 正片.mp4"), mp4Sidecar)

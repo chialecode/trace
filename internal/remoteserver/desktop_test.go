@@ -15,6 +15,7 @@ import (
 	"trace.invalid/trace/internal/remote"
 	"trace.invalid/trace/internal/service"
 	"trace.invalid/trace/internal/subscription"
+	"trace.invalid/trace/internal/testutil"
 )
 
 // pairHarness is a desktop backend connected to a real remote API (the
@@ -38,9 +39,7 @@ func newPair(t *testing.T) *pairHarness {
 	cfg, _ := LoadConfig(dataDir)
 	p.server = New(Options{DataDir: dataDir, TokenHash: cfg.TokenHash, Service: p.remote})
 	tlsCfg, err := TLSConfig(dataDir)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	p.https = httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if p.down.Load() {
 			http.Error(w, "down", http.StatusBadGateway)
@@ -56,16 +55,12 @@ func newPair(t *testing.T) *pairHarness {
 	p.code = remote.EncodeCode(conn)
 
 	tmp := t.TempDir()
-	loc, err := appdirs.ResolveWithOptions(appdirs.Options{Channel: "dev", ForceMode: "portable", DataDir: filepath.Join(tmp, "data"), CacheDir: filepath.Join(tmp, "cache")})
-	if err != nil {
-		t.Fatal(err)
-	}
+	loc, err := appdirs.ResolveWithOptions(appdirs.Options{Channel: "test", ForceMode: "portable", DataDir: filepath.Join(tmp, "data"), CacheDir: filepath.Join(tmp, "cache")})
+	testutil.NoError(t, err)
 	bo := service.Options{Locations: loc, Desktop: service.NewMockDesktop(), DisableBgWorkers: true, LogMirror: &p.deskLogs}
 	p.bili.options(&bo)
 	p.desktop, err = service.NewBackend(bo)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	t.Cleanup(func() { _ = p.desktop.Close() })
 	return p
 }
@@ -151,9 +146,7 @@ func TestDesktopConnectAndErrorKinds(t *testing.T) {
 		t.Fatalf("rate limited = %v", err)
 	}
 
-	if err := p.desktop.RemoveRemote(); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, p.desktop.RemoveRemote())
 	if _, ok := p.desktop.RemoteConnection(); ok {
 		t.Fatal("RemoveRemote kept the connection")
 	}
@@ -211,9 +204,7 @@ func TestDesktopPushesCookieAfterLoginAndRetriesPending(t *testing.T) {
 		t.Fatal("the rejected push removed the remote's login")
 	}
 
-	if err := p.desktop.ClearRemoteCredential(ctx, "bilibili"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, p.desktop.ClearRemoteCredential(ctx, "bilibili"))
 	if p.remoteSite(t).State != remote.SiteNone {
 		t.Fatal("清除远程登录 kept the remote's login")
 	}
@@ -233,9 +224,7 @@ func TestDesktopSyncStateFollowsSnapshotHash(t *testing.T) {
 		t.Fatal(err)
 	}
 	sub, err := p.desktop.CreateSubscription("合成订阅", "", []subscription.AccountRef{{Site: "bilibili", UID: "1001", Name: "UP"}}, subscription.DefaultSubRules())
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	view, err := p.desktop.RemoteStatus(ctx)
 	if err != nil || view.InSync {
 		t.Fatalf("before sync: InSync=%v err=%v", view.InSync, err)
@@ -253,9 +242,7 @@ func TestDesktopSyncStateFollowsSnapshotHash(t *testing.T) {
 		t.Fatalf("remote subscriptions = %+v", remoteSubs)
 	}
 
-	if err := p.desktop.SubscriptionManager().UpdateAccountSnapshot("bilibili", "1001", "UP 新名字", "", ""); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, p.desktop.SubscriptionManager().UpdateAccountSnapshot("bilibili", "1001", "UP 新名字", "", ""))
 	if view, _ = p.desktop.RemoteStatus(ctx); !view.InSync {
 		t.Fatal("a refreshed account name marked the subscriptions as changed")
 	}
@@ -266,9 +253,7 @@ func TestDesktopSyncStateFollowsSnapshotHash(t *testing.T) {
 	if view, _ = p.desktop.RemoteStatus(ctx); view.InSync {
 		t.Fatal("a rename did not mark the subscriptions as changed")
 	}
-	if err := p.desktop.DeleteSubscription(sub.ID); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, p.desktop.DeleteSubscription(sub.ID))
 	if _, err := p.desktop.SyncSubscriptionsToRemote(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -288,8 +273,6 @@ func asRemoteErr(err error, out **remote.Error) bool {
 func mustReadSettings(t *testing.T, b *service.Backend) string {
 	t.Helper()
 	raw, err := os.ReadFile(filepath.Join(b.Locations().DataDir, "settings.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	return string(raw)
 }

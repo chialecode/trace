@@ -315,14 +315,12 @@ type App struct {
 	libraryItemsLoading         bool
 
 	// Cached diagnostics/update metadata to avoid per-frame SQLite & Registry reads.
-	cachedDiag           service.Diagnostics
-	cachedDiagAt         time.Time
-	cachedInstalledDev   string
-	cachedInstalledDevAt time.Time
-	cachedUpdateHist     update.History
-	cachedUpdateHistAt   time.Time
-	cachedAutostart      service.AutostartStatus
-	cachedAutostartAt    time.Time
+	cachedDiag         service.Diagnostics
+	cachedDiagAt       time.Time
+	cachedUpdateHist   update.History
+	cachedUpdateHistAt time.Time
+	cachedAutostart    service.AutostartStatus
+	cachedAutostartAt  time.Time
 
 	// In-memory bitmap cache for local covers/thumbnails, freed on CloseToTray (DEC-030)
 	images             bitmapCache

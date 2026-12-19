@@ -11,6 +11,7 @@ import (
 
 	"trace.invalid/trace/internal/library"
 	"trace.invalid/trace/internal/storage"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func TestTaskFileLedgerOwnsRelAndBaseMatrix(t *testing.T) {
@@ -353,13 +354,9 @@ func TestTaskFileLedgerInheritRetryableFiles(t *testing.T) {
 	dirB := t.TempDir()
 
 	ownedRel := storage.TempPrefix + "P01.video-80-7.m4s"
-	if err := os.WriteFile(filepath.Join(dirA, ownedRel+".part"), []byte("partial"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(filepath.Join(dirA, ownedRel+".part"), []byte("partial"), 0o600))
 	otherRel := storage.TempPrefix + "P01.video-64-7.m4s"
-	if err := os.WriteFile(filepath.Join(dirB, otherRel+".part"), []byte("other"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(filepath.Join(dirB, otherRel+".part"), []byte("other"), 0o600))
 
 	prior := []Task{
 		{
@@ -402,9 +399,7 @@ func TestAdoptLegacyNamePreservesRunningStatusAndSupplementStatusGuard(t *testin
 	itemDir := t.TempDir()
 	oldRel := "P01.video-80-7.m4s"
 	newRel := storage.TempPrefix + oldRel
-	if err := os.WriteFile(filepath.Join(itemDir, oldRel+".part"), []byte("resume-bytes"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(filepath.Join(itemDir, oldRel+".part"), []byte("resume-bytes"), 0o600))
 	task, err := mgr.enqueueSingleTask(Task{
 		Site:     "bilibili",
 		Kind:     "video",
@@ -412,9 +407,7 @@ func TestAdoptLegacyNamePreservesRunningStatusAndSupplementStatusGuard(t *testin
 		ItemDir:  itemDir,
 		Files:    []TaskFileProgress{{Path: oldRel, Status: "downloading", Owned: true}},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if _, err := mgr.db.Exec(`UPDATE download_tasks SET status = 'running' WHERE task_id = ?`, task.TaskID); err != nil {
 		t.Fatal(err)
 	}
@@ -444,12 +437,8 @@ func TestAdoptLegacyNamePreservesRunningStatusAndSupplementStatusGuard(t *testin
 
 	// 2. executeSupplementTask leaves t.Status untouched when canceled/errored even if meta.Missing is non-empty.
 	vidDir := filepath.Join(lib.CacheDir(), "bilibili", "1001", "videos", "BV1supp001")
-	if err := os.MkdirAll(vidDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(vidDir, "P01.mp4"), []byte("mp4"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(vidDir, 0o700))
+	testutil.NoError(t, os.WriteFile(filepath.Join(vidDir, "P01.mp4"), []byte("mp4"), 0o600))
 	item, err := lib.SaveItem(vidDir, library.ItemMetadata{
 		Site:    "bilibili",
 		Kind:    "video",
@@ -459,9 +448,7 @@ func TestAdoptLegacyNamePreservesRunningStatusAndSupplementStatusGuard(t *testin
 		Media:   []library.MediaFile{{Role: "video", Path: "P01.mp4"}},
 		Missing: []library.MissingRecord{{Item: "P01.danmaku.xml", Reason: "network"}},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	canceledCtx, cancel := context.WithCancel(context.Background())
 	cancel()
 	suppTask := Task{TaskID: "supp-cancel", Site: "bilibili", Kind: "supplement", TargetID: item.RawID, Status: "running"}

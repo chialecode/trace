@@ -14,6 +14,7 @@ import (
 	"trace.invalid/trace/internal/site/bilibili"
 	"trace.invalid/trace/internal/site/weibo"
 	"trace.invalid/trace/internal/site/x"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func TestURLCleanPathStripsBilibiliAtSuffix(t *testing.T) {
@@ -282,17 +283,13 @@ func TestProbeBilibiliCachedVideoRejectsMixedDirectionDowngrade(t *testing.T) {
 			AllowLocalhost: true,
 		},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer func() {
 		cancel()
 		_ = b.Close()
 	}()
-	if err := b.dl.Start(ctx); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, b.dl.Start(ctx))
 	if _, err := b.ImportCookie(ctx, "SESSDATA=synth_mix; bili_jct=csrf_mix; DedeUserID=889900", ""); err != nil {
 		t.Fatal(err)
 	}

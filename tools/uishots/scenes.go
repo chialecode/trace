@@ -55,7 +55,6 @@ func resetWorkerAppState(env *fixtureEnv, app *ui.App) {
 	fb.dyStatus.LoggedIn = true
 	fb.dyStatus.State = "logged_in"
 	fb.autostartStatus = nil
-	fb.installedDevVer = ""
 	fb.updateHist = nil
 	fb.mineDouyinOut = false
 	fb.mineErr = nil
@@ -4367,7 +4366,6 @@ func buildCoreScenes(env *fixtureEnv, app *ui.App, clickAt1280 func(labels ...st
 				app.PlayerOverlay.PreviewMode = false
 				app.PlayerOverlay.PreviewOnCache = nil
 				app.PlayerOverlay.VolumeMenuOpen = false
-				fixtureBackend.installedDevVer = ""
 				fixtureBackend.updateHist = &update.History{
 					Version: update.HistorySchemaVersion,
 					Checks: []update.CheckRecord{
@@ -4423,12 +4421,11 @@ func buildCoreScenes(env *fixtureEnv, app *ui.App, clickAt1280 func(labels ...st
 			},
 		},
 		{
-			// "设置 › 更新" of a local dev build (DEC-051 ①, Q-018 #1).
-			Name: "settings-update-dev",
+			// "设置 › 更新" of a build with online updates disabled (DEC-051 ①, Q-018 #1).
+			Name: "settings-update-offline",
 			Setup: func() {
 				app.PlayerOverlay.Open = false
 				app.PlayerOverlay.VolumeMenuOpen = false
-				fixtureBackend.installedDevVer = "0.1.2-dev.202611151001"
 				fixtureBackend.updateHist = &update.History{
 					Version: update.HistorySchemaVersion,
 					Checks:  nil,
@@ -4449,7 +4446,7 @@ func buildCoreScenes(env *fixtureEnv, app *ui.App, clickAt1280 func(labels ...st
 				}
 				app.BindUpdater(&shotUpdater{st: update.State{
 					Enabled:        false,
-					Channel:        "dev",
+					Channel:        "stable",
 					CurrentVersion: "0.1.2-dev.202611150921",
 				}})
 				app.Navigate(ui.RouteSettings)
@@ -4459,8 +4456,7 @@ func buildCoreScenes(env *fixtureEnv, app *ui.App, clickAt1280 func(labels ...st
 				"当前版本",
 				"提交与构建时间",
 				"更新方式",
-				"本机安装的开发版",
-				"开发版重启生效提示",
+
 				"检查记录区域",
 				"检查记录空提示",
 				"更新记录区域",
@@ -4480,7 +4476,6 @@ func buildCoreScenes(env *fixtureEnv, app *ui.App, clickAt1280 func(labels ...st
 			Setup: func() {
 				app.PlayerOverlay.Open = false
 				app.PlayerOverlay.VolumeMenuOpen = false
-				fixtureBackend.installedDevVer = ""
 				app.BindUpdater(&shotUpdater{st: update.State{
 					Enabled: true, Channel: "stable", CurrentVersion: "0.1.1", Phase: update.PhaseIdle,
 					LastCheck: time.Date(2026, 11, 9, 8, 0, 0, 0, time.UTC), Message: update.MsgUpToDate,

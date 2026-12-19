@@ -15,6 +15,7 @@ import (
 	"trace.invalid/trace/internal/site"
 	"trace.invalid/trace/internal/site/bilibili"
 	"trace.invalid/trace/internal/subscription"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func TestDouyinZeroPostProfileShowsEmptyNotAuthExpired(t *testing.T) {
@@ -202,9 +203,7 @@ func TestSubscriptionDetailAccountNavigationBackPreservesSubAndTab(t *testing.T)
 		{Site: "douyin", UID: dyUID, Name: "抖音创作者"},
 		{Site: "weibo", UID: wbUID, Name: "微博创作者"},
 	}, subscription.SubRules{ScheduledCheck: true})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	// Also seed one cached item per site so the "内容" tab renders author entries for all 3 sites.
 	for _, seed := range []struct {
@@ -339,9 +338,7 @@ func TestHomeHeaderRefreshIconSyncsDiskOffline(t *testing.T) {
 	sub, err := raw.CreateSubscription("本地同步订阅", "", []subscription.AccountRef{
 		{Site: "weibo", UID: "500000001", Name: "微博同步号"},
 	}, subscription.SubRules{ScheduledCheck: true})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	// Seed 1 initial cached Weibo post.
 	dir1 := filepath.Join(raw.LibraryStore().CacheDir(), "weibo", "500000001", "posts", "5000000000000601")
@@ -353,9 +350,7 @@ func TestHomeHeaderRefreshIconSyncsDiskOffline(t *testing.T) {
 		Author: library.ItemAuthor{Site: "weibo", UID: "500000001", Name: "微博同步号"},
 		Media:  []library.MediaFile{{Role: "image", Path: "img_01.png", Width: 64, Height: 64}},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	app.CompleteLogin()
 	posted := make(chan func(), 32)
@@ -382,9 +377,7 @@ func TestHomeHeaderRefreshIconSyncsDiskOffline(t *testing.T) {
 	}
 
 	// Simulate external disk changes: delete item1's folder on disk, and add a new item2 in Library!
-	if err := os.RemoveAll(dir1); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.RemoveAll(dir1))
 	dir2 := filepath.Join(raw.LibraryStore().CacheDir(), "weibo", "500000001", "posts", "5000000000000602")
 	_ = os.MkdirAll(dir2, 0o700)
 	_ = os.WriteFile(filepath.Join(dir2, "img_01.png"), buildTestPNGBytes(), 0o600)
@@ -394,9 +387,7 @@ func TestHomeHeaderRefreshIconSyncsDiskOffline(t *testing.T) {
 		Author: library.ItemAuthor{Site: "weibo", UID: "500000001", Name: "微博同步号"},
 		Media:  []library.MediaFile{{Role: "image", Path: "img_01.png", Width: 64, Height: 64}},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	stub.netCalls.Store(0)
 	if err := tt.Click("主页刷新"); err != nil {

@@ -20,34 +20,29 @@ import (
 	"trace.invalid/trace/internal/library"
 	"trace.invalid/trace/internal/site/bilibili"
 	"trace.invalid/trace/internal/storage"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func testLocations(t *testing.T) appdirs.Locations {
 	t.Helper()
 	tmp := t.TempDir()
 	loc, err := appdirs.ResolveWithOptions(appdirs.Options{
-		Channel:   "dev",
+		Channel:   "test",
 		ForceMode: "portable",
 		DataDir:   filepath.Join(tmp, "trace-data"),
 		CacheDir:  filepath.Join(tmp, "trace-cache"),
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	return loc
 }
 
 func TestBackendRefusesDataOfNewerTrace(t *testing.T) {
 	t.Parallel()
 	loc := testLocations(t)
-	if err := appdirs.EnsureDirectories(loc); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, appdirs.EnsureDirectories(loc))
 	settingsPath := filepath.Join(loc.DataDir, "settings.json")
 	newer := []byte(`{"version": 2, "videoQuality": "a value this build does not know"}`)
-	if err := os.WriteFile(settingsPath, newer, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(settingsPath, newer, 0o600))
 	_, err := NewBackend(Options{Locations: loc, Desktop: NewMockDesktop(), DisableBgWorkers: true})
 	if !storage.IsNewerData(err) {
 		t.Fatalf("expected the newer-data refusal, got %v", err)
@@ -67,15 +62,11 @@ func TestBackendStampsAndRefusesNewerDatabase(t *testing.T) {
 	t.Parallel()
 	loc := testLocations(t)
 	b, err := NewBackend(Options{Locations: loc, Desktop: NewMockDesktop(), DisableBgWorkers: true})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	b.Close()
 	dbPath := filepath.Join(loc.DataDir, "library.db")
 	db, err := sql.Open("sqlite", dbPath)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	var v int
 	if err := db.QueryRow(`PRAGMA user_version`).Scan(&v); err != nil || v != 2 {
 		t.Fatalf("library.db user_version = %d (%v), want 2", v, err)
@@ -93,14 +84,10 @@ func TestPauseForExitKeepsTasksPausedForRestart(t *testing.T) {
 	t.Parallel()
 	loc := testLocations(t)
 	b, err := NewBackend(Options{Locations: loc, Desktop: NewMockDesktop(), DisableBgWorkers: true})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer b.Close()
 	db, err := sql.Open("sqlite", filepath.Join(loc.DataDir, "library.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	now := time.Now().UTC().Format(time.RFC3339)
 	for _, row := range []struct{ id, status string }{{"t-run", "running"}, {"t-queue", "queued"}, {"t-done", "completed"}, {"t-user", "paused"}} {
 		if _, err := db.Exec(`INSERT INTO download_tasks (task_id, site, kind, target_id, status, created_at, updated_at) VALUES (?, 'bilibili', 'video', ?, ?, ?, ?)`, row.id, row.id, row.status, now, now); err != nil {
@@ -114,9 +101,7 @@ func TestPauseForExitKeepsTasksPausedForRestart(t *testing.T) {
 	}
 	b.PauseForExit()
 	list, err := b.DownloadManager().ListTasks()
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	for _, task := range list {
 		switch task.TaskID {
 		case "t-run", "t-queue":
@@ -146,13 +131,9 @@ func TestPauseForExitStopsLiveRecordingsWithAppClosed(t *testing.T) {
 		liveSince int64 = 1796521000
 	)
 	vM4S, err := download.BuildSyntheticVideoM4S(30, 30)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	parsed, err := mp4.DecodeFile(bytes.NewReader(vM4S), mp4.WithDecodeFlags(mp4.DecStartOnMoof))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	var initBuf, fragBuf bytes.Buffer
 	_ = parsed.Init.Encode(&initBuf)
 	_ = parsed.Segments[0].Fragments[0].Encode(&fragBuf)
@@ -227,9 +208,7 @@ func TestPauseForExitStopsLiveRecordingsWithAppClosed(t *testing.T) {
 			AllowLocalhost: true,
 		},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer b.Close()
 
 	seedBiliLogin(t, b)
@@ -277,13 +256,9 @@ func TestExitForRestartPausesTasksAndDefersLivePartFinalize(t *testing.T) {
 		liveSince int64 = 1796522000
 	)
 	vM4S, err := download.BuildSyntheticVideoM4S(30, 30)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	parsed, err := mp4.DecodeFile(bytes.NewReader(vM4S), mp4.WithDecodeFlags(mp4.DecStartOnMoof))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	var initBuf, fragBuf bytes.Buffer
 	_ = parsed.Init.Encode(&initBuf)
 	_ = parsed.Segments[0].Fragments[0].Encode(&fragBuf)
@@ -358,9 +333,7 @@ func TestExitForRestartPausesTasksAndDefersLivePartFinalize(t *testing.T) {
 			AllowLocalhost: true,
 		},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer b.Close()
 
 	now := time.Now().UTC().Format(time.RFC3339)

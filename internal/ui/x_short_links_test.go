@@ -9,6 +9,7 @@ import (
 
 	"trace.invalid/trace/internal/service"
 	"trace.invalid/trace/internal/site"
+	"trace.invalid/trace/internal/testutil"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -168,9 +169,7 @@ func TestXRichCardUsesExpandedShortLink(t *testing.T) {
 	if !tt.HasText("example.com/real-1") {
 		t.Fatalf("card does not show the expanded URL: %v", tt.Texts())
 	}
-	if err := tt.Click("X卡片浏览器打开：webpage"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("X卡片浏览器打开：webpage"))
 	tt.Frame()
 	if acts := desk.Actions(); len(acts) != 1 || acts[0].Target != "https://example.com/real-1" {
 		t.Fatalf("opened = %v", acts)

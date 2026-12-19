@@ -47,14 +47,6 @@ func (a *App) diagnosticsSnapshotCached() service.Diagnostics {
 	return a.cachedDiag
 }
 
-func (a *App) installedDevVersionCached() string {
-	if a.dispatch == nil || a.cachedInstalledDevAt.IsZero() || time.Since(a.cachedInstalledDevAt) >= settingsMetaCacheTTL {
-		a.cachedInstalledDev = strings.TrimSpace(a.backend.InstalledDevVersion())
-		a.cachedInstalledDevAt = time.Now()
-	}
-	return a.cachedInstalledDev
-}
-
 func (a *App) updateHistoryCached() update.History {
 	if a.dispatch == nil || a.cachedUpdateHistAt.IsZero() || time.Since(a.cachedUpdateHistAt) >= settingsMetaCacheTTL {
 		a.cachedUpdateHist = a.backend.GetUpdateHistory()
@@ -203,7 +195,6 @@ func (a *App) renderRestartConfirmOverlay(c *ui.Context, w, h float32) {
 
 const (
 	releaseUpdateMethodLine = "打开 TRACE 时每 24 小时自动检查一次（可在下面关闭），也可以立即检查"
-	devUpdateMethodLine     = "开发版不会自己联网检查；Agent 打包后会自动安装，正在运行的 TRACE Dev 会先退出，装完在托盘打开"
 )
 
 func (a *App) currentBuildPresentation(diag service.Diagnostics) (appdirs.Build, string, string, update.State, bool) {
@@ -263,25 +254,20 @@ func (a *App) renderAboutSettings(c *ui.Context) {
 
 // renderUpdateSettings is "设置 › 更新": flat 1px-divider layout showing
 // current version, how this channel updates, channel-specific controls or
-// local dev installation state, latest 20 check records, and latest 50 update
+// latest 20 check records, and latest 50 update
 // records.
 func (a *App) renderUpdateSettings(c *ui.Context) {
 	diag := a.diagnosticsSnapshotCached()
 	build, channel, name, st, hasUpdater := a.currentBuildPresentation(diag)
-	effChannel := appdirs.EffectiveChannel(channel)
 	isRelease := hasUpdater && st.Enabled
-	isDev := !isRelease && effChannel == "dev"
 	hist := a.updateHistoryCached()
 
 	ui.Column(c).FillWidth().Gap(4).ClipX().Children(func() {
 		renderBuildVersionBlock(c, name, build, channel)
 
 		methodSentence := "这个构建没有联网更新"
-		switch {
-		case isRelease:
+		if isRelease {
 			methodSentence = releaseUpdateMethodLine
-		case isDev:
-			methodSentence = devUpdateMethodLine
 		}
 		ui.Row(c).Label("更新方式").FillWidth().Padding(12, 0).BorderWidth(0, 0, 1, 0).BorderColor(ColorBorder).ClipX().Children(func() {
 			ui.Text(c, methodSentence).FontSize(13).TextColor(ColorTextMuted).MaxLines(3)
@@ -289,11 +275,9 @@ func (a *App) renderUpdateSettings(c *ui.Context) {
 
 		if isRelease {
 			a.renderReleaseUpdateSection(c, st, hist.Checks)
-		} else if isDev {
-			a.renderDevUpdateSection(c, build)
 		}
 
-		a.renderUpdateCheckHistorySection(c, isDev, hist.Checks)
+		a.renderUpdateCheckHistorySection(c, hist.Checks)
 		a.renderAppUpdateHistorySection(c, hist.Updates)
 	})
 }
@@ -367,34 +351,9 @@ func (a *App) renderReleaseUpdateSection(c *ui.Context, st update.State, checks 
 	}
 }
 
-func (a *App) renderDevUpdateSection(c *ui.Context, runningBuild appdirs.Build) {
-	installedVer := a.installedDevVersionCached()
-	ui.Column(c).Label("本机安装的开发版区域").FillWidth().Padding(12, 0).BorderWidth(0, 0, 1, 0).BorderColor(ColorBorder).Gap(4).ClipX().Children(func() {
-		line := "本机安装的开发版：未在本机安装"
-		if installedVer != "" {
-			line = "本机安装的开发版：" + installedVer
-		}
-		ui.Row(c).Label("本机安装的开发版").FillWidth().ClipX().Children(func() {
-			ui.Text(c, line).FontSize(13).TextColor(ColorTextMain).SingleLine()
-		})
-		runningVer := strings.TrimSpace(runningBuild.Version)
-		if installedVer != "" && runningVer != "" && runningVer != appdirs.UnversionedBuild && update.Compare(installedVer, runningVer) > 0 {
-			ui.Row(c).Label("开发版重启生效提示").FillWidth().ClipX().Children(func() {
-				ui.Text(c, "已安装更新的版本，重启 TRACE Dev 后生效").FontSize(12).TextColor(ColorInfoBlue).MaxLines(2)
-			})
-		}
-	})
-}
-
-func (a *App) renderUpdateCheckHistorySection(c *ui.Context, isDev bool, checks []update.CheckRecord) {
+func (a *App) renderUpdateCheckHistorySection(c *ui.Context, checks []update.CheckRecord) {
 	ui.Column(c).Label("检查记录区域").FillWidth().Padding(14, 0).BorderWidth(0, 0, 1, 0).BorderColor(ColorBorder).Gap(8).ClipX().Children(func() {
 		ui.Text(c, "检查记录").FontSize(14).FontWeight(600).TextColor(ColorTextMain).SingleLine()
-		if isDev && len(checks) == 0 {
-			ui.Row(c).Label("检查记录空提示").FillWidth().ClipX().Children(func() {
-				ui.Text(c, "开发版不会自己联网检查更新，无检查记录").FontSize(12).TextColor(ColorTextMuted).SingleLine()
-			})
-			return
-		}
 		if len(checks) == 0 {
 			ui.Row(c).Label("检查记录空提示").FillWidth().ClipX().Children(func() {
 				ui.Text(c, "暂无检查记录").FontSize(12).TextColor(ColorTextMuted).SingleLine()

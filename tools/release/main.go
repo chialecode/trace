@@ -64,7 +64,7 @@ type options struct {
 	// verifyKeyParity checks that mygo.json updates.publicKey matches the
 	// compiled-in update.ReleasePublicKey; nil in synthetic-key tests.
 	verifyKeyParity func(publicKey string) error
-	// auditPE audits trace.exe PE imports against the system DLL allowlist.
+	// auditPE audits TRACE.exe PE imports against the system DLL allowlist.
 	auditPE func(path string) (build.PEImportReport, error)
 	logf    func(format string, args ...any)
 }
@@ -216,7 +216,7 @@ func run(o options) (releaseResult, error) {
 	if err != nil {
 		return res, err
 	}
-	version := build.NextStable(line, tags)
+	version := build.StableVersion(cfgVersion, line, tags)
 	now := time.Now().UTC()
 	info := build.Info{Version: version, Channel: build.ChannelStable, Commit: commit, BuildTime: now.Format(time.RFC3339)}
 	res.Version, res.Commit, res.BuildTime = version, commit, info.BuildTime
@@ -310,8 +310,8 @@ func run(o options) (releaseResult, error) {
 		return res, err
 	}
 	if o.auditPE != nil {
-		if _, err := o.auditPE(filepath.Join(builtDir, "trace.exe")); err != nil {
-			return res, fmt.Errorf("PE import audit failed for release trace.exe: %w", err)
+		if _, err := o.auditPE(filepath.Join(builtDir, "TRACE.exe")); err != nil {
+			return res, fmt.Errorf("PE import audit failed for release TRACE.exe: %w", err)
 		}
 	}
 	for _, item := range []struct{ name, src string }{
@@ -410,7 +410,7 @@ func buildChannel(root string, buildFn func(root, out, ldflags string, env []str
 		// the release does not ship it on its own.
 		// Nor the list of installed files (.mygo-files), which the archive
 		// and the installer carry.
-		if e.Type().IsRegular() && e.Name() != releaseSums && e.Name() != "trace.exe" && !strings.HasPrefix(e.Name(), ".") {
+		if e.Type().IsRegular() && e.Name() != releaseSums && e.Name() != "TRACE.exe" && !strings.HasPrefix(e.Name(), ".") {
 			files = append(files, e.Name())
 		}
 	}
@@ -527,7 +527,7 @@ func runPlan(o options) error {
 	if err != nil {
 		return err
 	}
-	out := fmt.Sprintf("release=%t\nversion=%s\n", release, build.NextStable(line, tags))
+	out := fmt.Sprintf("release=%t\nversion=%s\n", release, build.StableVersion(cfgVersion, line, tags))
 	fmt.Print(out)
 	fmt.Fprintln(os.Stderr, reason)
 	if path := o.getenv("GITHUB_OUTPUT"); path != "" {

@@ -18,7 +18,7 @@ var (
 const mfByPosition = 0x0400
 
 func TestBuildPopupTrayMenuSeparatorAndDefaultItem(t *testing.T) {
-	s := &Shell{loc: appdirs.Locations{DisplayName: "TRACE Dev"}}
+	s := &Shell{loc: appdirs.Locations{DisplayName: "TRACE Test"}}
 	menu := buildPopupTrayMenu(s.trayMenuEntries())
 	if menu == 0 {
 		t.Fatal("buildPopupTrayMenu returned 0")

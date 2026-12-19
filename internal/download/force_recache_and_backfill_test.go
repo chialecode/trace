@@ -21,6 +21,7 @@ import (
 
 	"trace.invalid/trace/internal/library"
 	"trace.invalid/trace/internal/site"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func sha256HexBytes(data []byte) string {
@@ -128,25 +129,13 @@ func TestBackfillWeiboNoWMCompanionsDirectCDNAndRateLimitStop(t *testing.T) {
 
 	itemDir := filepath.Join(cacheDir, "weibo", "100001", "posts", "5091000000000001")
 	imgDir := filepath.Join(itemDir, "images")
-	if err := os.MkdirAll(imgDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(imgDir, "01.jpg"), orig1, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(imgDir, "02.jpg"), orig2, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(imgDir, "03.jpg"), orig3, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(imgDir, "04.gif"), gif4, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(imgDir, 0o700))
+	testutil.NoError(t, os.WriteFile(filepath.Join(imgDir, "01.jpg"), orig1, 0o600))
+	testutil.NoError(t, os.WriteFile(filepath.Join(imgDir, "02.jpg"), orig2, 0o600))
+	testutil.NoError(t, os.WriteFile(filepath.Join(imgDir, "03.jpg"), orig3, 0o600))
+	testutil.NoError(t, os.WriteFile(filepath.Join(imgDir, "04.gif"), gif4, 0o600))
 	userNote := filepath.Join(itemDir, "notes.txt")
-	if err := os.WriteFile(userNote, []byte("keep-me"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(userNote, []byte("keep-me"), 0o600))
 
 	saved, err := libStore.SaveItem(itemDir, library.ItemMetadata{
 		Site:                 "weibo",
@@ -172,9 +161,7 @@ func TestBackfillWeiboNoWMCompanionsDirectCDNAndRateLimitStop(t *testing.T) {
 			{Index: 4, Kind: "image", Image: "images/04.gif", MediaID: "004picGif", GIF: true},
 		},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	// First test 429 abort: must NOT stamp WeiboCacheStandardVersion = 3!
 	mode429.Store(true)
@@ -299,9 +286,7 @@ func TestForceOverwriteAcrossSitesAndDegradedRefusal(t *testing.T) {
 	mgr.RegisterWorkPlanner(weiboPlanner)
 	mgr.RegisterWorkPlanner(xPlanner)
 	mgr.RegisterWorkPlanner(douyinPlanner)
-	if err := mgr.Start(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, mgr.Start(context.Background()))
 	defer mgr.Stop()
 
 	ctx := context.Background()
@@ -332,9 +317,7 @@ func TestForceOverwriteAcrossSitesAndDegradedRefusal(t *testing.T) {
 		}, nil
 	})
 	tk1, err := mgr.EnqueueWeiboWork(ctx, WeiboWorkEnqueueRequest{TargetID: wbTarget})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if err := mgr.WaitTasks(ctx, tk1.TaskID); err != nil {
 		t.Fatalf("Weibo V1 cache failed: %v", err)
 	}
@@ -351,9 +334,7 @@ func TestForceOverwriteAcrossSitesAndDegradedRefusal(t *testing.T) {
 
 	// Normal recache (without ForceOverwrite) reuses valid local primary image!
 	tkSafe, err := mgr.EnqueueWeiboWork(ctx, WeiboWorkEnqueueRequest{TargetID: wbTarget})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if err := mgr.WaitTasks(ctx, tkSafe.TaskID); err != nil {
 		t.Fatalf("Weibo safe recache failed: %v", err)
 	}
@@ -364,9 +345,7 @@ func TestForceOverwriteAcrossSitesAndDegradedRefusal(t *testing.T) {
 
 	// Explicit manual ForceOverwrite skips reuse and atomically overwrites BOTH primary + companion!
 	tkForce, err := mgr.EnqueueWeiboWork(WithForceOverwrite(ctx), WeiboWorkEnqueueRequest{TargetID: wbTarget, Source: "manual"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if err := mgr.WaitTasks(ctx, tkForce.TaskID); err != nil {
 		t.Fatalf("Weibo ForceOverwrite failed: %v", err)
 	}
@@ -384,9 +363,7 @@ func TestForceOverwriteAcrossSitesAndDegradedRefusal(t *testing.T) {
 	imgMode = "placeholder"
 	mu.Unlock()
 	tkDegraded, err := mgr.EnqueueWeiboWork(WithForceOverwrite(ctx), WeiboWorkEnqueueRequest{TargetID: wbTarget, Source: "manual"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if waitErr := mgr.WaitTasks(ctx, tkDegraded.TaskID); !errors.Is(waitErr, ErrRemoteDegradedRefused) {
 		t.Fatalf("expected ErrRemoteDegradedRefused on Weibo ForceOverwrite placeholder, got %v", waitErr)
 	}
@@ -418,21 +395,15 @@ func TestForceOverwriteAcrossSitesAndDegradedRefusal(t *testing.T) {
 		}, nil
 	})
 	tX1, err := mgr.EnqueueXWork(ctx, XWorkEnqueueRequest{TargetID: xTarget})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := mgr.WaitTasks(ctx, tX1.TaskID); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
+	testutil.NoError(t, mgr.WaitTasks(ctx, tX1.TaskID))
 	xItem, _, _ := libStore.GetItem("x:dynamic:" + xTarget)
 
 	mu.Lock()
 	curImg = v2Img
 	mu.Unlock()
 	tXForce, err := mgr.EnqueueXWork(WithForceOverwrite(ctx), XWorkEnqueueRequest{TargetID: xTarget, Source: "manual"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if err := mgr.WaitTasks(ctx, tXForce.TaskID); err != nil {
 		t.Fatalf("X ForceOverwrite failed: %v", err)
 	}
@@ -444,9 +415,7 @@ func TestForceOverwriteAcrossSitesAndDegradedRefusal(t *testing.T) {
 	imgMode = "404"
 	mu.Unlock()
 	tX404, err := mgr.EnqueueXWork(WithForceOverwrite(ctx), XWorkEnqueueRequest{TargetID: xTarget, Source: "manual"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if waitErr := mgr.WaitTasks(ctx, tX404.TaskID); !errors.Is(waitErr, ErrRemoteDegradedRefused) {
 		t.Fatalf("expected ErrRemoteDegradedRefused on X ForceOverwrite 404, got %v", waitErr)
 	}
@@ -477,21 +446,15 @@ func TestForceOverwriteAcrossSitesAndDegradedRefusal(t *testing.T) {
 		}, nil
 	})
 	tDY1, err := mgr.EnqueueDouyinWork(ctx, DouyinWorkEnqueueRequest{AwemeID: dyTarget})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := mgr.WaitTasks(ctx, tDY1.TaskID); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
+	testutil.NoError(t, mgr.WaitTasks(ctx, tDY1.TaskID))
 	dyItem, _, _ := libStore.GetItem("douyin:dynamic:" + dyTarget)
 
 	mu.Lock()
 	curImg = v2Img
 	mu.Unlock()
 	tDYForce, err := mgr.EnqueueDouyinWork(WithForceOverwrite(ctx), DouyinWorkEnqueueRequest{AwemeID: dyTarget, Source: "manual"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if err := mgr.WaitTasks(ctx, tDYForce.TaskID); err != nil {
 		t.Fatalf("Douyin ForceOverwrite failed: %v", err)
 	}
@@ -503,9 +466,7 @@ func TestForceOverwriteAcrossSitesAndDegradedRefusal(t *testing.T) {
 	imgMode = "404"
 	mu.Unlock()
 	tDY404, err := mgr.EnqueueDouyinWork(WithForceOverwrite(ctx), DouyinWorkEnqueueRequest{AwemeID: dyTarget, Source: "manual"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if waitErr := mgr.WaitTasks(ctx, tDY404.TaskID); !errors.Is(waitErr, ErrRemoteDegradedRefused) {
 		t.Fatalf("expected ErrRemoteDegradedRefused on Douyin ForceOverwrite 404, got %v", waitErr)
 	}
@@ -528,21 +489,13 @@ func TestForceOverwriteAcrossSitesAndDegradedRefusal(t *testing.T) {
 func TestForceOverwriteBilibiliVideoAndDegradedRefusal(t *testing.T) {
 	t.Parallel()
 	v1Bytes, err := BuildSyntheticVideoM4S(60, 30)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	v2Bytes, err := BuildSyntheticVideoM4S(90, 30)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	a1Bytes, err := BuildSyntheticAudioM4S(94)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	a2Bytes, err := BuildSyntheticAudioM4S(141)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	coverV1 := makeWatermarkTestJPEG(t, 40, 30, color.RGBA{R: 200, G: 60, B: 60, A: 255})
 	coverV2 := makeWatermarkTestJPEG(t, 44, 34, color.RGBA{R: 40, G: 160, B: 220, A: 255})
 
@@ -665,9 +618,7 @@ func TestForceOverwriteBilibiliVideoAndDegradedRefusal(t *testing.T) {
 
 	mgr, libStore, srv := setupDownloadEnv(t, mux, 2)
 	srvURL = srv.URL
-	if err := mgr.Start(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, mgr.Start(context.Background()))
 	defer mgr.Stop()
 
 	ctx := context.Background()
@@ -683,9 +634,7 @@ func TestForceOverwriteBilibiliVideoAndDegradedRefusal(t *testing.T) {
 		t.Fatalf("GetItem V1: ok=%v err=%v", ok, err)
 	}
 	p1Before, err := os.ReadFile(filepath.Join(biliItem.ItemDir, "P01.mp4"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	covBefore, _ := os.ReadFile(filepath.Join(biliItem.ItemDir, "cover.jpg"))
 	if !bytes.Equal(covBefore, coverV1) {
 		t.Fatal("expected V1 cover")
@@ -703,9 +652,7 @@ func TestForceOverwriteBilibiliVideoAndDegradedRefusal(t *testing.T) {
 		t.Fatalf("Bilibili ForceOverwrite failed: %v", err)
 	}
 	p1After, err := os.ReadFile(filepath.Join(biliItem.ItemDir, "P01.mp4"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	covAfter, _ := os.ReadFile(filepath.Join(biliItem.ItemDir, "cover.jpg"))
 	if bytes.Equal(p1After, p1Before) {
 		t.Fatal("Bilibili ForceOverwrite did not overwrite P01.mp4 with fresh V2 stream")
@@ -776,15 +723,9 @@ func TestBackfillWeiboMultiSlotMidAbortNoOrphanAndRetrySucceeds(t *testing.T) {
 
 	itemDir := filepath.Join(cacheDir, "weibo", "100001", "posts", "5099000000000001")
 	imgDir := filepath.Join(itemDir, "images")
-	if err := os.MkdirAll(imgDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(imgDir, "01.jpg"), orig1, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(imgDir, "02.jpg"), orig2, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(imgDir, 0o700))
+	testutil.NoError(t, os.WriteFile(filepath.Join(imgDir, "01.jpg"), orig1, 0o600))
+	testutil.NoError(t, os.WriteFile(filepath.Join(imgDir, "02.jpg"), orig2, 0o600))
 	saved, err := libStore.SaveItem(itemDir, library.ItemMetadata{
 		Site:                 "weibo",
 		Kind:                 "dynamic",
@@ -805,9 +746,7 @@ func TestBackfillWeiboMultiSlotMidAbortNoOrphanAndRetrySucceeds(t *testing.T) {
 			{Index: 2, Kind: "image", Image: "images/02.jpg", MediaID: "002multiB"},
 		},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	// Run 1: slot 1 downloads OK, slot 2 hits 429 -> must NOT leave orphan 01_nowm.jpg in itemDir and must NOT stamp v3.
 	_, err1 := mgr.BackfillWeiboNoWMCompanions(context.Background(), saved.ItemKey, site.WeiboMediaTransport("Mozilla/5.0 Test", false), nil, nil)

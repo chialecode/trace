@@ -10,15 +10,14 @@ import (
 	"time"
 
 	"trace.invalid/trace/internal/library"
+	"trace.invalid/trace/internal/testutil"
 	"trace.invalid/trace/internal/transfer"
 )
 
 func transferTestBackend(t *testing.T) *Backend {
 	t.Helper()
 	b, err := NewBackend(Options{Locations: testLocations(t), Desktop: NewMockDesktop(), DisableBgWorkers: true})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	t.Cleanup(func() { _ = b.Close() })
 	return b
 }
@@ -53,13 +52,9 @@ func TestTransferJobsExportEverythingAndImportElsewhere(t *testing.T) {
 	for i := 1; i <= 5; i++ {
 		id := fmt.Sprintf("BV1tr%05d", i)
 		dir := filepath.Join(src.lib.CacheDir(), "bilibili", "1001", "video", id)
-		if err := os.MkdirAll(dir, 0o700); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.MkdirAll(dir, 0o700))
 		data := []byte("合成视频 " + id)
-		if err := os.WriteFile(filepath.Join(dir, "P01.mp4"), data, 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.WriteFile(filepath.Join(dir, "P01.mp4"), data, 0o600))
 		sum := sha256.Sum256(data)
 		meta := library.ItemMetadata{Version: 1, ID: "video:" + id, Site: "bilibili", Kind: "video", Title: "合成 " + id, Status: "complete",
 			Author: library.ItemAuthor{Mid: 1001, Name: "合成作者"},
@@ -73,9 +68,7 @@ func TestTransferJobsExportEverythingAndImportElsewhere(t *testing.T) {
 	}
 	out := filepath.Join(t.TempDir(), "export")
 	job, err := src.StartExport(out, library.FeedFilter{})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	done := waitTransfer(t, src, job.ID, TransferDone)
 	if done.Export == nil || done.Export.Items != 5 || done.Export.Files != 5 {
 		t.Fatalf("export summary = %+v", done.Export)
@@ -83,9 +76,7 @@ func TestTransferJobsExportEverythingAndImportElsewhere(t *testing.T) {
 
 	dst := transferTestBackend(t)
 	scan, err := dst.StartImportScan(out)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	ready := waitTransfer(t, dst, scan.ID, TransferReady)
 	if ready.Counts[transfer.CategoryNew] != 5 {
 		t.Fatalf("scan counts = %v", ready.Counts)
@@ -110,13 +101,9 @@ func TestTransferJobsExportEverythingAndImportElsewhere(t *testing.T) {
 
 	// A ready plan that is dropped cannot be imported.
 	again, err := dst.StartImportScan(out)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	waitTransfer(t, dst, again.ID, TransferReady)
-	if err := dst.CancelTransfer(again.ID); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, dst.CancelTransfer(again.ID))
 	if _, ok := dst.ImportPlan(again.ID); ok {
 		t.Fatal("dropped plan still available")
 	}
@@ -155,13 +142,9 @@ func TestTransferJobsBatchExportSelectedItemsAndChunking(t *testing.T) {
 	for i := 1; i <= 5; i++ {
 		id := fmt.Sprintf("BV1bx%05d", i)
 		dir := filepath.Join(src.lib.CacheDir(), "bilibili", "1001", "video", id)
-		if err := os.MkdirAll(dir, 0o700); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.MkdirAll(dir, 0o700))
 		data := []byte("批量导出样本 " + id)
-		if err := os.WriteFile(filepath.Join(dir, "P01.mp4"), data, 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.WriteFile(filepath.Join(dir, "P01.mp4"), data, 0o600))
 		sum := sha256.Sum256(data)
 		meta := library.ItemMetadata{
 			Version: 1, ID: "video:" + id, Site: "bilibili", Kind: "video", Title: "样本 " + id, Status: "complete",
@@ -170,9 +153,7 @@ func TestTransferJobsBatchExportSelectedItemsAndChunking(t *testing.T) {
 			Media:  []library.MediaFile{{Role: "video", Path: "P01.mp4", Bytes: int64(len(data)), SHA256: hex.EncodeToString(sum[:])}},
 		}
 		saved, err := src.lib.SaveItem(dir, meta)
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		keys = append(keys, saved.ItemKey)
 	}
 
@@ -190,9 +171,7 @@ func TestTransferJobsBatchExportSelectedItemsAndChunking(t *testing.T) {
 	// Verify only the 3 selected items are imported into a fresh destination library.
 	dst := transferTestBackend(t)
 	scan, err := dst.StartImportScan(out)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	ready := waitTransfer(t, dst, scan.ID, TransferReady)
 	if ready.Counts[transfer.CategoryNew] != 3 {
 		t.Fatalf("imported scan counts = %v, want 3 new items", ready.Counts)

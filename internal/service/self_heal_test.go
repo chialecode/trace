@@ -22,6 +22,7 @@ import (
 	"trace.invalid/trace/internal/settings"
 	"trace.invalid/trace/internal/site"
 	"trace.invalid/trace/internal/storage"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func makeSelfHealJPEG(t *testing.T, w, h int, c color.RGBA) []byte {
@@ -58,19 +59,13 @@ func makeSelfHealMP4(t *testing.T, frames int) []byte {
 	vp := filepath.Join(tmp, "v.m4s")
 	ap := filepath.Join(tmp, "a.m4s")
 	out := filepath.Join(tmp, "out.mp4")
-	if err := os.WriteFile(vp, vBytes, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(ap, aBytes, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(vp, vBytes, 0o600))
+	testutil.NoError(t, os.WriteFile(ap, aBytes, 0o600))
 	if _, err := download.MuxDASHFiles(vp, ap, out); err != nil {
 		t.Fatalf("MuxDASHFiles: %v", err)
 	}
 	raw, err := os.ReadFile(out)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	return raw
 }
 
@@ -81,12 +76,8 @@ func sha256HexSelfHealTest(b []byte) string {
 
 func writeTestBytes(t *testing.T, p string, data []byte) {
 	t.Helper()
-	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(p, data, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(filepath.Dir(p), 0o700))
+	testutil.NoError(t, os.WriteFile(p, data, 0o600))
 }
 
 func TestStartupStockSelfHealFourScenariosAndOneTimeMarker(t *testing.T) {
@@ -103,21 +94,15 @@ func TestStartupStockSelfHealFourScenariosAndOneTimeMarker(t *testing.T) {
 		CredentialsDir:  filepath.Join(dataDir, "credentials"),
 		LogsDir:         filepath.Join(dataDir, "logs"),
 	}
-	if err := appdirs.EnsureDirectories(loc); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, appdirs.EnsureDirectories(loc))
 
 	// Seed settings.json, library.db, and 6 pre-existing items BEFORE NewBackend runs.
 	setStore, _, _, err := settings.Open(filepath.Join(dataDir, "settings.json"), cacheDir)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	_ = setStore
 
 	db, _, _, err := storage.OpenSQLite(filepath.Join(dataDir, "library.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	libStore, err := library.OpenWithOptions(db, cacheDir, dataDir, library.OpenOptions{DeferSwapRecovery: true})
 	if err != nil {
 		db.Close()
@@ -589,18 +574,12 @@ func TestProbeImageForAdoptRejectsExpiredPlaceholderGIFsAndAllowsGenuineGIFs(t *
 			CredentialsDir:  filepath.Join(dataDir, "credentials"),
 			LogsDir:         filepath.Join(dataDir, "logs"),
 		}
-		if err := appdirs.EnsureDirectories(loc); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, appdirs.EnsureDirectories(loc))
 		setStore, _, _, err := settings.Open(filepath.Join(dataDir, "settings.json"), cacheDir)
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		_ = setStore
 		db, _, _, err := storage.OpenSQLite(filepath.Join(dataDir, "library.db"))
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		libStore, err := library.OpenWithOptions(db, cacheDir, dataDir, library.OpenOptions{DeferSwapRecovery: true})
 		if err != nil {
 			db.Close()

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 )
@@ -71,24 +72,43 @@ func PublishBundleWith(srcDir, destDir, sumsName string, names []string, pruneOl
 	if err != nil {
 		return err
 	}
+	// Windows treats the old trace.exe and TRACE.exe as one registered
+	// file. Back it up using the old manifest spelling for rollback.
+	key := func(name string) string {
+		if runtime.GOOS == "windows" {
+			return strings.ToLower(name)
+		}
+		return name
+	}
+	owned := make(map[string]string, len(registered))
+	for name := range registered {
+		if owned[key(name)] != "" {
+			return fmt.Errorf("duplicate registered package file %s", name)
+		}
+		owned[key(name)] = name
+	}
 	replacing := make(map[string]bool, len(names))
 	for _, name := range names {
-		if !validBundleName(name) || replacing[name] {
+		if !validBundleName(name) || replacing[key(name)] {
 			return fmt.Errorf("invalid or repeated package filename %q", name)
 		}
-		replacing[name] = true
+		replacing[key(name)] = true
 		if info, err := os.Lstat(filepath.Join(srcDir, name)); err != nil || !info.Mode().IsRegular() {
 			return fmt.Errorf("missing or non-regular package input %s", name)
 		}
-		if _, err := os.Lstat(filepath.Join(destDir, name)); err == nil && !registered[name] {
-			return fmt.Errorf("refusing to replace unregistered package file %s", name)
+		if dst, err := os.Lstat(filepath.Join(destDir, name)); err == nil && !registered[name] {
+			previous := owned[key(name)]
+			original, statErr := os.Lstat(filepath.Join(destDir, previous))
+			if previous == "" || statErr != nil || !os.SameFile(dst, original) {
+				return fmt.Errorf("refusing to replace unregistered package file %s", name)
+			}
 		} else if err != nil && !os.IsNotExist(err) {
 			return err
 		}
 	}
 	var oldNames []string
 	for name := range registered {
-		if !pruneOld && !replacing[name] {
+		if !pruneOld && !replacing[key(name)] {
 			continue
 		}
 		info, err := os.Lstat(filepath.Join(destDir, name))

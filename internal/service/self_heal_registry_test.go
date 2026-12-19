@@ -15,6 +15,7 @@ import (
 
 	"trace.invalid/trace/internal/library"
 	"trace.invalid/trace/internal/storage"
+	"trace.invalid/trace/internal/testutil"
 )
 
 type syntheticStockMetadataPass struct {
@@ -194,21 +195,15 @@ func TestStockMetadataHealRunnerCoalescesMultiplePassesSingleReadAndSave(t *test
 	// the single disk read extracts RawMediaSources once and shares it with all passes.
 	manifestPath := filepath.Join(itemBoth.ItemDir, "item.json")
 	rawBytes, err := os.ReadFile(manifestPath)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	var doc map[string]any
-	if err := json.Unmarshal(rawBytes, &doc); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, json.Unmarshal(rawBytes, &doc))
 	if mediaList, ok := doc["media"].([]any); ok && len(mediaList) > 0 {
 		mObj, _ := mediaList[0].(map[string]any)
 		mObj["source"] = "https://example.invalid/legacy-media-token"
 	}
 	patched, err := json.MarshalIndent(doc, "", "  ")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	writeTestBytes(t, manifestPath, patched)
 
 	// Also seed a live item and deliberately include it in the slice passed to
@@ -223,9 +218,7 @@ func TestStockMetadataHealRunnerCoalescesMultiplePassesSingleReadAndSave(t *test
 		Author: library.ItemAuthor{Mid: 901, UID: "901", Name: "RegistryCreator"},
 		Media:  []library.MediaFile{{Role: "video", Path: "part-001.mp4", Bytes: int64(len(mp4)), SHA256: sha256HexSelfHealTest(mp4)}},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	var (
 		mu             sync.Mutex
@@ -402,13 +395,9 @@ func TestStockMetadataHealRunnerCoalescesMultiplePassesSingleReadAndSave(t *test
 
 	// All 3 markers persisted in self-heal.json v1.
 	rawSH, err := os.ReadFile(filepath.Join(dataDir, selfHealFileName))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	var shDoc selfHealFile
-	if err := json.Unmarshal(rawSH, &shDoc); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, json.Unmarshal(rawSH, &shDoc))
 	if shDoc.Version != selfHealSchemaVersion {
 		t.Fatalf("self-heal.json version = %d, want %d", shDoc.Version, selfHealSchemaVersion)
 	}
@@ -440,9 +429,7 @@ func TestStockMetadataHealRunnerCancelNeverMarksCompletion(t *testing.T) {
 			Author: library.ItemAuthor{Mid: 902, UID: "902", Name: "CancelCreator"},
 			Media:  []library.MediaFile{{Role: "image", Path: "images/01.jpg", Bytes: int64(len(img)), SHA256: imgSHA, Width: 32, Height: 32}},
 		})
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		return saved
 	}
 	item1 := seedItem("990201")
@@ -554,9 +541,7 @@ func TestStockMetadataHealRunnerSkipsDisabledCompletedAndFailedPreparePasses(t *
 	b, _, cacheDir := newIdleSelfHealTestBackend(t, now)
 
 	// Pre-mark one synthetic pass as already completed with custom stats.
-	if err := b.selfHeal.markCompleted("test_already_done_v1", map[string]int{"kept": 7}); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, b.selfHeal.markCompleted("test_already_done_v1", map[string]int{"kept": 7}))
 	prevDoneRec, ok := b.selfHeal.marker("test_already_done_v1")
 	if !ok {
 		t.Fatal("failed to read pre-seeded marker")
@@ -571,9 +556,7 @@ func TestStockMetadataHealRunnerSkipsDisabledCompletedAndFailedPreparePasses(t *
 		Author: library.ItemAuthor{Mid: 903, UID: "903", Name: "SkipCreator"},
 		Media:  []library.MediaFile{{Role: "image", Path: "images/01.jpg", Bytes: int64(len(img)), SHA256: sha256HexSelfHealTest(img), Width: 32, Height: 32}},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	passAlreadyDone := &syntheticStockMetadataPass{
 		marker:     "test_already_done_v1",
@@ -781,14 +764,10 @@ func TestStockMetadataHealRunnerRealPassesCoalesceAndNewBackendNonBlocking(t *te
 			selfHealMarkerHashMismatchLocalModifiedV1: {CompletedAt: now.Add(-24 * time.Hour).Format(time.RFC3339)},
 		},
 	}
-	if err := storage.WriteJSONAtomic(filepath.Join(dataDir, selfHealFileName), preMarkers, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, storage.WriteJSONAtomic(filepath.Join(dataDir, selfHealFileName), preMarkers, 0o600))
 
 	db, _, _, err := storage.OpenSQLite(filepath.Join(dataDir, "library.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	libStore, err := library.OpenWithOptions(db, cacheDir, dataDir, library.OpenOptions{DeferSwapRecovery: true})
 	if err != nil {
 		db.Close()

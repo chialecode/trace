@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"trace.invalid/trace/internal/subscription"
+	"trace.invalid/trace/internal/testutil"
 	"trace.invalid/trace/internal/uistate"
 )
 
@@ -48,14 +49,10 @@ func seedPolicyFilterSubs(t *testing.T, app *App) [5]subscription.Subscription {
 			[]subscription.AccountRef{{Site: sp.site, UID: sp.uid, Name: sp.acctName}},
 			subscription.EmptySubRules(),
 		)
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		if len(sp.tags) > 0 {
 			created, err = app.backend.SetSubscriptionTags(created.ID, sp.tags)
-			if err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, err)
 		}
 		subs[i] = created
 	}
@@ -85,9 +82,7 @@ func TestSubscriptionsPolicyFilterBarActionBarAndNonPollution(t *testing.T) {
 	}
 
 	// Expand policy filter bar: defaults to 未开启 mode with live counts.
-	if err := tt.Click("订阅策略筛选开关"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("订阅策略筛选开关"))
 	tt.Frame()
 	if !hasLabel(tt, "订阅策略筛选栏") {
 		t.Fatal("policy filter panel did not expand on click")
@@ -101,9 +96,7 @@ func TestSubscriptionsPolicyFilterBarActionBarAndNonPollution(t *testing.T) {
 	}
 
 	// Filter by missing auto_record -> matches 4 subs, hides 全档UP, shows action bar.
-	if err := tt.Click("策略筛选标签：" + subscription.TagAutoRecord); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("策略筛选标签："+subscription.TagAutoRecord))
 	tt.Frame()
 	if gridHas(subs[0]) || !gridHas(subs[1]) || !gridHas(subs[2]) || !gridHas(subs[3]) || !gridHas(subs[4]) {
 		t.Fatalf("missing auto_record filter mismatch; texts=%v", tt.Texts())
@@ -114,42 +107,30 @@ func TestSubscriptionsPolicyFilterBarActionBarAndNonPollution(t *testing.T) {
 
 	// Regression: editing the search box while policy filter is active must update the toggle button count
 	// on the very same frame (no 1-keystroke lag vs action bar and grid).
-	if err := tt.Click("订阅搜索过滤框"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("订阅搜索过滤框"))
 	tt.Type("追更")
 	if !tt.HasText("策略：缺 开播录制 · 1") || !tt.HasText("共 1 个订阅未开启「开播录制」") || !gridHas(subs[2]) || gridHas(subs[1]) {
 		t.Fatalf("toggle button count lagged behind search edit: texts=%v", tt.Texts())
 	}
-	if err := tt.Click("清除订阅搜索"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("清除订阅搜索"))
 	tt.Frame()
 	if !tt.HasText("策略：缺 开播录制 · 4") || !tt.HasText("共 4 个订阅未开启「开播录制」") {
 		t.Fatalf("toggle button count did not restore after clearing search: texts=%v", tt.Texts())
 	}
 
 	// Multi-select in 未开启 mode = missing ANY selected tag.
-	if err := tt.Click("策略筛选标签：" + subscription.TagAutoRecord); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("策略筛选标签："+subscription.TagAutoRecord))
 	tt.Frame()
-	if err := tt.Click("策略筛选标签：" + subscription.TagScheduledCheck); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("策略筛选标签："+subscription.TagScheduledCheck))
 	tt.Frame()
-	if err := tt.Click("策略筛选标签：" + subscription.TagCacheDraw); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("策略筛选标签："+subscription.TagCacheDraw))
 	tt.Frame()
 	if gridHas(subs[0]) || gridHas(subs[1]) || gridHas(subs[2]) || !gridHas(subs[3]) || !gridHas(subs[4]) {
 		t.Fatalf("multi-select 未开启 (missing ANY) filter mismatch; texts=%v", tt.Texts())
 	}
 
 	// Switch to 已开启 mode keeping selected tags -> multi-select intersection (has ALL selected).
-	if err := tt.Click("策略筛选模式：已开启"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("策略筛选模式：已开启"))
 	tt.Frame()
 	if !gridHas(subs[0]) || !gridHas(subs[1]) || !gridHas(subs[2]) || gridHas(subs[3]) || gridHas(subs[4]) {
 		t.Fatalf("multi-select 已开启 (has ALL) filter mismatch; texts=%v", tt.Texts())
@@ -159,9 +140,7 @@ func TestSubscriptionsPolicyFilterBarActionBarAndNonPollution(t *testing.T) {
 	}
 
 	// Clicking action bar in 已开启 mode opens MultiTagBatchDialog pre-filled with remove + selected tags + 3 matched subs.
-	if err := tt.Click("策略筛选批量操作"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("策略筛选批量操作"))
 	tt.Frame()
 	if !app.MultiTagBatch.Open ||
 		app.MultiTagBatch.Mode != subscription.TagBatchRemove ||
@@ -179,21 +158,13 @@ func TestSubscriptionsPolicyFilterBarActionBarAndNonPollution(t *testing.T) {
 	tt.Frame()
 
 	// Switch back to 未开启 -> reset -> select auto_record -> open batch dialog -> apply to all 4 matched subs.
-	if err := tt.Click("重置策略筛选"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("重置策略筛选"))
 	tt.Frame()
-	if err := tt.Click("策略筛选模式：未开启"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("策略筛选模式：未开启"))
 	tt.Frame()
-	if err := tt.Click("策略筛选标签：" + subscription.TagAutoRecord); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("策略筛选标签："+subscription.TagAutoRecord))
 	tt.Frame()
-	if err := tt.Click("策略筛选批量操作"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("策略筛选批量操作"))
 	tt.Frame()
 	if !app.MultiTagBatch.Open ||
 		app.MultiTagBatch.Mode != subscription.TagBatchAdd ||
@@ -203,34 +174,26 @@ func TestSubscriptionsPolicyFilterBarActionBarAndNonPollution(t *testing.T) {
 		t.Fatalf("未开启 action bar prefill mismatch: mode=%q filter=%q tags=%v subs=%v",
 			app.MultiTagBatch.Mode, app.MultiTagBatch.Filter, app.MultiTagBatch.SelectedTags, app.MultiTagBatch.SelectedSubs)
 	}
-	if err := tt.Click("确认批量设置标签"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("确认批量设置标签"))
 	tt.Frame()
 
 	// All 5 subs now have auto_record, so 未开启 -> auto_record shows empty state with reset action.
 	if !tt.HasText("没有符合当前筛选条件的订阅") || !hasLabel(tt, "空态重置策略筛选") {
 		t.Fatalf("expected policy filter empty state after batch adding auto_record; texts=%v", tt.Texts())
 	}
-	if err := tt.Click("空态重置策略筛选"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("空态重置策略筛选"))
 	tt.Frame()
 	if !gridHas(subs[0]) || !gridHas(subs[4]) {
 		t.Fatalf("reset did not restore full list; texts=%v", tt.Texts())
 	}
 
 	// 按预设 -> 自定义 now matches 追更UP, 纯看UP, 手动UP (3 subs); 老六标UP graduated to full_archive!
-	if err := tt.Click("策略筛选模式：按预设"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("策略筛选模式：按预设"))
 	tt.Frame()
 	if !tt.HasText("完整存档 · 2") || !tt.HasText("自定义 · 3") {
 		t.Fatalf("preset counts after batch add mismatch; texts=%v", tt.Texts())
 	}
-	if err := tt.Click("策略筛选预设：" + subscription.PresetCustom); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("策略筛选预设："+subscription.PresetCustom))
 	tt.Frame()
 	if gridHas(subs[0]) || gridHas(subs[1]) || !gridHas(subs[2]) || !gridHas(subs[3]) || !gridHas(subs[4]) {
 		t.Fatalf("preset=custom filter mismatch; texts=%v", tt.Texts())
@@ -306,13 +269,9 @@ func TestSettingsCacheTagsCountsShortcutsAndCustomPresetJump(t *testing.T) {
 	var seeded [3]subscription.Subscription
 	for i, s := range seed {
 		created, err := app.backend.CreateSubscription(s.name, "", []subscription.AccountRef{{Site: "bilibili", UID: s.uid, Name: s.name}}, subscription.EmptySubRules())
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		created, err = app.backend.SetSubscriptionTags(created.ID, s.tags)
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		seeded[i] = created
 	}
 	app.RefreshData()
@@ -354,9 +313,7 @@ func TestSettingsCacheTagsCountsShortcutsAndCustomPresetJump(t *testing.T) {
 	}
 
 	// Click 看未开启 (2) -> opens RuleBatchDialog directly on 当前未开启 (2), hiding 全档A while preserving its selection count.
-	if err := tt.Click("查看未开启标签订阅：" + subscription.TagAutoRecord); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("查看未开启标签订阅："+subscription.TagAutoRecord))
 	tt.Frame()
 	if !app.RuleBatch.Open || app.RuleBatch.Filter != ruleBatchFilterUnchecked {
 		t.Fatalf("看未开启 did not open RuleBatch on unchecked filter: open=%v filter=%q", app.RuleBatch.Open, app.RuleBatch.Filter)
@@ -370,9 +327,7 @@ func TestSettingsCacheTagsCountsShortcutsAndCustomPresetJump(t *testing.T) {
 	// Click 自定义 · 1 -> clears any stale /subscriptions search query and jumps to /subscriptions filtered by PresetCustom.
 	app.SubSearchQuery = "不存在的旧关键词"
 	app.fs().subSearchApplied = "不存在的旧关键词"
-	if err := tt.Click("查看自定义预设订阅"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("查看自定义预设订阅"))
 	tt.Frame()
 	if app.CurrentRoute != RouteSubscriptions || app.SubSearchQuery != "" || app.fs().subSearchApplied != "" || !hasLabel(tt, "订阅策略筛选栏") ||
 		hasLabel(tt, "选择订阅 "+seeded[0].ID) || hasLabel(tt, "选择订阅 "+seeded[2].ID) || !hasLabel(tt, "选择订阅 "+seeded[1].ID) {
@@ -384,9 +339,7 @@ func TestSettingsCacheTagsCountsShortcutsAndCustomPresetJump(t *testing.T) {
 	app.SettingsCategory = "rules"
 	app.Navigate(RouteSettings)
 	tt.Frame()
-	if err := tt.Click("快速应用预设：" + subscription.PresetFullArchive); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("快速应用预设："+subscription.PresetFullArchive))
 	tt.Frame()
 	if !app.MultiTagBatch.Open || app.MultiTagBatch.Mode != subscription.TagBatchReplace || len(app.MultiTagBatch.SelectedTags) != 7 || !app.MultiTagBatch.SelectedTags[subscription.TagAutoRecord] {
 		t.Fatalf("完整存档 quick preset did not prefill all 7 tags: mode=%q tags=%v", app.MultiTagBatch.Mode, app.MultiTagBatch.SelectedTags)
@@ -427,14 +380,10 @@ func TestBatchDialogsSavedStateNonJumpingFilterAndAtomicApply(t *testing.T) {
 	var subs [4]subscription.Subscription
 	for i, s := range seed {
 		created, err := app.backend.CreateSubscription(s.name, "", []subscription.AccountRef{{Site: "bilibili", UID: s.uid, Name: s.name}}, subscription.EmptySubRules())
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		if len(s.tags) > 0 {
 			created, err = app.backend.SetSubscriptionTags(created.ID, s.tags)
-			if err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, err)
 		}
 		subs[i] = created
 	}
@@ -446,64 +395,48 @@ func TestBatchDialogsSavedStateNonJumpingFilterAndAtomicApply(t *testing.T) {
 	tt.Frame()
 
 	// Part A: RuleBatchDialog saved-state non-jumping filter.
-	if err := tt.Click("管理标签订阅：" + subscription.TagAutoRecord); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("管理标签订阅："+subscription.TagAutoRecord))
 	tt.Frame()
 	if !tt.HasText("全部 (4)") || !tt.HasText("当前未开启 (3)") || !tt.HasText("当前已开启 (1)") {
 		t.Fatalf("expected RuleBatch saved-state filter pills; texts=%v", tt.Texts())
 	}
 
-	if err := tt.Click("单标签筛选：未开启"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("单标签筛选：未开启"))
 	tt.Frame()
 	if tt.HasText("甲全档") || !tt.HasText("乙六标") || !tt.HasText("丙纯看") || !tt.HasText("丁手动") {
 		t.Fatalf("RuleBatch unchecked filter list mismatch; texts=%v", tt.Texts())
 	}
 
 	// Checking 乙六标 MUST NOT hide/jump it out of 当前未开启, and saved counts stay fixed.
-	if err := tt.Click("勾选规则订阅：乙六标"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("勾选规则订阅：乙六标"))
 	tt.Frame()
 	if !tt.HasText("乙六标") || !tt.HasText("当前未开启 (3)") || !tt.HasText("已选 2 个") {
 		t.Fatalf("checking row in 当前未开启 jumped or broke saved-state count; texts=%v", tt.Texts())
 	}
 
 	// Unchecking immediately works without hunting for the row elsewhere.
-	if err := tt.Click("勾选规则订阅：乙六标"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("勾选规则订阅：乙六标"))
 	tt.Frame()
 	if !tt.HasText("乙六标") || !tt.HasText("已选 1 个") {
 		t.Fatalf("unchecking row in 当前未开启 failed; texts=%v", tt.Texts())
 	}
 
 	// 全选 / 全不选 affect ONLY visible rows while preserving hidden saved-enabled 甲全档.
-	if err := tt.Click("全选"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("全选"))
 	tt.Frame()
 	if !tt.HasText("已选 4 个") {
 		t.Fatalf("全选 on visible 3 + hidden 1 should select 4; texts=%v", tt.Texts())
 	}
-	if err := tt.Click("全不选"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("全不选"))
 	tt.Frame()
 	if !tt.HasText("已选 1 个") || !app.RuleBatch.Selected[subs[0].ID] {
 		t.Fatalf("全不选 should only clear visible rows and preserve hidden 甲全档; texts=%v selected=%v", tt.Texts(), app.RuleBatch.Selected)
 	}
 
 	// Check 乙六标 and apply -> 1 atomic write enabling auto_record on 甲全档 + 乙六标.
-	if err := tt.Click("勾选规则订阅：乙六标"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("勾选规则订阅：乙六标"))
 	tt.Frame()
-	if err := tt.Click("应用到 2 个订阅"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("应用到 2 个订阅"))
 	tt.Frame()
 	if spy.perTagCalls != 1 {
 		t.Fatalf("expected 1 atomic SetTagSubscriptions call, got %d", spy.perTagCalls)
@@ -514,67 +447,49 @@ func TestBatchDialogsSavedStateNonJumpingFilterAndAtomicApply(t *testing.T) {
 	}
 
 	// Part B: MultiTagBatchDialog context filter across add / remove / replace + Quick Preset clean overwrite.
-	if err := tt.Click("打开批量设置订阅标签"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("打开批量设置订阅标签"))
 	tt.Frame()
-	if err := tt.Click("批量选择标签：自动缓存转发"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("批量选择标签：自动缓存转发"))
 	tt.Frame()
 	if !tt.HasText("仅看缺少所选 (2)") {
 		t.Fatalf("expected add-mode context filter count 2; texts=%v", tt.Texts())
 	}
-	if err := tt.Click("批量订阅筛选：情境"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("批量订阅筛选：情境"))
 	tt.Frame()
 	if tt.HasText("甲全档") || tt.HasText("乙六标") || !tt.HasText("丙纯看") || !tt.HasText("丁手动") {
 		t.Fatalf("MultiTagBatch add context filter mismatch; texts=%v", tt.Texts())
 	}
 	// Checking 丙纯看 MUST NOT jump/hide it!
-	if err := tt.Click("勾选批量订阅：丙纯看"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("勾选批量订阅：丙纯看"))
 	tt.Frame()
 	if !tt.HasText("丙纯看") {
 		t.Fatal("checking row in MultiTagBatch context filter jumped out of view")
 	}
 
 	// Switch to remove mode -> context pill updates to 仅看已含所选 (2) showing 甲全档, 乙六标.
-	if err := tt.Click("批量模式：remove"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("批量模式：remove"))
 	tt.Frame()
 	if !tt.HasText("仅看已含所选 (2)") || !tt.HasText("甲全档") || !tt.HasText("乙六标") || tt.HasText("丙纯看") {
 		t.Fatalf("MultiTagBatch remove context filter mismatch; texts=%v", tt.Texts())
 	}
 
 	// Switch to replace mode and click Quick Preset follow_cache -> replaces tags cleanly (no stale auto_record or cache_forward).
-	if err := tt.Click("批量模式：replace"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("批量模式：replace"))
 	tt.Frame()
-	if err := tt.Click("批量选择预设：" + subscription.PresetFollowCache); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("批量选择预设："+subscription.PresetFollowCache))
 	tt.Frame()
 	if app.MultiTagBatch.SelectedTags[subscription.TagAutoRecord] || app.MultiTagBatch.SelectedTags[subscription.TagCacheForward] || !tt.HasText("仅看与目标不同 (4)") {
 		t.Fatalf("follow_cache quick preset leaked tags or stale count: tags=%v texts=%v", app.MultiTagBatch.SelectedTags, tt.Texts())
 	}
 
 	// Click Quick Preset full_archive -> all 7 tags selected, count immediately reflects 2 differing subs (丙纯看, 丁手动).
-	if err := tt.Click("批量选择预设：" + subscription.PresetFullArchive); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("批量选择预设："+subscription.PresetFullArchive))
 	tt.Frame()
 	if !app.MultiTagBatch.SelectedTags[subscription.TagAutoRecord] || len(app.MultiTagBatch.SelectedTags) != 7 || !tt.HasText("仅看与目标不同 (2)") {
 		t.Fatalf("full_archive quick preset mismatch: tags=%v texts=%v", app.MultiTagBatch.SelectedTags, tt.Texts())
 	}
 	// 丙纯看 is still checked from earlier; apply replaces 丙纯看 to all 7 tags in 1 atomic write.
-	if err := tt.Click("确认批量设置标签"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("确认批量设置标签"))
 	tt.Frame()
 	if spy.multiCalls != 1 {
 		t.Fatalf("expected 1 atomic BatchUpdateSubscriptionsTags call, got %d", spy.multiCalls)

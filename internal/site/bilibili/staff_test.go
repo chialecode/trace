@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"testing"
+
+	"trace.invalid/trace/internal/testutil"
 )
 
 // DEC-056 ②: the members of a collaboration video (联合投稿) come from
@@ -26,9 +28,7 @@ func TestVideoDetailParsesCollaborationStaff(t *testing.T) {
 	})
 	client, _, _ := newTestLoggedClient(t, mux, -1)
 	vd, err := client.VideoDetail(context.Background(), "BV1co411w7KC")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if len(vd.Staff) != 2 || vd.Staff[1].Mid != 777 || vd.Staff[1].Name != "Member" || vd.Staff[0].Face != "https://i0.hdslb.com/bfs/face/a.jpg" {
 		t.Fatalf("staff = %+v", vd.Staff)
 	}

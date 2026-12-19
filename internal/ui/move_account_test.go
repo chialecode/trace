@@ -19,6 +19,7 @@ import (
 	"trace.invalid/trace/internal/service"
 	"trace.invalid/trace/internal/site/bilibili"
 	"trace.invalid/trace/internal/subscription"
+	"trace.invalid/trace/internal/testutil"
 )
 
 type failingMoveBackend struct {
@@ -57,10 +58,10 @@ func newMoveTestEnv(t *testing.T) (*App, *service.Backend, *atomic.Int32, func()
 
 	root := t.TempDir()
 	loc := appdirs.Locations{
-		Channel:         "dev",
-		Mode:            "dev",
-		AppName:         "trace-dev",
-		DisplayName:     "TRACE Dev",
+		Channel:         "test",
+		Mode:            "installed",
+		AppName:         "trace-test",
+		DisplayName:     "TRACE Test",
 		DataDir:         filepath.Join(root, "data"),
 		DefaultCacheDir: filepath.Join(root, "cache"),
 		CredentialsDir:  filepath.Join(root, "data", "credentials"),
@@ -117,30 +118,22 @@ func TestMoveAccountFromSubscriptionDetailAllThreeSitesZeroNetwork(t *testing.T)
 		{Site: "douyin", UID: dyUID, UniqueID: "dy_ui_alpha", WebRID: "889900", Name: "抖音创作者甲"},
 		{Site: "weibo", UID: wbUID, Name: "微博创作者甲"},
 	}, subscription.SubRules{ScheduledCheck: true})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	subTargetA, err := raw.CreateSubscription("目标订阅甲", "包含摄影关键词", []subscription.AccountRef{
 		{Site: "bilibili", UID: "7002", Name: "已有号甲"},
 	}, subscription.DefaultSubRules())
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	subTargetB, err := raw.CreateSubscription("目标订阅乙", "科技专栏", []subscription.AccountRef{
 		{Site: "bilibili", UID: "7003", Name: "已有号乙"},
 	}, subscription.DefaultSubRules())
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	// Seed local cached items for all 3 accounts in subSrc so we verify content feed updates immediately.
 	lib := raw.LibraryStore()
 	saveCached := func(siteID, kind, id, uid, authorName, title string, mid, pubTs int64) {
 		t.Helper()
 		dir := filepath.Join(lib.CacheDir(), siteID, uid, id)
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.MkdirAll(dir, 0o755))
 		if _, err := lib.SaveItem(dir, library.ItemMetadata{
 			Site:   siteID,
 			Kind:   kind,
@@ -167,9 +160,7 @@ func TestMoveAccountFromSubscriptionDetailAllThreeSitesZeroNetwork(t *testing.T)
 	}
 
 	// Switch to "账号" tab (which triggers visible live check once on tab open).
-	if err := tt.Click("订阅标签：账号"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("订阅标签：账号"))
 	tt.Frame()
 	// Reset HTTP counter after the accounts tab settles so we strictly verify 0 network calls during all move flows!
 	siteHTTP.Store(0)
@@ -208,17 +199,13 @@ func TestMoveAccountFromSubscriptionDetailAllThreeSitesZeroNetwork(t *testing.T)
 	}
 
 	// Search filters target subscriptions (by note "科技专栏").
-	if err := tt.Click("更改关联搜索框"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("更改关联搜索框"))
 	tt.Type("科技专栏")
 	settle(tt, 2)
 	if _, ok := tt.Find("移到现有订阅：" + subTargetA.ID); ok {
 		t.Fatal("search did not filter out 目标订阅甲")
 	}
-	if err := tt.Click("移到现有订阅：" + subTargetB.ID); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("移到现有订阅："+subTargetB.ID))
 	tt.Frame()
 
 	if app.SubscribePicker.Open {
@@ -252,9 +239,7 @@ func TestMoveAccountFromSubscriptionDetailAllThreeSitesZeroNetwork(t *testing.T)
 	if !tt.HasText("更改关联：抖音创作者甲") || !tt.HasText("移到新建订阅“抖音创作者甲”") {
 		t.Fatal("missing Douyin move-to-new dialog header or primary button text")
 	}
-	if err := tt.Click("移到新建订阅"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("移到新建订阅"))
 	tt.Frame()
 
 	if app.SubscribePicker.Open {
@@ -277,9 +262,7 @@ func TestMoveAccountFromSubscriptionDetailAllThreeSitesZeroNetwork(t *testing.T)
 	if !tt.HasText("更改关联：B站创作者甲") {
 		t.Fatal("missing Bilibili move dialog title")
 	}
-	if err := tt.Click("移到现有订阅：" + subTargetA.ID); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("移到现有订阅："+subTargetA.ID))
 	tt.Frame()
 
 	if app.SubscribePicker.Open {
@@ -315,18 +298,14 @@ func TestMoveAccountFromAllAccountsAndEmptyOtherSubsAndErrorHandling(t *testing.
 		{Site: "bilibili", UID: "8101", Name: "独苗B站"},
 		{Site: "weibo", UID: "5000008102", Name: "独苗微博"},
 	}, subscription.DefaultSubRules())
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	app.RefreshData()
 	siteHTTP.Store(0)
 
 	app.Navigate(RouteSubscriptions)
 	tt := newTestTester(app.View, 1280, 860)
 	tt.Frame()
-	if err := tt.Click("订阅侧栏：全部账号"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("订阅侧栏：全部账号"))
 	tt.Frame()
 	// Reset HTTP counter after leaving the subscriptions grid so we strictly verify 0 network calls on 全部账号 and all moves!
 	siteHTTP.Store(0)
@@ -346,9 +325,7 @@ func TestMoveAccountFromAllAccountsAndEmptyOtherSubsAndErrorHandling(t *testing.
 		BackendAPI:   raw,
 		moveToNewErr: errors.New("模拟移到新建失败"),
 	}
-	if err := tt.Click("移到新建订阅"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("移到新建订阅"))
 	tt.Frame()
 	if !app.SubscribePicker.Open || !strings.Contains(app.SubscribePicker.Error, "模拟移到新建失败") {
 		t.Fatalf("expected dialog open with error banner on failure, open=%v err=%q", app.SubscribePicker.Open, app.SubscribePicker.Error)
@@ -359,9 +336,7 @@ func TestMoveAccountFromAllAccountsAndEmptyOtherSubsAndErrorHandling(t *testing.
 
 	// Restore working backend and complete move-to-new from 全部账号.
 	app.backend = raw
-	if err := tt.Click("移到新建订阅"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("移到新建订阅"))
 	tt.Frame()
 	if app.SubscribePicker.Open {
 		t.Fatalf("dialog stayed open after move-to-new: %q", app.SubscribePicker.Error)
@@ -381,9 +356,7 @@ func TestMoveAccountFromAllAccountsAndEmptyOtherSubsAndErrorHandling(t *testing.
 	if _, ok := tt.Find("移到现有订阅：" + subOnly.ID); ok {
 		t.Fatal("source subscription must be excluded from move candidates")
 	}
-	if err := tt.Click("移到现有订阅：" + newWbSub.ID); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("移到现有订阅："+newWbSub.ID))
 	tt.Frame()
 	if owner, ok := raw.OwnerOfAccount("bilibili", "8101"); !ok || owner.ID != newWbSub.ID || len(owner.Accounts) != 2 {
 		t.Fatalf("expected bilibili:8101 moved to %s with 2 accounts, got ok=%v owner=%+v", newWbSub.ID, ok, owner)
@@ -404,9 +377,7 @@ func TestMoveAccountFromAllAccountsAndEmptyOtherSubsAndErrorHandling(t *testing.
 	if _, ok := tt.Find("加入现有订阅：" + newWbSub.ID); !ok {
 		t.Fatal("add mode should list all existing subscriptions")
 	}
-	if err := tt.Click("取消加入订阅"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("取消加入订阅"))
 	tt.Frame()
 	if app.SubscribePicker.Open {
 		t.Fatal("add mode cancel did not close dialog")

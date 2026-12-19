@@ -15,13 +15,17 @@ import (
 	"trace.invalid/trace/tools/internal/build"
 )
 
-// mobileSourcePaths are the repository paths whose changes require a new dev
+// mobileSourcePaths are the repository paths whose changes require a new
 // Android APK (the mobile app, the shared companion protocol/client, and the
 // module graph).
 var mobileSourcePaths = []string{
 	"cmd/trace-mobile",
 	"internal/companionapi",
 	"internal/companionclient",
+	"internal/overlay",
+	"assets/icon.png",
+	"internal/brandicon",
+	"mygo.json",
 	"go.mod",
 	"go.sum",
 }
@@ -34,56 +38,56 @@ type mobileAutoDeps struct {
 	BuildStage func(abi string) error
 }
 
-// autoStageDevMobile runs after a successful `-install`: when mobile sources
-// changed since the APK currently hosted in the dev DataDir/mobile-updates/
-// (or nothing is hosted yet), it rebuilds the dev APK and stages it there so
-// paired dev phones see the update. Any failure only warns; the desktop
+// autoStageMobile runs after a successful `-install`: when mobile sources
+// changed since the APK currently hosted in the DataDir/mobile-updates/
+// (or nothing is hosted yet), it rebuilds the APK and stages it there so
+// paired phones see the update. Any failure only warns; the desktop
 // install has already succeeded and is never rolled back.
-func autoStageDevMobile(now time.Time, abi string, out io.Writer) {
+func autoStageMobile(now time.Time, abi string, out io.Writer) {
 	root, err := os.Getwd()
 	if err != nil {
 		fmt.Fprintf(out, "==> [mobile-auto] skipped: %v\n", err)
 		return
 	}
-	runAutoStageDevMobile(mobileAutoDeps{
+	runAutoStageMobile(mobileAutoDeps{
 		Root:     root,
-		StageDir: resolveDevMobileUpdatesDir,
+		StageDir: resolveMobileUpdatesDir,
 		Git:      runGit,
 		BuildStage: func(abi string) error {
 			_, err := buildMobileWith(mobileBuildOptions{
-				Root:     root,
-				Now:      now,
-				ABI:      abi,
-				StageDev: true,
-				Output:   out,
+				Root:   root,
+				Now:    now,
+				ABI:    abi,
+				Stage:  true,
+				Output: out,
 			})
 			return err
 		},
 	}, abi, out)
 }
 
-func runAutoStageDevMobile(deps mobileAutoDeps, abi string, out io.Writer) {
-	need, why := devMobileNeedsRebuild(deps, abi)
+func runAutoStageMobile(deps mobileAutoDeps, abi string, out io.Writer) {
+	need, why := mobileNeedsRebuild(deps, abi)
 	if !need {
-		fmt.Fprintf(out, "==> [mobile-auto] dev APK is up to date (%s); not rebuilding\n", why)
+		fmt.Fprintf(out, "==> [mobile-auto] APK is up to date (%s); not rebuilding\n", why)
 		return
 	}
-	fmt.Fprintf(out, "==> [mobile-auto] %s: building and staging the dev Android APK...\n", why)
+	fmt.Fprintf(out, "==> [mobile-auto] %s: building and staging the Android APK...\n", why)
 	if err := deps.BuildStage(abi); err != nil {
-		fmt.Fprintf(out, "==> [mobile-auto] WARNING: dev APK was not rebuilt (desktop install is unaffected): %v\n", err)
+		fmt.Fprintf(out, "==> [mobile-auto] WARNING: APK was not rebuilt (desktop install is unaffected): %v\n", err)
 		fmt.Fprintln(out, "==> [mobile-auto] check the Android toolchain (`go tool mygo doctor`) and rerun `go run ./tools/package -mobile`")
 		return
 	}
-	fmt.Fprintln(out, "==> [mobile-auto] dev APK staged into the dev mobile-updates directory (stable untouched)")
+	fmt.Fprintln(out, "==> [mobile-auto] APK staged into the mobile-updates directory")
 }
 
-// devMobileNeedsRebuild decides whether the hosted dev APK is stale.
-func devMobileNeedsRebuild(deps mobileAutoDeps, abi string) (bool, string) {
+// mobileNeedsRebuild decides whether the hosted APK is stale.
+func mobileNeedsRebuild(deps mobileAutoDeps, abi string) (bool, string) {
 	stageDir, err := deps.StageDir()
 	if err != nil {
-		return false, "dev mobile-updates directory unavailable: " + err.Error()
+		return false, "mobile-updates directory unavailable: " + err.Error()
 	}
-	version := readMobileVersion(filepath.Join(deps.Root, "dist", "trace-mobile", build.ChannelDev, "VERSION.txt"))
+	version := readMobileVersion(filepath.Join(deps.Root, "dist", "trace-mobile", build.ChannelStable, "VERSION.txt"))
 	if !hostedAPKMatches(stageDir, version["apk_sha256"]) {
 		return true, "hosted APK does not match this build"
 	}
@@ -103,7 +107,7 @@ func devMobileNeedsRebuild(deps mobileAutoDeps, abi string) (bool, string) {
 	}
 	staged := version["commit"]
 	if staged == "" || strings.HasSuffix(staged, "-dirty") {
-		return true, "hosted dev APK has no clean source commit on record"
+		return true, "hosted APK has no clean source commit on record"
 	}
 	if st, code, err := deps.Git(deps.Root, append([]string{"status", "--porcelain", "--"}, mobileSourcePaths...)...); err != nil || code != 0 || strings.TrimSpace(st) != "" {
 		return true, "mobile sources have uncommitted changes"

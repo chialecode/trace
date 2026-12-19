@@ -9,6 +9,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"trace.invalid/trace/internal/testutil"
 )
 
 func TestSaveRecordingCheckpointIndexOnlySkipsSlowDiskAndPreservesProgress(t *testing.T) {
@@ -16,17 +18,11 @@ func TestSaveRecordingCheckpointIndexOnlySkipsSlowDiskAndPreservesProgress(t *te
 	store, cacheDir := openSavePerfStore(t)
 
 	liveDir := filepath.Join(cacheDir, "bilibili", "8001", "lives", "8001-1796300000")
-	if err := os.MkdirAll(liveDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(liveDir, 0o700))
 	part1Data := []byte("synthetic-finalized-part-1")
-	if err := os.WriteFile(filepath.Join(liveDir, "part-001.mp4"), part1Data, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(filepath.Join(liveDir, "part-001.mp4"), part1Data, 0o600))
 	part2Data := []byte("synthetic-finalized-part-2")
-	if err := os.WriteFile(filepath.Join(liveDir, "part-002.mp4"), part2Data, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(filepath.Join(liveDir, "part-002.mp4"), part2Data, 0o600))
 
 	initial, err := store.SaveLiveItem(liveDir, ItemMetadata{
 		Version:      1,
@@ -275,9 +271,7 @@ func TestSaveRecordingCheckpointIndexOnlyFinalizedNoOpAndUnindexedFallback(t *te
 
 	// 1. Unindexed item falls back cleanly to full SaveRecordingCheckpoint (writes item.json + indexes).
 	unindexedDir := filepath.Join(cacheDir, "douyin", "8002", "lives", "live_8002_1")
-	if err := os.MkdirAll(unindexedDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(unindexedDir, 0o700))
 	saved, err := store.SaveRecordingCheckpointIndexOnly(unindexedDir, ItemMetadata{
 		Version:      1,
 		Site:         "douyin",
@@ -305,9 +299,7 @@ func TestSaveRecordingCheckpointIndexOnlyFinalizedNoOpAndUnindexedFallback(t *te
 	// 2. Once an item transitions out of "recording" to "complete", a stale
 	// index-only checkpoint must be a safe no-op and never resurrect "recording".
 	part1 := []byte("completed-part-bytes")
-	if err := os.WriteFile(filepath.Join(unindexedDir, "part-001.mp4"), part1, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(filepath.Join(unindexedDir, "part-001.mp4"), part1, 0o600))
 	doneMeta := saved
 	doneMeta.Status = "complete"
 	doneMeta.PendingParts = nil

@@ -20,21 +20,18 @@ import (
 	"unicode/utf16"
 
 	"trace.invalid/trace/internal/companionapi"
+	"trace.invalid/trace/internal/testutil"
 	"trace.invalid/trace/tools/internal/build"
 )
 
 func TestBuildMobilePipelineWithoutAndroidSDK(t *testing.T) {
 	root := t.TempDir()
-	// Minimal repo layout with git repo so devInfo() works locally without touching the real workspace.
+	// Minimal repo layout with git repo so packageInfo() works locally without touching the real workspace.
 	writeFile := func(rel, content string) {
 		t.Helper()
 		full := filepath.Join(root, filepath.FromSlash(rel))
-		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.MkdirAll(filepath.Dir(full), 0o755))
+		testutil.NoError(t, os.WriteFile(full, []byte(content), 0o644))
 	}
 	writeFile("mygo.json", `{"name":"trace","version":"0.1.0"}`+"\n")
 	writeFile("LICENSE", "MIT License\n")
@@ -68,15 +65,11 @@ func TestBuildMobilePipelineWithoutAndroidSDK(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	stageDevDir := filepath.Join(root, "isolated-dev-data", "mobile-updates")
-	// Pre-populate an older APK in stageDevDir to verify pruning on -stage-dev.
-	if err := os.MkdirAll(stageDevDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	oldStaged := filepath.Join(stageDevDir, "trace-dev-old.apk")
-	if err := os.WriteFile(oldStaged, []byte("old"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	stageDir := filepath.Join(root, "isolated-data", "mobile-updates")
+	// Pre-populate an older APK in stageDir to verify pruning on -stage.
+	testutil.NoError(t, os.MkdirAll(stageDir, 0o700))
+	oldStaged := filepath.Join(stageDir, "trace-old.apk")
+	testutil.NoError(t, os.WriteFile(oldStaged, []byte("old"), 0o644))
 
 	runAt := func(ts time.Time, abi string) mobileBuildSummary {
 		t.Helper()
@@ -84,12 +77,12 @@ func TestBuildMobilePipelineWithoutAndroidSDK(t *testing.T) {
 		var seenCfgVersionCode int
 		var logBuf bytes.Buffer
 		sum, err := buildMobileWith(mobileBuildOptions{
-			Root:        root,
-			Now:         ts,
-			ABI:         abi,
-			StageDev:    true,
-			StageDevDir: stageDevDir,
-			Output:      &logBuf,
+			Root:     root,
+			Now:      ts,
+			ABI:      abi,
+			Stage:    true,
+			StageDir: stageDir,
+			Output:   &logBuf,
 			GenerateNotices: func(_ string, outPath string) error {
 				return os.WriteFile(outPath, []byte("Synthetic Mobile Third-Party Notices\n"), 0o644)
 			},
@@ -113,8 +106,8 @@ func TestBuildMobilePipelineWithoutAndroidSDK(t *testing.T) {
 					return "", err
 				}
 				seenCfgVersionCode = cfg.Android.VersionCode
-				if cfg.Identifier != companionapi.AndroidPackageDev {
-					t.Fatalf("temp mygo.json identifier = %q, want %q", cfg.Identifier, companionapi.AndroidPackageDev)
+				if cfg.Identifier != companionapi.AndroidPackageStable {
+					t.Fatalf("temp mygo.json identifier = %q, want %q", cfg.Identifier, companionapi.AndroidPackageStable)
 				}
 				// Verify notices resource was wired into temp mygo.json.
 				hasNotices := false
@@ -141,7 +134,7 @@ func TestBuildMobilePipelineWithoutAndroidSDK(t *testing.T) {
 		if strings.Contains(logBuf.String(), root) {
 			t.Fatalf("mobile build output leaked local root path: %s", logBuf.String())
 		}
-		if !strings.Contains(gotLDFlags, "-X main.channel=dev") || !strings.Contains(gotLDFlags, "-X main.version="+sum.Version) {
+		if !strings.Contains(gotLDFlags, "-X main.channel=stable") || !strings.Contains(gotLDFlags, "-X main.version="+sum.Version) {
 			t.Fatalf("unexpected MYGO_LDFLAGS: %q", gotLDFlags)
 		}
 		if abi == "amd64" && gotPlatform != "android/amd64" {
@@ -155,11 +148,12 @@ func TestBuildMobilePipelineWithoutAndroidSDK(t *testing.T) {
 
 	t1 := time.Date(2026, 12, 17, 6, 10, 0, 0, time.UTC)
 	s1 := runAt(t1, "amd64")
-	if s1.PackageName != companionapi.AndroidPackageDev || !slices.Equal(s1.ABIs, []string{"x86_64"}) || !s1.StagedDev {
+	if s1.PackageName != companionapi.AndroidPackageStable || !slices.Equal(s1.ABIs, []string{"x86_64"}) || !s1.Staged {
 		t.Fatalf("unexpected s1 summary: %+v", s1)
 	}
 
-	// Second build 1 minute later must increase versionCode monotonically and prune previous APK in dist/ and stageDevDir!
+	// Next patch version must increase versionCode monotonically and prune previous APK in dist/ and stageDir!
+	writeFile("mygo.json", `{"name":"trace","version":"0.1.2"}`)
 	t2 := t1.Add(time.Minute)
 	s2 := runAt(t2, "all")
 	if s2.VersionCode <= s1.VersionCode {
@@ -171,22 +165,18 @@ func TestBuildMobilePipelineWithoutAndroidSDK(t *testing.T) {
 
 	// Original cmd/trace-mobile/mygo.json must be restored verbatim by build.WithConfig.
 	afterCfg, err := os.ReadFile(filepath.Join(root, "cmd", "trace-mobile", "mygo.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if string(afterCfg) != origMobileCfg {
 		t.Fatalf("cmd/trace-mobile/mygo.json was not restored")
 	}
 
-	// dist/trace-mobile/dev/ must contain only latest APK + LICENSE + THIRD-PARTY-NOTICES.txt + VERSION.txt + SHA256SUMS.txt.
-	distDir := filepath.Join(root, "dist", "trace-mobile", "dev")
+	// dist/trace-mobile/stable/ must contain only latest APK + LICENSE + THIRD-PARTY-NOTICES.txt + VERSION.txt + SHA256SUMS.txt.
+	distDir := filepath.Join(root, "dist", "trace-mobile", "stable")
 	if _, err := build.VerifySums(distDir, "SHA256SUMS.txt"); err != nil {
 		t.Fatalf("VerifySums failed: %v", err)
 	}
 	distEntries, err := os.ReadDir(distDir)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	var distAPKs []string
 	for _, ent := range distEntries {
 		if strings.HasSuffix(ent.Name(), ".apk") {
@@ -194,30 +184,30 @@ func TestBuildMobilePipelineWithoutAndroidSDK(t *testing.T) {
 		}
 	}
 	if !slices.Equal(distAPKs, []string{s2.FileName}) {
-		t.Fatalf("dist/trace-mobile/dev APKs = %v, want only [%s]", distAPKs, s2.FileName)
+		t.Fatalf("dist/trace-mobile/stable APKs = %v, want only [%s]", distAPKs, s2.FileName)
 	}
 
-	// stageDevDir must contain only the latest staged APK (old APK pruned).
-	stagedEntries, err := os.ReadDir(stageDevDir)
-	if err != nil {
-		t.Fatal(err)
-	}
+	// stageDir must contain only the latest staged APK (old APK pruned).
+	stagedEntries, err := os.ReadDir(stageDir)
+	testutil.NoError(t, err)
 	if len(stagedEntries) != 1 || !strings.HasSuffix(stagedEntries[0].Name(), ".apk") {
-		t.Fatalf("expected exactly 1 staged APK in stageDevDir, got %d", len(stagedEntries))
+		t.Fatalf("expected exactly 1 staged APK in stageDir, got %d", len(stagedEntries))
 	}
 	if _, err := os.Stat(oldStaged); !os.IsNotExist(err) {
 		t.Fatalf("expected old staged APK to be pruned")
 	}
 }
 
-func TestResolveDevMobileUpdatesDirNeverTouchesStable(t *testing.T) {
-	dir, err := resolveDevMobileUpdatesDir()
+func TestResolveMobileUpdatesDirUsesStable(t *testing.T) {
+	t.Setenv("LOCALAPPDATA", t.TempDir())
+	t.Setenv("TRACE_DATA_DIR", "")
+	dir, err := resolveMobileUpdatesDir()
 	if err != nil {
-		t.Fatalf("resolveDevMobileUpdatesDir failed: %v", err)
+		t.Fatalf("resolveMobileUpdatesDir failed: %v", err)
 	}
 	norm := strings.ToLower(filepath.ToSlash(dir))
-	if !strings.HasSuffix(norm, "/trace-dev/mobile-updates") {
-		t.Fatalf("dev mobile-updates dir must end with /trace-dev/mobile-updates, got %q", norm)
+	if !strings.HasSuffix(norm, "/trace/mobile-updates") {
+		t.Fatalf("mobile-updates dir must end with /trace/mobile-updates, got %q", norm)
 	}
 }
 
@@ -228,30 +218,20 @@ func writePkgTestAPK(t *testing.T, path, pkgName, verName string, verCode int32,
 	var zbuf bytes.Buffer
 	zw := zip.NewWriter(&zbuf)
 	w, err := zw.Create("classes.dex")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	_, _ = w.Write([]byte("dex\n035\x00pkg-test"))
 	mw, err := zw.Create("AndroidManifest.xml")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	_, _ = mw.Write(encodePkgTestAXML(pkgName, verName, verCode))
 	for _, abi := range abis {
 		sw, err := zw.Create("lib/" + abi + "/libmygoapp.so")
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		_, _ = sw.Write([]byte("\x7fELF" + abi))
 	}
-	if err := zw.Close(); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, zw.Close())
 
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	now := time.Now().UTC()
 	tmpl := &x509.Certificate{
 		SerialNumber: big.NewInt(1),
@@ -260,9 +240,7 @@ func writePkgTestAPK(t *testing.T, path, pkgName, verName string, verCode int32,
 		NotAfter:     now.Add(24 * time.Hour),
 	}
 	certDER, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	raw := zbuf.Bytes()
 	eocdPos := len(raw) - 22
@@ -294,12 +272,8 @@ func writePkgTestAPK(t *testing.T, path, pkgName, verName string, verCode int32,
 	binary.LittleEndian.PutUint32(tail[len(tail)-22+16:len(tail)-22+20], uint32(cdOffset+blk.Len()))
 	out.Write(tail)
 
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(path, out.Bytes(), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
+	testutil.NoError(t, os.WriteFile(path, out.Bytes(), 0o644))
 }
 
 func encodePkgTestAXML(pkgName, verName string, verCode int32) []byte {

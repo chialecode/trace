@@ -19,6 +19,7 @@ import (
 	"trace.invalid/trace/internal/site"
 	"trace.invalid/trace/internal/site/bilibili"
 	"trace.invalid/trace/internal/subscription"
+	"trace.invalid/trace/internal/testutil"
 	"trace.invalid/trace/internal/uistate"
 	"github.com/egoist/mygo/ui"
 )
@@ -359,9 +360,7 @@ func TestUpgradeCandidateAsyncReportsErrorAndRemovesOnSuccess(t *testing.T) {
 	tt.Frame()
 
 	// 1. Failure surfaces error and preserves candidate.
-	if err := tt.Click("升级缓存：BV1Up01"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("升级缓存：BV1Up01"))
 	tt.Frame()
 	if !stub.upgradeCtxHasEnd {
 		t.Fatal("expected Upgrade to receive cancellable app context, not context.Background()")
@@ -375,9 +374,7 @@ func TestUpgradeCandidateAsyncReportsErrorAndRemovesOnSuccess(t *testing.T) {
 
 	// 2. Success clears error and removes candidate.
 	stub.upgradeErr = nil
-	if err := tt.Click("升级缓存：BV1Up01"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("升级缓存：BV1Up01"))
 	tt.Frame()
 	if len(app.UpgradeCandidates) != 0 {
 		t.Fatalf("expected upgraded candidate to be removed, got %d", len(app.UpgradeCandidates))
@@ -580,9 +577,7 @@ func TestSubscriptionDeleteFailureKeepsDetailAndMoveFailureRollsBack(t *testing.
 	sub, err := app.backend.CreateSubscription("保留订阅", "", []subscription.AccountRef{
 		{Site: "bilibili", UID: "5501", Name: "保留UP"},
 	}, subscription.DefaultSubRules())
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	app.RefreshData()
 
 	stub := &featuresAuditStub{
@@ -597,9 +592,7 @@ func TestSubscriptionDeleteFailureKeepsDetailAndMoveFailureRollsBack(t *testing.
 	app.SubManageModalMode = "delete"
 	tt := newTestTester(app.View, 1280, 860)
 	tt.Frame()
-	if err := tt.Click("确认删除订阅"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("确认删除订阅"))
 	tt.Frame()
 	if !app.SubDetailOpen || app.SelectedSubID != sub.ID {
 		t.Fatalf("delete failure must keep detail open: open=%v id=%q", app.SubDetailOpen, app.SelectedSubID)
@@ -617,9 +610,7 @@ func TestSubscriptionDeleteFailureKeepsDetailAndMoveFailureRollsBack(t *testing.
 	app.AddSubPreview = &subscription.AccountRef{Site: "bilibili", UID: "5501", Name: "保留UP"}
 	app.AddSubPreviewOwner = &sub
 	tt.Frame()
-	if err := tt.Click("创建并移到新订阅"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("创建并移到新订阅"))
 	tt.Frame()
 	if !app.AddSubDialogOpen {
 		t.Fatal("dialog must remain open when MoveSubscriptionAccount fails")

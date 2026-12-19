@@ -17,6 +17,7 @@ import (
 	"trace.invalid/trace/internal/settings"
 	"trace.invalid/trace/internal/site/bilibili"
 	"trace.invalid/trace/internal/storage"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func TestBilibiliVideoQueueRecheckPreservesTextHistoryWithoutConflict(t *testing.T) {
@@ -89,21 +90,13 @@ func TestBilibiliVideoQueueRecheckPreservesTextHistoryWithoutConflict(t *testing
 	// Seed a complete at-ceiling Bilibili video (v4, old pubdate > 14d so Gate B normally skips).
 	bvid := "BV1Hist294Q01"
 	dir := filepath.Join(b.lib.CacheDir(), "bilibili", "29402", "videos", bvid)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(dir, 0o700))
 	mp4Data := []byte("synth-bili-mp4-data")
 	dmData := []byte("<i></i>")
 	coverData := []byte("synth-cover")
-	if err := os.WriteFile(filepath.Join(dir, "P01.mp4"), mp4Data, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "P01.danmaku.xml"), dmData, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "cover.jpg"), coverData, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(filepath.Join(dir, "P01.mp4"), mp4Data, 0o600))
+	testutil.NoError(t, os.WriteFile(filepath.Join(dir, "P01.danmaku.xml"), dmData, 0o600))
+	testutil.NoError(t, os.WriteFile(filepath.Join(dir, "cover.jpg"), coverData, 0o600))
 	curCfg := b.GetSettings()
 	curCfg.Download.SaveCover = true
 	curCfg.Download.SaveDanmaku = true
@@ -226,9 +219,7 @@ func TestStartupStockSelfHealBiliVideoTextHistoryBackfill(t *testing.T) {
 		CredentialsDir:  filepath.Join(dataDir, "credentials"),
 		LogsDir:         filepath.Join(dataDir, "logs"),
 	}
-	if err := appdirs.EnsureDirectories(loc); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, appdirs.EnsureDirectories(loc))
 	if _, _, _, err := settings.Open(filepath.Join(dataDir, "settings.json"), cacheDir); err != nil {
 		t.Fatal(err)
 	}
@@ -246,9 +237,7 @@ func TestStartupStockSelfHealBiliVideoTextHistoryBackfill(t *testing.T) {
 	writeTestBytes(t, filepath.Join(dataDir, selfHealFileName), seedSHBytes)
 
 	db, _, _, err := storage.OpenSQLite(filepath.Join(dataDir, "library.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	libStore, err := library.OpenWithOptions(db, cacheDir, dataDir, library.OpenOptions{DeferSwapRecovery: true})
 	if err != nil {
 		db.Close()
@@ -330,17 +319,13 @@ func TestStartupStockSelfHealBiliVideoTextHistoryBackfill(t *testing.T) {
 
 	// Seed history.json with authentic titles for BV1HealHist02 (distinct), BV1HealDedp03 (same as feed), and BV1HealSame05 (same as current).
 	histStore, _, err := storage.OpenHistory(filepath.Join(dataDir, "history.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	for _, he := range []storage.HistoryEntry{
 		{Site: "bilibili", Kind: "video", ID: "BV1HealHist02", Title: "历史页旧标题", Subtitle: "UP294SelfHeal", VisitedAt: "2026-12-01T00:00:00Z"},
 		{Site: "bilibili", Kind: "video", ID: "BV1HealDedp03", Title: "重复来源旧标题", Subtitle: "UP294SelfHeal", VisitedAt: "2026-12-01T00:00:00Z"},
 		{Site: "bilibili", Kind: "video", ID: "BV1HealSame05", Title: "未变化标题", Subtitle: "UP294SelfHeal", VisitedAt: "2026-12-01T00:00:00Z"},
 	} {
-		if err := histStore.Record(he); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, histStore.Record(he))
 	}
 
 	// Boot startup #1 (strictly offline, 0 network requests; no BilibiliBaseURL/client requests allowed).
@@ -450,9 +435,7 @@ func TestStartupStockSelfHealBiliVideoTextHistoryBackfill(t *testing.T) {
 		_ = b1.Close()
 		t.Fatal(err)
 	}
-	if err := b1.Close(); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, b1.Close())
 
 	// Startup #2: marker already exists -> vSame MUST stay untouched (idempotent one-time self-heal).
 	b2, err := NewBackend(Options{

@@ -18,6 +18,7 @@ import (
 	"trace.invalid/trace/internal/download"
 	"trace.invalid/trace/internal/library"
 	"trace.invalid/trace/internal/site/bilibili"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func TestUserVideosPageOptionsAndCacheQueueSkipsUpowerAndBlocked(t *testing.T) {
@@ -91,14 +92,12 @@ func TestUserVideosPageOptionsAndCacheQueueSkipsUpowerAndBlocked(t *testing.T) {
 	clock := newFakeQueueClock(time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC))
 	tmp := t.TempDir()
 	loc, err := appdirs.ResolveWithOptions(appdirs.Options{
-		Channel:   "dev",
+		Channel:   "test",
 		ForceMode: "portable",
 		DataDir:   filepath.Join(tmp, "trace-data"),
 		CacheDir:  filepath.Join(tmp, "trace-cache"),
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	b, err := NewBackend(Options{
 		Locations:        loc,
 		Desktop:          NewMockDesktop(),
@@ -114,9 +113,7 @@ func TestUserVideosPageOptionsAndCacheQueueSkipsUpowerAndBlocked(t *testing.T) {
 			AllowLocalhost: true,
 		},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	t.Cleanup(func() { _ = b.Close() })
 	if _, err := b.ImportCookie(context.Background(), "SESSDATA=s; bili_jct=j; DedeUserID=778899", ""); err != nil {
 		t.Fatal(err)
@@ -274,14 +271,12 @@ func TestBilibiliCommonCardDynamicCachesCompleteEndToEnd(t *testing.T) {
 
 	tmp := t.TempDir()
 	loc, err := appdirs.ResolveWithOptions(appdirs.Options{
-		Channel:   "dev",
+		Channel:   "test",
 		ForceMode: "portable",
 		DataDir:   filepath.Join(tmp, "trace-data"),
 		CacheDir:  filepath.Join(tmp, "trace-cache"),
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	b, err := NewBackend(Options{
 		Locations:        loc,
 		Desktop:          NewMockDesktop(),
@@ -295,16 +290,12 @@ func TestBilibiliCommonCardDynamicCachesCompleteEndToEnd(t *testing.T) {
 			AllowLocalhost: true,
 		},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	t.Cleanup(func() { _ = b.Close() })
 
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	if err := b.dl.Start(ctx); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, b.dl.Start(ctx))
 	seedBiliLogin(t, b)
 
 	// 1. Real bilibili.Client.DynamicDetail -> download.Manager caches COMMON_SQUARE as complete.

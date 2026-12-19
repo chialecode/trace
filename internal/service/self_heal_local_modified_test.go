@@ -16,6 +16,7 @@ import (
 	"trace.invalid/trace/internal/library"
 	"trace.invalid/trace/internal/settings"
 	"trace.invalid/trace/internal/storage"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func TestStartupSelfHealHashMismatchLocalModifiedV1(t *testing.T) {
@@ -32,9 +33,7 @@ func TestStartupSelfHealHashMismatchLocalModifiedV1(t *testing.T) {
 		CredentialsDir:  filepath.Join(dataDir, "credentials"),
 		LogsDir:         filepath.Join(dataDir, "logs"),
 	}
-	if err := appdirs.EnsureDirectories(loc); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, appdirs.EnsureDirectories(loc))
 	if _, _, _, err := settings.Open(filepath.Join(dataDir, "settings.json"), cacheDir); err != nil {
 		t.Fatal(err)
 	}
@@ -51,14 +50,10 @@ func TestStartupSelfHealHashMismatchLocalModifiedV1(t *testing.T) {
 			},
 		},
 	}
-	if err := storage.WriteJSONAtomic(filepath.Join(dataDir, selfHealFileName), preSeedSelfHeal, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, storage.WriteJSONAtomic(filepath.Join(dataDir, selfHealFileName), preSeedSelfHeal, 0o600))
 
 	db, _, _, err := storage.OpenSQLite(filepath.Join(dataDir, "library.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	libStore, err := library.OpenWithOptions(db, cacheDir, dataDir, library.OpenOptions{DeferSwapRecovery: true})
 	if err != nil {
 		db.Close()
@@ -241,9 +236,7 @@ func TestStartupSelfHealHashMismatchLocalModifiedV1(t *testing.T) {
 		t.Fatalf("self-heal.json leaked path or URL:\n%s", string(rawSelfHeal))
 	}
 	var shDoc selfHealFile
-	if err := json.Unmarshal(rawSelfHeal, &shDoc); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, json.Unmarshal(rawSelfHeal, &shDoc))
 	rec, hasMarker := shDoc.Markers[selfHealMarkerHashMismatchLocalModifiedV1]
 	if !hasMarker || rec.Stats["markedLocallyModified"] != 4 || rec.Stats["invalidPreserved"] != 1 {
 		t.Fatalf("unexpected hash_mismatch_local_modified_v1 marker: has=%v rec=%+v", hasMarker, rec)

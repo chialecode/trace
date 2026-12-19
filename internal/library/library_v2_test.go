@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"trace.invalid/trace/internal/storage"
+	"trace.invalid/trace/internal/testutil"
 )
 
 const frozenV1LibraryDDL = `
@@ -99,9 +100,7 @@ PRAGMA user_version = 1;
 func dbHasColumn(t *testing.T, db *sql.DB, table, col string) bool {
 	t.Helper()
 	rows, err := db.Query("PRAGMA table_info(" + table + ")")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer rows.Close()
 	for rows.Next() {
 		var (
@@ -111,9 +110,7 @@ func dbHasColumn(t *testing.T, db *sql.DB, table, col string) bool {
 			dflt       sql.NullString
 			pk         int
 		)
-		if err := rows.Scan(&cid, &name, &ctyp, &notNull, &dflt, &pk); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, rows.Scan(&cid, &name, &ctyp, &notNull, &dflt, &pk))
 		if strings.EqualFold(name, col) {
 			return true
 		}
@@ -124,9 +121,7 @@ func dbHasColumn(t *testing.T, db *sql.DB, table, col string) bool {
 func dbHasIndex(t *testing.T, db *sql.DB, indexName string) bool {
 	t.Helper()
 	var n int
-	if err := db.QueryRow(`SELECT COUNT(1) FROM sqlite_master WHERE type = 'index' AND name = ?`, indexName).Scan(&n); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, db.QueryRow(`SELECT COUNT(1) FROM sqlite_master WHERE type = 'index' AND name = ?`, indexName).Scan(&n))
 	return n > 0
 }
 
@@ -136,9 +131,7 @@ func TestLibrarySchemaV2UpgradeRollbackAndIdempotency(t *testing.T) {
 	dbPath := filepath.Join(dataDir, "library.db")
 
 	db, _, _, err := storage.OpenSQLite(dbPath)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if _, err := db.Exec(frozenV1LibraryDDL); err != nil {
 		t.Fatal(err)
 	}
@@ -225,15 +218,11 @@ func TestDouyinKeysDirsManifestsZeroSignedURLsAndAddRoot(t *testing.T) {
 	dataDir := t.TempDir()
 	cacheDir := filepath.Join(dataDir, "cache")
 	db, _, _, err := storage.OpenSQLite(filepath.Join(dataDir, "library.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer db.Close()
 
 	store, err := OpenWithDataDir(db, cacheDir, dataDir)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	secUID := "MS4wLjABAAAA__SynthCaseUser_01"
 	sum := sha256.Sum256([]byte(secUID))
@@ -266,12 +255,8 @@ func TestDouyinKeysDirsManifestsZeroSignedURLsAndAddRoot(t *testing.T) {
 
 	// 1. Douyin mixed note manifest (image + motion + video+cover + unknownKind + music) & zero signed URLs.
 	noteDir, err := DouyinWorkDir(cacheDir, secUID, "7300000002")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(filepath.Join(noteDir, "images"), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
+	testutil.NoError(t, os.MkdirAll(filepath.Join(noteDir, "images"), 0o700))
 	for rel, content := range map[string]string{
 		"cover.jpg":          "cover-bytes",
 		"images/01.jpg":      "still-image",
@@ -283,9 +268,7 @@ func TestDouyinKeysDirsManifestsZeroSignedURLsAndAddRoot(t *testing.T) {
 		"music.m4a":          "music-audio",
 		"user-notes.txt":     "keep-me",
 	} {
-		if err := os.WriteFile(filepath.Join(noteDir, filepath.FromSlash(rel)), []byte(content), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.WriteFile(filepath.Join(noteDir, filepath.FromSlash(rel)), []byte(content), 0o600))
 	}
 
 	savedNote, err := store.SaveItem(noteDir, ItemMetadata{
@@ -345,9 +328,7 @@ func TestDouyinKeysDirsManifestsZeroSignedURLsAndAddRoot(t *testing.T) {
 	}
 
 	rawOnDisk, err := os.ReadFile(filepath.Join(noteDir, "item.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	for _, forbidden := range []string{"a_bogus", "x-signature", "x-expires", "example.invalid"} {
 		if strings.Contains(string(rawOnDisk), forbidden) {
 			t.Fatalf("item.json persisted signed/remote URL fragment %q: %s", forbidden, rawOnDisk)
@@ -365,42 +346,22 @@ func TestDouyinKeysDirsManifestsZeroSignedURLsAndAddRoot(t *testing.T) {
 	// 2. External library root with Douyin video + Douyin live + Bilibili collision check.
 	extRoot := t.TempDir()
 	vidDir, err := DouyinWorkDir(extRoot, secUID, "9009")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	liveDir, err := DouyinLiveDir(extRoot, secUID, "7400000099")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(vidDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(liveDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(vidDir, "video.mp4"), []byte("video-mp4"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(liveDir, "part-001.mp4"), []byte("live-seg"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
+	testutil.NoError(t, os.MkdirAll(vidDir, 0o700))
+	testutil.NoError(t, os.MkdirAll(liveDir, 0o700))
+	testutil.NoError(t, os.WriteFile(filepath.Join(vidDir, "video.mp4"), []byte("video-mp4"), 0o600))
+	testutil.NoError(t, os.WriteFile(filepath.Join(liveDir, "part-001.mp4"), []byte("live-seg"), 0o600))
 	vidManifest := `{"version":1,"id":"9009","site":"douyin","kind":"video","title":"Ext Video","url":"https://www.douyin.com/video/9009","pubTs":1710000300,"author":{"site":"douyin","uid":"` + secUID + `","uniqueId":"synth_creator_01","name":"SynthDouyinCreator"},"douyinVideo":{"file":"video.mp4","gear":"normal_1080_0","codec":"h264","fps":60,"bitrate":3800000}}`
 	liveManifest := `{"version":1,"id":"7400000099","site":"douyin","kind":"live","title":"Ext Live","url":"https://live.douyin.com/888123","pubTs":1710000400,"author":{"site":"douyin","uid":"` + secUID + `","name":"SynthDouyinCreator"},"live":{"room_id":"7400000099","webRid":"888123","source":"flv","segments":[{"file":"part-001.mp4","bytes":8,"codec":"h264"}]}}`
-	if err := os.WriteFile(filepath.Join(vidDir, "item.json"), []byte(vidManifest), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(liveDir, "item.json"), []byte(liveManifest), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(filepath.Join(vidDir, "item.json"), []byte(vidManifest), 0o600))
+	testutil.NoError(t, os.WriteFile(filepath.Join(liveDir, "item.json"), []byte(liveManifest), 0o600))
 
 	// Also cache a Bilibili item with the same raw ID "9009" to verify strict cross-site key isolation.
 	biliDir := filepath.Join(cacheDir, "bilibili", "555", "videos", "9009")
-	if err := os.MkdirAll(biliDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(biliDir, "P01.mp4"), []byte("bili-mp4"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(biliDir, 0o700))
+	testutil.NoError(t, os.WriteFile(filepath.Join(biliDir, "P01.mp4"), []byte("bili-mp4"), 0o600))
 	if _, err := store.SaveItem(biliDir, ItemMetadata{
 		ID:     "9009",
 		Site:   "bilibili",

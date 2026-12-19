@@ -83,7 +83,7 @@ type UpdateState struct {
 
 // UpdateRestart records a quit for an update.
 type UpdateRestart struct {
-	Reason      string `json:"reason"` // "dev-install" or "update"
+	Reason      string `json:"reason"` // "local-install" or "update" (legacy "dev-install" accepted)
 	WindowOpen  bool   `json:"windowOpen"`
 	FromVersion string `json:"fromVersion,omitempty"`
 	At          string `json:"at"`

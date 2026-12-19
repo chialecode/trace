@@ -28,6 +28,7 @@ import (
 	"trace.invalid/trace/cmd/trace-mobile/internal/theme"
 	"trace.invalid/trace/internal/companionapi"
 	"trace.invalid/trace/internal/companionclient"
+	"trace.invalid/trace/internal/testutil"
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/plugins/videoplayer"
 	"github.com/egoist/mygo/ui"
@@ -62,8 +63,8 @@ func newFakeHost(cli *companionclient.Client, proxy *companionclient.MediaProxy)
 		desktop: pagekit.DesktopSnapshot{
 			ComputerName: "Studio-PC",
 			Version:      "0.1.0-dev",
-			Channel:      "dev",
-			ChannelLabel: "开发版",
+			Channel:      "stable",
+			ChannelLabel: "正式版",
 			LoggedIn:     true,
 		},
 		client:   cli,
@@ -209,12 +210,12 @@ func startFakeCompanionServer(t *testing.T, handler http.HandlerFunc) (*companio
 	rec := companionclient.PairingRecord{
 		Node:     "node-1",
 		Name:     "Studio-PC",
-		Channel:  "dev",
+		Channel:  "stable",
 		FP:       fp,
 		Addrs:    []string{addr},
 		LastAddr: addr,
 	}
-	cli, err := companionclient.NewClient(rec, "tok-test-12345678901234567890", "0.1.0-dev", "dev")
+	cli, err := companionclient.NewClient(rec, "tok-test-12345678901234567890", "0.1.0-dev", "stable")
 	if err != nil {
 		srv.Close()
 		t.Fatal(err)
@@ -277,17 +278,11 @@ func saveShotIfRequested(t *testing.T, tt *ui.Tester, name string) {
 	if dir == "" {
 		return
 	}
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(dir, 0o755))
 	f, err := os.Create(filepath.Join(dir, name+".png"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer f.Close()
-	if err := png.Encode(f, tt.Image()); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, png.Encode(f, tt.Image()))
 }
 
 func sampleSubscriptionsFixture() ([]companionapi.SubscriptionDTO, []companionapi.CheckPlanRowDTO, []companionapi.FeedItem) {
@@ -597,9 +592,7 @@ func TestSubscriptionsAllSegmentsDetailControlsAndErrors(t *testing.T) {
 	saveShotIfRequested(t, tt, "subs-plan-412x915")
 
 	// Click "检查全部" -> starts check + shows live progress banner with "取消".
-	if err := tt.Click("检查全部订阅"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("检查全部订阅"))
 	pumpUntil(func() bool {
 		mu.Lock()
 		defer mu.Unlock()
@@ -613,9 +606,7 @@ func TestSubscriptionsAllSegmentsDetailControlsAndErrors(t *testing.T) {
 	if !tt.HasText("正在检查 2 / 3") {
 		t.Fatalf("expected live check progress banner, got %v", tt.Texts())
 	}
-	if err := tt.Click("取消检查更新"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("取消检查更新"))
 	pumpUntil(func() bool {
 		mu.Lock()
 		defer mu.Unlock()
@@ -627,9 +618,7 @@ func TestSubscriptionsAllSegmentsDetailControlsAndErrors(t *testing.T) {
 	nextCheckStatus = http.StatusPreconditionFailed
 	nextCheckErr = &companionapi.ErrorDetail{Code: companionapi.CodeAuthRequired, Site: "weibo", Message: "请先在电脑上登录微博"}
 	mu.Unlock()
-	if err := tt.Click("检查账号：科技评测微博"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("检查账号：科技评测微博"))
 	pumpUntil(func() bool { return strings.Contains(pg.actionErr, "请先在电脑上登录微博") })
 	if !tt.HasText("请先在电脑上登录微博") {
 		t.Fatalf("expected auth_required message on screen, got %v", tt.Texts())
@@ -658,9 +647,7 @@ func TestSubscriptionsAllSegmentsDetailControlsAndErrors(t *testing.T) {
 	}
 
 	// Normal per-row account check succeeds.
-	if err := tt.Click("检查账号：科技评测B站"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("检查账号：科技评测B站"))
 	pumpUntil(func() bool {
 		mu.Lock()
 		defer mu.Unlock()
@@ -672,9 +659,7 @@ func TestSubscriptionsAllSegmentsDetailControlsAndErrors(t *testing.T) {
 	// 4. Open Subscription Detail from 全部订阅 grid.
 	pg.activeSeg = segAllSubs
 	tt.Frame()
-	if err := tt.Click("打开订阅：科技评测组"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("打开订阅：科技评测组"))
 	pumpUntil(func() bool { return pg.detailSub != nil && len(pg.detailFeed) == 2 })
 	settleAnim(tt)
 
@@ -689,9 +674,7 @@ func TestSubscriptionsAllSegmentsDetailControlsAndErrors(t *testing.T) {
 	saveShotIfRequested(t, tt, "subs-detail-content-412x915")
 
 	// Tap custom external link -> calls Host.OpenExternal.
-	if err := tt.Click("打开外部链接：个人主页"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("打开外部链接：个人主页"))
 	host.mu.Lock()
 	gotURLs := append([]string(nil), host.openedURLs...)
 	host.mu.Unlock()
@@ -700,13 +683,9 @@ func TestSubscriptionsAllSegmentsDetailControlsAndErrors(t *testing.T) {
 	}
 
 	// Tap "⋯" -> "检查更新" calls POST /api/v1/checks with subIds:[sub-1].
-	if err := tt.Click("订阅更多操作"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("订阅更多操作"))
 	settleAnim(tt)
-	if err := tt.Click("检查更新"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("检查更新"))
 	settleAnim(tt)
 	pumpUntil(func() bool {
 		mu.Lock()
@@ -717,12 +696,8 @@ func TestSubscriptionsAllSegmentsDetailControlsAndErrors(t *testing.T) {
 	tt.Frame()
 
 	// Tap video & image in detail Content tab -> calls Host.PushWindow.
-	if err := tt.Click("播放视频：旗舰相机夜拍实测"); err != nil {
-		t.Fatal(err)
-	}
-	if err := tt.Click("查看大图 1/2"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("播放视频：旗舰相机夜拍实测"))
+	testutil.NoError(t, tt.Click("查看大图 1/2"))
 	host.mu.Lock()
 	winCount := len(host.pushedWins)
 	imgWin := host.pushedWins[winCount-1]
@@ -794,17 +769,13 @@ func TestSubscriptionsAllSegmentsDetailControlsAndErrors(t *testing.T) {
 	saveShotIfRequested(t, tt, "subs-detail-accounts-412x915")
 
 	// Trigger live start on B站 and live stop on 抖音.
-	if err := tt.Click("开始录制：科技评测B站"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("开始录制：科技评测B站"))
 	pumpUntil(func() bool {
 		mu.Lock()
 		defer mu.Unlock()
 		return len(liveStartReqs) == 1 && liveStartReqs[0] == "bilibili:1001" && pg.busyLiveKey == ""
 	})
-	if err := tt.Click("停止录制：科技评测抖音"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("停止录制：科技评测抖音"))
 	pumpUntil(func() bool {
 		mu.Lock()
 		defer mu.Unlock()
@@ -1010,9 +981,7 @@ func TestLeavingDetailClearsStateAndStopsStalePollingAndPreservesSameSiteOrder(t
 	}
 
 	// Open detail and verify same-site accounts preserve original order [Zebra主号, Alpha小号] (DEC-071).
-	if err := tt.Click("打开订阅：双B站号测试"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("打开订阅：双B站号测试"))
 	deadline = time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
 		host.drainUpdates()
@@ -1153,9 +1122,7 @@ func TestSubscriptionTagsEditorPresetsDependencyWarningAndSave(t *testing.T) {
 
 	pg.OnConnected(host)
 	pumpUntil(func() bool { return pg.subsLoaded })
-	if err := tt.Click("打开订阅：科技评测组"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("打开订阅：科技评测组"))
 	pumpUntil(func() bool { return pg.detailSub != nil })
 	settleAnim(tt)
 

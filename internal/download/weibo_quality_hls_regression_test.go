@@ -17,6 +17,7 @@ import (
 
 	"trace.invalid/trace/internal/library"
 	"trace.invalid/trace/internal/site"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func TestWeiboMixedMediaVideoNilVideoInfoProbesDiskUpgradesAndNeverCorruptsReuse(t *testing.T) {
@@ -73,15 +74,9 @@ func TestWeiboMixedMediaVideoNilVideoInfoProbesDiskUpgradesAndNeverCorruptsReuse
 	seedMixedPostNilVideoInfo := func(mid string, localMP4 []byte, noteW, noteH int) library.ItemMetadata {
 		itemKey := "weibo:dynamic:" + mid
 		itemDir := filepath.Join(cacheDir, "weibo", "100001", "posts", mid)
-		if err := os.MkdirAll(filepath.Join(itemDir, "images"), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(itemDir, "images", "01.jpg"), coverJPG, 0o600); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(itemDir, "images", "01.mp4"), localMP4, 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.MkdirAll(filepath.Join(itemDir, "images"), 0o700))
+		testutil.NoError(t, os.WriteFile(filepath.Join(itemDir, "images", "01.jpg"), coverJPG, 0o600))
+		testutil.NoError(t, os.WriteFile(filepath.Join(itemDir, "images", "01.mp4"), localMP4, 0o600))
 		covSum := sha256.Sum256(coverJPG)
 		vidSum := sha256.Sum256(localMP4)
 		meta := library.ItemMetadata{
@@ -305,9 +300,7 @@ func TestWeiboOriginalLabelDoesNotBypassProbingOrHDRFPSBitrateUpgrades(t *testin
 	//    and on-disk MP4 probing (shortcut is strictly scoped to site.Douyin).
 	dir := t.TempDir()
 	mp4720 := buildProgressiveMP4WithDims(t, 1280, 720)
-	if err := os.WriteFile(filepath.Join(dir, "video.mp4"), mp4720, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(filepath.Join(dir, "video.mp4"), mp4720, 0o600))
 	sum := sha256.Sum256(mp4720)
 	localWeiboOrig := library.ItemMetadata{
 		Site:    string(site.Weibo),

@@ -20,6 +20,7 @@ import (
 
 	"trace.invalid/trace/internal/companionapi"
 	"trace.invalid/trace/internal/storage"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func TestSelectListenCandidatesExcludesPhysicalCGNATAndPublic(t *testing.T) {
@@ -108,9 +109,7 @@ func TestStoreCorruptRecoveryAndNewerSchemaRejection(t *testing.T) {
 	path := filepath.Join(dir, StateFileName)
 
 	// 1. Corrupt JSON is backed up and store starts cleanly empty (NFR-DATA-001).
-	if err := os.WriteFile(path, []byte("{corrupt-json"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(path, []byte("{corrupt-json"), 0o600))
 	st, err := OpenStore(dir, "TestPC")
 	if err != nil {
 		t.Fatalf("OpenStore corrupt recovery failed: %v", err)
@@ -127,9 +126,7 @@ func TestStoreCorruptRecoveryAndNewerSchemaRejection(t *testing.T) {
 
 	// 2. Newer schema version (version: 99) returns NewerDataError without overwriting file.
 	newerRaw := `{"version":99,"node":"abcd","devices":[]}`
-	if err := os.WriteFile(path, []byte(newerRaw), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(path, []byte(newerRaw), 0o600))
 	if _, err := OpenStore(dir, "TestPC"); !storage.IsNewerData(err) {
 		t.Fatalf("expected storage.NewerDataError for version 99, got %v", err)
 	}
@@ -139,19 +136,31 @@ func TestStoreCorruptRecoveryAndNewerSchemaRejection(t *testing.T) {
 	}
 }
 
+func TestStoreLoadsOnlySupportedDevices(t *testing.T) {
+	dir := t.TempDir()
+	state := StateFile{Version: SchemaVersion, Devices: []DeviceRecord{
+		{ID: "legacy", Channel: "dev", TokenHash: strings.Repeat("a", 64)},
+		{ID: "current", Channel: "release", TokenHash: strings.Repeat("b", 64)},
+	}}
+	testutil.NoError(t, storage.WriteJSONAtomic(filepath.Join(dir, StateFileName), state, 0600))
+	store, err := OpenStore(dir, "TestPC")
+	testutil.NoError(t, err)
+	if got := store.Devices(); len(got) != 1 || got[0].ID != "current" || got[0].Channel != companionapi.ChannelStable {
+		t.Fatal("expected only the existing stable registration")
+	}
+}
+
 func TestStoreTokenHashAndDeviceLimitAndRevoke(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	st, err := OpenStore(dir, "TestPC")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	now := time.Now().UTC()
 
 	var tokens []string
 	var ids []string
 	for i := 0; i < companionapi.MaxDevices; i++ {
-		dev, tok, err := st.AddDevice("Phone", "Pixel", "android", companionapi.ChannelDev, "192.168.1.50", now)
+		dev, tok, err := st.AddDevice("Phone", "Pixel", "android", companionapi.ChannelStable, "192.168.1.50", now)
 		if err != nil {
 			t.Fatalf("AddDevice %d failed: %v", i, err)
 		}
@@ -163,15 +172,13 @@ func TestStoreTokenHashAndDeviceLimitAndRevoke(t *testing.T) {
 	}
 
 	// 6th device must be rejected.
-	if _, _, err := st.AddDevice("Phone 6", "Pixel", "android", companionapi.ChannelDev, "192.168.1.56", now); !errors.Is(err, ErrDeviceLimitReached) {
+	if _, _, err := st.AddDevice("Phone 6", "Pixel", "android", companionapi.ChannelStable, "192.168.1.56", now); !errors.Is(err, ErrDeviceLimitReached) {
 		t.Fatalf("6th AddDevice err = %v, want ErrDeviceLimitReached", err)
 	}
 
 	// Plaintext token must NEVER appear on disk in companion.json.
 	diskRaw, err := os.ReadFile(filepath.Join(dir, StateFileName))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	for _, tok := range tokens {
 		if strings.Contains(string(diskRaw), tok) {
 			t.Fatalf("plaintext device token leaked into companion.json!")
@@ -199,9 +206,7 @@ func TestPairingSecurityRules(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	st, err := OpenStore(dir, "TestPC")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	curNow := time.Date(2026, 11, 26, 12, 0, 0, 0, time.UTC)
 	nowFn := func() time.Time { return curNow }
 
@@ -210,14 +215,10 @@ func TestPairingSecurityRules(t *testing.T) {
 	idCode, _ := companionapi.IdentityCode(fp)
 
 	// 1. One-time QR code cannot be reused.
-	sess, err := pm.Start(st.NodeID(), "TestPC", companionapi.ChannelDev, fp, idCode, 47382, []string{"192.168.1.20"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	sess, err := pm.Start(st.NodeID(), "TestPC", companionapi.ChannelStable, fp, idCode, 47382, []string{"192.168.1.20"})
+	testutil.NoError(t, err)
 	decoded, err := companionapi.DecodePairPayload(sess.Payload)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if err := pm.ConsumeCode(decoded.Code); err != nil {
 		t.Fatalf("first ConsumeCode failed: %v", err)
 	}
@@ -226,20 +227,16 @@ func TestPairingSecurityRules(t *testing.T) {
 	}
 
 	// 2. Expiry after 5 minutes rejects code.
-	sess2, err := pm.Start(st.NodeID(), "TestPC", companionapi.ChannelDev, fp, idCode, 47382, []string{"192.168.1.20"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	sess2, err := pm.Start(st.NodeID(), "TestPC", companionapi.ChannelStable, fp, idCode, 47382, []string{"192.168.1.20"})
+	testutil.NoError(t, err)
 	curNow = curNow.Add(companionapi.PairCodeTTL + time.Second)
 	if err := pm.ConsumeCode(sess2.ShortCode); err == nil {
 		t.Fatalf("expired pairing code was accepted!")
 	}
 
 	// 3. 5 wrong short-code attempts invalidate the short code.
-	sess3, err := pm.Start(st.NodeID(), "TestPC", companionapi.ChannelDev, fp, idCode, 47382, []string{"192.168.1.20"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	sess3, err := pm.Start(st.NodeID(), "TestPC", companionapi.ChannelStable, fp, idCode, 47382, []string{"192.168.1.20"})
+	testutil.NoError(t, err)
 	for i := 0; i < companionapi.PairShortCodeMaxErrors; i++ {
 		if err := pm.ConsumeCode("ZZZZ-ZZZZ"); err == nil {
 			t.Fatalf("wrong short code accepted")
@@ -254,12 +251,10 @@ func TestPairingSecurityRules(t *testing.T) {
 		DeviceName: "Pixel 9",
 		Model:      "Pixel 9",
 		Platform:   "android",
-		Channel:    companionapi.ChannelDev,
+		Channel:    companionapi.ChannelStable,
 		PairSecret: "secret-0123456789abcdef",
 	}, "192.168.1.55")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if _, err := pm.Approve(pending.PairID, st); err != nil {
 		t.Fatal(err)
 	}
@@ -282,9 +277,7 @@ func TestServerSecurityMiddlewareAndSentinelNoLeak(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	st, err := OpenStore(dir, "TestPC")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	curNow := time.Date(2026, 11, 26, 12, 0, 0, 0, time.UTC)
 	nowFn := func() time.Time { return curNow }
 
@@ -298,7 +291,7 @@ func TestServerSecurityMiddlewareAndSentinelNoLeak(t *testing.T) {
 
 	srv := NewServer(ServerOptions{
 		Store:       st,
-		Channel:     companionapi.ChannelDev,
+		Channel:     companionapi.ChannelStable,
 		NodeName:    "TestPC",
 		Version:     "0.1.0-dev",
 		Now:         nowFn,
@@ -351,7 +344,7 @@ func TestServerSecurityMiddlewareAndSentinelNoLeak(t *testing.T) {
 		Code:       "SENTINEL_PAIR_CODE_999",
 		DeviceName: "Pixel",
 		Platform:   "android",
-		Channel:    companionapi.ChannelStable, // server is dev
+		Channel:    "dev", // server is stable
 		PairSecret: "SENTINEL_PAIR_SECRET_888",
 	})
 	reqCh := httptest.NewRequest(http.MethodPost, companionapi.PathPair, bytes.NewReader(pairBody))
@@ -452,13 +445,9 @@ func TestManualPairingMITMIdentityCodeMismatchAbortsWithoutSendingCode(t *testin
 	dirMITM := t.TempDir()
 
 	realID, err := EnsureTLSIdentity(dirReal)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	mitmID, err := EnsureTLSIdentity(dirMITM)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if realID.IdentityCode == mitmID.IdentityCode {
 		t.Fatal("unexpected collision between two random certs")
 	}
@@ -486,9 +475,7 @@ func TestManualPairingMITMIdentityCodeMismatchAbortsWithoutSendingCode(t *testin
 	peerFP := companionapi.Fingerprint(conn.ConnectionState().PeerCertificates[0].Raw)
 	seenCode, err := companionapi.IdentityCode(peerFP)
 	_ = conn.Close()
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if seenCode == realID.IdentityCode {
 		t.Fatalf("MITM cert unexpectedly matched desktop identity code")
 	}

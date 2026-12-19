@@ -30,6 +30,7 @@ import (
 	"trace.invalid/trace/cmd/trace-mobile/internal/theme"
 	"trace.invalid/trace/internal/companionapi"
 	"trace.invalid/trace/internal/companionclient"
+	"trace.invalid/trace/internal/testutil"
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 )
@@ -255,12 +256,12 @@ func newSyntheticFeedServer(t *testing.T, count int) (*syntheticFeedServer, *hom
 	rec := companionclient.PairingRecord{
 		Node:     "node-1",
 		Name:     "Studio-PC",
-		Channel:  "dev",
+		Channel:  "stable",
 		FP:       fp,
 		Addrs:    []string{addr},
 		LastAddr: addr,
 	}
-	cli, err := companionclient.NewClient(rec, "tok-secret-home", "0.1.0-dev", "dev")
+	cli, err := companionclient.NewClient(rec, "tok-secret-home", "0.1.0-dev", "stable")
 	if err != nil {
 		srv.Close()
 		t.Fatal(err)
@@ -420,17 +421,11 @@ func saveOptionalShot(t *testing.T, tt *ui.Tester, name string) {
 	if dir == "" {
 		return
 	}
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(dir, 0o755))
 	f, err := os.Create(filepath.Join(dir, name+".png"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer f.Close()
-	if err := png.Encode(f, tt.Image()); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, png.Encode(f, tt.Image()))
 }
 
 func TestHome5000ItemsPerformanceSharedSeenPositionAndResponsive(t *testing.T) {
@@ -699,9 +694,7 @@ func TestHomeCrossSiteSwitchRestoresLiveUnreadOrder(t *testing.T) {
 	})
 
 	// Switch to B站 (only sub-bili-read).
-	if err := tt.Click("筛选 B 站"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("筛选 B 站"))
 	pumpUntil(func() bool {
 		p.mu.Lock()
 		defer p.mu.Unlock()
@@ -709,9 +702,7 @@ func TestHomeCrossSiteSwitchRestoresLiveUnreadOrder(t *testing.T) {
 	})
 
 	// Switch back to 全部 -> live Weibo sub MUST be back at index 0 ahead of read B站 sub!
-	if err := tt.Click("筛选 全部"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("筛选 全部"))
 	pumpUntil(func() bool {
 		p.mu.Lock()
 		defer p.mu.Unlock()

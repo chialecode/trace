@@ -11,6 +11,7 @@ import (
 	"unsafe"
 
 	"trace.invalid/trace/internal/download"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func TestSplitDecoderDelegatesAudioSampleRateAndChannels(t *testing.T) {
@@ -43,12 +44,8 @@ func TestPreviewFrameAtScrubBackDoesNotReturnStalePreviewFrame(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BuildSyntheticAudioM4S: %v", err)
 	}
-	if err := os.WriteFile(vPath, vBytes, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(aPath, aBytes, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(vPath, vBytes, 0o600))
+	testutil.NoError(t, os.WriteFile(aPath, aBytes, 0o600))
 	if _, err := download.MuxDASHFiles(vPath, aPath, mp4Path); err != nil {
 		t.Fatalf("MuxDASHFiles: %v", err)
 	}
@@ -89,9 +86,7 @@ func TestMFLiveByteStreamAbortedSourceAndPendingReadsRetention(t *testing.T) {
 	initSeg, frags := buildSyntheticGrowingFMP4Parts(t, true, 0, 0, 1)
 	partPath := filepath.Join(t.TempDir(), "live.mp4.part")
 	raw := append(append([]byte(nil), initSeg...), frags[0]...)
-	if err := os.WriteFile(partPath, raw, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(partPath, raw, 0o600))
 
 	src, err := openLiveFMP4Source(context.Background(), partPath, LivePreviewOptions{
 		PollInterval: 10 * time.Millisecond,
@@ -159,9 +154,7 @@ func TestOpenLivePreviewCanceledContextDoesNotDeadlockAndReleasesFile(t *testing
 	for _, f := range frags {
 		raw = append(raw, f...)
 	}
-	if err := os.WriteFile(partPath, raw, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(partPath, raw, 0o600))
 
 	// Open and close immediately across multiple cycles to exercise teardown ordering.
 	for i := 0; i < 3; i++ {

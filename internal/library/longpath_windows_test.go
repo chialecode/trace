@@ -10,6 +10,8 @@ import (
 	"testing"
 
 	"golang.org/x/sys/windows"
+
+	"trace.invalid/trace/internal/testutil"
 )
 
 // A save location written with 8.3 short names (as %TEMP% is on GitHub's
@@ -19,9 +21,7 @@ func TestShortPathNamesAreNotLinksButJunctionsAre(t *testing.T) {
 	t.Parallel()
 	tmp := t.TempDir()
 	long := filepath.Join(tmp, "a long directory name for the short form")
-	if err := os.MkdirAll(long, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(long, 0o700))
 	in, _ := windows.UTF16PtrFromString(long)
 	buf := make([]uint16, windows.MAX_LONG_PATH)
 	n, err := windows.GetShortPathName(in, &buf[0], uint32(len(buf)))
@@ -35,9 +35,7 @@ func TestShortPathNamesAreNotLinksButJunctionsAre(t *testing.T) {
 	// No link on the way: the long form is what EvalSymlinks gives, with
 	// every short name expanded (t.TempDir may hold some too).
 	want, err := filepath.EvalSymlinks(long)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if got := longPathName(short); !samePath(got, want) {
 		t.Fatalf("longPathName(%q) = %q, want %q", short, got, want)
 	}

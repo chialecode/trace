@@ -12,6 +12,7 @@ import (
 
 	"trace.invalid/trace/internal/site"
 	"trace.invalid/trace/internal/site/x"
+	"trace.invalid/trace/internal/testutil"
 )
 
 // synthRecentXUserID returns a snowflake user rest_id created daysAgo days ago, so
@@ -20,9 +21,7 @@ func synthRecentXUserID(t *testing.T, daysAgo int) (string, time.Time) {
 	t.Helper()
 	created := time.Now().UTC().AddDate(0, 0, -daysAgo)
 	sf, err := x.EncodeSnowflakeFromTimestamp(uint64(created.UnixMilli()), 1, 1, 7)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	return sf.ID, utcDay(created)
 }
 
@@ -64,9 +63,7 @@ func parseXSearchVars(r *http.Request) (xSearchCall, string) {
 
 func TestXSearchSpacingAcrossTasks(t *testing.T) {
 	b := &Backend{}
-	if err := b.waitForXSearch(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, b.waitForXSearch(context.Background()))
 	first := b.xSearchLastRequest
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
 	defer cancel()

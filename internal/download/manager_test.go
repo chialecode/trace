@@ -11,6 +11,7 @@ import (
 
 	"trace.invalid/trace/internal/library"
 	"trace.invalid/trace/internal/site"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func TestEnqueueMultiPartVideoDedupesVideoDetailAndConsumesCachedPlayPlan(t *testing.T) {
@@ -127,9 +128,7 @@ func TestEnqueueMultiPartVideoDedupesVideoDetailAndConsumesCachedPlayPlan(t *tes
 
 	runCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	if err := mgr.Start(runCtx); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, mgr.Start(runCtx))
 	defer mgr.Stop()
 
 	tasks, err := mgr.EnqueueVideo(runCtx, VideoEnqueueRequest{BVID: "BV1multi00001", Source: "manual"})
@@ -229,9 +228,7 @@ func TestExecuteUpgradeMultiPartVideoCallsVideoDetailOnce(t *testing.T) {
 
 	runCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	if err := mgr.Start(runCtx); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, mgr.Start(runCtx))
 	defer mgr.Stop()
 
 	initialTasks, err := mgr.EnqueueVideo(runCtx, VideoEnqueueRequest{BVID: "BV1upgr000002", Source: "manual"})
@@ -332,9 +329,7 @@ func TestEnqueueDynamicReusesItemAndDedupesLinkedVideoDetail(t *testing.T) {
 
 	runCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	if err := mgr.Start(runCtx); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, mgr.Start(runCtx))
 	defer mgr.Stop()
 
 	dynItem := &site.DynamicItem{

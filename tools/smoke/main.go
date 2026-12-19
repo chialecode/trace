@@ -20,6 +20,7 @@ import (
 )
 
 type RuntimeStateSnapshot struct {
+	CompiledChannel      string   `json:"compiledChannel"`
 	PID                  int      `json:"pid"`
 	AppName              string   `json:"appName"`
 	DisplayName          string   `json:"displayName"`
@@ -82,7 +83,7 @@ func main() {
 	}
 	appdirs.LowerCurrentProcessPriority()
 
-	pkgFlag := flag.String("pkg", "dist/trace-dev", "packaged application directory")
+	pkgFlag := flag.String("pkg", "dist/trace-local", "packaged application directory")
 	outFlag := flag.String("out", "artifacts/smoke", "output directory for smoke receipt")
 	serverFlag := flag.Bool("server", false, "smoke trace-server instead of the desktop package (receipt in artifacts/smoke-server)")
 	serverBin := flag.String("server-bin", "", "trace-server program to smoke (built from ./cmd/trace-server when empty)")
@@ -152,9 +153,9 @@ func runSmoke(pkgDir, outDir string) (SmokeReceipt, error) {
 	}
 
 	// 1. Verify package files and SHA256SUMS.txt
-	exePath := filepath.Join(absPkg, "trace.exe")
+	exePath := filepath.Join(absPkg, "TRACE.exe")
 	if st, err := os.Stat(exePath); err != nil || st.IsDir() {
-		return receipt, fmt.Errorf("missing trace.exe in %s", absPkg)
+		return receipt, fmt.Errorf("missing TRACE.exe in %s", absPkg)
 	}
 	if _, err := build.VerifySums(absPkg, "SHA256SUMS.txt"); err != nil {
 		fail("checksum verification: %v", err)
@@ -192,13 +193,13 @@ func runSmoke(pkgDir, outDir string) (SmokeReceipt, error) {
 
 	childEnv := buildSmokeChildEnv(os.Environ(), localAppData, appData, userProfile, docsDir, tempDir, smokeCtrlDir)
 
-	// 3. Start primary trace.exe in quiet mode
+	// 3. Start primary TRACE.exe in quiet mode
 	cmd := exec.Command(exePath)
 	cmd.Dir = absPkg
 	cmd.Env = childEnv
 	appdirs.SetSubprocessQuiet(cmd)
 	if err := cmd.Start(); err != nil {
-		return receipt, fmt.Errorf("start trace.exe: %w", err)
+		return receipt, fmt.Errorf("start TRACE.exe: %w", err)
 	}
 	waited := false
 	defer func() {
@@ -228,8 +229,8 @@ func runSmoke(pkgDir, outDir string) (SmokeReceipt, error) {
 		fail("read VERSION.txt: %v", err)
 	} else {
 		fields := build.ParseVersionFile(string(raw))
-		if fields["version"] == "" || fields["version"] != readySnap.Version || fields["commit"] != readySnap.Commit || fields["built_at"] != readySnap.BuildTime || fields["channel"] != readySnap.Channel {
-			fail("the program reports %s/%s/%s/%s, VERSION.txt %s/%s/%s/%s", readySnap.Version, readySnap.Commit, readySnap.BuildTime, readySnap.Channel, fields["version"], fields["commit"], fields["built_at"], fields["channel"])
+		if fields["version"] == "" || fields["version"] != readySnap.Version || fields["commit"] != readySnap.Commit || fields["built_at"] != readySnap.BuildTime || fields["channel"] != readySnap.CompiledChannel || readySnap.Channel != "test" || readySnap.AppName != "trace-test" {
+			fail("the program reports %s/%s/%s/%s, VERSION.txt %s/%s/%s/%s", readySnap.Version, readySnap.Commit, readySnap.BuildTime, readySnap.CompiledChannel, fields["version"], fields["commit"], fields["built_at"], fields["channel"])
 		} else {
 			receipt.VersionMatchesFile = true
 		}
@@ -244,7 +245,7 @@ func runSmoke(pkgDir, outDir string) (SmokeReceipt, error) {
 	// 4. Verify exclusive app.lock while primary instance is running
 	if lock, lockErr := appdirs.LockDataDir(readySnap.DataDir); lockErr == nil {
 		_ = lock.Release()
-		fail("LockDataDir succeeded while trace.exe was running (app.lock not held)")
+		fail("LockDataDir succeeded while TRACE.exe was running (app.lock not held)")
 	} else {
 		receipt.DataLockExclusive = true
 	}
@@ -343,7 +344,7 @@ func runSmoke(pkgDir, outDir string) (SmokeReceipt, error) {
 	case <-time.After(8 * time.Second):
 		_ = cmd.Process.Kill()
 		<-waitDone
-		fail("trace.exe did not exit within 8s after quit command")
+		fail("TRACE.exe did not exit within 8s after quit command")
 	}
 
 	receipt.StealFocusDetected = readySnap.StealFocusDetected || secondSnap.StealFocusDetected || traySnap.StealFocusDetected || restoredSnap.StealFocusDetected
@@ -453,7 +454,7 @@ func buildSmokeChildEnv(inherited []string, localAppData, appData, userProfile, 
 		"LOCALAPPDATA", "APPDATA", "USERPROFILE", "HOME",
 		"TEMP", "TMP", "TMPDIR",
 		"TRACE_DATA_DIR", "TRACE_CACHE_DIR", "TRACE_DOCUMENTS_DIR",
-		"TRACE_QUIET", "TRACE_SMOKE_DIR",
+		"TRACE_QUIET", "TRACE_SMOKE_DIR", "TRACE_CHANNEL", "TRACE_PORTABLE",
 		"HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY",
 	)
 	return append(baseEnv,
@@ -464,7 +465,7 @@ func buildSmokeChildEnv(inherited []string, localAppData, appData, userProfile, 
 		"TRACE_DOCUMENTS_DIR="+docsDir,
 		"TEMP="+tempDir,
 		"TMP="+tempDir,
-		"TRACE_QUIET=1",
+		"TRACE_QUIET=1", "TRACE_CHANNEL=test", "TRACE_PORTABLE=0",
 		"TRACE_SMOKE_DIR="+smokeCtrlDir,
 		"HTTP_PROXY=http://127.0.0.1:1",
 		"HTTPS_PROXY=http://127.0.0.1:1",

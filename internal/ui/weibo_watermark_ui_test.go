@@ -18,6 +18,7 @@ import (
 
 	"trace.invalid/trace/internal/library"
 	"trace.invalid/trace/internal/service"
+	"trace.invalid/trace/internal/testutil"
 )
 
 type weiboWatermarkViewerBackend struct {
@@ -60,21 +61,13 @@ func seedWeiboDualSavedItem(t *testing.T, app *App) library.ItemMetadata {
 	b := app.backend.(*service.Backend)
 	cacheDir := b.GetSettings().CacheDir
 	itemDir := filepath.Join(cacheDir, "weibo", "1000000001", "posts", "5000000000009201")
-	if err := os.MkdirAll(filepath.Join(itemDir, "images"), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(filepath.Join(itemDir, "images"), 0o700))
 	orig1 := makeValidColoredPNGBytes(t, 40, 30, color.RGBA{R: 200, G: 60, B: 60, A: 255})
 	nowm1 := makeValidColoredPNGBytes(t, 20, 15, color.RGBA{R: 40, G: 180, B: 90, A: 255})
 	orig2 := makeValidColoredPNGBytes(t, 36, 24, color.RGBA{R: 60, G: 90, B: 210, A: 255})
-	if err := os.WriteFile(filepath.Join(itemDir, "images", "01.png"), orig1, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(itemDir, "images", "01_nowm.png"), nowm1, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(itemDir, "images", "02.png"), orig2, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(filepath.Join(itemDir, "images", "01.png"), orig1, 0o600))
+	testutil.NoError(t, os.WriteFile(filepath.Join(itemDir, "images", "01_nowm.png"), nowm1, 0o600))
+	testutil.NoError(t, os.WriteFile(filepath.Join(itemDir, "images", "02.png"), orig2, 0o600))
 	s1 := sha256.Sum256(orig1)
 	sn1 := sha256.Sum256(nowm1)
 	s2 := sha256.Sum256(orig2)

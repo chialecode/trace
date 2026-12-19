@@ -20,6 +20,7 @@ import (
 	"trace.invalid/trace/internal/library"
 	"trace.invalid/trace/internal/settings"
 	"trace.invalid/trace/internal/site"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func sha256HexBytes292(b []byte) string {
@@ -41,19 +42,13 @@ func makeSyntheticMP4Bytes292(t *testing.T, frames int) []byte {
 	vp := filepath.Join(tmp, "v.m4s")
 	ap := filepath.Join(tmp, "a.m4s")
 	out := filepath.Join(tmp, "out.mp4")
-	if err := os.WriteFile(vp, vBytes, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(ap, aBytes, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(vp, vBytes, 0o600))
+	testutil.NoError(t, os.WriteFile(ap, aBytes, 0o600))
 	if _, err := MuxDASHFiles(vp, ap, out); err != nil {
 		t.Fatalf("MuxDASHFiles: %v", err)
 	}
 	raw, err := os.ReadFile(out)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	return raw
 }
 
@@ -241,9 +236,7 @@ func TestAutoSwapSameSlotFormatUpgradeCleansOldExtension(t *testing.T) {
 			{Role: "subtitle", Path: "P01.zh-CN.srt", Bytes: int64(len(srtBytes)), SHA256: sha256HexBytes292(srtBytes)},
 		},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	stageDir := filepath.Join(itemDir, library.SwapStageDirPrefix+"fmtup292")
 	writeSwapTestFile(t, filepath.Join(stageDir, "cover.jpg.part"), newCoverJPG)
@@ -315,9 +308,7 @@ func TestAutoSwapSameSlotFormatUpgradeCleansOldExtension(t *testing.T) {
 				{Role: "image", Path: "images/03.jpg", Bytes: int64(len(keepJPG)), SHA256: sha256HexBytes292(keepJPG), Width: 40, Height: 30},
 			},
 		})
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 
 		stDir := filepath.Join(gifItemDir, library.SwapStageDirPrefix+"gifmp4")
 		writeSwapTestFile(t, filepath.Join(stDir, "images", "02.mp4.part"), gifMP4)
@@ -477,9 +468,7 @@ func TestHashMismatchedValidLocalMediaProtectedAcrossRemoteFailureAndReplacement
 				{Index: 2, Kind: "image", MediaID: "wb_b_02", Image: "images/02.jpg", Width: 80, Height: 60},
 			},
 		})
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		// User edits/rotates images/02.jpg in place -> SHA-256 now mismatches item.json!
 		writeSwapTestFile(t, filepath.Join(dir, "images", "02.jpg"), editedImgB)
 		return dir
@@ -508,9 +497,7 @@ func TestHashMismatchedValidLocalMediaProtectedAcrossRemoteFailureAndReplacement
 		mgr.RegisterWorkPlanner(planner)
 		startCtx, startCancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer startCancel()
-		if err := mgr.Start(startCtx); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, mgr.Start(startCtx))
 		defer mgr.Stop()
 
 		const postID = "5929200000000001"
@@ -522,9 +509,7 @@ func TestHashMismatchedValidLocalMediaProtectedAcrossRemoteFailureAndReplacement
 
 		ctx := context.Background()
 		tk, err := mgr.EnqueueWeiboWork(ctx, WeiboWorkEnqueueRequest{TargetID: postID, Source: "manual"})
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		_ = waitForTaskTerminal(t, mgr, tk.TaskID, 10*time.Second)
 
 		gotB, err := os.ReadFile(filepath.Join(dir, "images", "02.jpg"))
@@ -556,9 +541,7 @@ func TestHashMismatchedValidLocalMediaProtectedAcrossRemoteFailureAndReplacement
 		mgr.RegisterWorkPlanner(planner)
 		startCtx, startCancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer startCancel()
-		if err := mgr.Start(startCtx); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, mgr.Start(startCtx))
 		defer mgr.Stop()
 
 		const postID = "5929200000000002"
@@ -570,9 +553,7 @@ func TestHashMismatchedValidLocalMediaProtectedAcrossRemoteFailureAndReplacement
 
 		ctx := context.Background()
 		tk, err := mgr.EnqueueWeiboWork(ctx, WeiboWorkEnqueueRequest{TargetID: postID, Source: "manual"})
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		_ = waitForTaskTerminal(t, mgr, tk.TaskID, 10*time.Second)
 
 		gotB, err := os.ReadFile(filepath.Join(dir, "images", "02.jpg"))
@@ -588,9 +569,7 @@ func TestHashMismatchedValidLocalMediaProtectedAcrossRemoteFailureAndReplacement
 		mgr.RegisterWorkPlanner(planner)
 		startCtx, startCancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer startCancel()
-		if err := mgr.Start(startCtx); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, mgr.Start(startCtx))
 		defer mgr.Stop()
 
 		var noticeMu sync.Mutex
@@ -610,9 +589,7 @@ func TestHashMismatchedValidLocalMediaProtectedAcrossRemoteFailureAndReplacement
 
 		ctx := context.Background()
 		tk, err := mgr.EnqueueWeiboWork(ctx, WeiboWorkEnqueueRequest{TargetID: postID, Source: "manual"})
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		done := waitForTaskTerminal(t, mgr, tk.TaskID, 10*time.Second)
 		if done.Status != "completed" {
 			t.Fatalf("expected completed task, got %q (%q)", done.Status, done.ErrorMessage)
@@ -673,9 +650,7 @@ func TestHashMismatchedValidLocalMediaProtectedAcrossRemoteFailureAndReplacement
 		mgr.RegisterWorkPlanner(planner)
 		startCtx, startCancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer startCancel()
-		if err := mgr.Start(startCtx); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, mgr.Start(startCtx))
 		defer mgr.Stop()
 
 		const vidID = "5929200000000004"
@@ -698,9 +673,7 @@ func TestHashMismatchedValidLocalMediaProtectedAcrossRemoteFailureAndReplacement
 				MediaID: "wb_vid_292", File: "video.mp4", Width: 640, Height: 360, Codec: "avc", FPS: 30,
 			},
 		})
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		// User edits video.mp4 on disk -> valid MP4 with different SHA-256!
 		writeSwapTestFile(t, filepath.Join(dir, "video.mp4"), mp4Edited)
 
@@ -716,9 +689,7 @@ func TestHashMismatchedValidLocalMediaProtectedAcrossRemoteFailureAndReplacement
 
 		// First: remote returns 404 -> edited video.mp4 MUST NOT be deleted!
 		tk1, err := mgr.EnqueueWeiboWork(context.Background(), WeiboWorkEnqueueRequest{TargetID: vidID, Source: "manual"})
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		_ = waitForTaskTerminal(t, mgr, tk1.TaskID, 10*time.Second)
 		gotAfter404, err := os.ReadFile(filepath.Join(dir, "video.mp4"))
 		if err != nil || !bytes.Equal(gotAfter404, mp4Edited) {
@@ -739,9 +710,7 @@ func TestHashMismatchedValidLocalMediaProtectedAcrossRemoteFailureAndReplacement
 		writeSwapTestFile(t, filepath.Join(dir, "video.mp4"), mp4Edited)
 
 		tk2, err := mgr.EnqueueWeiboWork(context.Background(), WeiboWorkEnqueueRequest{TargetID: vidID, Source: "manual"})
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		done2 := waitForTaskTerminal(t, mgr, tk2.TaskID, 10*time.Second)
 		if done2.Status != "completed" {
 			t.Fatalf("expected completed MP4 replace, got %q (%q)", done2.Status, done2.ErrorMessage)
@@ -791,9 +760,7 @@ func TestHashMismatchedValidLocalMediaProtectedAcrossRemoteFailureAndReplacement
 				MediaID: "dy_vid_292", File: "video.mp4", Width: 640, Height: 360, Codec: "avc", FPS: 30,
 			},
 		})
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		// User edits cover.jpg in place -> hash mismatch!
 		writeSwapTestFile(t, filepath.Join(dir, "cover.jpg"), editedCover)
 
@@ -848,9 +815,7 @@ func TestHashMismatchedValidLocalMediaProtectedAcrossRemoteFailureAndReplacement
 				},
 			},
 		})
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 
 		stageDir := filepath.Join(itemDir, library.SwapStageDirPrefix+"lmrep292")
 		writeSwapTestFile(t, filepath.Join(stageDir, "images", "01.jpg.part"), remoteNewB)
@@ -878,9 +843,7 @@ func TestHashMismatchedValidLocalMediaProtectedAcrossRemoteFailureAndReplacement
 		mgr.RegisterWorkPlanner(planner)
 		startCtx, startCancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer startCancel()
-		if err := mgr.Start(startCtx); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, mgr.Start(startCtx))
 		defer mgr.Stop()
 
 		const postID = "5929200000000005"
@@ -897,9 +860,7 @@ func TestHashMismatchedValidLocalMediaProtectedAcrossRemoteFailureAndReplacement
 				{Index: 1, Kind: "image", MediaID: "wb_only_01", Image: "images/01.jpg", Width: 80, Height: 60},
 			},
 		})
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		writeSwapTestFile(t, filepath.Join(dir, "images", "01.jpg"), editedImgB)
 
 		// Remote returns empty/unavailable media -> must trigger ErrRemoteDegradedRefused!
@@ -911,9 +872,7 @@ func TestHashMismatchedValidLocalMediaProtectedAcrossRemoteFailureAndReplacement
 			}, nil
 		})
 		tk, err := mgr.EnqueueWeiboWork(startCtx, WeiboWorkEnqueueRequest{TargetID: postID, Source: "manual"})
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		waitErr := mgr.WaitTasks(startCtx, tk.TaskID)
 		if !errors.Is(waitErr, ErrRemoteDegradedRefused) {
 			t.Fatalf("WaitTasks err = %v, want ErrRemoteDegradedRefused", waitErr)
@@ -961,9 +920,7 @@ func TestSaveVideoCoverSameExtLocallyModifiedQuarantinesBeforeReplace(t *testing
 				},
 			},
 		})
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 
 		tk := &Task{
 			Site:     "bilibili",
@@ -1018,9 +975,7 @@ func TestSaveVideoCoverSameExtLocallyModifiedQuarantinesBeforeReplace(t *testing
 				},
 			},
 		})
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 
 		prevHook := testSwapHook
 		testSwapHook = func(stage, _, _ string) error {
@@ -1107,9 +1062,7 @@ func TestAutoSwapFallbackPreservesMixedVideoNotePagePrimaryDimensions(t *testing
 				},
 			},
 		})
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 
 		// V2 stages ONLY page 1, omitting mixed video page 2 and live photo page 3.
 		stageDir := filepath.Join(itemDir, library.SwapStageDirPrefix+"mixeddims292")
@@ -1172,9 +1125,7 @@ func TestAutoSwapFallbackPreservesMixedVideoNotePagePrimaryDimensions(t *testing
 				},
 			},
 		})
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		// Replace images/02.mp4 on disk with a different valid MP4 (hash mismatch -> probed on fallback).
 		writeSwapTestFile(t, filepath.Join(itemDir, "images", "02.mp4"), editedVidMP4)
 		editedSummary, err := InspectMP4StructureContext(context.Background(), filepath.Join(itemDir, "images", "02.mp4"))

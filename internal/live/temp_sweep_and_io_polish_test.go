@@ -21,6 +21,7 @@ import (
 	"trace.invalid/trace/internal/download"
 	"trace.invalid/trace/internal/library"
 	"trace.invalid/trace/internal/site"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func TestRecoverOrphanPartsSweepsStaleConvertTemps(t *testing.T) {
@@ -38,26 +39,18 @@ func TestRecoverOrphanPartsSweepsStaleConvertTemps(t *testing.T) {
 
 		// 1. Completed live item (status="complete", PendingParts=[]) with a stale .trace-live-*.part.
 		completedDir := filepath.Join(lib.CacheDir(), "douyin", "author_done", "lives", "790001")
-		if err := os.MkdirAll(completedDir, 0o700); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.MkdirAll(completedDir, 0o700))
 		partSrc := filepath.Join(t.TempDir(), "seed-part-001.mp4.part")
-		if err := os.WriteFile(partSrc, append(append([]byte(nil), initBytes...), fragBytes...), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.WriteFile(partSrc, append(append([]byte(nil), initBytes...), fragBytes...), 0o600))
 		finalMP4 := filepath.Join(completedDir, "part-001.mp4")
 		summary, err := finalizeLivePart(context.Background(), partSrc, finalMP4)
 		if err != nil {
 			t.Fatalf("finalizeLivePart seed: %v", err)
 		}
 		userNote := filepath.Join(completedDir, "notes.txt")
-		if err := os.WriteFile(userNote, []byte("keep-me"), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.WriteFile(userNote, []byte("keep-me"), 0o600))
 		staleCompleted := filepath.Join(completedDir, ".trace-live-12345.part")
-		if err := os.WriteFile(staleCompleted, make([]byte, 2048), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.WriteFile(staleCompleted, make([]byte, 2048), 0o600))
 		if _, err := lib.SaveLiveItem(completedDir, library.ItemMetadata{
 			Version: 1,
 			Site:    "douyin",
@@ -88,13 +81,9 @@ func TestRecoverOrphanPartsSweepsStaleConvertTemps(t *testing.T) {
 
 		// 2. Partial live item (status="partial", PendingParts=[]) with a stale .trace-live-*.part.
 		partialDir := filepath.Join(lib.CacheDir(), "bilibili", "90002", "lives", "790002-1000")
-		if err := os.MkdirAll(partialDir, 0o700); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.MkdirAll(partialDir, 0o700))
 		stalePartial := filepath.Join(partialDir, ".trace-live-67890.part")
-		if err := os.WriteFile(stalePartial, make([]byte, 1024), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.WriteFile(stalePartial, make([]byte, 1024), 0o600))
 		if _, err := lib.SaveLiveItem(partialDir, library.ItemMetadata{
 			Version: 1,
 			Site:    "bilibili",
@@ -147,13 +136,9 @@ func TestRecoverOrphanPartsSweepsStaleConvertTemps(t *testing.T) {
 
 		// 1. Item dir with an active recording session.
 		activeDir := filepath.Join(lib.CacheDir(), "bilibili", "90003", "lives", "790003-1000")
-		if err := os.MkdirAll(activeDir, 0o700); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.MkdirAll(activeDir, 0o700))
 		activeTemp := filepath.Join(activeDir, ".trace-live-active-sess.part")
-		if err := os.WriteFile(activeTemp, []byte("in-use-by-session"), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.WriteFile(activeTemp, []byte("in-use-by-session"), 0o600))
 		if _, err := lib.SaveLiveItem(activeDir, library.ItemMetadata{
 			Version: 1,
 			Site:    "bilibili",
@@ -181,13 +166,9 @@ func TestRecoverOrphanPartsSweepsStaleConvertTemps(t *testing.T) {
 
 		// 2. Item dir with NO active session in m.sessions, but an active finalizeLivePart conversion.
 		convDir := filepath.Join(lib.CacheDir(), "douyin", "author_conv", "lives", "790004")
-		if err := os.MkdirAll(convDir, 0o700); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.MkdirAll(convDir, 0o700))
 		convPartPath := filepath.Join(convDir, "part-001.mp4.part")
-		if err := os.WriteFile(convPartPath, append(append([]byte(nil), initBytes...), fragBytes...), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.WriteFile(convPartPath, append(append([]byte(nil), initBytes...), fragBytes...), 0o600))
 		convSaved, err := lib.SaveLiveItem(convDir, library.ItemMetadata{
 			Version: 1,
 			Site:    "douyin",
@@ -273,9 +254,7 @@ func TestRecoverOrphanPartsSweepsStaleConvertTemps(t *testing.T) {
 
 		// After conversion finishes, convertingDirs refcount must drop to 0 so future stale temps ARE swept.
 		postStale := filepath.Join(convDir, ".trace-live-post-crash.part")
-		if err := os.WriteFile(postStale, []byte("post-crash-stale"), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.WriteFile(postStale, []byte("post-crash-stale"), 0o600))
 		mgr.RecoverOrphanParts()
 		if _, err := os.Lstat(postStale); !os.IsNotExist(err) {
 			t.Fatalf("expected stale temp removed after conversion refcount released, err=%v", err)
@@ -301,9 +280,7 @@ func TestRecoverOrphanPartsSweepsStaleConvertTemps(t *testing.T) {
 
 		mgr, lib, _ := regressionRecorder(t, http.NotFoundHandler())
 		itemDir := filepath.Join(lib.CacheDir(), "bilibili", "90005", "lives", "790005-1000")
-		if err := os.MkdirAll(itemDir, 0o700); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.MkdirAll(itemDir, 0o700))
 		if _, err := lib.SaveLiveItem(itemDir, library.ItemMetadata{
 			Version: 1,
 			Site:    "bilibili",
@@ -318,20 +295,14 @@ func TestRecoverOrphanPartsSweepsStaleConvertTemps(t *testing.T) {
 
 		outsideDir := t.TempDir()
 		outsideFile := filepath.Join(outsideDir, "important.dat")
-		if err := os.WriteFile(outsideFile, []byte("precious"), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.WriteFile(outsideFile, []byte("precious"), 0o600))
 
 		// Directory matching pattern must be untouched.
 		subDir := filepath.Join(itemDir, ".trace-live-dir.part")
-		if err := os.MkdirAll(subDir, 0o700); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.MkdirAll(subDir, 0o700))
 		// Real regular temp file in the same dir must still be cleaned.
 		realTemp := filepath.Join(itemDir, ".trace-live-regular.part")
-		if err := os.WriteFile(realTemp, []byte("stale"), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.WriteFile(realTemp, []byte("stale"), 0o600))
 
 		// Symlinked .trace-live-*.part pointing outside itemDir.
 		symTemp := filepath.Join(itemDir, ".trace-live-symlink.part")
@@ -382,9 +353,7 @@ func TestRecoverOrphanPartsSweepsStaleConvertTemps(t *testing.T) {
 func newFreshLiveSession(t *testing.T, lib *library.Store, siteID site.ID, roomID string) *recordSession {
 	t.Helper()
 	dir := filepath.Join(lib.CacheDir(), string(siteID), "author_test", "lives", roomID)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(dir, 0o700))
 	meta, err := lib.SaveLiveItem(dir, library.ItemMetadata{
 		Version: 1,
 		Site:    string(siteID),
@@ -674,9 +643,7 @@ func TestStagedCheckpointThrottlingAndImmediateForceCP(t *testing.T) {
 
 		stagedPath := filepath.Join(t.TempDir(), "part-001.mp4.part")
 		f, err := os.OpenFile(stagedPath, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0o600)
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		cpInt, stagedInt, busyInt := mgr.stagedCheckpointIntervals()
 		w := newFLVPartWriter(mgr, sess, f, stagedPath, "part-001.mp4.part", site.Douyin, true, cpInt, stagedInt, busyInt, 10*time.Minute, defaultFLVWriteQueueMaxBytes, syncFn)
 
@@ -792,9 +759,7 @@ func TestStagedCheckpointThrottlingAndImmediateForceCP(t *testing.T) {
 
 		stagedPath := filepath.Join(t.TempDir(), "part-001.mp4.part")
 		f, err := os.OpenFile(stagedPath, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0o600)
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		cpInt, stagedInt, busyInt := mgr.stagedCheckpointIntervals()
 		w := newHLSPartWriter(mgr, sess, f, "part-001.mp4.part", site.Bilibili, true, cpInt, stagedInt, busyInt, 10*time.Minute, defaultHLSWriteQueueMaxBytes, syncFn)
 
@@ -895,9 +860,7 @@ func TestStagedCheckpointThrottlingAndImmediateForceCP(t *testing.T) {
 
 		directPath := filepath.Join(sess.itemDir, "part-001.mp4.part")
 		f, err := os.OpenFile(directPath, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0o600)
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		cpInt, stagedInt, busyInt := mgr.stagedCheckpointIntervals()
 		w := newFLVPartWriter(mgr, sess, f, directPath, "part-001.mp4.part", site.Douyin, false, cpInt, stagedInt, busyInt, 10*time.Minute, defaultFLVWriteQueueMaxBytes, nil)
 

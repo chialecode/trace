@@ -37,7 +37,7 @@ func TestSyncUninstallVersion(t *testing.T) {
 	if wrote, _ := syncUninstallVersion(entries, id, `C:\Users\u\AppData\Local\Programs\trace`, appdirs.UnversionedBuild); wrote {
 		t.Fatal("a source build changed the entry")
 	}
-	if wrote, err := syncUninstallVersion(entries, "app.desktop.trace-dev", `C:\x`, "0.1.2"); wrote || err != nil {
+	if wrote, err := syncUninstallVersion(entries, "app.desktop.trace-test", `C:\x`, "0.1.2"); wrote || err != nil {
 		t.Fatal("a missing entry was written")
 	}
 }

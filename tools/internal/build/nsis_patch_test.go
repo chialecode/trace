@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"trace.invalid/trace/internal/appdirs"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func sampleMyGoNSI(displayName, shortcut, includePath string, renamed bool) []byte {
@@ -24,8 +25,8 @@ ManifestDPIAware true
 SetCompressor /SOLID lzma
 Name "` + displayName + `"
 OutFile "C:\out\setup.exe"
-InstallDir "$LOCALAPPDATA\Programs\trace-dev"
-InstallDirRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\app.desktop.trace-dev" "InstallLocation"
+InstallDir "$LOCALAPPDATA\Programs\trace-test"
+InstallDirRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\app.desktop.trace-test" "InstallLocation"
 RequestExecutionLevel user
 BrandingText " "
 !define MUI_FINISHPAGE_RUN "$INSTDIR\trace.exe"
@@ -52,7 +53,7 @@ Section
   File "C:\stage\trace.exe"
   WriteUninstaller "$INSTDIR\Uninstall.exe"
 ` + renamedBlock + `  CreateShortCut "$SMPROGRAMS\` + shortcut + `.lnk" "$INSTDIR\trace.exe"
-  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\app.desktop.trace-dev" "DisplayName" "` + displayName + `"
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\app.desktop.trace-test" "DisplayName" "` + displayName + `"
   !ifmacrodef customInstall
     !insertmacro customInstall
   !endif
@@ -71,21 +72,20 @@ Section "Uninstall"
   !ifmacrodef customUnInstall
     !insertmacro customUnInstall
   !endif
-  DeleteRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\app.desktop.trace-dev"
+  DeleteRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\app.desktop.trace-test"
   RMDir /r "$INSTDIR"
 SectionEnd
 `
 	return append([]byte{0xEF, 0xBB, 0xBF}, script...)
 }
 
-func TestPatchInstallerScriptDevAndTestChannels(t *testing.T) {
+func TestPatchInstallerScriptTestIdentity(t *testing.T) {
 	for _, tc := range []struct {
 		name        string
 		displayName string
 		shortcut    string
 		include     string
 	}{
-		{"dev", "TRACE Dev", "TRACE Dev", `assets\installer\dev.nsh`},
 		{"test", "TRACE Test", "TRACE Test", `assets\installer\test.nsh`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -115,13 +115,15 @@ func TestPatchInstallerScriptDevAndTestChannels(t *testing.T) {
 					t.Errorf("patched %s script still contains cross-channel cleanup %q", tc.name, forbidden)
 				}
 			}
-			// Uninstall section and desktop helper remain intact.
+			if strings.Contains(text, "RMDir /r") {
+				t.Fatal("uninstall may remove user data")
+			}
 			for _, keep := range []string{
 				`CreateShortCut "$DESKTOP\` + tc.shortcut + `.lnk" "$INSTDIR\trace.exe"`,
 				`Push "$SMPROGRAMS\` + tc.shortcut + `.lnk"`,
 				`Push "$DESKTOP\` + tc.shortcut + `.lnk"`,
 				`!insertmacro customUnInstall`,
-				`RMDir /r "$INSTDIR"`,
+				`RMDir "$INSTDIR"`,
 			} {
 				if !strings.Contains(text, keep) {
 					t.Errorf("patched %s script lost %q", tc.name, keep)
@@ -152,6 +154,12 @@ func TestPatchInstallerScriptStableChannelAndCRLF(t *testing.T) {
 }
 
 func TestPatchInstallerScriptFailsLoudlyOnUnexpectedTemplate(t *testing.T) {
+	for _, hook := range []string{"SetOutPath \"$INSTDIR\"", "RMDir /r \"$INSTDIR\""} {
+		raw := sampleMyGoNSI("TRACE", "TRACE", "stable.nsh", false)
+		if _, err := PatchInstallerScript(bytes.ReplaceAll(raw, []byte(hook), nil)); err == nil {
+			t.Fatalf("accepted missing %s", hook)
+		}
+	}
 	t.Run("missing_start_menu_shortcut", func(t *testing.T) {
 		raw := []byte("Section\n  WriteUninstaller \"$INSTDIR\\Uninstall.exe\"\nSectionEnd\n")
 		if _, err := PatchInstallerScript(raw); err == nil {
@@ -160,10 +168,8 @@ func TestPatchInstallerScriptFailsLoudlyOnUnexpectedTemplate(t *testing.T) {
 	})
 
 	t.Run("duplicate_start_menu_shortcut", func(t *testing.T) {
-		raw := []byte("Section\n" +
-			"  CreateShortCut \"$SMPROGRAMS\\TRACE.lnk\" \"$INSTDIR\\trace.exe\"\n" +
-			"  CreateShortCut \"$SMPROGRAMS\\TRACE.lnk\" \"$INSTDIR\\trace.exe\"\n" +
-			"SectionEnd\n")
+		raw := sampleMyGoNSI("TRACE", "TRACE", "stable.nsh", false)
+		raw = bytes.Replace(raw, []byte("  CreateShortCut"), []byte("  CreateShortCut \"$SMPROGRAMS\\TRACE.lnk\" \"$INSTDIR\\trace.exe\"\n  CreateShortCut"), 1)
 		if _, err := PatchInstallerScript(raw); err == nil {
 			t.Fatal("expected error when multiple Start Menu CreateShortCut lines exist")
 		}
@@ -172,20 +178,15 @@ func TestPatchInstallerScriptFailsLoudlyOnUnexpectedTemplate(t *testing.T) {
 	t.Run("already_patched", func(t *testing.T) {
 		raw := sampleMyGoNSI("TRACE", "TRACE", `assets\installer\stable.nsh`, false)
 		first, err := PatchInstallerScript(raw)
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		if _, err := PatchInstallerScript(first); err == nil {
 			t.Fatal("expected error when patching an already-patched script")
 		}
 	})
 
 	t.Run("unrecognized_cross_channel_cleanup", func(t *testing.T) {
-		raw := []byte("Section\n" +
-			"  Delete \"$SMPROGRAMS\\trace.lnk\"\n" +
-			"  WriteUninstaller \"$INSTDIR\\Uninstall.exe\"\n" +
-			"  CreateShortCut \"$SMPROGRAMS\\TRACE Dev.lnk\" \"$INSTDIR\\trace.exe\"\n" +
-			"SectionEnd\n")
+		raw := sampleMyGoNSI("TRACE Test", "TRACE Test", "test.nsh", true)
+		raw = bytes.Replace(raw, []byte("Call CreateDesktopShortcut"), []byte("Call Unexpected"), 1)
 		if _, err := PatchInstallerScript(raw); err == nil {
 			t.Fatal("expected error when unexpected cross-channel Delete remains in Section")
 		}
@@ -286,11 +287,9 @@ func TestEnvVarHelpers(t *testing.T) {
 
 func TestChannelNSISAutostartCleanupIsolation(t *testing.T) {
 	root, err := filepath.Abs(filepath.Join("..", "..", ".."))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	seen := map[string]string{}
-	for _, ch := range []string{ChannelStable, ChannelDev, ChannelTest} {
+	for _, ch := range []string{ChannelStable, ChannelTest} {
 		id := IdentityOf(ch)
 		raw, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(id.InstallerInclude)))
 		if err != nil {
@@ -311,9 +310,7 @@ func TestChannelNSISAutostartCleanupIsolation(t *testing.T) {
 	}
 
 	shortcutsRaw, err := os.ReadFile(filepath.Join(root, "assets", "installer", "shortcuts.nsh"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	shortcuts := string(shortcutsRaw)
 	for _, want := range []string{
 		`!define TRACE_RUN_REGKEY "Software\Microsoft\Windows\CurrentVersion\Run"`,
@@ -328,13 +325,9 @@ func TestChannelNSISAutostartCleanupIsolation(t *testing.T) {
 
 func TestNSISFileReadClearErrorsContract(t *testing.T) {
 	root, err := filepath.Abs(filepath.Join("..", "..", ".."))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	nshFiles, err := filepath.Glob(filepath.Join(root, "assets", "installer", "*.nsh"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if len(nshFiles) == 0 {
 		t.Fatal("expected assets/installer/*.nsh files")
 	}

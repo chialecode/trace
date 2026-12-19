@@ -11,35 +11,26 @@ import (
 	"time"
 
 	"trace.invalid/trace/internal/storage"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func TestMediaFileLocallyModifiedAndPreservedFromV1RoundTrip(t *testing.T) {
 	t.Parallel()
 	tmp := t.TempDir()
 	db, _, _, err := storage.OpenSQLite(filepath.Join(tmp, "library.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer db.Close()
 	cacheDir := filepath.Join(tmp, "cache")
 	store, err := OpenWithDataDir(db, cacheDir, tmp)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	itemDir := filepath.Join(cacheDir, "bilibili", "1001", "dynamics", "292001")
-	if err := os.MkdirAll(filepath.Join(itemDir, "images"), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(filepath.Join(itemDir, "images"), 0o700))
 	imgA := []byte("synthetic-media-a-292")
 	imgB := []byte("synthetic-media-b-292-modified")
 	sumA := sha256.Sum256(imgA)
 	sumB := sha256.Sum256(imgB)
-	if err := os.WriteFile(filepath.Join(itemDir, "images", "01.jpg"), imgA, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(itemDir, "images", "02.jpg"), imgB, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(filepath.Join(itemDir, "images", "01.jpg"), imgA, 0o600))
+	testutil.NoError(t, os.WriteFile(filepath.Join(itemDir, "images", "02.jpg"), imgB, 0o600))
 
 	meta := ItemMetadata{
 		Version:  1,
@@ -66,16 +57,12 @@ func TestMediaFileLocallyModifiedAndPreservedFromV1RoundTrip(t *testing.T) {
 
 	// Verify omitempty on untouched file and presence on flagged file.
 	rawDisk, err := os.ReadFile(filepath.Join(itemDir, "item.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	var parsedRaw struct {
 		Version int              `json:"version"`
 		Media   []map[string]any `json:"media"`
 	}
-	if err := json.Unmarshal(rawDisk, &parsedRaw); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, json.Unmarshal(rawDisk, &parsedRaw))
 	if parsedRaw.Version != 1 || len(parsedRaw.Media) != 2 {
 		t.Fatalf("unexpected raw item.json: %s", string(rawDisk))
 	}
@@ -149,9 +136,7 @@ func TestMediaFileLocallyModifiedAndPreservedFromV1RoundTrip(t *testing.T) {
 	if _, _, st := InspectMediaFile(itemDir, saved.Media[0], true); st != MediaFileExactMatch {
 		t.Fatalf("InspectMediaFile exact match status = %v, want MediaFileExactMatch", st)
 	}
-	if err := os.WriteFile(filepath.Join(itemDir, "images", "01.jpg"), []byte("locally-edited-different-bytes"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(filepath.Join(itemDir, "images", "01.jpg"), []byte("locally-edited-different-bytes"), 0o600))
 	if _, sz, st := InspectMediaFile(itemDir, saved.Media[0], true); st != MediaFileContentMismatch || sz != int64(len("locally-edited-different-bytes")) {
 		t.Fatalf("InspectMediaFile mismatch = (%d, %v), want MediaFileContentMismatch", sz, st)
 	}

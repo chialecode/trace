@@ -19,6 +19,7 @@ import (
 	"trace.invalid/trace/cmd/trace-mobile/internal/pagekit"
 	"trace.invalid/trace/internal/companionapi"
 	"trace.invalid/trace/internal/companionclient"
+	"trace.invalid/trace/internal/testutil"
 )
 
 type mockAppUpdater struct {
@@ -116,7 +117,7 @@ func makePairedConnectedTestApp() *App {
 	_ = store.SavePairing(companionclient.PairingRecord{
 		Node:     "node-upd-ui",
 		Name:     "Desk-PC",
-		Channel:  "dev",
+		Channel:  "stable",
 		FP:       strings.Repeat("a", 64),
 		Addrs:    []string{"192.168.1.20:47382"},
 		LastAddr: "192.168.1.20:47382",
@@ -128,8 +129,8 @@ func makePairedConnectedTestApp() *App {
 		NodeID:       "node-upd-ui",
 		ComputerName: "Desk-PC",
 		Version:      "0.1.1-dev",
-		Channel:      "dev",
-		ChannelLabel: "开发版",
+		Channel:      "stable",
+		ChannelLabel: "正式版",
 		UptimeText:   "1 小时 10 分钟",
 		CurrentAddr:  "192.168.1.20:47382",
 		DiskFree:     64 << 30,
@@ -139,7 +140,7 @@ func makePairedConnectedTestApp() *App {
 	a.upd.supported = true
 	a.upd.infoLoaded = true
 	a.upd.installed = appupdater.AppInfo{
-		PackageName:   companionapi.AndroidPackageDev,
+		PackageName:   companionapi.AndroidPackageStable,
 		VersionName:   "0.1.1-dev.202612170600",
 		VersionCode:   179749000,
 		SupportedABIs: []string{"x86_64", "arm64-v8a"},
@@ -154,8 +155,8 @@ func TestComputerPageAppUpdateAllStatesAndResponsiveWidths(t *testing.T) {
 	sizes := [][2]int{{360, 800}, {412, 915}, {800, 1280}}
 	sampleRemote := companionapi.MobileUpdateResponse{
 		Available:   true,
-		Channel:     "dev",
-		PackageName: companionapi.AndroidPackageDev,
+		Channel:     "stable",
+		PackageName: companionapi.AndroidPackageStable,
 		VersionName: "0.1.2-dev.202612170700",
 		VersionCode: 179749050,
 		MinSDK:      26,
@@ -326,8 +327,8 @@ func TestGlobalLiquidGlassUpdateBannerAndDismissal(t *testing.T) {
 	a.upd.compatible = true
 	a.upd.remote = companionapi.MobileUpdateResponse{
 		Available:   true,
-		Channel:     "dev",
-		PackageName: companionapi.AndroidPackageDev,
+		Channel:     "stable",
+		PackageName: companionapi.AndroidPackageStable,
 		VersionName: "0.1.2-dev.202612170705",
 		VersionCode: 179749060,
 		ABIs:        []string{"x86_64"},
@@ -352,9 +353,7 @@ func TestGlobalLiquidGlassUpdateBannerAndDismissal(t *testing.T) {
 	// Tapping [去更新] jumps straight to 我的电脑 and hides the floating banner there.
 	tt.SetSize(412, 915)
 	tt.Frame()
-	if err := tt.Click("去更新"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("去更新"))
 	tt.Frame()
 	if a.activeTab != int(pagekit.TabComputer) {
 		t.Fatalf("expected activeTab=TabComputer after clicking 去更新, got %d", a.activeTab)
@@ -366,9 +365,7 @@ func TestGlobalLiquidGlassUpdateBannerAndDismissal(t *testing.T) {
 	// Switch back to Home and dismiss with [×] for this SHA-256.
 	a.activeTab = int(pagekit.TabHome)
 	tt.Frame()
-	if err := tt.Click("关闭新版本提示"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("关闭新版本提示"))
 	tt.Frame()
 	if _, ok := tt.Find("手机端新版本提示条"); ok {
 		t.Fatal("floating update banner must hide after dismissal for same SHA-256")
@@ -395,14 +392,10 @@ func TestGlobalLiquidGlassUpdateBannerAndDismissal(t *testing.T) {
 
 func TestAppUpdateFullLifecycleResumePermissionAndBecomeActive(t *testing.T) {
 	updatesDir := filepath.Join(t.TempDir(), "updates")
-	if err := os.MkdirAll(updatesDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(updatesDir, 0o700))
 	// Seed a leftover APK from an older version to verify startup CleanupOldAPKs("").
 	staleAPK := filepath.Join(updatesDir, "stale_old.apk")
-	if err := os.WriteFile(staleAPK, []byte("old-apk-bytes"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(staleAPK, []byte("old-apk-bytes"), 0o600))
 
 	apkBytes := make([]byte, 384<<10)
 	for i := range apkBytes {
@@ -431,8 +424,8 @@ func TestAppUpdateFullLifecycleResumePermissionAndBecomeActive(t *testing.T) {
 		case companionapi.PathMobileUpdate:
 			_ = json.NewEncoder(w).Encode(companionapi.MobileUpdateResponse{
 				Available:   true,
-				Channel:     "dev",
-				PackageName: companionapi.AndroidPackageDev,
+				Channel:     "stable",
+				PackageName: companionapi.AndroidPackageStable,
 				VersionName: "0.1.2-dev.202612170800",
 				VersionCode: 179749100,
 				MinSDK:      26,
@@ -465,7 +458,7 @@ func TestAppUpdateFullLifecycleResumePermissionAndBecomeActive(t *testing.T) {
 				return
 			}
 			rangeHits.Add(1)
-			http.ServeContent(w, r, "trace-dev.apk", time.Unix(1700000000, 0), bytes.NewReader(apkBytes))
+			http.ServeContent(w, r, "trace.apk", time.Unix(1700000000, 0), bytes.NewReader(apkBytes))
 		default:
 			http.NotFound(w, r)
 		}
@@ -474,7 +467,7 @@ func TestAppUpdateFullLifecycleResumePermissionAndBecomeActive(t *testing.T) {
 
 	mock := &mockAppUpdater{
 		info: appupdater.AppInfo{
-			PackageName:               companionapi.AndroidPackageDev,
+			PackageName:               companionapi.AndroidPackageStable,
 			VersionName:               "0.1.1-dev.202612170600",
 			VersionCode:               179749000,
 			SupportedABIs:             []string{"x86_64"},
@@ -484,7 +477,7 @@ func TestAppUpdateFullLifecycleResumePermissionAndBecomeActive(t *testing.T) {
 			SDKInt:                    36,
 		},
 		archive: appupdater.ArchiveInfo{
-			PackageName: companionapi.AndroidPackageDev,
+			PackageName: companionapi.AndroidPackageStable,
 			VersionName: "0.1.2-dev.202612170800",
 			VersionCode: 179749100,
 			CertSHA256:  certSHA,
@@ -497,16 +490,14 @@ func TestAppUpdateFullLifecycleResumePermissionAndBecomeActive(t *testing.T) {
 
 	store := NewMemoryStore()
 	rec := companionclient.PairingRecord{
-		Node: "node-e2e", Name: "Desk-PC", Channel: "dev", FP: fp, Addrs: []string{addr}, LastAddr: addr,
+		Node: "node-e2e", Name: "Desk-PC", Channel: "stable", FP: fp, Addrs: []string{addr}, LastAddr: addr,
 	}
 	_ = store.SavePairing(rec)
 	_ = store.SaveToken("tok-e2e-secret-1234567890")
 
 	a := newTestApp(store)
-	cli, err := companionclient.NewClient(rec, "tok-e2e-secret-1234567890", "0.1.1-dev", "dev")
-	if err != nil {
-		t.Fatal(err)
-	}
+	cli, err := companionclient.NewClient(rec, "tok-e2e-secret-1234567890", "0.1.1-dev", "stable")
+	testutil.NoError(t, err)
 	defer cli.Close()
 	a.client = cli
 	a.connState = pagekit.ConnConnected
@@ -610,8 +601,8 @@ func TestProtocolMismatchSelfRescueGateUIAndDownload(t *testing.T) {
 		case companionapi.PathMobileUpdate:
 			_ = json.NewEncoder(w).Encode(companionapi.MobileUpdateResponse{
 				Available:      true,
-				Channel:        "dev",
-				PackageName:    companionapi.AndroidPackageDev,
+				Channel:        "stable",
+				PackageName:    companionapi.AndroidPackageStable,
 				VersionName:    "0.2.0-dev",
 				VersionCode:    190000010,
 				MinSDK:         26,
@@ -625,7 +616,7 @@ func TestProtocolMismatchSelfRescueGateUIAndDownload(t *testing.T) {
 		case companionapi.PathMobileUpdateAPK:
 			w.Header().Set(companionapi.HeaderAPKSHA256, apkSHA)
 			w.Header().Set("ETag", fmt.Sprintf(`"%s"`, apkSHA))
-			http.ServeContent(w, r, "trace-dev.apk", time.Unix(1700000000, 0), bytes.NewReader(apkBytes))
+			http.ServeContent(w, r, "trace.apk", time.Unix(1700000000, 0), bytes.NewReader(apkBytes))
 		default:
 			http.NotFound(w, r)
 		}
@@ -634,7 +625,7 @@ func TestProtocolMismatchSelfRescueGateUIAndDownload(t *testing.T) {
 
 	mock := &mockAppUpdater{
 		info: appupdater.AppInfo{
-			PackageName:               companionapi.AndroidPackageDev,
+			PackageName:               companionapi.AndroidPackageStable,
 			VersionName:               "0.1.1-dev",
 			VersionCode:               179749000,
 			SupportedABIs:             []string{"x86_64"},
@@ -644,7 +635,7 @@ func TestProtocolMismatchSelfRescueGateUIAndDownload(t *testing.T) {
 			SDKInt:                    36,
 		},
 		archive: appupdater.ArchiveInfo{
-			PackageName: companionapi.AndroidPackageDev,
+			PackageName: companionapi.AndroidPackageStable,
 			VersionName: "0.2.0-dev",
 			VersionCode: 190000010,
 			CertSHA256:  certSHA,
@@ -657,7 +648,7 @@ func TestProtocolMismatchSelfRescueGateUIAndDownload(t *testing.T) {
 
 	store := NewMemoryStore()
 	_ = store.SavePairing(companionclient.PairingRecord{
-		Node: "node-rescue", Name: "Upgrade-PC", Channel: "dev", FP: fp, Addrs: []string{addr}, LastAddr: addr,
+		Node: "node-rescue", Name: "Upgrade-PC", Channel: "stable", FP: fp, Addrs: []string{addr}, LastAddr: addr,
 	})
 	_ = store.SaveToken("tok-rescue-secret-123456")
 
@@ -718,9 +709,7 @@ func TestProtocolMismatchSelfRescueGateUIAndDownload(t *testing.T) {
 	// Click embedded rescue download CTA and verify full download + InstallAPK!
 	tt.SetSize(412, 915)
 	tt.Frame()
-	if err := tt.Click("从电脑下载并安装更新"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("从电脑下载并安装更新"))
 	pumpUntil("rescue InstallAPK launched", func() bool {
 		mock.mu.Lock()
 		n := len(mock.installed)
@@ -766,9 +755,7 @@ func TestUpdateFailureAndCancelDuringInit(t *testing.T) {
 
 func TestCheckAppUpdateRaceDoesNotRevertBecomeActiveOrDownloadReady(t *testing.T) {
 	updatesDir := filepath.Join(t.TempDir(), "updates")
-	if err := os.MkdirAll(updatesDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(updatesDir, 0o700))
 	apkBytes := bytes.Repeat([]byte("RACE-GUARD-APK-"), 1024)
 	sum := sha256.Sum256(apkBytes)
 	apkSHA := hex.EncodeToString(sum[:])
@@ -818,8 +805,8 @@ func TestCheckAppUpdateRaceDoesNotRevertBecomeActiveOrDownloadReady(t *testing.T
 			}
 			_ = json.NewEncoder(w).Encode(companionapi.MobileUpdateResponse{
 				Available:   true,
-				Channel:     "dev",
-				PackageName: companionapi.AndroidPackageDev,
+				Channel:     "stable",
+				PackageName: companionapi.AndroidPackageStable,
 				VersionName: "0.1.2-dev.202612170900",
 				VersionCode: 179749200,
 				MinSDK:      26,
@@ -831,7 +818,7 @@ func TestCheckAppUpdateRaceDoesNotRevertBecomeActiveOrDownloadReady(t *testing.T
 		case companionapi.PathMobileUpdateAPK:
 			w.Header().Set(companionapi.HeaderAPKSHA256, apkSHA)
 			w.Header().Set("ETag", fmt.Sprintf(`"%s"`, apkSHA))
-			http.ServeContent(w, r, "trace-dev.apk", time.Unix(1700000000, 0), bytes.NewReader(apkBytes))
+			http.ServeContent(w, r, "trace.apk", time.Unix(1700000000, 0), bytes.NewReader(apkBytes))
 		default:
 			http.NotFound(w, r)
 		}
@@ -840,7 +827,7 @@ func TestCheckAppUpdateRaceDoesNotRevertBecomeActiveOrDownloadReady(t *testing.T
 
 	mock := &mockAppUpdater{
 		info: appupdater.AppInfo{
-			PackageName:               companionapi.AndroidPackageDev,
+			PackageName:               companionapi.AndroidPackageStable,
 			VersionName:               "0.1.1-dev.202612170600",
 			VersionCode:               179749000,
 			SupportedABIs:             []string{"x86_64"},
@@ -850,7 +837,7 @@ func TestCheckAppUpdateRaceDoesNotRevertBecomeActiveOrDownloadReady(t *testing.T
 			SDKInt:                    36,
 		},
 		archive: appupdater.ArchiveInfo{
-			PackageName: companionapi.AndroidPackageDev,
+			PackageName: companionapi.AndroidPackageStable,
 			VersionName: "0.1.2-dev.202612170900",
 			VersionCode: 179749200,
 			CertSHA256:  certSHA,
@@ -863,16 +850,14 @@ func TestCheckAppUpdateRaceDoesNotRevertBecomeActiveOrDownloadReady(t *testing.T
 
 	store := NewMemoryStore()
 	rec := companionclient.PairingRecord{
-		Node: "node-race", Name: "Race-PC", Channel: "dev", FP: fp, Addrs: []string{addr}, LastAddr: addr,
+		Node: "node-race", Name: "Race-PC", Channel: "stable", FP: fp, Addrs: []string{addr}, LastAddr: addr,
 	}
 	_ = store.SavePairing(rec)
 	_ = store.SaveToken("tok-race-secret-1234567890")
 
 	a := newTestApp(store)
-	cli, err := companionclient.NewClient(rec, "tok-race-secret-1234567890", "0.1.1-dev", "dev")
-	if err != nil {
-		t.Fatal(err)
-	}
+	cli, err := companionclient.NewClient(rec, "tok-race-secret-1234567890", "0.1.1-dev", "stable")
+	testutil.NoError(t, err)
 	defer cli.Close()
 	a.client = cli
 	a.connState = pagekit.ConnConnected
@@ -976,8 +961,8 @@ func TestCancelOrBackgroundDuringVerificationSkipsInstallAPK(t *testing.T) {
 		case companionapi.PathMobileUpdate:
 			_ = json.NewEncoder(w).Encode(companionapi.MobileUpdateResponse{
 				Available:   true,
-				Channel:     "dev",
-				PackageName: companionapi.AndroidPackageDev,
+				Channel:     "stable",
+				PackageName: companionapi.AndroidPackageStable,
 				VersionName: "0.1.2-dev.202612170930",
 				VersionCode: 179749300,
 				MinSDK:      26,
@@ -989,7 +974,7 @@ func TestCancelOrBackgroundDuringVerificationSkipsInstallAPK(t *testing.T) {
 		case companionapi.PathMobileUpdateAPK:
 			w.Header().Set(companionapi.HeaderAPKSHA256, apkSHA)
 			w.Header().Set("ETag", fmt.Sprintf(`"%s"`, apkSHA))
-			http.ServeContent(w, r, "trace-dev.apk", time.Unix(1700000000, 0), bytes.NewReader(apkBytes))
+			http.ServeContent(w, r, "trace.apk", time.Unix(1700000000, 0), bytes.NewReader(apkBytes))
 		default:
 			http.NotFound(w, r)
 		}
@@ -1004,7 +989,7 @@ func TestCancelOrBackgroundDuringVerificationSkipsInstallAPK(t *testing.T) {
 
 	mock := &mockAppUpdater{
 		info: appupdater.AppInfo{
-			PackageName:               companionapi.AndroidPackageDev,
+			PackageName:               companionapi.AndroidPackageStable,
 			VersionName:               "0.1.1-dev.202612170600",
 			VersionCode:               179749000,
 			SupportedABIs:             []string{"x86_64"},
@@ -1014,7 +999,7 @@ func TestCancelOrBackgroundDuringVerificationSkipsInstallAPK(t *testing.T) {
 			SDKInt:                    36,
 		},
 		archive: appupdater.ArchiveInfo{
-			PackageName: companionapi.AndroidPackageDev,
+			PackageName: companionapi.AndroidPackageStable,
 			VersionName: "0.1.2-dev.202612170930",
 			VersionCode: 179749300,
 			CertSHA256:  certSHA,
@@ -1031,16 +1016,14 @@ func TestCancelOrBackgroundDuringVerificationSkipsInstallAPK(t *testing.T) {
 
 	store := NewMemoryStore()
 	rec := companionclient.PairingRecord{
-		Node: "node-bg", Name: "BG-PC", Channel: "dev", FP: fp, Addrs: []string{addr}, LastAddr: addr,
+		Node: "node-bg", Name: "BG-PC", Channel: "stable", FP: fp, Addrs: []string{addr}, LastAddr: addr,
 	}
 	_ = store.SavePairing(rec)
 	_ = store.SaveToken("tok-bg-secret-1234567890")
 
 	a := newTestApp(store)
-	cli, err := companionclient.NewClient(rec, "tok-bg-secret-1234567890", "0.1.1-dev", "dev")
-	if err != nil {
-		t.Fatal(err)
-	}
+	cli, err := companionclient.NewClient(rec, "tok-bg-secret-1234567890", "0.1.1-dev", "stable")
+	testutil.NoError(t, err)
 	defer cli.Close()
 	a.client = cli
 	a.connState = pagekit.ConnConnected

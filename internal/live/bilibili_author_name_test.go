@@ -15,6 +15,7 @@ import (
 
 	"trace.invalid/trace/internal/library"
 	"trace.invalid/trace/internal/subscription"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func TestBilibiliLiveMultiAccountSubFallbackAndEmptyUpstream(t *testing.T) {
@@ -301,12 +302,8 @@ func TestBilibiliLiveOpenRoomFallbackChainAndResumedRecordingRepair(t *testing.T
 
 	// Seed a cached video for unsubscribed uidLib so OpenRoom can recover its author from the library.
 	vidDir := filepath.Join(lib.CacheDir(), "bilibili", strconv.FormatInt(uidLib, 10), "video_BV1synth0001")
-	if err := os.MkdirAll(vidDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(vidDir, "P01.mp4"), []byte("synth-mp4"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(vidDir, 0o700))
+	testutil.NoError(t, os.WriteFile(filepath.Join(vidDir, "P01.mp4"), []byte("synth-mp4"), 0o600))
 	if _, err := lib.SaveItem(vidDir, library.ItemMetadata{
 		Version: 1, ID: "BV1synth0001", Site: "bilibili", Kind: "video", Status: "complete",
 		Title: "历史视频", PubTs: liveSince - 3600,
@@ -335,12 +332,8 @@ func TestBilibiliLiveOpenRoomFallbackChainAndResumedRecordingRepair(t *testing.T
 
 	// Seed an existing placeholder live item for uidResume, subscribe with real name, then resume recording.
 	resumeDir := filepath.Join(lib.CacheDir(), "bilibili", strconv.FormatInt(uidResume, 10), "lives", fmt.Sprintf("%d-%d", roomResume, liveSince))
-	if err := os.MkdirAll(resumeDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(resumeDir, "part-001.mp4"), []byte("synth-live"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(resumeDir, 0o700))
+	testutil.NoError(t, os.WriteFile(filepath.Join(resumeDir, "part-001.mp4"), []byte("synth-live"), 0o600))
 	if _, err := lib.SaveLiveItem(resumeDir, library.ItemMetadata{
 		Version: 1, ID: fmt.Sprintf("live:%d:%d", roomResume, liveSince), Site: "bilibili", Kind: "live", Status: "partial",
 		Title: "续录修复直播", PubTs: liveSince,

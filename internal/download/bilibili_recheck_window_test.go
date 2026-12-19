@@ -11,18 +11,15 @@ import (
 
 	"trace.invalid/trace/internal/library"
 	"trace.invalid/trace/internal/site"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func TestBilibiliInitialCacheAndSupplementDoNotStampRecheckedAt(t *testing.T) {
 	t.Parallel()
 	videoM4S, err := BuildSyntheticVideoM4S(60, 30)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	audioM4S, err := BuildSyntheticAudioM4S(94)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	var srvURL string
 	mux := http.NewServeMux()
@@ -91,9 +88,7 @@ func TestBilibiliInitialCacheAndSupplementDoNotStampRecheckedAt(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	if err := mgr.Start(ctx); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, mgr.Start(ctx))
 	defer mgr.Stop()
 
 	// Step 1: Initial cache records Available.ProbedAt only, NOT RecheckedAt / UpgradeCheckedAt.

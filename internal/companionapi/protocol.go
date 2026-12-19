@@ -23,7 +23,6 @@ const (
 	HeaderAPKVersionCode = "X-Trace-APK-Version-Code"
 
 	DefaultStablePort = 47381
-	DefaultDevPort    = 47382
 
 	APIPrefix = "/api/v1/"
 
@@ -45,50 +44,24 @@ const (
 	WSPongTimeout   = 15 * time.Second
 )
 
-// Channels permitted to participate in companion pairing (docs/design/mobile.md §10).
-// The rehearsal channel "test" never runs the companion service.
+// Only the installed application participates in mobile pairing and updates.
 const (
-	ChannelStable = "stable"
-	ChannelDev    = "dev"
-
-	// AndroidPackageStable and AndroidPackageDev lock the per-channel Android
-	// applicationId (Android forbids hyphens, unlike desktop app.desktop.trace-dev).
+	ChannelStable        = "stable"
 	AndroidPackageStable = "app.desktop.trace"
-	AndroidPackageDev    = "app.desktop.trace.dev"
 )
 
-// NormalizeChannel maps a channel identifier to its canonical companion value
-// ("stable" or "dev"). "release" is accepted as an alias for "stable", and
-// "development"/"source" for "dev". Any other channel (including "test") is rejected.
 func NormalizeChannel(raw string) (string, bool) {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
 	case "stable", "release":
 		return ChannelStable, true
-	case "dev", "development", "source":
-		return ChannelDev, true
 	default:
 		return "", false
 	}
 }
 
-// DefaultPortForChannel returns the default listening port for a channel.
-func DefaultPortForChannel(channel string) int {
-	if ch, ok := NormalizeChannel(channel); ok && ch == ChannelDev {
-		return DefaultDevPort
-	}
-	return DefaultStablePort
-}
-
-// AndroidPackageForChannel returns the canonical Android applicationId for a
-// companion channel ("stable" -> app.desktop.trace,
-// "dev" -> app.desktop.trace.dev). Any other channel is rejected.
 func AndroidPackageForChannel(channel string) (string, bool) {
-	ch, ok := NormalizeChannel(channel)
-	if !ok {
+	if _, ok := NormalizeChannel(channel); !ok {
 		return "", false
-	}
-	if ch == ChannelDev {
-		return AndroidPackageDev, true
 	}
 	return AndroidPackageStable, true
 }

@@ -17,30 +17,25 @@ import (
 	"trace.invalid/trace/internal/settings"
 	"trace.invalid/trace/internal/site"
 	"trace.invalid/trace/internal/storage"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func openRuleTestManager(t *testing.T, tmp string) *Manager {
 	t.Helper()
 	db, _, _, err := storage.OpenSQLite(filepath.Join(tmp, "library.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	t.Cleanup(func() { db.Close() })
 	lib, _ := library.Open(db, filepath.Join(tmp, "cache"))
 	client := &fakeBiliClient{}
 	mgr, err := NewManager(db, lib, nil, client, settings.Default(filepath.Join(tmp, "cache")).Subscription, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	return mgr
 }
 
 func subByID(t *testing.T, m *Manager, id string) Subscription {
 	t.Helper()
 	subs, err := m.List()
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	for _, s := range subs {
 		if s.ID == id {
 			return s
@@ -132,9 +127,7 @@ func TestNewSubscriptionsDefaultToFullArchiveAndExistingEmptyPreserved(t *testin
 		{Site: "bilibili", UID: "3001"},
 		{Site: "bilibili", UID: "3004"},
 	}, DefaultSubRules())
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if _, err := m.MoveToNew("bilibili", "3004", "拆分订阅", "", DefaultSubRules()); err != nil {
 		t.Fatal(err)
 	}
@@ -145,15 +138,11 @@ func TestNewSubscriptionsDefaultToFullArchiveAndExistingEmptyPreserved(t *testin
 		t.Fatal(err)
 	}
 	emptySub, err := m.Create("仅手动订阅", "", []AccountRef{{Site: "bilibili", UID: "3005"}}, EmptySubRules())
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	// Seed a legacy 6-tag subscription (old full_archive without auto_record) to verify zero retroactive migration.
 	legacySixTags := []string{TagScheduledCheck, TagCacheVideo, TagCacheDraw, TagCacheWord, TagCacheForward, TagFullCache}
 	legacySub, err := m.Create("既有六标签订阅", "", []AccountRef{{Site: "bilibili", UID: "3006"}}, TagsToSubRules(legacySixTags))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	_ = cSub
 
 	subs, err := m.List()
@@ -181,9 +170,7 @@ func TestNewSubscriptionsDefaultToFullArchiveAndExistingEmptyPreserved(t *testin
 	}
 
 	raw, err := os.ReadFile(filepath.Join(tmp, "subscriptions.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if !strings.Contains(string(raw), `"tags": []`) || strings.Contains(string(raw), `"cacheRules"`) || strings.Contains(string(raw), `"ruleId"`) {
 		t.Fatalf("unexpected v5 subscriptions.json payload:\n%s", raw)
 	}
@@ -216,24 +203,18 @@ func TestSetSubscriptionTagsBaselineSinceAndRollback(t *testing.T) {
 	m.SetNowFunc(func() time.Time { return t0 })
 
 	sub, err := m.Create("单订阅标签", "", []AccountRef{{Site: "bilibili", UID: "2001"}}, DefaultSubRules())
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	// Non-cache_* tags do not arm AutoCache.Since.
 	updated, err := m.SetSubscriptionTags(sub.ID, []string{TagScheduledCheck, TagAutoRecord, TagFullCache})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if !updated.Enabled || !updated.LiveAutoRecord || !updated.Rules.FullCache || updated.Rules.AutoCache.Enabled || updated.Rules.AutoCache.Since != "" {
 		t.Fatalf("non-cache tags armed AutoCache unexpectedly: %+v", updated)
 	}
 
 	// Enabling first cache_* tag at t0 sets AutoCache.Since = t0.
 	updated, err = m.SetSubscriptionTags(sub.ID, []string{TagScheduledCheck, TagCacheVideo})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if !updated.Rules.AutoCache.Enabled || !slices.Equal(updated.Rules.AutoCache.Types, []string{"video"}) || updated.Rules.AutoCache.Since != t0.Format(time.RFC3339) {
 		t.Fatalf("expected AutoCache.Since=%s on first cache_* tag, got %+v", t0.Format(time.RFC3339), updated.Rules)
 	}
@@ -241,9 +222,7 @@ func TestSetSubscriptionTagsBaselineSinceAndRollback(t *testing.T) {
 	// Adding cache_draw and toggling scheduled_check off at t1 preserves AutoCache.Since = t0.
 	m.SetNowFunc(func() time.Time { return t1 })
 	updated, err = m.SetSubscriptionTags(sub.ID, []string{TagCacheVideo, TagCacheDraw})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if updated.Enabled || !slices.Equal(updated.Rules.AutoCache.Types, []string{"video", "draw"}) || updated.Rules.AutoCache.Since != t0.Format(time.RFC3339) {
 		t.Fatalf("expected preserved Since=%s when adding second cache_* tag, got enabled=%v rules=%+v", t0.Format(time.RFC3339), updated.Enabled, updated.Rules)
 	}
@@ -251,26 +230,20 @@ func TestSetSubscriptionTagsBaselineSinceAndRollback(t *testing.T) {
 	// Removing cache_video while keeping cache_draw at t2 still preserves AutoCache.Since = t0.
 	m.SetNowFunc(func() time.Time { return t2 })
 	updated, err = m.SetSubscriptionTags(sub.ID, []string{TagCacheDraw})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if !slices.Equal(updated.Rules.AutoCache.Types, []string{"draw"}) || updated.Rules.AutoCache.Since != t0.Format(time.RFC3339) {
 		t.Fatalf("expected preserved Since=%s when switching cache_* subset, got %+v", t0.Format(time.RFC3339), updated.Rules)
 	}
 
 	// Removing all cache_* tags clears AutoCache.Since; re-enabling at t3 sets new Since = t3.
 	updated, err = m.SetSubscriptionTags(sub.ID, []string{TagScheduledCheck})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if updated.Rules.AutoCache.Enabled || updated.Rules.AutoCache.Since != "" {
 		t.Fatalf("expected cleared AutoCache.Since when 0 cache_* tags remain, got %+v", updated.Rules)
 	}
 	m.SetNowFunc(func() time.Time { return t3 })
 	updated, err = m.SetSubscriptionTags(sub.ID, []string{TagScheduledCheck, TagCacheForward})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if !updated.Rules.AutoCache.Enabled || updated.Rules.AutoCache.Since != t3.Format(time.RFC3339) {
 		t.Fatalf("expected fresh Since=%s after re-enabling cache_* tag, got %+v", t3.Format(time.RFC3339), updated.Rules)
 	}
@@ -324,9 +297,7 @@ func TestSetTagSubscriptionsPerTagBatchAtomicAndRollback(t *testing.T) {
 
 	subsPath := filepath.Join(tmp, "subscriptions.json")
 	rawBefore, err := os.ReadFile(subsPath)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	writes := 0
 	var hookErr error
@@ -522,13 +493,9 @@ func TestV1ToV4MigrationsPreserveAllCapabilitiesAndBackupV4(t *testing.T) {
     }
   ]
 }`
-	if err := os.WriteFile(v1SubsPath, []byte(v1Raw), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(v1SubsPath, []byte(v1Raw), 0o600))
 	v1DB, _, _, err := storage.OpenSQLite(filepath.Join(v1Dir, "updates.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer v1DB.Close()
 	mV1, err := NewManagerWithUpdatesDB(v1DB, v1DB, v1SubsPath, nil, nil, nil, settings.Default(v1Dir).Subscription, nil)
 	if err != nil {
@@ -571,13 +538,9 @@ func TestV1ToV4MigrationsPreserveAllCapabilitiesAndBackupV4(t *testing.T) {
     }
   ]
 }`
-	if err := os.WriteFile(v3SubsPath, []byte(v3Raw), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(v3SubsPath, []byte(v3Raw), 0o600))
 	v3DB, _, _, err := storage.OpenSQLite(filepath.Join(v3Dir, "updates.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer v3DB.Close()
 	mV3, err := NewManagerWithUpdatesDB(v3DB, v3DB, v3SubsPath, nil, nil, nil, settings.Default(v3Dir).Subscription, nil)
 	if err != nil {
@@ -593,9 +556,7 @@ func TestV1ToV4MigrationsPreserveAllCapabilitiesAndBackupV4(t *testing.T) {
 	v4Dir := t.TempDir()
 	v4SubsPath := filepath.Join(v4Dir, "subscriptions.json")
 	staleBak := v4SubsPath + ".premigrate-3"
-	if err := os.WriteFile(staleBak, []byte(`{"version":3}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(staleBak, []byte(`{"version":3}`), 0o600))
 	v4Raw := `{
   "version": 4,
   "subscriptions": [
@@ -634,13 +595,9 @@ func TestV1ToV4MigrationsPreserveAllCapabilitiesAndBackupV4(t *testing.T) {
     }
   ]
 }`
-	if err := os.WriteFile(v4SubsPath, []byte(v4Raw), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(v4SubsPath, []byte(v4Raw), 0o600))
 	v4DB, _, _, err := storage.OpenSQLite(filepath.Join(v4Dir, "updates.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer v4DB.Close()
 
 	// Simulated mid-migration failure before atomic rename leaves v4 file untouched on disk.
@@ -683,9 +640,7 @@ func TestV1ToV4MigrationsPreserveAllCapabilitiesAndBackupV4(t *testing.T) {
 	}
 
 	v5DiskBytes, err := os.ReadFile(v4SubsPath)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	var diskDoc subscriptionsFile
 	if err := json.Unmarshal(v5DiskBytes, &diskDoc); err != nil || diskDoc.Version != 5 {
 		t.Fatalf("expected disk version 5, got %+v err=%v", diskDoc, err)
@@ -821,9 +776,7 @@ func TestStartupCatchUpOnlyChecksDueScheduledAccounts(t *testing.T) {
 		if uid == "102" {
 			last = last.Add(time.Minute)
 		}
-		if err := mgr.saveAccountStateLocked(AccountState{Site: "bilibili", UID: uid, LastCheckedAt: last.Format(time.RFC3339)}); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, mgr.saveAccountStateLocked(AccountState{Site: "bilibili", UID: uid, LastCheckedAt: last.Format(time.RFC3339)}))
 	}
 	mgr.Start(context.Background())
 	defer mgr.Stop()
@@ -852,9 +805,7 @@ func TestPerSubscriptionSchedulerIgnoresLegacyGlobalEnabledAndWakes(t *testing.T
 	t.Parallel()
 	tmp := t.TempDir()
 	db, _, _, err := storage.OpenSQLite(filepath.Join(tmp, "library.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	t.Cleanup(func() { db.Close() })
 	lib, _ := library.Open(db, filepath.Join(tmp, "cache"))
 	client := &fakeBiliClient{}
@@ -866,9 +817,7 @@ func TestPerSubscriptionSchedulerIgnoresLegacyGlobalEnabledAndWakes(t *testing.T
 		Mode:            "interval",
 	}
 	mgr, err := NewManager(db, lib, nil, client, legacyCfg, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	mgr.SetSiteAuthCheck(func(s site.ID) bool { return s == site.Bilibili })
 
 	t0 := time.Date(2026, 11, 26, 8, 0, 0, 0, time.UTC)
@@ -895,9 +844,7 @@ func TestPerSubscriptionSchedulerIgnoresLegacyGlobalEnabledAndWakes(t *testing.T
 	// 1. Only a manual subscription exists -> not scheduled and does not emit spurious wakeup.
 	drainWake()
 	manualSub, err := mgr.Create("ManualOnly", "", []AccountRef{{Site: "bilibili", UID: "6001", Name: "UP6001"}}, EmptySubRules())
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	select {
 	case <-mgr.schedWake:
 		t.Fatal("creating a manual-only subscription while idle should not emit a spurious wake")
@@ -918,9 +865,7 @@ func TestPerSubscriptionSchedulerIgnoresLegacyGlobalEnabledAndWakes(t *testing.T
 	// full archive, wakes scheduler, scheduled even though legacy Enabled=false!
 	drainWake()
 	fullSub, err := mgr.Create("DefaultFull", "", []AccountRef{{Site: "bilibili", UID: "6002", Name: "UP6002"}}, DefaultSubRules())
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	expectWoken("0->1 create full-archive sub")
 	if !slices.Equal(fullSub.Tags, DefaultNewSubTags()) || fullSub.Rules.AutoCache.Since != t0.Format(time.RFC3339) {
 		t.Fatalf("new default sub tags=%v rules=%+v", fullSub.Tags, fullSub.Rules)
@@ -1001,9 +946,7 @@ func TestPerSubscriptionSchedulerIgnoresLegacyGlobalEnabledAndWakes(t *testing.T
 		Accounts: []AccountRef{{Site: "bilibili", UID: "6003", Name: "UP6003"}},
 		Rules:    DefaultSubRules(),
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if upserted.Rules.AutoCache.Since != tPlus5.Format(time.RFC3339) || !slices.Equal(upserted.Tags, DefaultNewSubTags()) {
 		t.Fatalf("upsert new default sub tags=%v rules=%+v", upserted.Tags, upserted.Rules)
 	}

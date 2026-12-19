@@ -16,6 +16,7 @@ import (
 
 	"trace.invalid/trace/internal/library"
 	"trace.invalid/trace/internal/site"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func makeTestJPEGBytesForRetry(t *testing.T, w, h int, c color.RGBA) []byte {
@@ -198,9 +199,7 @@ func TestDouyinOriginal403BackoffUpgradePreflightPermanentAndRetryCap(t *testing
 	// Failure 1: HTTP 404 -> retryCount=1
 	origCapStatus.Store(http.StatusNotFound)
 	tkCap1, err := mgr.EnqueueDouyinWork(ctx, DouyinWorkEnqueueRequest{AwemeID: planCap.TargetID, Plan: &planCap, Source: "queue"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	waitForTaskStatus(t, mgr, tkCap1.TaskID, "completed", 8*time.Second)
 	gotCap1, _, _ := libStore.GetItem("douyin:video:" + planCap.TargetID)
 	if gotCap1.DouyinVideo.OriginalStateReason != library.DouyinOriginalReasonHTTP404 || gotCap1.DouyinVideo.OriginalRetryCount != 1 {
@@ -211,9 +210,7 @@ func TestDouyinOriginal403BackoffUpgradePreflightPermanentAndRetryCap(t *testing
 	advanceNow(7 * 24 * time.Hour)
 	origCapStatus.Store(http.StatusOK)
 	tkCap2, err := mgr.EnqueueDouyinWork(ctx, DouyinWorkEnqueueRequest{AwemeID: planCap.TargetID, Plan: &planCap, Source: "queue"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	waitForTaskStatus(t, mgr, tkCap2.TaskID, "completed", 8*time.Second)
 	gotCap2, _, _ := libStore.GetItem("douyin:video:" + planCap.TargetID)
 	if gotCap2.DouyinVideo.OriginalStateReason != library.DouyinOriginalReasonSchema || gotCap2.DouyinVideo.OriginalRetryCount != 2 {
@@ -227,9 +224,7 @@ func TestDouyinOriginal403BackoffUpgradePreflightPermanentAndRetryCap(t *testing
 	advanceNow(30 * 24 * time.Hour)
 	origCapStatus.Store(http.StatusForbidden)
 	tkCap3, err := mgr.EnqueueDouyinWork(ctx, DouyinWorkEnqueueRequest{AwemeID: planCap.TargetID, Plan: &planCap, Source: "queue"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	waitForTaskStatus(t, mgr, tkCap3.TaskID, "completed", 8*time.Second)
 	gotCap3, _, _ := libStore.GetItem("douyin:video:" + planCap.TargetID)
 	if gotCap3.DouyinVideo.OriginalStateReason != library.DouyinOriginalReasonHTTP403 || gotCap3.DouyinVideo.OriginalRetryCount != library.RecheckRetryMaxCount {
@@ -391,9 +386,7 @@ func TestWeiboCheckedVerifiedCeilingPermanentAndFetchFailedRetryAndCap(t *testin
 		}},
 	}
 	tkVer, err := mgr.EnqueueWeiboWork(ctx, WeiboWorkEnqueueRequest{TargetID: planVerImg.TargetID, Kind: "dynamic", Plan: &planVerImg, Source: "queue"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	waitForTaskStatus(t, mgr, tkVer.TaskID, "completed", 8*time.Second)
 
 	gotVer, ok, err := libStore.GetItem("weibo:dynamic:" + planVerImg.TargetID)
@@ -433,9 +426,7 @@ func TestWeiboCheckedVerifiedCeilingPermanentAndFetchFailedRetryAndCap(t *testin
 		}},
 	}
 	tkImgInit, err := mgr.EnqueueWeiboWork(ctx, WeiboWorkEnqueueRequest{TargetID: planFlakyImg.TargetID, Kind: "dynamic", Plan: &planFlakyImg, Source: "queue"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	waitForTaskStatus(t, mgr, tkImgInit.TaskID, "completed", 8*time.Second)
 
 	// Upgrade attempt fails (404) -> preserves local 720x1280, stamps fetch_failed + CheckedAt + retryCount=1!
@@ -450,9 +441,7 @@ func TestWeiboCheckedVerifiedCeilingPermanentAndFetchFailedRetryAndCap(t *testin
 		Height:    1920,
 	}}
 	tkImgFail, err := mgr.EnqueueWeiboWork(ctx, WeiboWorkEnqueueRequest{TargetID: planFlakyImgUp.TargetID, Kind: "dynamic", Plan: &planFlakyImgUp, Source: "queue"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	waitForTaskStatus(t, mgr, tkImgFail.TaskID, "completed", 8*time.Second)
 
 	gotImgFail, _, _ := libStore.GetItem("weibo:dynamic:" + planFlakyImgUp.TargetID)
@@ -472,9 +461,7 @@ func TestWeiboCheckedVerifiedCeilingPermanentAndFetchFailedRetryAndCap(t *testin
 	advanceNow(7 * 24 * time.Hour)
 	imgUpgradeMode.Store(2)
 	tkImgOk, err := mgr.EnqueueWeiboWork(ctx, WeiboWorkEnqueueRequest{TargetID: planFlakyImgUp.TargetID, Kind: "dynamic", Plan: &planFlakyImgUp, Source: "queue"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	waitForTaskStatus(t, mgr, tkImgOk.TaskID, "completed", 8*time.Second)
 
 	gotImgOk, _, _ := libStore.GetItem("weibo:dynamic:" + planFlakyImgUp.TargetID)
@@ -506,9 +493,7 @@ func TestWeiboCheckedVerifiedCeilingPermanentAndFetchFailedRetryAndCap(t *testin
 		Transport:   wbTransport,
 	}
 	tkVidInit, err := mgr.EnqueueWeiboWork(ctx, WeiboWorkEnqueueRequest{TargetID: planVid.TargetID, Kind: "dynamic", Plan: &planVid, Source: "queue"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	waitForTaskStatus(t, mgr, tkVidInit.TaskID, "completed", 8*time.Second)
 
 	vidUpgradeMode.Store(1)
@@ -520,9 +505,7 @@ func TestWeiboCheckedVerifiedCeilingPermanentAndFetchFailedRetryAndCap(t *testin
 
 	// Failure 1 -> retryCount=1
 	tkVF1, err := mgr.EnqueueWeiboWork(ctx, WeiboWorkEnqueueRequest{TargetID: planVidUp.TargetID, Kind: "dynamic", Plan: &planVidUp, Source: "queue"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	waitForTaskStatus(t, mgr, tkVF1.TaskID, "completed", 8*time.Second)
 	gotVF1, _, _ := libStore.GetItem("weibo:dynamic:" + planVidUp.TargetID)
 	if gotVF1.DouyinVideo.CheckedReason != library.WeiboCheckedReasonFetchFailed || gotVF1.DouyinVideo.CheckedRetryCount != 1 {
@@ -535,9 +518,7 @@ func TestWeiboCheckedVerifiedCeilingPermanentAndFetchFailedRetryAndCap(t *testin
 	// Failure 2 (after 7d) -> retryCount=2
 	advanceNow(7 * 24 * time.Hour)
 	tkVF2, err := mgr.EnqueueWeiboWork(ctx, WeiboWorkEnqueueRequest{TargetID: planVidUp.TargetID, Kind: "dynamic", Plan: &planVidUp, Source: "queue"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	waitForTaskStatus(t, mgr, tkVF2.TaskID, "completed", 8*time.Second)
 	gotVF2, _, _ := libStore.GetItem("weibo:dynamic:" + planVidUp.TargetID)
 	if gotVF2.DouyinVideo.CheckedReason != library.WeiboCheckedReasonFetchFailed || gotVF2.DouyinVideo.CheckedRetryCount != 2 {
@@ -550,9 +531,7 @@ func TestWeiboCheckedVerifiedCeilingPermanentAndFetchFailedRetryAndCap(t *testin
 	// Failure 3 (after 30d) -> retryCount=3 (cap reached!)
 	advanceNow(30 * 24 * time.Hour)
 	tkVF3, err := mgr.EnqueueWeiboWork(ctx, WeiboWorkEnqueueRequest{TargetID: planVidUp.TargetID, Kind: "dynamic", Plan: &planVidUp, Source: "queue"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	waitForTaskStatus(t, mgr, tkVF3.TaskID, "completed", 8*time.Second)
 	gotVF3, _, _ := libStore.GetItem("weibo:dynamic:" + planVidUp.TargetID)
 	if gotVF3.DouyinVideo.CheckedReason != library.WeiboCheckedReasonFetchFailed || gotVF3.DouyinVideo.CheckedRetryCount != library.RecheckRetryMaxCount {
@@ -570,9 +549,7 @@ func TestWeiboCheckedVerifiedCeilingPermanentAndFetchFailedRetryAndCap(t *testin
 	planVidVer.Desc = "微博视频已证实上限"
 	planVidVer.MediaID = "1034:5099299000000004"
 	tkVidVer, err := mgr.EnqueueWeiboWork(ctx, WeiboWorkEnqueueRequest{TargetID: planVidVer.TargetID, Kind: "dynamic", Plan: &planVidVer, Source: "queue"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	waitForTaskStatus(t, mgr, tkVidVer.TaskID, "completed", 8*time.Second)
 	gotVidVer, _, _ := libStore.GetItem("weibo:dynamic:" + planVidVer.TargetID)
 	if gotVidVer.DouyinVideo == nil ||

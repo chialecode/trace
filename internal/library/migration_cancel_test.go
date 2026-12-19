@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"sync"
 	"testing"
+
+	"trace.invalid/trace/internal/testutil"
 )
 
 func TestMigrateCacheDirContextCancelRollsBackAndKeepsOriginals(t *testing.T) {
@@ -19,9 +21,7 @@ func TestMigrateCacheDirContextCancelRollsBackAndKeepsOriginals(t *testing.T) {
 
 	// Also place a user-owned file in item1's old folder to confirm it is untouched.
 	userFile := filepath.Join(item1.ItemDir, "my-notes.txt")
-	if err := os.WriteFile(userFile, []byte("keep-user-file"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(userFile, []byte("keep-user-file"), 0o600))
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

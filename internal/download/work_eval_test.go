@@ -16,6 +16,7 @@ import (
 	"trace.invalid/trace/internal/library"
 	"trace.invalid/trace/internal/settings"
 	"trace.invalid/trace/internal/site"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func TestEvaluateWorkPlanTableDrivenAllSites(t *testing.T) {
@@ -958,16 +959,10 @@ func TestEvaluateWorkPlanDerivedLocalMediaIDsAndPurity(t *testing.T) {
 				},
 			}
 			rawJSON, err := json.Marshal(rawMeta)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(filepath.Join(itemDir, "item.json"), rawJSON, 0o600); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, err)
+			testutil.NoError(t, os.WriteFile(filepath.Join(itemDir, "item.json"), rawJSON, 0o600))
 			local, err := library.ParseItemMetadata(rawJSON)
-			if err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, err)
 			local.ItemDir = itemDir
 			local.ItemKey = string(tc.site) + ":dynamic:36901"
 
@@ -1085,19 +1080,13 @@ func TestEvaluateWorkPlanPureDeletionCaseBPreflightDowngradeSymmetry(t *testing.
 					evalLocal = local
 				} else {
 					dir := t.TempDir()
-					if err := os.MkdirAll(filepath.Join(dir, "images"), 0o700); err != nil {
-						t.Fatal(err)
-					}
+					testutil.NoError(t, os.MkdirAll(filepath.Join(dir, "images"), 0o700))
 					imgBytes := []byte("synth-img")
 					vidBytes := []byte("synth-vid")
 					imgSHA := fmt.Sprintf("%x", sha256.Sum256(imgBytes))
 					vidSHA := fmt.Sprintf("%x", sha256.Sum256(vidBytes))
-					if err := os.WriteFile(filepath.Join(dir, "images", "01.jpg"), imgBytes, 0o600); err != nil {
-						t.Fatal(err)
-					}
-					if err := os.WriteFile(filepath.Join(dir, "images", "02.mp4"), vidBytes, 0o600); err != nil {
-						t.Fatal(err)
-					}
+					testutil.NoError(t, os.WriteFile(filepath.Join(dir, "images", "01.jpg"), imgBytes, 0o600))
+					testutil.NoError(t, os.WriteFile(filepath.Join(dir, "images", "02.mp4"), vidBytes, 0o600))
 					evalLocal = local
 					evalLocal.ItemDir = dir
 					evalLocal.Media = []library.MediaFile{

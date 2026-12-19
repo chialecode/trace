@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"trace.invalid/trace/internal/site"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func TestBilibiliVideoRecacheSupplementAndForceOverwritePreserveTextHistory(t *testing.T) {
@@ -102,9 +103,7 @@ func TestBilibiliVideoRecacheSupplementAndForceOverwritePreserveTextHistory(t *t
 
 	runCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	if err := mgr.Start(runCtx); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, mgr.Start(runCtx))
 	defer mgr.Stop()
 
 	waitTerminal := func(taskID string) Task {

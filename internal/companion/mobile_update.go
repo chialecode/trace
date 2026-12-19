@@ -20,17 +20,14 @@ import (
 )
 
 const (
-	// MobileUpdatesRelDir stores imported or dev-staged mobile APKs inside <DataDir>.
+	// MobileUpdatesRelDir stores imported or locally staged mobile APKs inside <DataDir>.
 	MobileUpdatesRelDir = "mobile-updates"
 	// BundledMobileRelDir stores app-bundled mobile APKs inside <InstallDir>.
 	BundledMobileRelDir = "mobile"
-	// EnvMobileAPKDir is a dev-only environment variable pointing to an extra APK directory.
-	EnvMobileAPKDir = "TRACE_MOBILE_APK_DIR"
 
 	// Sanitized APK source labels exposed to the desktop UI (never local absolute paths).
 	APKSourceImported = "imported"
 	APKSourceBundled  = "bundled"
-	APKSourceEnv      = "env"
 )
 
 // MobileAPKStatus is the sanitized summary of the currently hosted mobile APK
@@ -115,7 +112,6 @@ type mobileUpdateRepo struct {
 	channel     string
 	expectedPkg string
 	supported   bool
-	envDirFunc  func() string
 	logf        func(format string, args ...any)
 	onChange    func()
 	onBroadcast func(sha256 string)
@@ -138,7 +134,6 @@ type mobileUpdateRepoOptions struct {
 	DataDir     string
 	InstallDir  string
 	Channel     string
-	EnvDirFunc  func() string
 	Logf        func(format string, args ...any)
 	OnChange    func()
 	OnBroadcast func(sha256 string)
@@ -148,9 +143,6 @@ func newMobileUpdateRepo(opt mobileUpdateRepoOptions) *mobileUpdateRepo {
 	if opt.Logf == nil {
 		opt.Logf = func(string, ...any) {}
 	}
-	if opt.EnvDirFunc == nil {
-		opt.EnvDirFunc = func() string { return os.Getenv(EnvMobileAPKDir) }
-	}
 	expectedPkg, supported := companionapi.AndroidPackageForChannel(opt.Channel)
 	normCh, _ := companionapi.NormalizeChannel(opt.Channel)
 	return &mobileUpdateRepo{
@@ -159,7 +151,6 @@ func newMobileUpdateRepo(opt mobileUpdateRepoOptions) *mobileUpdateRepo {
 		channel:     normCh,
 		expectedPkg: expectedPkg,
 		supported:   supported,
-		envDirFunc:  opt.EnvDirFunc,
 		logf:        opt.Logf,
 		onChange:    opt.OnChange,
 		onBroadcast: opt.OnBroadcast,
@@ -300,7 +291,7 @@ func (r *mobileUpdateRepo) Refresh() *MobileAPKStatus {
 }
 
 // Resolve returns the currently hosted APK for HTTP API handlers, refreshing
-// via the fast (path, size, mtime) cache so external changes (e.g. -stage-dev)
+// via the fast (path, size, mtime) cache so external changes (e.g. tools/package)
 // are picked up immediately without re-hashing unchanged files.
 func (r *mobileUpdateRepo) Resolve() (hostedAPK, bool) {
 	if r == nil || !r.supported {
@@ -329,15 +320,6 @@ func (r *mobileUpdateRepo) sourceDirs() []apkSourceDir {
 			source: APKSourceBundled,
 			dir:    filepath.Join(r.installDir, BundledMobileRelDir),
 		})
-	}
-	// TRACE_MOBILE_APK_DIR is strictly limited to the dev channel (DEC-110).
-	if r.channel == companionapi.ChannelDev && r.envDirFunc != nil {
-		if envDir := strings.TrimSpace(r.envDirFunc()); envDir != "" {
-			dirs = append(dirs, apkSourceDir{
-				source: APKSourceEnv,
-				dir:    filepath.Clean(envDir),
-			})
-		}
 	}
 	return dirs
 }
@@ -523,10 +505,10 @@ func (r *mobileUpdateRepo) Import(srcPath string) (MobileAPKStatus, error) {
 		return MobileAPKStatus{}, err
 	}
 	if meta.PackageName != r.expectedPkg {
-		return MobileAPKStatus{}, channelMismatchAPKError(r.channel, r.expectedPkg, meta.PackageName)
+		return MobileAPKStatus{}, fmt.Errorf("包名不匹配：请选择 %s 的 TRACE 安装包", r.expectedPkg)
 	}
 
-	canonicalName := canonicalMobileAPKName(r.channel, meta.VersionName, meta.VersionCode, meta.SHA256)
+	canonicalName := canonicalMobileAPKName(meta.VersionName, meta.VersionCode, meta.SHA256)
 	destPath := filepath.Join(destDir, canonicalName)
 
 	// If the exact same canonical APK already exists (identical SHA-256), keep it
@@ -719,22 +701,8 @@ func copyBoundedAPKTemp(srcPath, destDir string) (string, error) {
 	return tmpPath, nil
 }
 
-func channelMismatchAPKError(channel, expectedPkg, gotPkg string) error {
-	switch {
-	case channel == companionapi.ChannelStable && gotPkg == companionapi.AndroidPackageDev:
-		return fmt.Errorf("通道不匹配：所选安装包为开发版（%s），当前电脑端为正式版（仅允许 %s）", gotPkg, expectedPkg)
-	case channel == companionapi.ChannelDev && gotPkg == companionapi.AndroidPackageStable:
-		return fmt.Errorf("通道不匹配：所选安装包为正式版（%s），当前电脑端为开发版（仅允许 %s）", gotPkg, expectedPkg)
-	default:
-		return fmt.Errorf("包名不匹配：该 APK（%s）不是当前通道的 TRACE 移动端安装包（仅允许 %s）", gotPkg, expectedPkg)
-	}
-}
-
-func canonicalMobileAPKName(channel, versionName string, versionCode int64, sha256Hex string) string {
+func canonicalMobileAPKName(versionName string, versionCode int64, sha256Hex string) string {
 	slug := "trace"
-	if channel == companionapi.ChannelDev {
-		slug = "trace-dev"
-	}
 	var b strings.Builder
 	for i := 0; i < len(versionName); i++ {
 		c := versionName[i]
@@ -831,7 +799,7 @@ func (s *Server) handleMobileUpdateAPK(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	safeName := safeASCIIAPKDownloadName(apk.meta.FileName, apk.channel)
+	safeName := safeASCIIAPKDownloadName(apk.meta.FileName)
 	w.Header().Set("Content-Type", "application/vnd.android.package-archive")
 	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, safeName))
 	w.Header().Set(companionapi.HeaderAPKSHA256, apk.meta.SHA256)
@@ -845,7 +813,7 @@ func (s *Server) handleMobileUpdateAPK(w http.ResponseWriter, r *http.Request) {
 	http.ServeContent(w, r, safeName, apk.meta.ModTime, f)
 }
 
-func safeASCIIAPKDownloadName(name, channel string) string {
+func safeASCIIAPKDownloadName(name string) string {
 	base := filepath.Base(strings.TrimSpace(name))
 	var b strings.Builder
 	for i := 0; i < len(base); i++ {
@@ -856,9 +824,6 @@ func safeASCIIAPKDownloadName(name, channel string) string {
 	}
 	clean := strings.Trim(b.String(), ".-_")
 	if clean == "" || !strings.HasSuffix(strings.ToLower(clean), ".apk") {
-		if channel == companionapi.ChannelDev {
-			return "trace-dev.apk"
-		}
 		return "trace.apk"
 	}
 	return clean

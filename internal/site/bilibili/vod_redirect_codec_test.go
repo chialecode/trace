@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"trace.invalid/trace/internal/site"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func TestMediaClientCheckRedirectReturnsStructuredBlockedError(t *testing.T) {
@@ -20,9 +21,7 @@ func TestMediaClientCheckRedirectReturnsStructuredBlockedError(t *testing.T) {
 	// Off-allowlist VOD redirect must return structured *site.Error{Kind: ErrKindBlocked}
 	// and strip Cookie, Authorization, and X-Csrf-Token.
 	offAllowReq, err := http.NewRequest(http.MethodGet, "https://edge-vendor.example.net/v.m4s?deadline=1", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	offAllowReq.Header.Set("Cookie", "SESSDATA=secret")
 	offAllowReq.Header.Set("Authorization", "Bearer secret")
 	offAllowReq.Header.Set("X-Csrf-Token", "csrf_secret")

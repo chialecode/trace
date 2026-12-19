@@ -19,6 +19,7 @@ import (
 	"trace.invalid/trace/internal/site"
 	"trace.invalid/trace/internal/storage"
 	"trace.invalid/trace/internal/subscription"
+	"trace.invalid/trace/internal/testutil"
 )
 
 type xRateLimitSyntheticErr struct {
@@ -606,9 +607,7 @@ func TestXLoginRiskDisclosureSettingsAndIndependentLogout(t *testing.T) {
 	stub.onLogin = onLoginHook
 
 	app.XCookieInput = "auth_token=SYNTH_FAKE_TOKEN_0001; ct0=SYNTH_FAKE_CT0_0001"
-	if err := tt.Click("验证并登录X"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("验证并登录X"))
 	tt.Frame()
 	if inputSeenDuringLogin != "" || app.XCookieInput != "" {
 		t.Fatalf("XCookieInput was not cleared before backend LoginWithCookie: during=%q after=%q", inputSeenDuringLogin, app.XCookieInput)
@@ -655,16 +654,12 @@ func TestXLoginRiskDisclosureSettingsAndIndependentLogout(t *testing.T) {
 	}
 
 	// Independent logout logs out X only, preserving Bilibili login.
-	if err := tt.Click("退出X登录"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("退出X登录"))
 	tt.Frame()
 	if !tt.HasText("退出 X 登录？") {
 		t.Fatal("missing X logout confirmation title")
 	}
-	if err := tt.Click("确认退出登录"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("确认退出登录"))
 	tt.Frame()
 	if stub.StatusOf("x").LoggedIn {
 		t.Fatal("expected X to be logged out after independent logout")
@@ -691,9 +686,7 @@ func TestXSiteFilterFiveSegmentsAt720pxAndSixSiteBadgePlaces(t *testing.T) {
 	lib := stub.raw.LibraryStore()
 	xKey := library.CanonicalItemKey("x", "dynamic", "1900000000000000001")
 	xDir := filepath.Join(lib.CacheDir(), "x", "900002002_synth", "1900000000000000001")
-	if err := os.MkdirAll(xDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(xDir, 0o755))
 	if _, err := lib.SaveItem(xDir, library.ItemMetadata{
 		ItemKey: xKey,
 		Site:    "x",
@@ -714,9 +707,7 @@ func TestXSiteFilterFiveSegmentsAt720pxAndSixSiteBadgePlaces(t *testing.T) {
 		UniqueID: "synth_x_author",
 		Name:     "合成X作者",
 	}}, subscription.DefaultSubRules())
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	app.HistoryItems = []storage.HistoryEntry{{
 		Site:         "x",
 		Kind:         "dynamic",
@@ -947,9 +938,7 @@ func TestXUserPageHeaderFilterVisibleLimitProtectedAndFakeShellRetry(t *testing.
 	}
 	stub.mu.Unlock()
 
-	if err := tt.Click("重试加载X帖子"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("重试加载X帖子"))
 	tt.Frame()
 	if !tt.HasText("已到达 X 时间线可见上限") {
 		t.Fatal("missing X visible limit bottom hint")
@@ -1252,9 +1241,7 @@ func TestXMineSubscriptionsNoLiveCheckPlanAndFollowImport(t *testing.T) {
 		UniqueID: "synth_sub_x",
 		Name:     "合成X创作者",
 	}}, subscription.DefaultSubRules())
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	stub.mu.Lock()
 	stub.accountWorks = map[string]service.AccountWorks{
 		"x:900007007": {Total: 88, Cached: 5},
@@ -1337,9 +1324,7 @@ func TestXMineSubscriptionsNoLiveCheckPlanAndFollowImport(t *testing.T) {
 	if _, ok := tt.Find("勾选导入 900007007"); ok {
 		t.Fatal("already-subscribed X creator must NOT have a selectable toggle")
 	}
-	if err := tt.Click("加载下一页关注"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("加载下一页关注"))
 	tt.Frame()
 	if !tt.HasText("未订阅X作者2") || !tt.HasText("@synth_new_x2") {
 		t.Fatal("cursor pagination did not load page 2 of X followings")
@@ -1382,9 +1367,7 @@ func TestXRemoteManualPushRequiresPerPushRiskConfirmationModal(t *testing.T) {
 	}
 
 	// Click 1: opens confirmation modal, sends 0 push requests!
-	if err := tt.Click("同步Cookie到远程：x"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("同步Cookie到远程：x"))
 	tt.Frame()
 	if !app.Remote.ConfirmPushXOpen {
 		t.Fatal("clicking Push Cookie on X did not open confirmation modal")
@@ -1397,9 +1380,7 @@ func TestXRemoteManualPushRequiresPerPushRiskConfirmationModal(t *testing.T) {
 	}
 
 	// Cancel: closes modal and sends 0 push requests!
-	if err := tt.Click("取消同步XCookie到远程"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("取消同步XCookie到远程"))
 	tt.Frame()
 	if app.Remote.ConfirmPushXOpen {
 		t.Fatal("cancel did not close X push confirmation modal")
@@ -1409,22 +1390,16 @@ func TestXRemoteManualPushRequiresPerPushRiskConfirmationModal(t *testing.T) {
 	}
 
 	// Click 2 + Confirm: sends exactly 1 push request!
-	if err := tt.Click("同步Cookie到远程：x"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("同步Cookie到远程：x"))
 	tt.Frame()
-	if err := tt.Click("确认同步XCookie到远程"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("确认同步XCookie到远程"))
 	tt.Frame()
 	if stub.pushCalls["x"] != 1 {
 		t.Fatalf("confirmed push sent %d requests (want 1)", stub.pushCalls["x"])
 	}
 
 	// Click 3: confirmation was valid for THAT single push only; must re-open modal and send 0 new requests!
-	if err := tt.Click("同步Cookie到远程：x"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("同步Cookie到远程：x"))
 	tt.Frame()
 	if !app.Remote.ConfirmPushXOpen {
 		t.Fatal("second push attempt must require explicit re-confirmation")

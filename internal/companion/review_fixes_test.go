@@ -21,33 +21,28 @@ import (
 	"trace.invalid/trace/internal/site"
 	"trace.invalid/trace/internal/site/bilibili"
 	"trace.invalid/trace/internal/subscription"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func TestPutFeedPositionSaveErrorNeverLeaksLocalPath(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	store, err := OpenStore(dir, "node-pos-leak")
-	if err != nil {
-		t.Fatal(err)
-	}
-	dev, token, err := store.AddDevice("Phone", "Model", "android", companionapi.ChannelDev, "192.168.1.50", time.Now())
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
+	dev, token, err := store.AddDevice("Phone", "Model", "android", companionapi.ChannelStable, "192.168.1.50", time.Now())
+	testutil.NoError(t, err)
 
 	// Replace companion.json with a directory so WriteJSONAtomic fails with an OS path error.
 	statePath := filepath.Join(dir, StateFileName)
 	_ = os.Remove(statePath)
-	if err := os.MkdirAll(statePath, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(statePath, 0o700))
 	defer os.RemoveAll(statePath)
 
 	backend := newTestCompanionBackend(t, true)
 	defer backend.Close()
 	srv := NewServer(ServerOptions{
 		Backend: backend, Store: store, Pairing: newPairingManager(nil, nil),
-		Hub: newEventHub(nil, nil), Channel: companionapi.ChannelDev, Version: "0.1.0-dev",
+		Hub: newEventHub(nil, nil), Channel: companionapi.ChannelStable, Version: "0.1.0-dev",
 	})
 
 	body, _ := json.Marshal(companionapi.HomePosition{Site: "all", Key: "k1", PubTs: 100})
@@ -55,7 +50,7 @@ func TestPutFeedPositionSaveErrorNeverLeaksLocalPath(t *testing.T) {
 	req.RemoteAddr = "192.168.1.50:45001"
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set(companionapi.HeaderProtocol, companionapi.ProtocolVersion)
-	req.Header.Set(companionapi.HeaderChannel, companionapi.ChannelDev)
+	req.Header.Set(companionapi.HeaderChannel, companionapi.ChannelStable)
 	rec := httptest.NewRecorder()
 	srv.ServeHTTP(rec, req)
 
@@ -72,7 +67,7 @@ func TestPutFeedPositionSaveErrorNeverLeaksLocalPath(t *testing.T) {
 	req2.RemoteAddr = "192.168.1.50:45001"
 	req2.Header.Set("Authorization", "Bearer "+token)
 	req2.Header.Set(companionapi.HeaderProtocol, companionapi.ProtocolVersion)
-	req2.Header.Set(companionapi.HeaderChannel, companionapi.ChannelDev)
+	req2.Header.Set(companionapi.HeaderChannel, companionapi.ChannelStable)
 	rec2 := httptest.NewRecorder()
 	srv.ServeHTTP(rec2, req2)
 	if rec2.Code != http.StatusBadRequest {
@@ -84,21 +79,13 @@ func TestPairingConcurrentApproveAndCancelledPollPreservesToken(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	store, err := OpenStore(dir, "node-race")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	pm := newPairingManager(nil, nil)
-	sess, err := pm.Start("node-race", "Desk", companionapi.ChannelDev, strings.Repeat("a", 64), "AAAA-BBBB-CCCC-DDDD", 47382, []string{"192.168.1.10"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	sess, err := pm.Start("node-race", "Desk", companionapi.ChannelStable, strings.Repeat("a", 64), "AAAA-BBBB-CCCC-DDDD", 47382, []string{"192.168.1.10"})
+	testutil.NoError(t, err)
 	payload, err := companionapi.DecodePairPayload(sess.Payload)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := pm.ConsumeCode(payload.Code); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
+	testutil.NoError(t, pm.ConsumeCode(payload.Code))
 	pairSecret := strings.Repeat("9", 64)
 	pending, err := pm.CreatePending(companionapi.PairRequest{
 		Code:       payload.Code,
@@ -106,11 +93,9 @@ func TestPairingConcurrentApproveAndCancelledPollPreservesToken(t *testing.T) {
 		DeviceName: "Phone-Race",
 		Model:      "Pixel",
 		Platform:   "android",
-		Channel:    companionapi.ChannelDev,
+		Channel:    companionapi.ChannelStable,
 	}, "192.168.1.50")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	pairID := pending.PairID
 
 	// 1. Concurrent Approve calls on the same pairID must create exactly 1 device.
@@ -159,24 +144,20 @@ func TestMaxDevicesAllowsQRRescanAndRejectsSixthDevice(t *testing.T) {
 
 	mgr, err := NewManager(ManagerOptions{
 		DataDir:         dir,
-		Channel:         companionapi.ChannelDev,
+		Channel:         companionapi.ChannelStable,
 		NodeName:        "FullPC",
 		Version:         "0.1.0-dev",
 		Backend:         backend,
 		ListenOverrides: []string{"127.0.0.1"},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer mgr.Shutdown(companionapi.ByeReasonExit)
-	if err := mgr.ApplySettings(true, 0); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, mgr.ApplySettings(true, 0))
 
 	// Seed MaxDevices (5) paired devices directly into store.
 	var firstToken string
 	for i := 0; i < companionapi.MaxDevices; i++ {
-		_, tok, err := mgr.store.AddDevice("Phone", "Model", "android", companionapi.ChannelDev, "192.168.1.50", time.Now())
+		_, tok, err := mgr.store.AddDevice("Phone", "Model", "android", companionapi.ChannelStable, "192.168.1.50", time.Now())
 		if err != nil {
 			t.Fatalf("AddDevice %d: %v", i, err)
 		}
@@ -191,22 +172,20 @@ func TestMaxDevicesAllowsQRRescanAndRejectsSixthDevice(t *testing.T) {
 		t.Fatalf("StartPairing at 5/5 failed: %v", err)
 	}
 	payload, err := companionapi.DecodePairPayload(sess.Payload)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	// 2. Existing paired device rescanning with Bearer token gets 200 updated without desktop confirmation.
 	rescanBody, _ := json.Marshal(companionapi.PairRequest{
 		Code:       payload.Code,
 		DeviceName: "Phone",
 		Platform:   "android",
-		Channel:    companionapi.ChannelDev,
+		Channel:    companionapi.ChannelStable,
 	})
 	req := httptest.NewRequest(http.MethodPost, companionapi.PathPair, bytes.NewReader(rescanBody))
 	req.RemoteAddr = "192.168.1.50:45010"
 	req.Header.Set("Authorization", "Bearer "+firstToken)
 	req.Header.Set(companionapi.HeaderProtocol, companionapi.ProtocolVersion)
-	req.Header.Set(companionapi.HeaderChannel, companionapi.ChannelDev)
+	req.Header.Set(companionapi.HeaderChannel, companionapi.ChannelStable)
 	rec := httptest.NewRecorder()
 	mgr.server.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
@@ -215,21 +194,19 @@ func TestMaxDevicesAllowsQRRescanAndRejectsSixthDevice(t *testing.T) {
 
 	// 3. A 6th brand-new device gets 409 device_limit (AC-91).
 	sess2, err := mgr.StartPairing()
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	payload2, _ := companionapi.DecodePairPayload(sess2.Payload)
 	newBody, _ := json.Marshal(companionapi.PairRequest{
 		Code:       payload2.Code,
 		PairSecret: strings.Repeat("5", 64),
 		DeviceName: "SixthPhone",
 		Platform:   "android",
-		Channel:    companionapi.ChannelDev,
+		Channel:    companionapi.ChannelStable,
 	})
 	req6 := httptest.NewRequest(http.MethodPost, companionapi.PathPair, bytes.NewReader(newBody))
 	req6.RemoteAddr = "192.168.1.51:45011"
 	req6.Header.Set(companionapi.HeaderProtocol, companionapi.ProtocolVersion)
-	req6.Header.Set(companionapi.HeaderChannel, companionapi.ChannelDev)
+	req6.Header.Set(companionapi.HeaderChannel, companionapi.ChannelStable)
 	rec6 := httptest.NewRecorder()
 	mgr.server.ServeHTTP(rec6, req6)
 	if rec6.Code != http.StatusConflict {
@@ -251,25 +228,19 @@ func TestChecksStartAuthRequiredNotFoundAndSubsCheckProgressRouting(t *testing.T
 	wbSub, err := backend.CreateSubscription("纯微博订阅", "", []subscription.AccountRef{
 		{Site: "weibo", UID: "500000001", Name: "WB_User"},
 	}, subscription.SubRules{ScheduledCheck: true})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	mgr, err := NewManager(ManagerOptions{
 		DataDir:  dir,
-		Channel:  companionapi.ChannelDev,
+		Channel:  companionapi.ChannelStable,
 		NodeName: "CheckPC",
 		Version:  "0.1.0-dev",
 		Backend:  backend,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer mgr.Shutdown(companionapi.ByeReasonExit)
-	_, token, err := mgr.store.AddDevice("Phone", "Model", "android", companionapi.ChannelDev, "192.168.1.50", time.Now())
-	if err != nil {
-		t.Fatal(err)
-	}
+	_, token, err := mgr.store.AddDevice("Phone", "Model", "android", companionapi.ChannelStable, "192.168.1.50", time.Now())
+	testutil.NoError(t, err)
 
 	// 1. Unknown subId -> 404 not_found.
 	unknownBody, _ := json.Marshal(companionapi.CheckRequest{SubIDs: []string{"sub-does-not-exist"}})
@@ -277,7 +248,7 @@ func TestChecksStartAuthRequiredNotFoundAndSubsCheckProgressRouting(t *testing.T
 	req1.RemoteAddr = "192.168.1.50:45020"
 	req1.Header.Set("Authorization", "Bearer "+token)
 	req1.Header.Set(companionapi.HeaderProtocol, companionapi.ProtocolVersion)
-	req1.Header.Set(companionapi.HeaderChannel, companionapi.ChannelDev)
+	req1.Header.Set(companionapi.HeaderChannel, companionapi.ChannelStable)
 	rec1 := httptest.NewRecorder()
 	mgr.server.ServeHTTP(rec1, req1)
 	if rec1.Code != http.StatusNotFound {
@@ -290,7 +261,7 @@ func TestChecksStartAuthRequiredNotFoundAndSubsCheckProgressRouting(t *testing.T
 	req2.RemoteAddr = "192.168.1.50:45020"
 	req2.Header.Set("Authorization", "Bearer "+token)
 	req2.Header.Set(companionapi.HeaderProtocol, companionapi.ProtocolVersion)
-	req2.Header.Set(companionapi.HeaderChannel, companionapi.ChannelDev)
+	req2.Header.Set(companionapi.HeaderChannel, companionapi.ChannelStable)
 	rec2 := httptest.NewRecorder()
 	mgr.server.ServeHTTP(rec2, req2)
 	if rec2.Code != http.StatusPreconditionFailed {
@@ -348,16 +319,12 @@ func TestMediaAndAvatarRequireAnyLogin(t *testing.T) {
 	defer backend.Close()
 
 	store, err := OpenStore(dir, "node-unauth")
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, token, err := store.AddDevice("Phone", "Model", "android", companionapi.ChannelDev, "192.168.1.50", time.Now())
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
+	_, token, err := store.AddDevice("Phone", "Model", "android", companionapi.ChannelStable, "192.168.1.50", time.Now())
+	testutil.NoError(t, err)
 	srv := NewServer(ServerOptions{
 		Backend: backend, Store: store, Pairing: newPairingManager(nil, nil),
-		Hub: newEventHub(nil, nil), Channel: companionapi.ChannelDev, Version: "0.1.0-dev",
+		Hub: newEventHub(nil, nil), Channel: companionapi.ChannelStable, Version: "0.1.0-dev",
 	})
 
 	for _, path := range []string{
@@ -368,7 +335,7 @@ func TestMediaAndAvatarRequireAnyLogin(t *testing.T) {
 		req.RemoteAddr = "192.168.1.50:45030"
 		req.Header.Set("Authorization", "Bearer "+token)
 		req.Header.Set(companionapi.HeaderProtocol, companionapi.ProtocolVersion)
-		req.Header.Set(companionapi.HeaderChannel, companionapi.ChannelDev)
+		req.Header.Set(companionapi.HeaderChannel, companionapi.ChannelStable)
 		rec := httptest.NewRecorder()
 		srv.ServeHTTP(rec, req)
 		if rec.Code != http.StatusPreconditionFailed {
@@ -394,10 +361,10 @@ func newTestCompanionBackend(t *testing.T, loginBili bool) *service.Backend {
 	_ = os.MkdirAll(dataDir, 0o700)
 	_ = os.MkdirAll(cacheDir, 0o700)
 	loc := appdirs.Locations{
-		Channel:         "dev",
-		AppName:         "trace-dev",
-		DisplayName:     "TRACE Dev",
-		Identifier:      "app.desktop.trace-dev",
+		Channel:         "stable",
+		AppName:         "trace",
+		DisplayName:     "TRACE",
+		Identifier:      "app.desktop.trace",
 		DataDir:         dataDir,
 		DefaultCacheDir: cacheDir,
 		CredentialsDir:  filepath.Join(dataDir, "credentials"),
@@ -437,13 +404,9 @@ func TestCompanionFeedAndLibraryDetailMapXReplyContextThreadOriginAndDepthCap(t 
 	t.Parallel()
 	dir := t.TempDir()
 	store, err := OpenStore(dir, "node-x-dec091")
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, token, err := store.AddDevice("Phone", "Model", "android", companionapi.ChannelDev, "192.168.1.50", time.Now())
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
+	_, token, err := store.AddDevice("Phone", "Model", "android", companionapi.ChannelStable, "192.168.1.50", time.Now())
+	testutil.NoError(t, err)
 
 	backend := newTestCompanionBackend(t, true)
 	defer backend.Close()
@@ -527,7 +490,7 @@ func TestCompanionFeedAndLibraryDetailMapXReplyContextThreadOriginAndDepthCap(t 
 
 	srv := NewServer(ServerOptions{
 		Backend: backend, Store: store, Pairing: newPairingManager(nil, nil),
-		Hub: newEventHub(nil, nil), Channel: companionapi.ChannelDev, Version: "0.1.0-dev",
+		Hub: newEventHub(nil, nil), Channel: companionapi.ChannelStable, Version: "0.1.0-dev",
 	})
 
 	// 1. GET /api/v1/feed
@@ -535,7 +498,7 @@ func TestCompanionFeedAndLibraryDetailMapXReplyContextThreadOriginAndDepthCap(t 
 	feedReq.RemoteAddr = "192.168.1.50:45040"
 	feedReq.Header.Set("Authorization", "Bearer "+token)
 	feedReq.Header.Set(companionapi.HeaderProtocol, companionapi.ProtocolVersion)
-	feedReq.Header.Set(companionapi.HeaderChannel, companionapi.ChannelDev)
+	feedReq.Header.Set(companionapi.HeaderChannel, companionapi.ChannelStable)
 	feedRec := httptest.NewRecorder()
 	srv.ServeHTTP(feedRec, feedReq)
 	if feedRec.Code != http.StatusOK {
@@ -570,7 +533,7 @@ func TestCompanionFeedAndLibraryDetailMapXReplyContextThreadOriginAndDepthCap(t 
 	detReq.RemoteAddr = "192.168.1.50:45041"
 	detReq.Header.Set("Authorization", "Bearer "+token)
 	detReq.Header.Set(companionapi.HeaderProtocol, companionapi.ProtocolVersion)
-	detReq.Header.Set(companionapi.HeaderChannel, companionapi.ChannelDev)
+	detReq.Header.Set(companionapi.HeaderChannel, companionapi.ChannelStable)
 	detRec := httptest.NewRecorder()
 	srv.ServeHTTP(detRec, detReq)
 	if detRec.Code != http.StatusOK {
@@ -625,7 +588,7 @@ func TestCompanionFeedAndLibraryDetailMapXReplyContextThreadOriginAndDepthCap(t 
 		req.RemoteAddr = "192.168.1.50:45042"
 		req.Header.Set("Authorization", "Bearer "+token)
 		req.Header.Set(companionapi.HeaderProtocol, companionapi.ProtocolVersion)
-		req.Header.Set(companionapi.HeaderChannel, companionapi.ChannelDev)
+		req.Header.Set(companionapi.HeaderChannel, companionapi.ChannelStable)
 		rec := httptest.NewRecorder()
 		srv.ServeHTTP(rec, req)
 		var got companionapi.LibraryItemDetail
@@ -639,13 +602,9 @@ func TestCompanionXNestedOriginMediaDTOs(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	store, err := OpenStore(dir, "node-x-nested-media")
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, token, err := store.AddDevice("Phone", "Pixel", "android", companionapi.ChannelDev, "192.168.1.50", time.Now())
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
+	_, token, err := store.AddDevice("Phone", "Pixel", "android", companionapi.ChannelStable, "192.168.1.50", time.Now())
+	testutil.NoError(t, err)
 
 	backend := newTestCompanionBackend(t, true)
 	defer backend.Close()
@@ -657,13 +616,9 @@ func TestCompanionXNestedOriginMediaDTOs(t *testing.T) {
 	//    nested image & NotePage GIF (FromOrigin=true, FromNestedOrigin=true).
 	//    NotePage GIF/video must NOT spuriously flip Origin.VideoFromNestedOrigin.
 	mixedDir := filepath.Join(libStore.CacheDir(), "x", "900090011", "forwards", "1900000000000099101")
-	if err := os.MkdirAll(filepath.Join(mixedDir, "images"), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(filepath.Join(mixedDir, "images"), 0o700))
 	for _, rel := range []string{"images/01.jpg", "images/02.jpg", "images/03.png", "images/03.mp4"} {
-		if err := os.WriteFile(filepath.Join(mixedDir, filepath.FromSlash(rel)), []byte("stub-"+rel), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.WriteFile(filepath.Join(mixedDir, filepath.FromSlash(rel)), []byte("stub-"+rel), 0o600))
 	}
 	savedMixed, err := libStore.SaveItem(mixedDir, library.ItemMetadata{
 		Version: 1, ID: "dynamic:1900000000000099101", Site: "x", Kind: "dynamic",
@@ -702,13 +657,9 @@ func TestCompanionXNestedOriginMediaDTOs(t *testing.T) {
 
 	// 2. RT -> Quote -> Single standalone MP4 video (Origin.VideoFromOrigin=true + Media.FromNestedOrigin=true).
 	singleDir := filepath.Join(libStore.CacheDir(), "x", "900090011", "forwards", "1900000000000099201")
-	if err := os.MkdirAll(singleDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(singleDir, 0o700))
 	for _, rel := range []string{"cover.jpg", "video.mp4"} {
-		if err := os.WriteFile(filepath.Join(singleDir, rel), []byte("stub-"+rel), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.WriteFile(filepath.Join(singleDir, rel), []byte("stub-"+rel), 0o600))
 	}
 	savedSingle, err := libStore.SaveItem(singleDir, library.ItemMetadata{
 		Version: 1, ID: "dynamic:1900000000000099201", Site: "x", Kind: "dynamic",
@@ -742,13 +693,9 @@ func TestCompanionXNestedOriginMediaDTOs(t *testing.T) {
 
 	// 3. Direct Quote -> Single standalone video (Origin.Origin == nil -> VideoFromNestedOrigin must be false).
 	directDir := filepath.Join(libStore.CacheDir(), "x", "900090012", "forwards", "1900000000000099301")
-	if err := os.MkdirAll(directDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(directDir, 0o700))
 	for _, rel := range []string{"cover.jpg", "video.mp4"} {
-		if err := os.WriteFile(filepath.Join(directDir, rel), []byte("stub-"+rel), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.WriteFile(filepath.Join(directDir, rel), []byte("stub-"+rel), 0o600))
 	}
 	savedDirect, err := libStore.SaveItem(directDir, library.ItemMetadata{
 		Version: 1, ID: "dynamic:1900000000000099301", Site: "x", Kind: "dynamic",
@@ -776,14 +723,14 @@ func TestCompanionXNestedOriginMediaDTOs(t *testing.T) {
 
 	srv := NewServer(ServerOptions{
 		Backend: backend, Store: store, Pairing: newPairingManager(nil, nil),
-		Hub: newEventHub(nil, nil), Channel: companionapi.ChannelDev, Version: "0.1.0-dev",
+		Hub: newEventHub(nil, nil), Channel: companionapi.ChannelStable, Version: "0.1.0-dev",
 	})
 	doReq := func(path string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(http.MethodGet, path, nil)
 		req.RemoteAddr = "192.168.1.50:45050"
 		req.Header.Set("Authorization", "Bearer "+token)
 		req.Header.Set(companionapi.HeaderProtocol, companionapi.ProtocolVersion)
-		req.Header.Set(companionapi.HeaderChannel, companionapi.ChannelDev)
+		req.Header.Set(companionapi.HeaderChannel, companionapi.ChannelStable)
 		rec := httptest.NewRecorder()
 		srv.ServeHTTP(rec, req)
 		return rec

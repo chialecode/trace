@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"trace.invalid/trace/internal/site"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func TestGetPostLongTextInlinedAndFetchedAndURLStructRestore(t *testing.T) {
@@ -970,9 +971,7 @@ func TestParseWeiboExternalLinkCardContentPromotionCoverAndZeroSignedSerializati
 	}
 	// JSON serialization and post snapshot MUST NEVER contain signed query parameters.
 	marshaled, err := json.Marshal(p.Card)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if strings.Contains(string(marshaled), "ssig=") || strings.Contains(string(marshaled), "Expires=") {
 		t.Fatalf("RichCard JSON leaked signed cover URL: %s", string(marshaled))
 	}

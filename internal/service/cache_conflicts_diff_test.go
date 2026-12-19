@@ -16,6 +16,7 @@ import (
 	"trace.invalid/trace/internal/site/douyin"
 	"trace.invalid/trace/internal/site/weibo"
 	"trace.invalid/trace/internal/site/x"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func newDiffTestBackend(t *testing.T, biliBaseURL string) *Backend {
@@ -192,9 +193,7 @@ func TestInspectCacheConflictDiffRequiresLoginGracefullyAndPreservesLocalSide(t 
 		RemoteSummary:     "共 2 P（CID 209）",
 		RemoteFingerprint: "fp_diff_test_1",
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	diff, err := b.InspectCacheConflictDiff(context.Background(), rec.ID)
 	if err != nil {
@@ -279,9 +278,7 @@ func TestInspectCacheConflictDiffBilibiliVideoSideBySideAndZeroURLPersistence(t 
 		RemoteSummary:     "共 2 P（CID 209、210）",
 		RemoteFingerprint: "fp_diff_live_2",
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	diff, err := b.InspectCacheConflictDiff(context.Background(), rec.ID)
 	if err != nil {
@@ -307,9 +304,7 @@ func TestInspectCacheConflictDiffBilibiliVideoSideBySideAndZeroURLPersistence(t 
 	}
 
 	raw, err := os.ReadFile(filepath.Join(b.loc.DataDir, "cache-conflicts.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if strings.Contains(string(raw), "hdslb.com") || strings.Contains(string(raw), "http://") || strings.Contains(string(raw), "https://") {
 		t.Fatalf("cache-conflicts.json must never persist URLs: %s", string(raw))
 	}
@@ -499,13 +494,9 @@ func TestInspectCacheConflictDiffWeiboLinksAndLiveLegacyAutoResolve(t *testing.T
 	const postEditedID = "5090000000000301"
 	const postLegacyID = "5090000000000302"
 	mblogEdited, err := weibo.MidToMblogID(postEditedID)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	mblogLegacy, err := weibo.MidToMblogID(postLegacyID)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	wbSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -614,9 +605,7 @@ func TestInspectCacheConflictDiffWeiboLinksAndLiveLegacyAutoResolve(t *testing.T
 		RemoteFingerprint: "fp_real_weibo_edit_301",
 		State:             ConflictStatePending,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	diffEdited, err := b.InspectCacheConflictDiff(context.Background(), recEdited.ID)
 	if err != nil {
@@ -667,9 +656,7 @@ func TestInspectCacheConflictDiffWeiboLinksAndLiveLegacyAutoResolve(t *testing.T
 		RemoteFingerprint: "fp_pre_dec076_with_remote_picid",
 		State:             ConflictStatePending,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	diffLegacy, err := b.InspectCacheConflictDiff(context.Background(), recLegacy.ID)
 	if err != nil {
@@ -912,9 +899,7 @@ func TestInspectCacheConflictDiffBilibiliDynamicLinkedVideosResolution(t *testin
 		RemoteFingerprint: "fp_bili_fwd_9401",
 		State:             ConflictStatePending,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	diffFwd, err := b.InspectCacheConflictDiff(context.Background(), recFwd.ID)
 	if err != nil {
@@ -971,9 +956,7 @@ func TestInspectCacheConflictDiffBilibiliDynamicLinkedVideosResolution(t *testin
 		RemoteFingerprint: "fp_bili_mixed_9402",
 		State:             ConflictStatePending,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	diffMixed, err := b.InspectCacheConflictDiff(context.Background(), recMixed.ID)
 	if err != nil {
@@ -1038,9 +1021,7 @@ func TestInspectCacheConflictDiffBilibiliDynamicLinkedVideosResolution(t *testin
 		RemoteFingerprint: "fp_bili_dup_9403",
 		State:             ConflictStatePending,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	diffDup, err := b.InspectCacheConflictDiff(context.Background(), recDup.ID)
 	if err != nil {

@@ -18,6 +18,7 @@ import (
 	"trace.invalid/trace/internal/site/douyin"
 	"trace.invalid/trace/internal/site/weibo"
 	"trace.invalid/trace/internal/site/x"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func TestXUnstitchedThreadWithoutSelfThreadIDNoFalseConflictAndOfflineReconcile(t *testing.T) {
@@ -27,13 +28,9 @@ func TestXUnstitchedThreadWithoutSelfThreadIDNoFalseConflictAndOfflineReconcile(
 	// Seed a 2-tweet X self-reply thread cached locally:
 	// focal tweet (17400001) has images [1, 2]; self-reply (17400002) has images [3, 4].
 	dir := filepath.Join(b.lib.CacheDir(), "x", "990001", "posts", "17400001")
-	if err := os.MkdirAll(filepath.Join(dir, "images"), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(filepath.Join(dir, "images"), 0o700))
 	for _, rel := range []string{"images/01.jpg", "images/02.jpg", "images/03.jpg", "images/04.jpg"} {
-		if err := os.WriteFile(filepath.Join(dir, filepath.FromSlash(rel)), []byte("synth-jpg"), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.WriteFile(filepath.Join(dir, filepath.FromSlash(rel)), []byte("synth-jpg"), 0o600))
 	}
 	saved, err := b.lib.SaveItem(dir, library.ItemMetadata{
 		Version:              1,
@@ -396,16 +393,12 @@ func TestInspectCacheConflictDiffLiveSummaryRefreshAndDEC102AutoResolve(t *testi
 	seedVideo := func(bvid string, cids []int64, staleRemoteSummary string) (library.ItemMetadata, cacheConflictRecord) {
 		t.Helper()
 		dir := filepath.Join(b.lib.CacheDir(), "bilibili", "20001", "videos", bvid)
-		if err := os.MkdirAll(dir, 0o700); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.MkdirAll(dir, 0o700))
 		var parts []library.VideoPartRecord
 		var media []library.MediaFile
 		for idx, cid := range cids {
 			fn := fmt.Sprintf("P%02d.mp4", idx+1)
-			if err := os.WriteFile(filepath.Join(dir, fn), []byte("synth-mp4"), 0o600); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, os.WriteFile(filepath.Join(dir, fn), []byte("synth-mp4"), 0o600))
 			parts = append(parts, library.VideoPartRecord{
 				Page: idx + 1, CID: cid, Title: fmt.Sprintf("P%d", idx+1), Duration: 60, File: fn,
 				Video: library.PartVideoInfo{Quality: 80, QualityName: "1080P", Codecs: "avc1"},
@@ -582,13 +575,9 @@ func TestXUnstitchedThreadFocalSingleVideoNoFalseConflict(t *testing.T) {
 	t.Parallel()
 	b := newDiffTestBackend(t, "")
 	dir := filepath.Join(b.lib.CacheDir(), "x", "990002", "posts", "17400011")
-	if err := os.MkdirAll(filepath.Join(dir, "images"), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(filepath.Join(dir, "images"), 0o700))
 	for _, rel := range []string{"images/01.mp4", "images/02.jpg"} {
-		if err := os.WriteFile(filepath.Join(dir, filepath.FromSlash(rel)), []byte("synth-media"), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.WriteFile(filepath.Join(dir, filepath.FromSlash(rel)), []byte("synth-media"), 0o600))
 	}
 	saved, err := b.lib.SaveItem(dir, library.ItemMetadata{
 		Version: 1, Site: "x", Kind: "dynamic", ID: "dynamic:17400011", Status: "complete",
@@ -676,13 +665,9 @@ func TestInspectCacheConflictDiffGuardsReorderIdentityLessAndDouyinMusic(t *test
 		t.Fatal(err)
 	}
 	dynDir := filepath.Join(b.lib.CacheDir(), "bilibili", "20001", "dynamics", "88009911")
-	if err := os.MkdirAll(filepath.Join(dynDir, "images"), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(filepath.Join(dynDir, "images"), 0o700))
 	for _, rel := range []string{"images/01.jpg", "images/02.jpg"} {
-		if err := os.WriteFile(filepath.Join(dynDir, filepath.FromSlash(rel)), []byte("img"), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.WriteFile(filepath.Join(dynDir, filepath.FromSlash(rel)), []byte("img"), 0o600))
 	}
 	if _, err := b.lib.SaveItem(dynDir, library.ItemMetadata{
 		Version: 1, Site: "bilibili", Kind: "dynamic", ID: "dynamic:88009911", Status: "complete",
@@ -700,9 +685,7 @@ func TestInspectCacheConflictDiffGuardsReorderIdentityLessAndDouyinMusic(t *test
 		ReasonKind: ConflictReasonMedia, LocalSummary: "2 张图片", RemoteSummary: "配图顺序变更",
 		RemoteFingerprint: "fp_dyn_reord", State: ConflictStatePending,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	diffDyn, err := b.InspectCacheConflictDiff(context.Background(), recDyn.ID)
 	if err != nil {
 		t.Fatalf("InspectCacheConflictDiff(dyn reorder): %v", err)
@@ -803,20 +786,14 @@ func TestInspectCacheConflictDiffGuardsReorderIdentityLessAndDouyinMusic(t *test
 			MinInterval: -1, JitterMax: -1, AllowLocalhost: true,
 		},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer bDy.Close()
 	if _, err := bDy.LoginWithCookie(context.Background(), "douyin", "sessionid=synth_dy_music; ttwid=t1", ""); err != nil {
 		t.Fatal(err)
 	}
 	dyDir := filepath.Join(bDy.lib.CacheDir(), "douyin", "MS4wLjABAAAA_dy_auth", "works", "7390001122")
-	if err := os.MkdirAll(filepath.Join(dyDir, "images"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dyDir, "images", "01.jpg"), []byte("img"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(filepath.Join(dyDir, "images"), 0o700))
+	testutil.NoError(t, os.WriteFile(filepath.Join(dyDir, "images", "01.jpg"), []byte("img"), 0o600))
 	if _, err := bDy.lib.SaveItem(dyDir, library.ItemMetadata{
 		Version: 1, Site: "douyin", Kind: "dynamic", ID: "dynamic:7390001122", Status: "complete",
 		Title: "配乐变更测试", Desc: "配乐变更测试",
@@ -834,9 +811,7 @@ func TestInspectCacheConflictDiffGuardsReorderIdentityLessAndDouyinMusic(t *test
 		ReasonKind: ConflictReasonMedia, LocalSummary: "1 张图片", RemoteSummary: "图集配乐已更换",
 		RemoteFingerprint: "fp_dy_music_chg", State: ConflictStatePending,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	diffDy, err := bDy.InspectCacheConflictDiff(context.Background(), recDy.ID)
 	if err != nil {
 		t.Fatalf("InspectCacheConflictDiff(douyin music changed): %v", err)

@@ -23,6 +23,7 @@ import (
 	"trace.invalid/trace/internal/site"
 	"trace.invalid/trace/internal/storage"
 	"trace.invalid/trace/internal/subscription"
+	"trace.invalid/trace/internal/testutil"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -1338,9 +1339,7 @@ func TestMultiSiteBadgesFourWayFilterAndWeiboAccountRowNoRecord(t *testing.T) {
 	sub, err := stub.raw.CreateSubscription("多站订阅", "", []subscription.AccountRef{
 		{Site: "weibo", UID: "500000001", Name: "微博创作者"},
 	}, subscription.SubRules{ScheduledCheck: true})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	wbDir := filepath.Join(stub.raw.LibraryStore().CacheDir(), "weibo", "500000001", "posts", "5000000000000501")
 	_ = os.MkdirAll(wbDir, 0o700)
 	_ = os.WriteFile(filepath.Join(wbDir, "img_01.png"), buildTestPNGBytes(), 0o600)
@@ -1350,9 +1349,7 @@ func TestMultiSiteBadgesFourWayFilterAndWeiboAccountRowNoRecord(t *testing.T) {
 		Author: library.ItemAuthor{Site: "weibo", UID: "500000001", Name: "微博创作者"},
 		Media:  []library.MediaFile{{Role: "image", Path: "img_01.png", Width: 64, Height: 64}},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	_ = stub.raw.HistoryStore().Record(storage.HistoryEntry{
 		Site: "weibo", Kind: "dynamic", ID: "5000000000000501", Title: "微博最近解析", Subtitle: "微博创作者", CanonicalURL: "https://weibo.com/500000001/5000000000000501",
 	})
@@ -1502,13 +1499,9 @@ func TestWeiboExternalLinkCardHorizontalLayoutLegacyFallbackAndOfflineCover(t *t
 
 	// 3. Offline cached card item wires local cover.png without making network requests.
 	itemDir := filepath.Join(stub.raw.LibraryStore().CacheDir(), "weibo", "500000001", "posts", "5000000000000777")
-	if err := os.MkdirAll(itemDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(itemDir, 0o700))
 	pngBytes := buildTestPNGBytes()
-	if err := os.WriteFile(filepath.Join(itemDir, "cover.png"), pngBytes, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(filepath.Join(itemDir, "cover.png"), pngBytes, 0o600))
 	saved, err := stub.raw.LibraryStore().SaveItem(itemDir, library.ItemMetadata{
 		Version: 1, Site: "weibo", Kind: "dynamic", ID: "dynamic:5000000000000777", Status: "complete",
 		Title: "快来看看他的主页", Text: "快来看看他的主页",

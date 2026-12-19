@@ -16,6 +16,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"trace.invalid/trace/internal/testutil"
 )
 
 // fakeRelease is a synthetic release served over HTTPS from 127.0.0.1.
@@ -30,9 +32,7 @@ type fakeRelease struct {
 func newKey(t *testing.T) (ed25519.PublicKey, ed25519.PrivateKey) {
 	t.Helper()
 	pub, priv, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	return pub, priv
 }
 
@@ -73,9 +73,7 @@ func (r *fakeRelease) publish(t *testing.T, version string, archive []byte, muta
 		mutate(&m)
 	}
 	raw, err := json.Marshal(m)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	r.manifest = raw
 }
 

@@ -32,6 +32,7 @@ import (
 	"trace.invalid/trace/cmd/trace-mobile/internal/theme"
 	"trace.invalid/trace/internal/companionapi"
 	"trace.invalid/trace/internal/companionclient"
+	"trace.invalid/trace/internal/testutil"
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 )
@@ -296,12 +297,12 @@ func newSyntheticLibServer(t *testing.T, count int) (*syntheticLibServer, *libTe
 	rec := companionclient.PairingRecord{
 		Node:     "node-1",
 		Name:     "Studio-PC",
-		Channel:  "dev",
+		Channel:  "stable",
 		FP:       fp,
 		Addrs:    []string{addr},
 		LastAddr: addr,
 	}
-	cli, err := companionclient.NewClient(rec, "tok-secret-lib", "0.1.0-dev", "dev")
+	cli, err := companionclient.NewClient(rec, "tok-secret-lib", "0.1.0-dev", "stable")
 	if err != nil {
 		srv.Close()
 		t.Fatal(err)
@@ -435,17 +436,11 @@ func saveOptionalShot(t *testing.T, tt *ui.Tester, name string) {
 	if dir == "" {
 		return
 	}
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(dir, 0o755))
 	f, err := os.Create(filepath.Join(dir, name+".png"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer f.Close()
-	if err := png.Encode(f, tt.Image()); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, png.Encode(f, tt.Image()))
 }
 
 func TestColumnsForWidthBreakpoints(t *testing.T) {
@@ -759,9 +754,7 @@ func TestLibraryIncludeAuthorsClearOnEmptySiteScrollableSheetAndPartialMultiP(t 
 	}
 
 	// 2. Open filter sheet with 35 authors -> scrollable, zero overflow, header 完成 button stays clickable!
-	if err := tt.Click("打开筛选"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("打开筛选"))
 	settleAnim(tt)
 	tt.Frame()
 	assertNoHorizontalOverflow(t, tt, 412)
@@ -770,9 +763,7 @@ func TestLibraryIncludeAuthorsClearOnEmptySiteScrollableSheetAndPartialMultiP(t 
 	}
 
 	// 3. Switch to site "x" (which returns empty authors) -> stale authors MUST clear!
-	if err := tt.Click("站点 X"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("站点 X"))
 	pumpUntil(func() bool {
 		p.mu.Lock()
 		defer p.mu.Unlock()
@@ -1650,11 +1641,9 @@ func TestLibraryOpenItemMediaDoubleTapAndDisconnectSuppression(t *testing.T) {
 
 	addr := strings.TrimPrefix(upSrv.URL, "https://")
 	cli, err := companionclient.NewClient(companionclient.PairingRecord{
-		Node: "node-lib-tap", Name: "Studio-PC", Channel: "dev", FP: fp, Addrs: []string{addr}, LastAddr: addr,
-	}, "tok-secret-lib", "0.1.0-dev", "dev")
-	if err != nil {
-		t.Fatal(err)
-	}
+		Node: "node-lib-tap", Name: "Studio-PC", Channel: "stable", FP: fp, Addrs: []string{addr}, LastAddr: addr,
+	}, "tok-secret-lib", "0.1.0-dev", "stable")
+	testutil.NoError(t, err)
 	defer cli.Close()
 
 	host := &libTestHost{
@@ -1757,11 +1746,9 @@ func TestLibraryOpenItemMediaDoubleTapAndDisconnectSuppression(t *testing.T) {
 
 	addr3 := strings.TrimPrefix(discSrv.URL, "https://")
 	cli3, err := companionclient.NewClient(companionclient.PairingRecord{
-		Node: "node-lib-disc", Name: "Studio-PC", Channel: "dev", FP: fp, Addrs: []string{addr3}, LastAddr: addr3,
-	}, "tok-secret-lib", "0.1.0-dev", "dev")
-	if err != nil {
-		t.Fatal(err)
-	}
+		Node: "node-lib-disc", Name: "Studio-PC", Channel: "stable", FP: fp, Addrs: []string{addr3}, LastAddr: addr3,
+	}, "tok-secret-lib", "0.1.0-dev", "stable")
+	testutil.NoError(t, err)
 	defer cli3.Close()
 	host.client = cli3
 

@@ -23,6 +23,7 @@ import (
 	"trace.invalid/trace/internal/library"
 	"trace.invalid/trace/internal/site"
 	"trace.invalid/trace/internal/site/bilibili"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func makeServiceTestPNG(t *testing.T, w, h int, c color.RGBA) []byte {
@@ -93,17 +94,13 @@ func TestBilibiliOfflineZeroAPIAudioSidecarDefragBackfill(t *testing.T) {
 			AllowLocalhost: true,
 		},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer func() {
 		cancel()
 		_ = b.Close()
 	}()
-	if err := b.dl.Start(ctx); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, b.dl.Start(ctx))
 
 	// Intentionally DO NOT log in to Bilibili — pure offline pass must work while logged out!
 	curSet := b.GetSettings()
@@ -118,9 +115,7 @@ func TestBilibiliOfflineZeroAPIAudioSidecarDefragBackfill(t *testing.T) {
 
 	// Seed a v3 video already at stream ceiling with a fragmented P01.audio-30251.m4a sidecar.
 	fragAudio, err := download.BuildSyntheticAudioM4S(47)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	dir := filepath.Join(b.lib.CacheDir(), "bilibili", "3101", "videos", "BV1off0000001")
 	p1mf := writeVerifiedLocalFile(t, dir, "P01.mp4", []byte("EXISTING_MAIN_MP4"), "video", 1920, 1080, 60)
 	sideMF := writeVerifiedLocalFile(t, dir, "P01.audio-30251.m4a", fragAudio, "audio", 0, 0, 1)
@@ -228,9 +223,7 @@ func TestBilibiliBackfillCooldownBypassForLegacyV3AndRespectGateCAtV4(t *testing
 		Desktop:          NewMockDesktop(),
 		DisableBgWorkers: true,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer func() { _ = b.Close() }()
 
 	// Video A: legacy v3 item rechecked 2 days ago BEFORE v4 (RecheckedStandardVersion == 0)
@@ -349,17 +342,13 @@ func TestBilibiliBackfillV4CoverAtSuffixUpgradeZeroPlayURL(t *testing.T) {
 			AllowLocalhost: true,
 		},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer func() {
 		cancel()
 		_ = b.Close()
 	}()
-	if err := b.dl.Start(ctx); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, b.dl.Start(ctx))
 	if _, err := b.ImportCookie(ctx, "SESSDATA=synth_cov; bili_jct=csrf_cov; DedeUserID=778899", ""); err != nil {
 		t.Fatal(err)
 	}
@@ -538,17 +527,13 @@ func TestBilibiliBackfillV4DynamicAtSuffixRichTextPicsAndUGCSeasonNoFalseConflic
 			AllowLocalhost: true,
 		},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer func() {
 		cancel()
 		_ = b.Close()
 	}()
-	if err := b.dl.Start(ctx); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, b.dl.Start(ctx))
 	if _, err := b.ImportCookie(ctx, "SESSDATA=synth_dyn; bili_jct=csrf_dyn; DedeUserID=778899", ""); err != nil {
 		t.Fatal(err)
 	}
@@ -710,9 +695,7 @@ func TestBackendCheckUpgradeKeysRespectsVideoQualityCapAndProbesAllParts(t *test
 			AllowLocalhost: true,
 		},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	ctx := context.Background()
 	defer func() { _ = b.Close() }()
 	if _, err := b.ImportCookie(ctx, "SESSDATA=synth_cap; bili_jct=csrf_cap; DedeUserID=778899", ""); err != nil {
@@ -805,9 +788,7 @@ func TestBilibiliFullCacheGateCDoesNotSkipRecentLegacyV3AndEnforcesV4Cooldown(t 
 		DisableBgWorkers: true,
 		CacheQueueClock:  clock,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer func() { _ = b.Close() }()
 
 	recentRecheck := now.Add(-48 * time.Hour).Format(time.RFC3339)

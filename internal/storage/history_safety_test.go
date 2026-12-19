@@ -7,6 +7,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"trace.invalid/trace/internal/testutil"
 )
 
 func TestHistorySharedThumbnailRespectsWindowsFilenameCase(t *testing.T) {
@@ -14,27 +16,17 @@ func TestHistorySharedThumbnailRespectsWindowsFilenameCase(t *testing.T) {
 		t.Skip("Windows filename comparison")
 	}
 	store, _, err := OpenHistory(filepath.Join(t.TempDir(), "history.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	name, err := store.SaveThumb("video", "legacy-case", "cover", ".png", []byte("shared image"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	for i, reference := range []string{name, strings.ToUpper(name)} {
-		if err := store.Record(HistoryEntry{Kind: "video", ID: string(rune('a' + i)), CoverThumb: reference}); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, store.Record(HistoryEntry{Kind: "video", ID: string(rune('a' + i)), CoverThumb: reference}))
 	}
-	if err := store.Remove("video", "a"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, store.Remove("video", "a"))
 	if _, err := store.ThumbPath(strings.ToUpper(name)); err != nil {
 		t.Fatalf("deleting a lowercase reference removed the same file used by an uppercase reference: %v", err)
 	}
-	if err := store.Remove("video", "b"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, store.Remove("video", "b"))
 	if _, err := os.Stat(filepath.Join(store.ThumbsDir(), name)); !os.IsNotExist(err) {
 		t.Fatalf("last case-insensitive reference retained its thumbnail: %v", err)
 	}
@@ -42,27 +34,17 @@ func TestHistorySharedThumbnailRespectsWindowsFilenameCase(t *testing.T) {
 
 func TestHistoryCleanupKeepsSharedThumbnails(t *testing.T) {
 	store, _, err := OpenHistory(filepath.Join(t.TempDir(), "history.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	thumb, err := store.SaveThumb("video", "shared", "cover", ".png", []byte("shared image"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	for _, id := range []string{"first", "second"} {
-		if err := store.Record(HistoryEntry{Kind: "video", ID: id, CoverThumb: thumb}); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, store.Record(HistoryEntry{Kind: "video", ID: id, CoverThumb: thumb}))
 	}
-	if err := store.Remove("video", "first"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, store.Remove("video", "first"))
 	if _, err := store.ThumbPath(thumb); err != nil {
 		t.Fatalf("removing one history entry removed a thumbnail still used by another: %v", err)
 	}
-	if err := store.Remove("video", "second"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, store.Remove("video", "second"))
 	if _, err := os.Stat(filepath.Join(store.ThumbsDir(), thumb)); !os.IsNotExist(err) {
 		t.Fatalf("last reference did not clean up its thumbnail: %v", err)
 	}
@@ -70,25 +52,17 @@ func TestHistoryCleanupKeepsSharedThumbnails(t *testing.T) {
 
 func TestHistoryCleanupNeverUsesIDPrefixes(t *testing.T) {
 	store, _, err := OpenHistory(filepath.Join(t.TempDir(), "history.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	var retained string
 	for _, id := range []string{"part", "part_alt"} {
 		thumb, err := store.SaveThumb("video", id, "cover", ".png", []byte(id))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := store.Record(HistoryEntry{Kind: "video", ID: id, CoverThumb: thumb}); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
+		testutil.NoError(t, store.Record(HistoryEntry{Kind: "video", ID: id, CoverThumb: thumb}))
 		if id == "part_alt" {
 			retained = thumb
 		}
 	}
-	if err := store.Remove("video", "part"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, store.Remove("video", "part"))
 	if _, err := store.ThumbPath(retained); err != nil {
 		t.Fatalf("cleanup matched a different object's ID prefix: %v", err)
 	}
@@ -96,26 +70,16 @@ func TestHistoryCleanupNeverUsesIDPrefixes(t *testing.T) {
 
 func TestHistoryClearPreservesUnregisteredFiles(t *testing.T) {
 	store, _, err := OpenHistory(filepath.Join(t.TempDir(), "history.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	thumb, err := store.SaveThumb("video", "owned", "cover", ".png", []byte("owned image"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := store.Record(HistoryEntry{Kind: "video", ID: "owned", CoverThumb: thumb}); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
+	testutil.NoError(t, store.Record(HistoryEntry{Kind: "video", ID: "owned", CoverThumb: thumb}))
 	userPath := filepath.Join(store.ThumbsDir(), "my-photo.png")
-	if err := os.WriteFile(userPath, []byte("user file"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(userPath, []byte("user file"), 0o600))
 	if _, err := store.ThumbPath("my-photo.png"); err == nil {
 		t.Fatal("history media access served an unregistered file")
 	}
-	if err := store.Clear(); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, store.Clear())
 	if raw, err := os.ReadFile(userPath); err != nil || string(raw) != "user file" {
 		t.Fatalf("clearing history deleted an unregistered file: raw=%q err=%v", raw, err)
 	}
@@ -128,36 +92,22 @@ func TestHistoryThumbUpdatesCannotOverwriteReferencedFiles(t *testing.T) {
 	dir := t.TempDir()
 	historyPath := filepath.Join(dir, "history.json")
 	store, _, err := OpenHistory(historyPath)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	oldName, err := store.SaveThumb("video", "BV1Case", "cover", ".png", []byte("old image"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := store.Record(HistoryEntry{Kind: "video", ID: "BV1Case", CoverThumb: oldName}); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
+	testutil.NoError(t, store.Record(HistoryEntry{Kind: "video", ID: "BV1Case", CoverThumb: oldName}))
 	newName, err := store.SaveThumb("video", "BV1Case", "cover", ".png", []byte("new image"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if newName == oldName {
 		t.Fatal("a refreshed thumbnail overwrites a file referenced by the committed history")
 	}
 	otherName, err := store.SaveThumb("video", "BV1case", "cover", ".png", []byte("other image"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if otherName == newName {
 		t.Fatal("case-sensitive object IDs collided in the thumbnail cache")
 	}
-	if err := os.Remove(historyPath); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Mkdir(historyPath, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.Remove(historyPath))
+	testutil.NoError(t, os.Mkdir(historyPath, 0o700))
 	if err := store.Record(HistoryEntry{Kind: "video", ID: "BV1Case", CoverThumb: newName}); err == nil {
 		t.Fatal("expected the history write to fail")
 	}
@@ -172,19 +122,11 @@ func TestHistoryThumbUpdatesCannotOverwriteReferencedFiles(t *testing.T) {
 func TestHistoryThumbnailCommitFailureDiscardsOnlyNewFiles(t *testing.T) {
 	historyPath := filepath.Join(t.TempDir(), "history.json")
 	store, _, err := OpenHistory(historyPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := store.RecordWithThumbs(HistoryEntry{Kind: "video", ID: "BV1Commit"}, HistoryThumbnail{Role: "cover", Ext: ".png", Data: []byte("original")}); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
+	testutil.NoError(t, store.RecordWithThumbs(HistoryEntry{Kind: "video", ID: "BV1Commit"}, HistoryThumbnail{Role: "cover", Ext: ".png", Data: []byte("original")}))
 	old := store.List()[0]
-	if err := os.Remove(historyPath); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Mkdir(historyPath, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.Remove(historyPath))
+	testutil.NoError(t, os.Mkdir(historyPath, 0o700))
 	if err := store.RecordWithThumbs(HistoryEntry{Kind: "video", ID: "BV1Commit"}, HistoryThumbnail{Role: "cover", Ext: ".png", Data: []byte("replacement")}); err == nil {
 		t.Fatal("expected history commit failure")
 	}
@@ -200,38 +142,24 @@ func TestHistoryThumbnailCommitFailureDiscardsOnlyNewFiles(t *testing.T) {
 func TestHistoryThumbnailCleanupFailureIsRecoverableAfterRestart(t *testing.T) {
 	historyPath := filepath.Join(t.TempDir(), "history.json")
 	store, _, err := OpenHistory(historyPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := store.RecordWithThumbs(HistoryEntry{Kind: "user", ID: "123"}, HistoryThumbnail{Role: "avatar", Ext: ".png", Data: []byte("avatar")}); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
+	testutil.NoError(t, store.RecordWithThumbs(HistoryEntry{Kind: "user", ID: "123"}, HistoryThumbnail{Role: "avatar", Ext: ".png", Data: []byte("avatar")}))
 	thumb := store.List()[0].AvatarThumb
 	thumbPath := filepath.Join(store.ThumbsDir(), thumb)
-	if err := os.Remove(thumbPath); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.Remove(thumbPath))
 	// A directory cannot be removed as a registered thumbnail file. This
 	// produces the same retry path as a sharing or permission failure.
-	if err := os.Mkdir(thumbPath, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.Mkdir(thumbPath, 0o700))
 	if err := store.Clear(); err == nil {
 		t.Fatal("thumbnail cleanup failure was hidden")
 	}
 	if len(store.List()) != 0 {
 		t.Fatal("the successful metadata commit was rolled back after cleanup failed")
 	}
-	if err := os.Remove(thumbPath); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(thumbPath, []byte("avatar"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.Remove(thumbPath))
+	testutil.NoError(t, os.WriteFile(thumbPath, []byte("avatar"), 0o600))
 	reopened, _, err := OpenHistory(historyPath)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if err := reopened.Clear(); err != nil {
 		t.Fatalf("persisted cleanup could not be retried: %v", err)
 	}
@@ -244,19 +172,11 @@ func TestHistoryThumbnailCleanupFailureIsRecoverableAfterRestart(t *testing.T) {
 // replace its old image and are not written for an entry removed meanwhile.
 func TestHistoryAttachThumbsKeepsPlaceAndSkipsRemovedEntries(t *testing.T) {
 	store, _, err := OpenHistory(filepath.Join(t.TempDir(), "history.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := store.RecordWithThumbs(HistoryEntry{Site: "bilibili", Kind: "video", ID: "BV1Attach"}, HistoryThumbnail{Role: "cover", Ext: ".png", Data: []byte("old cover")}); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
+	testutil.NoError(t, store.RecordWithThumbs(HistoryEntry{Site: "bilibili", Kind: "video", ID: "BV1Attach"}, HistoryThumbnail{Role: "cover", Ext: ".png", Data: []byte("old cover")}))
 	old := store.List()[0].CoverThumb
-	if err := store.Record(HistoryEntry{Site: "bilibili", Kind: "user", ID: "42"}); err != nil {
-		t.Fatal(err)
-	}
-	if err := store.AttachThumbs("bilibili", "video", "BV1Attach", HistoryThumbnail{Role: "cover", Ext: ".png", Data: []byte("new cover")}, HistoryThumbnail{Role: "avatar", Ext: ".png", Data: []byte("avatar")}); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, store.Record(HistoryEntry{Site: "bilibili", Kind: "user", ID: "42"}))
+	testutil.NoError(t, store.AttachThumbs("bilibili", "video", "BV1Attach", HistoryThumbnail{Role: "cover", Ext: ".png", Data: []byte("new cover")}, HistoryThumbnail{Role: "avatar", Ext: ".png", Data: []byte("avatar")}))
 	items := store.List()
 	if len(items) != 2 || items[0].ID != "42" || items[1].ID != "BV1Attach" {
 		t.Fatalf("attaching thumbnails moved the entry: %+v", items)
@@ -268,13 +188,9 @@ func TestHistoryAttachThumbsKeepsPlaceAndSkipsRemovedEntries(t *testing.T) {
 		t.Fatalf("the replaced cover was kept: %v", err)
 	}
 
-	if err := store.Remove("user", "42"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, store.Remove("user", "42"))
 	before, _ := os.ReadDir(store.ThumbsDir())
-	if err := store.AttachThumbs("bilibili", "user", "42", HistoryThumbnail{Role: "avatar", Ext: ".png", Data: []byte("late avatar")}); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, store.AttachThumbs("bilibili", "user", "42", HistoryThumbnail{Role: "avatar", Ext: ".png", Data: []byte("late avatar")}))
 	after, _ := os.ReadDir(store.ThumbsDir())
 	if len(after) != len(before) || len(store.List()) != 1 {
 		t.Fatalf("a removed entry came back or got a file: %d -> %d files, %+v", len(before), len(after), store.List())
@@ -284,9 +200,7 @@ func TestHistoryAttachThumbsKeepsPlaceAndSkipsRemovedEntries(t *testing.T) {
 func TestHistoryMultiSiteIsolationAndEmptySiteDefault(t *testing.T) {
 	historyPath := filepath.Join(t.TempDir(), "history.json")
 	store, _, err := OpenHistory(historyPath)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	// Empty site defaults to "bilibili" and stays isolated from "douyin" with identical kind+id+bytes.
 	if err := store.RecordWithThumbs(
@@ -332,9 +246,7 @@ func TestHistoryMultiSiteIsolationAndEmptySiteDefault(t *testing.T) {
 	}
 
 	// Removing with legacy Remove("video", "9001") (or empty site) removes only bilibili:video:9001.
-	if err := store.Remove("video", "9001"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, store.Remove("video", "9001"))
 	if len(store.List()) != 1 || store.List()[0].Site != "douyin" {
 		t.Fatalf("removing bilibili entry affected douyin entry: %+v", store.List())
 	}
@@ -346,9 +258,7 @@ func TestHistoryMultiSiteIsolationAndEmptySiteDefault(t *testing.T) {
 	}
 
 	// Removing douyin entry cleans up douyin thumbnail; history.json stays version 1.
-	if err := store.RemoveBySite("douyin", "video", "9001"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, store.RemoveBySite("douyin", "video", "9001"))
 	if len(store.List()) != 0 {
 		t.Fatalf("douyin entry remained after RemoveBySite: %+v", store.List())
 	}
@@ -362,9 +272,7 @@ func TestHistoryMultiSiteIsolationAndEmptySiteDefault(t *testing.T) {
 	}
 
 	// Douyin cookie/token markers in IDs are rejected and redacted in text.
-	if err := store.Record(HistoryEntry{Site: "douyin", Kind: "user", ID: "sessionid=leak"}); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, store.Record(HistoryEntry{Site: "douyin", Kind: "user", ID: "sessionid=leak"}))
 	if len(store.List()) != 0 {
 		t.Fatalf("credential marker ID should be rejected: %+v", store.List())
 	}
@@ -373,9 +281,7 @@ func TestHistoryMultiSiteIsolationAndEmptySiteDefault(t *testing.T) {
 func TestHistoryWeiboCanonicalURLsSensitiveMarkersAndUnknownSiteIsolation(t *testing.T) {
 	historyPath := filepath.Join(t.TempDir(), "history.json")
 	store, _, err := OpenHistory(historyPath)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	// 1. Weibo entries with empty CanonicalURL use explicit Weibo URLs and never fall back to Bilibili.
 	cases := []struct {
@@ -440,9 +346,7 @@ func TestHistoryWeiboCanonicalURLsSensitiveMarkersAndUnknownSiteIsolation(t *tes
 		"SUB%3DENCODED_SUB_TOK",
 	}
 	for i, sample := range sensitiveSamples {
-		if err := store.Record(HistoryEntry{Site: "weibo", Kind: "dynamic", ID: sample, Title: "ignored"}); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, store.Record(HistoryEntry{Site: "weibo", Kind: "dynamic", ID: sample, Title: "ignored"}))
 		id := "50000000000009" + strconv.Itoa(10+i)
 		if err := store.Record(HistoryEntry{
 			Site:         "weibo",
@@ -457,9 +361,7 @@ func TestHistoryWeiboCanonicalURLsSensitiveMarkersAndUnknownSiteIsolation(t *tes
 	}
 
 	rawBytes, err := os.ReadFile(historyPath)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	raw := string(rawBytes)
 	for _, forbidden := range []string{
 		"SYNTHETIC_SUB_TOKEN", "SYNTHETIC_SUBP_TOKEN", "SYNTHETIC_XSRF",
@@ -476,9 +378,7 @@ func TestHistoryXCanonicalURLsSensitiveMarkersAndV1Preservation(t *testing.T) {
 	dir := t.TempDir()
 	historyPath := filepath.Join(dir, "history.json")
 	store, _, err := OpenHistory(historyPath)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	// 1. X entries with empty CanonicalURL use explicit x.com fallbacks and never fall back to Bilibili,
 	// while explicit x.com URLs strip query strings and preserve clean canonical paths.
@@ -510,9 +410,7 @@ func TestHistoryXCanonicalURLsSensitiveMarkersAndV1Preservation(t *testing.T) {
 	}
 
 	// Also record a Bilibili entry with the same numeric ID to prove site isolation.
-	if err := store.Record(HistoryEntry{Site: "bilibili", Kind: "dynamic", ID: "1000000000000000009", Title: "同ID B站动态"}); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, store.Record(HistoryEntry{Site: "bilibili", Kind: "dynamic", ID: "1000000000000000009", Title: "同ID B站动态"}))
 
 	// Verify history.json remains schema version 1 and preserves all site="x" entries across reload and subsequent saves.
 	v, exists, err := ReadSchemaVersion(historyPath, SchemaJSON)
@@ -556,9 +454,7 @@ func TestHistoryXCanonicalURLsSensitiveMarkersAndV1Preservation(t *testing.T) {
 		"Authorization%3A%20Bearer%20SYNTHETIC_X_BEARER_ENC_12",
 	}
 	for i, sample := range sensitiveSamples {
-		if err := reopened.Record(HistoryEntry{Site: "x", Kind: "dynamic", ID: sample, Title: "ignored"}); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, reopened.Record(HistoryEntry{Site: "x", Kind: "dynamic", ID: sample, Title: "ignored"}))
 		id := "10000000000000099" + strconv.Itoa(10+i)
 		if err := reopened.Record(HistoryEntry{
 			Site:         "x",
@@ -573,9 +469,7 @@ func TestHistoryXCanonicalURLsSensitiveMarkersAndV1Preservation(t *testing.T) {
 	}
 
 	rawBytes, err := os.ReadFile(historyPath)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	raw := string(rawBytes)
 	for _, forbidden := range []string{
 		"SYNTH_TRACK",

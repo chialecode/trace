@@ -11,21 +11,18 @@ import (
 	"time"
 
 	"trace.invalid/trace/internal/storage"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func openSavePerfStore(t *testing.T) (*Store, string) {
 	t.Helper()
 	tmp := t.TempDir()
 	db, _, _, err := storage.OpenSQLite(filepath.Join(tmp, "library.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	t.Cleanup(func() { _ = db.Close() })
 	cacheDir := filepath.Join(tmp, "cache")
 	store, err := OpenWithDataDir(db, cacheDir, tmp)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	return store, cacheDir
 }
 
@@ -38,18 +35,12 @@ func TestSaveItemDoesNotHoldLockDuringSHA256Verification(t *testing.T) {
 	store, cacheDir := openSavePerfStore(t)
 
 	videoDir := filepath.Join(cacheDir, "bilibili", "1001", "videos", "BV1perf00001")
-	if err := os.MkdirAll(videoDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(videoDir, 0o700))
 	videoBytes := []byte("synthetic-video-payload-for-lock-free-hash")
-	if err := os.WriteFile(filepath.Join(videoDir, "P01.mp4"), videoBytes, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(filepath.Join(videoDir, "P01.mp4"), videoBytes, 0o600))
 
 	liveDir := filepath.Join(cacheDir, "douyin", "2002", "lives", "live_2002_100")
-	if err := os.MkdirAll(liveDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(liveDir, 0o700))
 
 	entered := make(chan struct{})
 	release := make(chan struct{})
@@ -167,14 +158,10 @@ func TestSaveLiveItemSkipsSHA256AndValidatesFiles(t *testing.T) {
 	}
 
 	liveDir := filepath.Join(cacheDir, "douyin", "3003", "lives", "live_3003_200")
-	if err := os.MkdirAll(liveDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(liveDir, 0o700))
 	segData := []byte("finalized-live-segment-bytes")
 	segPath := filepath.Join(liveDir, "part-001.mp4")
-	if err := os.WriteFile(segPath, segData, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(segPath, segData, 0o600))
 
 	baseMeta := ItemMetadata{
 		Version: 1,
@@ -213,9 +200,7 @@ func TestSaveLiveItemSkipsSHA256AndValidatesFiles(t *testing.T) {
 	}
 
 	// 2. Resized file -> missing_files without SHA-256 disk reread.
-	if err := os.WriteFile(segPath, []byte("short"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(segPath, []byte("short"), 0o600))
 	resized, err := store.SaveLiveItem(liveDir, baseMeta)
 	if err != nil {
 		t.Fatalf("SaveLiveItem resized: %v", err)
@@ -236,12 +221,8 @@ func TestSaveLiveItemSkipsSHA256AndValidatesFiles(t *testing.T) {
 	}
 
 	// 4. Non-regular path (directory in place of segment file) -> missing_files.
-	if err := os.Remove(segPath); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Mkdir(segPath, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.Remove(segPath))
+	testutil.NoError(t, os.Mkdir(segPath, 0o700))
 	dirSaved, err := store.SaveLiveItem(liveDir, baseMeta)
 	if err != nil {
 		t.Fatalf("SaveLiveItem non-regular: %v", err)
@@ -249,9 +230,7 @@ func TestSaveLiveItemSkipsSHA256AndValidatesFiles(t *testing.T) {
 	if dirSaved.Status != "missing_files" {
 		t.Fatalf("SaveLiveItem non-regular status = %q, want missing_files", dirSaved.Status)
 	}
-	if err := os.Remove(segPath); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.Remove(segPath))
 
 	// 5. Missing file -> missing_files; under allowMovedFiles -> complete with preserved TotalBytes.
 	missingSaved, err := store.SaveLiveItem(liveDir, baseMeta)
@@ -280,15 +259,11 @@ func TestSaveItemTOCTOUDriftRetriesAndRehashes(t *testing.T) {
 
 	t.Run("drift to valid file retries and succeeds", func(t *testing.T) {
 		itemDir := filepath.Join(cacheDir, "bilibili", "1001", "videos", "BV1toctou001")
-		if err := os.MkdirAll(itemDir, 0o700); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.MkdirAll(itemDir, 0o700))
 		filePath := filepath.Join(itemDir, "P01.mp4")
 		initial := []byte("v1-stale")
 		finalData := []byte("v2-valid-replacement-content")
-		if err := os.WriteFile(filePath, initial, 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.WriteFile(filePath, initial, 0o600))
 
 		var calls atomic.Int32
 		verifySHA256Hook = func(full string) {
@@ -326,15 +301,11 @@ func TestSaveItemTOCTOUDriftRetriesAndRehashes(t *testing.T) {
 
 	t.Run("drift to corrupt file retries and marks missing_files", func(t *testing.T) {
 		itemDir := filepath.Join(cacheDir, "bilibili", "1001", "videos", "BV1toctou002")
-		if err := os.MkdirAll(itemDir, 0o700); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.MkdirAll(itemDir, 0o700))
 		filePath := filepath.Join(itemDir, "P01.mp4")
 		goodData := []byte("v1-good-content")
 		corruptData := []byte("v2-corrupt-content-changed")
-		if err := os.WriteFile(filePath, goodData, 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.WriteFile(filePath, goodData, 0o600))
 
 		var calls atomic.Int32
 		verifySHA256Hook = func(full string) {
@@ -372,14 +343,10 @@ func TestSaveItemTOCTOUDriftRetriesAndRehashes(t *testing.T) {
 
 	t.Run("stable hash mismatch marks missing_files without retry", func(t *testing.T) {
 		itemDir := filepath.Join(cacheDir, "bilibili", "1001", "videos", "BV1toctou003")
-		if err := os.MkdirAll(itemDir, 0o700); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.MkdirAll(itemDir, 0o700))
 		filePath := filepath.Join(itemDir, "P01.mp4")
 		data := []byte("stable-mismatch-content")
-		if err := os.WriteFile(filePath, data, 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.WriteFile(filePath, data, 0o600))
 
 		var calls atomic.Int32
 		verifySHA256Hook = func(full string) {
@@ -417,12 +384,8 @@ func TestSaveItemDecoupledAcrossDifferentItemDirs(t *testing.T) {
 
 	dirA := filepath.Join(cacheDir, "bilibili", "1001", "lives", "live_1001_a")
 	dirB := filepath.Join(cacheDir, "douyin", "2002", "lives", "live_2002_b")
-	if err := os.MkdirAll(dirA, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(dirB, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(dirA, 0o700))
+	testutil.NoError(t, os.MkdirAll(dirB, 0o700))
 
 	entered := make(chan struct{})
 	release := make(chan struct{})
@@ -516,9 +479,7 @@ func TestSaveItemAndDeleteSameItemDirSerializeAndInvokeOnDeleted(t *testing.T) {
 	store, cacheDir := openSavePerfStore(t)
 
 	dirA := filepath.Join(cacheDir, "bilibili", "1001", "lives", "live_1001_race")
-	if err := os.MkdirAll(dirA, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(dirA, 0o700))
 	initial, err := store.SaveLiveItem(dirA, ItemMetadata{
 		Version: 1,
 		Site:    "bilibili",
@@ -618,17 +579,11 @@ func TestSaveLiveItemAndRepairPlaceholderAuthorSerializeWithoutClobberingDisk(t 
 	store, cacheDir := openSavePerfStore(t)
 
 	dirA := filepath.Join(cacheDir, "bilibili", "1001", "lives", "live_1001_repair_race")
-	if err := os.MkdirAll(dirA, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(dirA, 0o700))
 	part1 := []byte("part-001-bytes")
 	part2 := []byte("part-002-newly-saved-bytes")
-	if err := os.WriteFile(filepath.Join(dirA, "part-001.mp4"), part1, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dirA, "part-002.mp4"), part2, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(filepath.Join(dirA, "part-001.mp4"), part1, 0o600))
+	testutil.NoError(t, os.WriteFile(filepath.Join(dirA, "part-002.mp4"), part2, 0o600))
 
 	initial, err := store.SaveLiveItem(dirA, ItemMetadata{
 		Version: 1,
@@ -743,16 +698,10 @@ func TestRepairPlaceholderAuthorDoesNotBlockOtherItemDirsAndFiresOnSaved(t *test
 
 	dirA := filepath.Join(cacheDir, "bilibili", "1001", "videos", "BV1repNonBlk1")
 	dirB := filepath.Join(cacheDir, "douyin", "2002", "lives", "live_2002_rep")
-	if err := os.MkdirAll(dirA, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(dirB, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(dirA, 0o700))
+	testutil.NoError(t, os.MkdirAll(dirB, 0o700))
 	vidData := []byte("synthetic-video-payload-author-repair")
-	if err := os.WriteFile(filepath.Join(dirA, "P01.mp4"), vidData, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(filepath.Join(dirA, "P01.mp4"), vidData, 0o600))
 
 	itemA, err := store.SaveItem(dirA, ItemMetadata{
 		Version:          1,
@@ -912,16 +861,10 @@ func TestRebuildIndexDiskWriteDoesNotBlockOtherItemDirs(t *testing.T) {
 
 			dirA := filepath.Join(cacheDir, "bilibili", "1001", "videos", "BV1rebNonBlk1")
 			dirB := filepath.Join(cacheDir, "douyin", "2002", "lives", "live_2002_reb")
-			if err := os.MkdirAll(dirA, 0o700); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.MkdirAll(dirB, 0o700); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, os.MkdirAll(dirA, 0o700))
+			testutil.NoError(t, os.MkdirAll(dirB, 0o700))
 			vidData := []byte("synthetic-video-payload-rebuild")
-			if err := os.WriteFile(filepath.Join(dirA, "P01.mp4"), vidData, 0o600); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, os.WriteFile(filepath.Join(dirA, "P01.mp4"), vidData, 0o600))
 			itemA, err := store.SaveItem(dirA, ItemMetadata{
 				Version: 1,
 				Site:    "bilibili",
@@ -941,9 +884,7 @@ func TestRebuildIndexDiskWriteDoesNotBlockOtherItemDirs(t *testing.T) {
 				t.Fatalf("seed itemA: %v", err)
 			}
 			// Remove P01.mp4 so rebuild/refresh must rewrite dirA/item.json (diskWriteNeeded=true).
-			if err := os.Remove(filepath.Join(dirA, "P01.mp4")); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, os.Remove(filepath.Join(dirA, "P01.mp4")))
 
 			entered := make(chan struct{})
 			release := make(chan struct{})

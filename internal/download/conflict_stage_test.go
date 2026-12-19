@@ -23,6 +23,7 @@ import (
 	"trace.invalid/trace/internal/settings"
 	"trace.invalid/trace/internal/site"
 	"trace.invalid/trace/internal/storage"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func setupConflictStageTestManager(t *testing.T, biliClient site.VideoDownloadClient) (*Manager, *library.Store, string) {
@@ -30,26 +31,18 @@ func setupConflictStageTestManager(t *testing.T, biliClient site.VideoDownloadCl
 	tmp := t.TempDir()
 	dbPath := filepath.Join(tmp, "library.db")
 	cacheDir := filepath.Join(tmp, "cache")
-	if err := os.MkdirAll(cacheDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(cacheDir, 0o700))
 	db, _, _, err := storage.OpenSQLite(dbPath)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	t.Cleanup(func() { _ = db.Close() })
 	libStore, err := library.OpenWithDataDir(db, cacheDir, tmp)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	dlCfg := settings.Default(cacheDir).Download
 	dlCfg.SaveCover = true
 	dlCfg.SaveDanmaku = false
 	dlCfg.SaveSubtitles = false
 	mgr, err := NewManager(db, libStore, biliClient, dlCfg, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	mgr.SetBackoffScale(time.Millisecond)
 	return mgr, libStore, cacheDir
 }
@@ -57,12 +50,8 @@ func setupConflictStageTestManager(t *testing.T, biliClient site.VideoDownloadCl
 func writeSeedMediaFile(t *testing.T, itemDir, rel string, data []byte) (int64, string) {
 	t.Helper()
 	full := filepath.Join(itemDir, filepath.FromSlash(rel))
-	if err := os.MkdirAll(filepath.Dir(full), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(full, data, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(filepath.Dir(full), 0o700))
+	testutil.NoError(t, os.WriteFile(full, data, 0o600))
 	sum := sha256.Sum256(data)
 	return int64(len(data)), hex.EncodeToString(sum[:])
 }
@@ -96,9 +85,7 @@ func TestConflictStageWeibo6Valid3PlaceholderNonRegressionAndOfflineCommit(t *te
 	defer srv.Close()
 
 	itemDir, err := library.WeiboPostDir(cacheDir, "1000001", "5001000000000001", false)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	var seedMedia []library.MediaFile
 	var seedPages []library.NotePageRecord
 	var seedAssets []string
@@ -153,9 +140,7 @@ func TestConflictStageWeibo6Valid3PlaceholderNonRegressionAndOfflineCommit(t *te
 		CacheStandardVersion: library.WeiboCacheStandardVersion,
 	}
 	savedV1, err := libStore.SaveItem(itemDir, v1Meta)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	v2Plan := WorkDownloadPlan{
 		Site:         site.Weibo,
@@ -202,9 +187,7 @@ func TestConflictStageWeibo6Valid3PlaceholderNonRegressionAndOfflineCommit(t *te
 
 	// Stage dir must contain stage-manifest.json + *.part, NEVER item.json.
 	stageDir, err := library.ResolveConflictStageDir(itemDir, res.StageDirName)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if _, err := os.Stat(filepath.Join(stageDir, "item.json")); !os.IsNotExist(err) {
 		t.Fatalf("stage dir MUST NEVER contain item.json, stat err=%v", err)
 	}
@@ -218,9 +201,7 @@ func TestConflictStageWeibo6Valid3PlaceholderNonRegressionAndOfflineCommit(t *te
 		t.Fatalf("V1 mutated during StageConflictSnapshot: ok=%v err=%v text=%q", ok, err, curV1.Text)
 	}
 	tasks, err := mgr.ListTasks()
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if len(tasks) != 0 {
 		t.Fatalf("StageConflictSnapshot must not write download_tasks, got %d", len(tasks))
 	}
@@ -276,9 +257,7 @@ func TestConflictStageMixedDegradedTruthTableAndAllLostAbort(t *testing.T) {
 	defer srv.Close()
 
 	itemDir, err := library.WeiboPostDir(cacheDir, "1000002", "5001000000000002", false)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	szA, shaA := writeSeedMediaFile(t, itemDir, "images/01.jpg", imgA)
 	szB, shaB := writeSeedMediaFile(t, itemDir, "images/02.jpg", imgB)
 	v1, err := libStore.SaveItem(itemDir, library.ItemMetadata{
@@ -296,9 +275,7 @@ func TestConflictStageMixedDegradedTruthTableAndAllLostAbort(t *testing.T) {
 		AssetIDs:             []string{"pic_keep_a", "pic_old_b"},
 		CacheStandardVersion: library.WeiboCacheStandardVersion,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	// Case 1: All remote media lost -> hard-abort ErrRemoteDegradedRefused + clean stage dir.
 	allLostPlan := WorkDownloadPlan{
@@ -357,9 +334,7 @@ func TestConflictStageMixedDegradedTruthTableAndAllLostAbort(t *testing.T) {
 		t.Fatalf("committed text = %q, want V2 Mixed", committed.Text)
 	}
 	items, err := libStore.ListItems(library.FeedFilter{Site: "weibo"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	foundArchive := false
 	for _, it := range items {
 		if it.ArchivedOf == v1.ItemKey {
@@ -377,21 +352,13 @@ func TestConflictStageBilibiliVideoRollbackPreservesStageAndDynamicLinkedVideo(t
 	ctx := context.Background()
 
 	v1Bytes, err := BuildSyntheticVideoM4S(60, 30)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	v2Bytes, err := BuildSyntheticVideoM4S(90, 30)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	a1Bytes, err := BuildSyntheticAudioM4S(94)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	a2Bytes, err := BuildSyntheticAudioM4S(141)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	coverJPG := makeSyntheticJPEG(t, 64, 36, color.RGBA{R: 20, G: 80, B: 180, A: 255})
 	dynImg1 := makeSyntheticJPEG(t, 64, 64, color.RGBA{R: 180, G: 80, B: 20, A: 255})
 	dynImg2 := makeSyntheticJPEG(t, 64, 64, color.RGBA{R: 80, G: 180, B: 20, A: 255})
@@ -487,9 +454,7 @@ func TestConflictStageBilibiliVideoRollbackPreservesStageAndDynamicLinkedVideo(t
 		},
 		ExpectedPages: []int{1, 2}, RemotePartCount: 2, DirectCached: true,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	// Stage V2: P1 unchanged CID 1001 (must be reused with 0 PlayURL!), P2 changed to CID 2002.
 	prefetchedV2 := site.VideoDetail{
@@ -552,9 +517,7 @@ func TestConflictStageBilibiliVideoRollbackPreservesStageAndDynamicLinkedVideo(t
 		},
 		CacheStandardVersion: library.BilibiliDynamicStandardVersion,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	prefetchedDyn := site.DynamicItem{
 		ID: "99001122", Type: "DYNAMIC_TYPE_DRAW", Title: "Dyn V2", Text: "Dyn V2 with linked video",
@@ -635,9 +598,7 @@ func TestConflictStageDouyinXAndTamperDetectionAndForceOverwrite(t *testing.T) {
 		},
 		AssetIDs: []string{"dy_uri_v1"}, CacheStandardVersion: library.DouyinCacheStandardVersion,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	dyPlanV2 := WorkDownloadPlan{
 		Site: site.Douyin, Kind: "dynamic", TargetID: "7390000000000000001",
 		AuthorUID: "MS4wLjABAAAA_stage_dy_001", AuthorName: "DYAuthor", Title: "DY V2", Desc: "DY V2",
@@ -655,25 +616,17 @@ func TestConflictStageDouyinXAndTamperDetectionAndForceOverwrite(t *testing.T) {
 	}
 	// Verify SHA-256 tamper detection!
 	stagedImg, err := ResolveConflictStageMediaPath(dyDir, dyRes.StageDirName, "images/01.jpg")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	origBytes, err := os.ReadFile(stagedImg)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	tampered := bytes.Clone(origBytes)
 	tampered[len(tampered)/2] ^= 0xFF
-	if err := os.WriteFile(stagedImg, tampered, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(stagedImg, tampered, 0o600))
 	if _, _, _, err := VerifyConflictStage(dyDir, dyRes.StageDirName, "fp_dy_v2"); err == nil {
 		t.Fatal("VerifyConflictStage must detect tampered byte in staged file")
 	}
 	// Restore and commit offline.
-	if err := os.WriteFile(stagedImg, origBytes, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(stagedImg, origBytes, 0o600))
 	dyCommitted, err := mgr.CommitStagedConflictSwap(ctx, dyV1.ItemKey, dyRes.StageDirName, "fp_dy_v2", ConflictResolveUseRemote)
 	if err != nil {
 		t.Fatalf("CommitStagedConflictSwap douyin: %v", err)
@@ -685,9 +638,7 @@ func TestConflictStageDouyinXAndTamperDetectionAndForceOverwrite(t *testing.T) {
 	// 2. X post: unchanged MediaID reused during StageConflictSnapshot (0 HTTP),
 	//    while manual ForceOverwrite (DEC-079) still fetches fresh bytes from remote!
 	xDir, err := library.XPostDir(cacheDir, "9000001", "1800000000000000001", false)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	xSz, xSHA := writeSeedMediaFile(t, xDir, "images/01.jpg", imgV1)
 	xV1, err := libStore.SaveItem(xDir, library.ItemMetadata{
 		Version: 1, ID: "dynamic:1800000000000000001", Site: "x", Kind: "dynamic", Status: "complete",
@@ -699,9 +650,7 @@ func TestConflictStageDouyinXAndTamperDetectionAndForceOverwrite(t *testing.T) {
 		},
 		AssetIDs: []string{"x_media_same"}, CacheStandardVersion: library.XCacheStandardVersion,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	xPlanV2 := WorkDownloadPlan{
 		Site: site.X, ItemKey: xV1.ItemKey, Kind: "dynamic", TargetID: "1800000000000000001",
 		AuthorUID: "9000001", AuthorName: "XAuthor", Title: "X V2 Edited", Desc: "X V2 Edited",
@@ -730,9 +679,7 @@ func TestConflictStageDouyinXAndTamperDetectionAndForceOverwrite(t *testing.T) {
 		return xPlanV2, nil
 	})
 	mgr.RegisterWorkPlanner(xPlanner)
-	if err := mgr.Start(ctx); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, mgr.Start(ctx))
 	t.Cleanup(func() { mgr.Stop() })
 
 	ft, err := mgr.EnqueueXWork(WithForceOverwrite(ctx), XWorkEnqueueRequest{

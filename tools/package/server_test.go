@@ -8,34 +8,28 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"trace.invalid/trace/internal/testutil"
 )
 
 func TestWriteTarGzLayoutModesAndLineEndings(t *testing.T) {
 	dir := t.TempDir()
 	bin := filepath.Join(dir, "bin")
-	if err := os.WriteFile(bin, []byte("ELF"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(bin, []byte("ELF"), 0o600))
 	out := filepath.Join(dir, "p.tar.gz")
 	files := []tarFile{
 		{name: "trace-server", path: bin, mode: 0o755},
 		{name: "README.md", data: []byte("a\r\nb\r\n"), mode: 0o644},
 	}
-	if err := writeTarGz(out, "trace-server-1.0.0-linux-amd64", files, time.Unix(1700000000, 0)); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, writeTarGz(out, "trace-server-1.0.0-linux-amd64", files, time.Unix(1700000000, 0)))
 	if err := writeTarGz(out, "x", files, time.Now()); err == nil {
 		t.Fatal("an existing archive should not be overwritten")
 	}
 	f, err := os.Open(out)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer f.Close()
 	gz, err := gzip.NewReader(f)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	tr := tar.NewReader(gz)
 	got := map[string]*tar.Header{}
 	body := map[string]string{}
@@ -44,9 +38,7 @@ func TestWriteTarGzLayoutModesAndLineEndings(t *testing.T) {
 		if err == io.EOF {
 			break
 		}
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		b, _ := io.ReadAll(tr)
 		got[h.Name], body[h.Name] = h, string(b)
 	}

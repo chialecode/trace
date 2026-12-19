@@ -10,6 +10,8 @@ import (
 	"testing"
 
 	"github.com/Eyevinn/mp4ff/mp4"
+
+	"trace.invalid/trace/internal/testutil"
 )
 
 func TestTrackLengthsDisagreeScalesWithLength(t *testing.T) {
@@ -49,12 +51,8 @@ func TestInspectMP4StructureContextMatchesFullInspectAndRejectsInvalid(t *testin
 	vPath := filepath.Join(dir, "v.m4s")
 	aPath := filepath.Join(dir, "a.m4s")
 	outPath := filepath.Join(dir, "out.mp4")
-	if err := os.WriteFile(vPath, vBytes, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(aPath, aBytes, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(vPath, vBytes, 0o600))
+	testutil.NoError(t, os.WriteFile(aPath, aBytes, 0o600))
 	if _, err := MuxDASHFiles(vPath, aPath, outPath); err != nil {
 		t.Fatalf("MuxDASHFiles: %v", err)
 	}
@@ -84,22 +82,16 @@ func TestInspectMP4StructureContextMatchesFullInspectAndRejectsInvalid(t *testin
 
 	// Truncated MP4 must be rejected.
 	raw, err := os.ReadFile(outPath)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	truncPath := filepath.Join(dir, "truncated.mp4")
-	if err := os.WriteFile(truncPath, raw[:len(raw)-16], 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(truncPath, raw[:len(raw)-16], 0o600))
 	if _, err := InspectMP4StructureContext(context.Background(), truncPath); err == nil {
 		t.Fatal("InspectMP4StructureContext accepted truncated MP4")
 	}
 
 	// Corrupt non-MP4 payload must be rejected.
 	badPath := filepath.Join(dir, "corrupt.mp4")
-	if err := os.WriteFile(badPath, []byte("not-an-mp4-container"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(badPath, []byte("not-an-mp4-container"), 0o600))
 	if _, err := InspectMP4StructureContext(context.Background(), badPath); err == nil {
 		t.Fatal("InspectMP4StructureContext accepted corrupt payload")
 	}
@@ -120,9 +112,7 @@ func TestMuxTrackSummaryProbesFPSBitrateAndGuardsDegenerateSTTS(t *testing.T) {
 	for _, wantFPS := range []int{30, 60} {
 		raw := buildProgressiveMP4WithSpecs(t, 1280, 720, wantFPS, 64*1024)
 		p := filepath.Join(dir, "clip_"+string(rune('0'+wantFPS/10))+"0.mp4")
-		if err := os.WriteFile(p, raw, 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.WriteFile(p, raw, 0o600))
 		summary, err := InspectMP4StructureContext(context.Background(), p)
 		if err != nil {
 			t.Fatalf("InspectMP4StructureContext(%dfps): %v", wantFPS, err)

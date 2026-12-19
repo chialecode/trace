@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"trace.invalid/trace/internal/site"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func TestSiteRequestPolicyDefaultsPresetsAndBackwardCompatibility(t *testing.T) {
@@ -16,9 +17,7 @@ func TestSiteRequestPolicyDefaultsPresetsAndBackwardCompatibility(t *testing.T) 
 	// Legacy v1 settings.json without sitePolicies must load cleanly with version=1
 	// and populate all 4 sites' balanced defaults (including X hourlyQuota=150).
 	legacy := `{"version": 1, "videoQuality": "best", "concurrency": 2, "checkIntervalMin": 60, "liveCheckIntervalMin": 3}`
-	if err := os.WriteFile(path, []byte(legacy), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(path, []byte(legacy), 0o600))
 	store, recovered, _, err := Open(path, cacheDir)
 	if err != nil || recovered {
 		t.Fatalf("Open legacy v1 settings: err=%v recovered=%v", err, recovered)
@@ -127,9 +126,7 @@ func TestSiteRequestPolicyValidationAndUnknownSiteTolerance(t *testing.T) {
     "future_site": {"hourlyQuota": 999}
   }
 }`
-	if err := os.WriteFile(path, []byte(raw), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(path, []byte(raw), 0o600))
 	store, recovered, _, err := Open(path, cacheDir)
 	if err != nil || recovered {
 		t.Fatalf("Open partial/unknown sitePolicies: err=%v recovered=%v", err, recovered)

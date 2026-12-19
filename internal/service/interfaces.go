@@ -36,7 +36,6 @@ type Options struct {
 	CacheQueueRand              CacheQueueRand
 	CacheQueuePacing            *CacheQueuePacing
 	WatchLaterVerifyPacing      *WatchLaterVerifyPacing
-	InstalledDevVersion         func() string
 	// AutostartRegistry abstracts Windows Run startup entries; nil keeps
 	// autostart isolated from the host registry in tests and non-Windows runs.
 	AutostartRegistry AutostartRegistry
@@ -322,7 +321,6 @@ type SettingsService interface {
 	GetUpdateHistory() update.History
 	RecordUpdateCheck(rec update.CheckRecord) error
 	RecordAppUpdate(rec update.UpdateRecord) error
-	InstalledDevVersion() string
 	OpenDataFolder(target string) error
 }
 

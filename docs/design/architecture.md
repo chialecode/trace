@@ -21,7 +21,7 @@ internal/ui（mygo/ui 声明式视图、路由、看图层、播放层） ──
 
 - **依赖方向只能向下（INV-05）**：`internal/site`（含 `bilibili`、`douyin` 及 `douyin/sign`、`weibo`、`x`）、`internal/companionapi`、`internal/companion`、`internal/companionclient`、`internal/download`、`internal/library`、`internal/credential`、`internal/storage`、`internal/subscription`、`internal/live`、`internal/settings`、`internal/uistate`、`internal/appdirs`、`internal/update`、`internal/service` **完全不依赖 MyGo（不引用 `github.com/egoist/mygo` 及其子包）**；只有 `main.go`、`cmd/trace-mobile`（含子包）、`internal/shell`、`internal/ui`、`internal/player`（仅用 `mygo/audio` 与 `*ui.Bitmap`）、`internal/locales`（MyGo 自带字符串与安装界面的中文目录）与 `tools/uishots` 引用 MyGo。`cmd/trace-mobile` 不链接 `internal/site/...`、`internal/credential`、`internal/download`、`internal/live`、`internal/subscription`、`internal/library`、`internal/service` 与 `internal/companion`；`internal/site` 与 `internal/companionapi` 只用标准库；各站点包不依赖存储、缓存、订阅和录制代码，且站点包之间互不引用（完整规则由 `tools/check` 强制，见[工程规则 §3](../dev-rules/engineering.md#quality-gates)）。
 - 后端服务需要的外壳能力（推送事件、选目录、打开文件夹、打开外部链接）由 `internal/service` 通过纯 Go 小接口注入，测试和未来的无头模式均可注入对应实现。
-- 窗口：标题 “TRACE”（开发通道为 “TRACE Dev”），默认 1280×860，最小 720×560。外部链接一律用系统浏览器打开（`Shell.OpenExternal`）。
+- 窗口：标题 “TRACE”，默认 1280×860，最小 720×560。外部链接一律用系统浏览器打开（`Shell.OpenExternal`）。
 
 <a id="layout"></a>
 ## 2. 代码目录（DEC-020、DEC-032）
@@ -30,10 +30,10 @@ internal/ui（mygo/ui 声明式视图、路由、看图层、播放层） ──
 main.go                       组装依赖、获取单实例与数据目录锁、启动服务与原生窗口
 cmd/trace-server/             无界面的远程程序（Linux）：init、run、token、upload-test 等命令；deploy/ 放 systemd 示例与中文部署说明
 cmd/trace-mobile/             Android 手机端伴侣应用（MyGo 原生界面 + 4 个 Kotlin 原生插件 + mygo.json）：扫码/手动配对、主页/媒体库/订阅/任务/我的电脑五标签页、流式看图与弹幕字幕视频播放、录制实时预览、标签与冲突控制及系统分享缓存
-mygo.json                     MyGo 打包配置：正式版身份、版本线 0.1.0、图标、发布者与版权、中文目录（i18n）、更新公钥与 GitHub 仓库；
-                              打包工具按通道临时改写（开发版 trace-dev、演练用的 trace-test）
+mygo.json                     MyGo 打包配置：正式版身份、当前版本、图标、发布者与版权、中文目录（i18n）、更新公钥与 GitHub 仓库；
+                              打包工具写入本次版本和安装配置，演练使用 trace-test
 CHANGELOG.md                  正式版每个版本的更新内容（Release 说明与“更新内容”）
-assets/                       应用图标 icon.png（正式版）与 icon-dev.png（开发版与 trace-test），tools/icons 生成
+assets/                       应用图标 icon.png 与演练图标 icon-test.png，tools/icons 生成
 internal/
   shell/                      MyGo 桌面外壳适配：NewWindow、窗口关闭与重建、安静模式、托盘与菜单、单实例、通知、对话框、外部链接、在文件夹中显示；
                               启动参数（--quit-for-update、--background）、mygo.Updater 的接入与卸载项版本（updates.go）
@@ -43,8 +43,11 @@ internal/
                               我的、解析页、视频详情、用户页、媒体库（含 /library/item 离线详情与导入页）、任务页（六组侧栏、直播录制实时预览与录制异常、导入导出）、设置页（含“远程”“移动端”“更新”分类与规则批量选订阅）、看图层、播放层及界面内存测试（ui.NewTester）
   player/                     原生媒体播放与叠加：Windows Media Foundation（IMFSourceReader 纯 Go COM 调用，含增长中 fMP4 .part 的只读实时预览）解码 MP4 音视频、
                               mygo/audio 音频时钟与输出、纯 Go 弹幕排版器（danmaku.go）与 WebVTT 字幕解析匹配（subtitle.go）
-  appdirs/                    构建信息（版本、通道、提交、构建时间，由 -ldflags 注入）；通道（release / dev / test / source）与安装、数据、缓存位置的推算，“文档”文件夹的系统登记位置，数据目录独占锁
-  brandicon/                  品牌图标与托盘 32×32 图标确定性绘制（正式版与开发版角标，含像素级回归测试）
+  appdirs/                    构建信息（版本、通道、提交、构建时间，由 -ldflags 注入）；正式安装与测试身份（stable / test）与安装、数据、缓存位置的推算，“文档”文件夹的系统登记位置，数据目录独占锁
+  overlay/                    桌面与手机共用的字幕解析、时间索引和弹幕布局，端侧选择排版参数
+  diskspace/                  下载与录制共用的所在卷查询和剩余空间检测
+  testutil/                   合成测试共用断言
+  brandicon/                  品牌图标与托盘 32×32 图标确定性绘制（正式版与演练角标，含像素级回归测试）
   site/                       站点公共层（DEC-043）：站点标识与显示名（site.go）、错误类别 Error 与 KindOf/IsKind（errors.go）、规则请求上下文标记
                               （automation.go）、链接分派与分享文本取链接（registry.go）、跨包流动的公共类型（账号键、直播状态与取流计划、
                               媒体传输规格）；不依赖任何具体站点
@@ -84,8 +87,8 @@ tools/check/                  质量门禁（一条命令）
 tools/checkdocs/              文档、公开内容与依赖方向检查
 tools/companiondev/           移动端本地联调辅助工具（在临时数据目录启动带合成媒体库的移动端服务并打印配对码与身份码）
 tools/uishots/                用 ui.NewTester 渲染全部页面的必测状态与三档宽度，输出 PNG 截图与结构化断言回执 assertions.json
-tools/smoke/                  真实进程端到端冒烟（启动 trace.exe、单实例与数据目录锁、托盘关闭与重建、零杂散目录校验）；-server 是远程冒烟（server.go）
-tools/package/                开发版打包（解包文件 + NSIS 按用户安装包）与本机自动安装（install.go）；-server 打远程版的 Linux 包（server.go）
+tools/smoke/                  真实进程端到端冒烟（启动 TRACE.exe、单实例与数据目录锁、托盘关闭与重建、零杂散目录校验）；-server 是远程冒烟（server.go）
+tools/package/                正式版打包（解包文件 + NSIS 按用户安装包）与本机自动安装（install.go）；-server 打远程版的 Linux 包（server.go）
 tools/release/                本机正式版发布（检查、构建签名、trace-test 升级演练、需当次授权的手动发布）与 release.yml 每周构建检查静态校验
 tools/actcheck/               真实站点有界检查脚手架（CLI 分发骨架、类别白名单、账本门禁、206 Range 守卫与脱敏回执；已完成的历史探针 act006..act030 已退役）
 tools/icons/                  绘制两个通道的应用图标
@@ -259,13 +262,13 @@ tools/internal/build/         打包共用：版本号、通道配置、-ldflags
 <a id="tray"></a>
 ## 8. 窗口生命周期、托盘与单实例（DEC-030）
 
-- **单实例**：`main.go` 先 `mygo.App.SetName("trace"|"trace-dev")`（锁按应用名与标识区分，两个通道互不影响），再调用 `mygo.App.RequestSingleInstanceLock()`；不是第一个实例就退出，第一个实例在 `OnSecondInstance` 里打开（或重建）窗口并置前。另外在数据目录里用 `app.lock`（Windows `LockFileEx` 独占锁）做数据目录锁：拿不到锁时返回明确错误后退出，不打开任何数据文件（INV-14）。
-- **托盘**：`WhenReady` 里用 `mygo.NewTray` 建图标（`ID: "<appName>-tray"`，32×32 的 PNG 由 `internal/brandicon` 绘制：深灰底 `#3c4043` 白色 “T”，与应用图标一致，开发版与测试身份右下角带琥珀色 “DEV” 角标，有进行中任务或录制时也不加活动圆点，[DEC-072](../decisions.md#dec-072)），悬停提示固定为应用显示名（`"TRACE"` / `"TRACE Dev"`，不被动拼接缓存或录制计数），左键单击 → 打开窗口；Windows 下右键在指针处打开系统原生菜单（`TrackPopupMenuEx`，系统菜单字体，DEC-050 ③），只有“打开 TRACE”（开发版为“打开 TRACE Dev”）和“退出”（其他系统沿用 MyGo 菜单的同样两项）。
+- **单实例**：`main.go` 先 `mygo.App.SetName("trace"|"trace-test")`（锁按应用名与标识区分，两个通道互不影响），再调用 `mygo.App.RequestSingleInstanceLock()`；不是第一个实例就退出，第一个实例在 `OnSecondInstance` 里打开（或重建）窗口并置前。另外在数据目录里用 `app.lock`（Windows `LockFileEx` 独占锁）做数据目录锁：拿不到锁时返回明确错误后退出，不打开任何数据文件（INV-14）。
+- **托盘**：`WhenReady` 里用 `mygo.NewTray` 建图标（`ID: "<appName>-tray"`，32×32 的 PNG 由 `internal/brandicon` 绘制：连续圆角的冷白底板，弧形播放轮廓与等粗的圆头短横线共用青蓝渐变，与应用图标一致，测试身份右下角带琥珀色 “TEST” 角标，有进行中任务或录制时也不加活动圆点，[DEC-072](../decisions.md#dec-072)），悬停提示固定为应用显示名（`"TRACE"`，不被动拼接缓存或录制计数），左键单击 → 打开窗口；Windows 下右键在指针处打开系统原生菜单（`TrackPopupMenuEx`，系统菜单字体，DEC-050 ③），只有“打开 TRACE”和“退出”（其他系统沿用 MyGo 菜单的同样两项）。
 - **关闭到托盘**：注册 `App.OnWindowAllClosed` 让进程在没有窗口时继续运行。原生窗口的 `OnClose` 里：设置 `closeAction=tray`（默认）时不阻止窗口关闭，原生窗口销毁，同时释放 `internal/ui` 与 `internal/player` 持有的图片缓存、视频位图纹理和事件订阅，调用 `runtime.GC()` 与 `debug.FreeOSMemory()`（NFR-RES-001）。第一次关到托盘时用 MyGo 的 `Notification` 发一条系统通知（记在 `ui-state.json` 的 `trayNotified`），之后不再重复提示。`closeAction=quit` 时关闭窗口等同托盘“退出”。
 - **重新打开**：按 `ui-state.json` 记下的最后路由和窗口位置大小调用 `mygo.NewWindow` 新建原生窗口；主页各站点筛选回到记下的阅读位置（DEC-053 ①）。界面挂载时从 `internal/service` 重新读取任务、订阅、直播与登录状态（INV-13）。
 - **退出**：托盘“退出”或窗口里的退出：有排队、进行中的任务、进行中的录制或进行中的缓存位置迁移时先确认（正在迁移缓存位置时明确提示退出会取消迁移并回滚未完成副本，如需继续迁移请取消并关闭窗口到托盘；有任务或录制时按任务与录制提示）。确认后：先安全取消并等待缓存位置迁移回滚完成，再将任务改为“已暂停（应用关闭）”，录制按[直播 §2](live.md#recorder)收尾（限时 30 秒），然后 `App.Quit()`。
 - **后台节律**：没有窗口时，调度器仍是每分钟醒来一次；没有任务、录制和到期的规则时不发请求、不写盘。此外，桌面后端每 15 分钟写一次轻量的本机 `ui-state.json` `lastActiveAt` 心跳（UTC RFC3339），启动与退出（含托盘退出与更新重启）也会更新该时间戳，全程零网络请求。
-- **开机自动启动（FR-RUN-002）**：设置 `window.autoStart`（`settings.json` 可选字段，保持结构版本 1）控制当前通道的按用户 Windows 登录启动项，经可替换接口 `service.AutostartRegistry` 读写 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`（测试与安静模式使用纯内存桩，永不触碰真实注册表），命令固定为 `"<当前已安装可执行文件绝对路径>" --background`。按通道严格隔离值名（全部小写，与 `appdirs.IdentifierForChannel` 一致）：正式版 `app.desktop.trace`、开发版 `app.desktop.trace-dev`、测试通道 `app.desktop.trace-test`，互不读写。非 Windows、便携/源码运行或远程模式下禁用开启并给出清晰说明；安装版启动时若 `window.autoStart` 为真会同步修正启动路径（重装或移动目录后自动对齐）；NSIS 卸载钩子 `customUnInstall` 仅删除当前通道对应的 Run 值名。
+- **开机自动启动（FR-RUN-002）**：设置 `window.autoStart`（`settings.json` 可选字段，保持结构版本 1）控制当前通道的按用户 Windows 登录启动项，经可替换接口 `service.AutostartRegistry` 读写 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`（测试与安静模式使用纯内存桩，永不触碰真实注册表），命令固定为 `"<当前已安装可执行文件绝对路径>" --background`。按通道严格隔离值名（全部小写，与 `appdirs.IdentifierForChannel` 一致）：正式版 `app.desktop.trace`、测试通道 `app.desktop.trace-test`，互不读写。仅首次迁移在正式版成功同步后清除命令匹配的旧开发版自启项，失败留待下次重试。非 Windows、便携/源码运行或远程模式下禁用开启并给出清晰说明；安装版启动时若 `window.autoStart` 为真会同步修正启动路径（重装或移动目录后自动对齐）；NSIS 卸载钩子 `customUnInstall` 仅删除当前通道对应的 Run 值名。
 - **离线空档可能开播提示（FR-RUN-002）**：启动时读取更新前的 `ui-state.json` `lastActiveAt`（零额外站点请求），若非首次运行、非 5 分钟内更新重启、已登录、离线空档 ≥ 30 分钟且本机存在开启`开播录制`的哔哩哔哩或抖音订阅，则在 `Shell` 排队一次 `OfflineLiveGapNotice`；窗口首次打开时（含 `--background` 托盘启动后首次从托盘打开窗口）通过右下角悬浮通知气泡展示一次，同一次运行内关到托盘再重新打开不重复展示。
 - **启动参数**：`--background` 启动时不开窗口、只在托盘；`--quit-for-update` 交给运行中的 TRACE（第二个实例经单实例通道转发），它不弹确认，按托盘“退出”的同一条路径保存（任务改为“已暂停（应用关闭）”、录制收尾、保存路由与窗口状态），在 `ui-state.json` 记下 `update.restart`（原因、窗口是否打开、时间）后退出；没有运行中的 TRACE 时这个参数什么都不做。下次启动若读到 5 分钟内的这条记录，就按记录决定开窗口还是留在托盘（优先于 `--background`），然后删掉记录。
 
@@ -273,12 +276,12 @@ tools/internal/build/         打包共用：版本号、通道配置、-ldflags
 ## 8.1 更新（FR-UPD-001～004，DEC-042、DEC-051 ①）
 
 - **分层**：检查与下载的状态机、更新源校验及检查记录在 `internal/update`（纯 Go，可测试，不依赖 MyGo）；`internal/shell/updates.go` 把它接到 `mygo.Updater`（`SetSource` 换成 TRACE 的更新源，`Check`/`Install`/`App.Relaunch`）并在启动时按版本变化写入更新记录；`internal/ui` 只经 `UpdaterAPI` 与服务接口读状态、读检查/更新历史与发命令。
-- **只在正式版启用联网更新**：只有 `tools/release` 的正式版构建带 `updates`（MyGo 注入清单地址与公钥）和 TRACE 自己的同一份地址与公钥（`internal/update.feedURL`/`publicKey`）；开发版与源码运行没有，`Enabled()` 为假，不在“设置 › 更新”显示检查按钮与开关，而是说明开发版由 Agent 打包后自动安装并重开，同时只读查询卸载项 `HKCU\...\Uninstall\app.desktop.trace-dev` 的 `DisplayVersion` 展示“本机安装的开发版”（与正在运行的版本不同时提示重启生效）；“设置 › 关于”改为“版本与更新见‘更新’”入口。trace-test 身份（只在演练里构建）另外可以用环境变量 `TRACE_TEST_UPDATE_URL` 指到本机回环地址上的假发布源，并在启动 3 秒后检查；正式版与开发版不读这个变量。
-- **检查与检查记录**：启动 1 分钟后一次，之后每 24 小时一次（`State()` 暴露下次自动检查时间 `NextCheck`；“自动检查更新”关掉就不检查）；“设置 › 更新”的“立即检查”触发手动检查。请求经系统代理只访问 GitHub（清单 `releases/latest/download/update-windows-amd64.json` 与它列出的文件），只带版本与平台。每次检查结束时 `update.Controller` 往 `<数据目录>/update-history.json` 追加一条检查记录（保留最近 20 条：时间、自动/手动、脱敏结果文字如“已是最新版本”“发现 x.y.z”“检查失败：<原因>”，严禁存下载地址；开发版不联网检查、不写检查记录）。自动检查失败时静默，只写日志与检查记录；手动检查在页面显示原因。
+- **联网更新**：`tools/package` 和 `tools/release` 均注入正式更新地址与公钥。前者构建本机安装包，后者生成带签名的更新包和版本证明。演练身份可将 `TRACE_TEST_UPDATE_URL` 指向回环发布源。
+- **检查与检查记录**：启动 1 分钟后一次，之后每 24 小时一次（`State()` 暴露下次自动检查时间 `NextCheck`；“自动检查更新”关掉就不检查）；“设置 › 更新”的“立即检查”触发手动检查。请求经系统代理只访问 GitHub（清单 `releases/latest/download/update-windows-amd64.json` 与它列出的文件），只带版本与平台。每次检查结束时 `update.Controller` 往 `<数据目录>/update-history.json` 追加一条检查记录（保留最近 20 条：时间、自动/手动、脱敏结果文字如“已是最新版本”“发现 x.y.z”“检查失败：<原因>”，严禁存下载地址）。自动检查失败时静默，只写日志与检查记录；手动检查在页面显示原因。
 - **校验**（MyGo 之外 TRACE 补上的）：所有请求与重定向都必须是 HTTPS（只有 trace-test 的假发布源可以是回环地址上的 HTTP）；清单最大 1 MiB、字段齐全、版本格式正确、大小在 1 GiB 内、地址都是 HTTPS；清单的 `traceAttestation` 是更新密钥对“`trace-update-v1`、版本、更新包签名”的签名——MyGo 的签名只覆盖更新包内容、不含版本号，这一条防止把旧版本的更新包标成新版本号送来；只下载清单里列出的文件，边读边核对大小与签名，不符就在读到结尾前失败。MyGo 自己核对 Ed25519 签名、差分包的起止版本，并只接受比当前新的版本。任何一条不符都拒绝，保留现版本；手动操作时显示“更新包校验失败，已保留当前版本”，日志写原因。
 - **下载与替换**：“自动下载更新”开着（默认）时，发现新版本就在后台 `Install`：下载、校验、解包，把程序文件换成新版本（正在运行的程序被改名放在一边，下次启动时删除）；新版本在下次启动时运行。关着时只提示“有新版本”，用户点“下载并安装”才下载。就绪的版本与说明记在 `ui-state.json`（`update.readyVersion`、`readyNotes`）。
 - **重启以更新**：没有缓存与录制时直接按托盘“退出”的路径收尾并 `App.Relaunch`；有时先确认“重启会暂停 N 个缓存任务并结束 M 场录制，重启后可以继续缓存。”。
-- **更新后启动与更新记录写入时机**（DEC-051 ①）：启动时 `DecideStartup` 发现有效版本变化（上次运行版本 `update.lastRunVersion` 与当前版本均非空、均非未注入占位，且两者不同）时，向 `update-history.json` 追加一条更新记录（保留最近 50 条：时间、旧版本、新版本、方式，不含下载地址）——开发版通道（`channel == "dev"`）记“本机打包安装”（`dev_install`）；正式版若本次启动消费了有效的 `ui-state.json` `update.restart` 标记则记“自动更新”（`auto_update`），否则记“手动安装”（`manual_install`）。正式版版本比 `update.lastRunVersion` 新时显示一次“已更新到 0.1.x”，可以展开更新内容；同时把本机卸载项（`HKCU\...\Uninstall\<标识>`，只在它的 `InstallLocation` 就是这个程序所在目录时）的 `DisplayVersion` 改成新版本，“设置 › 应用”显示的版本随之正确。
+- **更新后启动与更新记录写入时机**（DEC-051 ①）：启动时 `DecideStartup` 发现有效版本变化（上次运行版本 `update.lastRunVersion` 与当前版本均非空、均非未注入占位，且两者不同）时，向 `update-history.json` 追加一条更新记录（保留最近 50 条：时间、旧版本、新版本、方式，不含下载地址）——本机打包退出标记（`local-install`，兼容旧 `dev-install`）记“本机打包安装”（`dev_install`）；正式版若本次启动消费了其他有效的 `ui-state.json` `update.restart` 标记则记“自动更新”（`auto_update`），否则记“手动安装”（`manual_install`）。正式版版本比 `update.lastRunVersion` 新时显示一次“已更新到 0.1.x”，可以展开更新内容；同时把本机卸载项（`HKCU\...\Uninstall\<标识>`，只在它的 `InstallLocation` 就是这个程序所在目录时）的 `DisplayVersion` 改成新版本，“设置 › 应用”显示的版本随之正确。
 - **数据结构版本**：启动时先核对数据文件的结构版本（[数据 §1](data-and-cache.md#schema-versions)）；遇到比这个版本新的结构就显示“这些数据来自更新的 TRACE 版本，请安装新版”并退出，不写任何文件。
 
 <a id="headless-ext"></a>

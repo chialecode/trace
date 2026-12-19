@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"trace.invalid/trace/internal/site"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func TestHostKeySetNormalizationAndFinalHostTracking(t *testing.T) {
@@ -90,9 +91,7 @@ func TestRangeDownloadSpecCanonicalizeURLHook(t *testing.T) {
 		TargetID: "dy_custom_canon_hook",
 		ItemDir:  dir,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	spec := mgr.transportRangeSpec(localhostTransport(site.Douyin), "video", true)
 	spec.canonicalizeURL = func(raw string) string {

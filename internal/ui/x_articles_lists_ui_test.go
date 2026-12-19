@@ -17,6 +17,7 @@ import (
 	"trace.invalid/trace/internal/service"
 	"trace.invalid/trace/internal/site"
 	"trace.invalid/trace/internal/subscription"
+	"trace.invalid/trace/internal/testutil"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -236,9 +237,7 @@ func TestXArticleOnlineAndOfflineDetailRenderingZeroNetworkAndLegacyFallback(t *
 
 	// 3. Offline /library/item X Article renders strictly offline (0 xCalls) and opens ImageViewer on click.
 	postDir := filepath.Join(stub.raw.LibraryStore().CacheDir(), "x", "1000000000000000101", "posts", "1900000000000008103")
-	if err := os.MkdirAll(filepath.Join(postDir, "images"), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(filepath.Join(postDir, "images"), 0o700))
 	_ = os.WriteFile(filepath.Join(postDir, "cover.png"), makeSynthArticlePNGBytes(320, 180, color.RGBA{R: 40, G: 110, B: 200, A: 255}), 0o600)
 	_ = os.WriteFile(filepath.Join(postDir, "images", "01.png"), makeSynthArticlePNGBytes(240, 160, color.RGBA{R: 80, G: 160, B: 110, A: 255}), 0o600)
 
@@ -319,9 +318,7 @@ func TestXListRouteTabsMemberSubscribeBatchImportAndResponsiveLayout(t *testing.
 	sub, err := stub.raw.CreateSubscription("已订阅列表成员", "", []subscription.AccountRef{
 		{Site: string(site.X), UID: "1000000000000000201", UniqueID: "member_one", Name: "成员一"},
 	}, subscription.DefaultSubRules())
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	app.RefreshData()
 
 	listID := "18000000001"
@@ -449,9 +446,7 @@ func TestXListRouteTabsMemberSubscribeBatchImportAndResponsiveLayout(t *testing.
 		t.Fatalf("imported rules do not match DEC-100 PresetFullArchive (all 7 tags): %+v", impRules)
 	}
 	subs, err := stub.raw.ListSubscriptions()
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	var foundNew *subscription.Subscription
 	for i := range subs {
 		for _, acc := range subs[i].Accounts {
@@ -489,9 +484,7 @@ func TestXArticleOnlineViewAlignsCachedImagesBySlotWhenVideoCaptionPrecedesImage
 
 	const postID = "1900000000000008199"
 	postDir := filepath.Join(stub.raw.LibraryStore().CacheDir(), "x", "1000000000000000101", "posts", postID)
-	if err := os.MkdirAll(filepath.Join(postDir, "images"), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(filepath.Join(postDir, "images"), 0o700))
 	_ = os.WriteFile(filepath.Join(postDir, "cover.png"), makeSynthArticlePNGBytes(320, 180, color.RGBA{R: 30, G: 90, B: 180, A: 255}), 0o600)
 	_ = os.WriteFile(filepath.Join(postDir, "images", "01.png"), makeSynthArticlePNGBytes(240, 160, color.RGBA{R: 200, G: 50, B: 50, A: 255}), 0o600)
 	_ = os.WriteFile(filepath.Join(postDir, "images", "02.png"), makeSynthArticlePNGBytes(280, 200, color.RGBA{R: 50, G: 180, B: 90, A: 255}), 0o600)

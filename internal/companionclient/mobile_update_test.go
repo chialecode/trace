@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"trace.invalid/trace/internal/companionapi"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func startTestTLSServer(t *testing.T, handler http.HandlerFunc) (*httptest.Server, string, string) {
@@ -53,8 +54,8 @@ func TestCheckMobileUpdateAndFallbackAddr(t *testing.T) {
 		gotChannel = r.Header.Get(companionapi.HeaderChannel)
 		_ = json.NewEncoder(w).Encode(companionapi.MobileUpdateResponse{
 			Available:      true,
-			Channel:        companionapi.ChannelDev,
-			PackageName:    companionapi.AndroidPackageDev,
+			Channel:        companionapi.ChannelStable,
+			PackageName:    companionapi.AndroidPackageStable,
 			VersionName:    "0.1.2-dev.202612171200",
 			VersionCode:    180000123,
 			MinSDK:         26,
@@ -62,7 +63,7 @@ func TestCheckMobileUpdateAndFallbackAddr(t *testing.T) {
 			SizeBytes:      1024,
 			SHA256:         strings.Repeat("A", 64),
 			CertSHA256:     strings.Repeat("B", 64),
-			FileName:       "trace-dev-0.1.2.apk",
+			FileName:       "trace-0.1.2.apk",
 			MinProtocol:    "1",
 			TargetProtocol: "1",
 		})
@@ -73,15 +74,13 @@ func TestCheckMobileUpdateAndFallbackAddr(t *testing.T) {
 	rec := PairingRecord{
 		Node:     "node-upd",
 		Name:     "Desk-PC",
-		Channel:  "dev",
+		Channel:  "stable",
 		FP:       fp,
 		Addrs:    []string{"127.0.0.1:1", addr},
 		LastAddr: "127.0.0.1:1",
 	}
-	cli, err := NewClient(rec, "tok-update-secret-123456", "0.1.1-dev", "dev")
-	if err != nil {
-		t.Fatal(err)
-	}
+	cli, err := NewClient(rec, "tok-update-secret-123456", "0.1.1-dev", "stable")
+	testutil.NoError(t, err)
 	defer cli.Close()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -91,13 +90,13 @@ func TestCheckMobileUpdateAndFallbackAddr(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CheckMobileUpdate failed: %v", err)
 	}
-	if !resp.Available || resp.VersionCode != 180000123 || resp.PackageName != companionapi.AndroidPackageDev {
+	if !resp.Available || resp.VersionCode != 180000123 || resp.PackageName != companionapi.AndroidPackageStable {
 		t.Fatalf("unexpected response: %+v", resp)
 	}
 	if resp.SHA256 != strings.Repeat("a", 64) || resp.CertSHA256 != strings.Repeat("b", 64) {
 		t.Fatalf("expected normalized lowercase hashes, got sha=%q cert=%q", resp.SHA256, resp.CertSHA256)
 	}
-	if gotABI != "x86_64" || gotCode != "180000001" || gotAuth != "Bearer tok-update-secret-123456" || gotChannel != "dev" {
+	if gotABI != "x86_64" || gotCode != "180000001" || gotAuth != "Bearer tok-update-secret-123456" || gotChannel != "stable" {
 		t.Fatalf("unexpected request metadata: abi=%q code=%q auth=%q ch=%q", gotABI, gotCode, gotAuth, gotChannel)
 	}
 	if cli.ActiveAddr() != addr {
@@ -125,14 +124,12 @@ func TestDownloadMobileAPKFullAndReuse(t *testing.T) {
 		w.Header().Set("Content-Type", "application/vnd.android.package-archive")
 		w.Header().Set(companionapi.HeaderAPKSHA256, wantSHA)
 		w.Header().Set("ETag", fmt.Sprintf(`"%s"`, wantSHA))
-		http.ServeContent(w, r, "trace-dev.apk", time.Unix(1700000000, 0), bytes.NewReader(payload))
+		http.ServeContent(w, r, "trace.apk", time.Unix(1700000000, 0), bytes.NewReader(payload))
 	})
 	defer srv.Close()
 
-	cli, err := NewClient(PairingRecord{Node: "n1", Channel: "dev", FP: fp, Addrs: []string{addr}, LastAddr: addr}, "tok-123", "0.1.1-dev", "dev")
-	if err != nil {
-		t.Fatal(err)
-	}
+	cli, err := NewClient(PairingRecord{Node: "n1", Channel: "stable", FP: fp, Addrs: []string{addr}, LastAddr: addr}, "tok-123", "0.1.1-dev", "stable")
+	testutil.NoError(t, err)
 	defer cli.Close()
 
 	updatesDir := filepath.Join(t.TempDir(), "updates")
@@ -240,14 +237,12 @@ func TestDownloadMobileAPKCancelAndRangeResume(t *testing.T) {
 			return
 		}
 
-		http.ServeContent(w, r, "trace-dev.apk", time.Unix(1700000000, 0), bytes.NewReader(payload))
+		http.ServeContent(w, r, "trace.apk", time.Unix(1700000000, 0), bytes.NewReader(payload))
 	})
 	defer srv.Close()
 
-	cli, err := NewClient(PairingRecord{Node: "n1", Channel: "dev", FP: fp, Addrs: []string{addr}, LastAddr: addr}, "tok-resume", "0.1.1-dev", "dev")
-	if err != nil {
-		t.Fatal(err)
-	}
+	cli, err := NewClient(PairingRecord{Node: "n1", Channel: "stable", FP: fp, Addrs: []string{addr}, LastAddr: addr}, "tok-resume", "0.1.1-dev", "stable")
+	testutil.NoError(t, err)
 	defer cli.Close()
 
 	updatesDir := filepath.Join(t.TempDir(), "updates")
@@ -334,25 +329,19 @@ func TestDownloadMobileAPK409And416ResetFromZero(t *testing.T) {
 				sawFull.Add(1)
 				w.Header().Set(companionapi.HeaderAPKSHA256, wantSHA)
 				w.Header().Set("ETag", fmt.Sprintf(`"%s"`, wantSHA))
-				http.ServeContent(w, r, "trace-dev.apk", time.Unix(1700000000, 0), bytes.NewReader(payload))
+				http.ServeContent(w, r, "trace.apk", time.Unix(1700000000, 0), bytes.NewReader(payload))
 			})
 			defer srv.Close()
 
-			cli, err := NewClient(PairingRecord{Node: "n1", Channel: "dev", FP: fp, Addrs: []string{addr}, LastAddr: addr}, "tok-reset", "0.1.1-dev", "dev")
-			if err != nil {
-				t.Fatal(err)
-			}
+			cli, err := NewClient(PairingRecord{Node: "n1", Channel: "stable", FP: fp, Addrs: []string{addr}, LastAddr: addr}, "tok-reset", "0.1.1-dev", "stable")
+			testutil.NoError(t, err)
 			defer cli.Close()
 
 			updatesDir := filepath.Join(t.TempDir(), "updates")
-			if err := os.MkdirAll(updatesDir, 0o700); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, os.MkdirAll(updatesDir, 0o700))
 			// Seed a stale .part file to trigger Range on attempt 0.
 			partPath := filepath.Join(updatesDir, wantSHA[:16]+".apk.part")
-			if err := os.WriteFile(partPath, []byte("stale-partial-prefix"), 0o600); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, os.WriteFile(partPath, []byte("stale-partial-prefix"), 0o600))
 
 			apkPath, err := cli.DownloadMobileAPK(context.Background(), DownloadAPKOptions{
 				UpdatesDir:     updatesDir,
@@ -382,10 +371,8 @@ func TestDownloadMobileAPK409And416ResetFromZero(t *testing.T) {
 		})
 		defer srv.Close()
 
-		cli, err := NewClient(PairingRecord{Node: "n1", Channel: "dev", FP: fp, Addrs: []string{addr}, LastAddr: addr}, "tok-409", "0.1.1-dev", "dev")
-		if err != nil {
-			t.Fatal(err)
-		}
+		cli, err := NewClient(PairingRecord{Node: "n1", Channel: "stable", FP: fp, Addrs: []string{addr}, LastAddr: addr}, "tok-409", "0.1.1-dev", "stable")
+		testutil.NoError(t, err)
 		defer cli.Close()
 
 		updatesDir := filepath.Join(t.TempDir(), "updates")
@@ -423,14 +410,12 @@ func TestDownloadMobileAPKSHA256MismatchDeletesCorruptFile(t *testing.T) {
 
 		srv, addr, fp := startTestTLSServer(t, func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set(companionapi.HeaderAPKSHA256, wantSHA)
-			http.ServeContent(w, r, "trace-dev.apk", time.Unix(1700000000, 0), bytes.NewReader(badPayload))
+			http.ServeContent(w, r, "trace.apk", time.Unix(1700000000, 0), bytes.NewReader(badPayload))
 		})
 		defer srv.Close()
 
-		cli, err := NewClient(PairingRecord{Node: "n1", Channel: "dev", FP: fp, Addrs: []string{addr}, LastAddr: addr}, "tok-bad", "0.1.1-dev", "dev")
-		if err != nil {
-			t.Fatal(err)
-		}
+		cli, err := NewClient(PairingRecord{Node: "n1", Channel: "stable", FP: fp, Addrs: []string{addr}, LastAddr: addr}, "tok-bad", "0.1.1-dev", "stable")
+		testutil.NoError(t, err)
 		defer cli.Close()
 
 		updatesDir := filepath.Join(t.TempDir(), "updates")
@@ -453,14 +438,12 @@ func TestDownloadMobileAPKSHA256MismatchDeletesCorruptFile(t *testing.T) {
 		srv, addr, fp := startTestTLSServer(t, func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set(companionapi.HeaderAPKSHA256, wantSHA)
 			w.Header().Set("ETag", fmt.Sprintf(`"%s"`, wantSHA))
-			http.ServeContent(w, r, "trace-dev.apk", time.Unix(1700000000, 0), bytes.NewReader(goodPayload))
+			http.ServeContent(w, r, "trace.apk", time.Unix(1700000000, 0), bytes.NewReader(goodPayload))
 		})
 		defer srv.Close()
 
-		cli, err := NewClient(PairingRecord{Node: "n1", Channel: "dev", FP: fp, Addrs: []string{addr}, LastAddr: addr}, "tok-bad-prefix", "0.1.1-dev", "dev")
-		if err != nil {
-			t.Fatal(err)
-		}
+		cli, err := NewClient(PairingRecord{Node: "n1", Channel: "stable", FP: fp, Addrs: []string{addr}, LastAddr: addr}, "tok-bad-prefix", "0.1.1-dev", "stable")
+		testutil.NoError(t, err)
 		defer cli.Close()
 
 		updatesDir := filepath.Join(t.TempDir(), "updates")
@@ -468,9 +451,7 @@ func TestDownloadMobileAPKSHA256MismatchDeletesCorruptFile(t *testing.T) {
 		corruptPrefix := append([]byte(nil), goodPayload[:4096]...)
 		corruptPrefix[0] ^= 0xff
 		partPath := filepath.Join(updatesDir, wantSHA[:16]+".apk.part")
-		if err := os.WriteFile(partPath, corruptPrefix, 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.WriteFile(partPath, corruptPrefix, 0o600))
 
 		_, err = cli.DownloadMobileAPK(context.Background(), DownloadAPKOptions{
 			UpdatesDir:     updatesDir,
@@ -517,8 +498,8 @@ func TestProtocolMismatchExemptUpdateChannelAndWSEvent(t *testing.T) {
 			// Exempted from protocol equality check while strictly checking Bearer token.
 			_ = json.NewEncoder(w).Encode(companionapi.MobileUpdateResponse{
 				Available:      true,
-				Channel:        companionapi.ChannelDev,
-				PackageName:    companionapi.AndroidPackageDev,
+				Channel:        companionapi.ChannelStable,
+				PackageName:    companionapi.AndroidPackageStable,
 				VersionName:    "0.2.0-dev",
 				VersionCode:    190000002,
 				ABIs:           []string{"x86_64"},
@@ -531,7 +512,7 @@ func TestProtocolMismatchExemptUpdateChannelAndWSEvent(t *testing.T) {
 		case companionapi.PathMobileUpdateAPK:
 			w.Header().Set(companionapi.HeaderAPKSHA256, wantSHA)
 			w.Header().Set("ETag", fmt.Sprintf(`"%s"`, wantSHA))
-			http.ServeContent(w, r, "trace-dev.apk", time.Unix(1700000000, 0), bytes.NewReader(apkData))
+			http.ServeContent(w, r, "trace.apk", time.Unix(1700000000, 0), bytes.NewReader(apkData))
 		case companionapi.PathEvents:
 			hijackAndSendWSFrames(t, w, r, []companionapi.EventFrame{{
 				Type:      companionapi.EventMobileUpdateChanged,
@@ -544,10 +525,8 @@ func TestProtocolMismatchExemptUpdateChannelAndWSEvent(t *testing.T) {
 	})
 	defer srv.Close()
 
-	cli, err := NewClient(PairingRecord{Node: "n1", Channel: "dev", FP: fp, Addrs: []string{addr}, LastAddr: addr}, "tok-rescue", "0.1.1-dev", "dev")
-	if err != nil {
-		t.Fatal(err)
-	}
+	cli, err := NewClient(PairingRecord{Node: "n1", Channel: "stable", FP: fp, Addrs: []string{addr}, LastAddr: addr}, "tok-rescue", "0.1.1-dev", "stable")
+	testutil.NoError(t, err)
 	defer cli.Close()
 
 	// 1. Regular /status returns KindProtocolMismatch (UpdateSide="mobile").

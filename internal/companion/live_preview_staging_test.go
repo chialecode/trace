@@ -12,6 +12,7 @@ import (
 
 	"trace.invalid/trace/internal/companionapi"
 	"trace.invalid/trace/internal/service"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func TestSafeLivePartPathAllowsStagingRootAndBlocksTraversal(t *testing.T) {
@@ -22,9 +23,7 @@ func TestSafeLivePartPathAllowsStagingRootAndBlocksTraversal(t *testing.T) {
 	stagedItemDir := filepath.Join(stagingRoot, "0123456789abcdef")
 	outsideDir := filepath.Join(root, "outside")
 	for _, d := range []string{itemDir, stagedItemDir, outsideDir} {
-		if err := os.MkdirAll(d, 0o700); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.MkdirAll(d, 0o700))
 	}
 
 	itemPart := filepath.Join(itemDir, "part-001.mp4.part")
@@ -32,9 +31,7 @@ func TestSafeLivePartPathAllowsStagingRootAndBlocksTraversal(t *testing.T) {
 	outsidePart := filepath.Join(outsideDir, "part-001.mp4.part")
 	nonPart := filepath.Join(stagedItemDir, "part-001.mp4")
 	for _, p := range []string{itemPart, stagedPart, outsidePart, nonPart} {
-		if err := os.WriteFile(p, []byte("synthetic"), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.WriteFile(p, []byte("synthetic"), 0o600))
 	}
 
 	// 1. ItemDir .part allowed.
@@ -78,19 +75,13 @@ func TestLiveRecordingPreviewServesStagedPartWithoutPathLeak(t *testing.T) {
 	dataDir := filepath.Join(root, "data")
 	itemDir := filepath.Join(root, "hdd-cache", "bilibili", "1001", "lives", "staged_room")
 	stagedDir := filepath.Join(dataDir, "cache", "live-staging", "abcdef0123456789")
-	if err := os.MkdirAll(itemDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(stagedDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(itemDir, 0o700))
+	testutil.NoError(t, os.MkdirAll(stagedDir, 0o700))
 
 	initB, frags := buildSyntheticFMP4(2)
 	payload := append(append(append([]byte(nil), initB...), frags[0]...), frags[1]...)
 	stagedPartPath := filepath.Join(stagedDir, "part-001.mp4.part")
-	if err := os.WriteFile(stagedPartPath, payload, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(stagedPartPath, payload, 0o600))
 
 	const recKey = "bilibili:1001:334455"
 	wrapped.setPreview(recKey, service.LiveAccountState{
@@ -122,7 +113,7 @@ func TestLiveRecordingPreviewServesStagedPartWithoutPathLeak(t *testing.T) {
 
 	mgr, err := NewManager(ManagerOptions{
 		DataDir:            dataDir,
-		Channel:            companionapi.ChannelDev,
+		Channel:            companionapi.ChannelStable,
 		NodeName:           "StagingPreviewPC",
 		Version:            "0.2.0-dev",
 		Backend:            wrapped,
@@ -130,19 +121,13 @@ func TestLiveRecordingPreviewServesStagedPartWithoutPathLeak(t *testing.T) {
 		AdvertiseOverrides: []string{"127.0.0.1"},
 		SleepInhibitor:     &mockSleepInhibitor{},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer mgr.Shutdown(companionapi.ByeReasonExit)
 
 	port := pickFreeLoopbackPort(t)
-	if err := mgr.ApplySettings(true, port); err != nil {
-		t.Fatal(err)
-	}
-	_, token, err := mgr.Store().AddDevice("StagingPhone", "Pixel", "android", companionapi.ChannelDev, "127.0.0.1", time.Now())
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, mgr.ApplySettings(true, port))
+	_, token, err := mgr.Store().AddDevice("StagingPhone", "Pixel", "android", companionapi.ChannelStable, "127.0.0.1", time.Now())
+	testutil.NoError(t, err)
 	phone := newPinnedPhoneClient(mgr.Status().Fingerprint, fmt.Sprintf("https://127.0.0.1:%d", port))
 
 	// Direct fMP4 preview endpoint serves staged .part cleanly.

@@ -15,18 +15,15 @@ import (
 
 	"trace.invalid/trace/internal/library"
 	"trace.invalid/trace/internal/site"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func TestBilibiliHighTierAudioSidecarsDefragmentedAndVerified(t *testing.T) {
 	t.Parallel()
 	videoM4S, err := BuildSyntheticVideoM4S(30, 30)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	fallbackM4S, err := BuildSyntheticAudioM4S(47)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	flacM4S := buildSynthFragmentedAudioM4SWithCodec(t, "fLaC", 24)
 	dolbyM4S := buildSynthFragmentedAudioM4SWithCodec(t, "ec-3", 24)
 
@@ -191,9 +188,7 @@ func TestBilibiliHighTierAudioSidecarsDefragmentedAndVerified(t *testing.T) {
 			t.Fatal("expected error for corrupt non-MP4 high-tier sidecar")
 		}
 		item, ok, err := lib.GetItem("BV1bad0000003")
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		if ok {
 			if _, statErr := os.Stat(filepath.Join(item.ItemDir, "P01.audio-30251.m4a")); !os.IsNotExist(statErr) {
 				t.Fatalf("corrupt sidecar must not be committed to final path, statErr=%v", statErr)
@@ -205,13 +200,9 @@ func TestBilibiliHighTierAudioSidecarsDefragmentedAndVerified(t *testing.T) {
 func TestBilibiliVideoConflictReplaceCoverSniffSidecarDefragAndMissingFallback(t *testing.T) {
 	t.Parallel()
 	videoM4S, err := BuildSyntheticVideoM4S(30, 30)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	highAudioM4S, err := BuildSyntheticAudioM4S(47)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	pngCover := buildSynthPNG(t, 160, 120)
 
 	var base string
@@ -253,14 +244,10 @@ func TestBilibiliVideoConflictReplaceCoverSniffSidecarDefragAndMissingFallback(t
 
 	bvid := "BV1repl000001"
 	itemDir := filepath.Join(lib.CacheDir(), "bilibili", "2002", "videos", bvid)
-	if err := os.MkdirAll(itemDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(itemDir, 0o700))
 	oldCover := buildSynthJPEG(t, 64, 48)
 	oldCoverSum := sha256.Sum256(oldCover)
-	if err := os.WriteFile(filepath.Join(itemDir, "cover.jpg"), oldCover, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(filepath.Join(itemDir, "cover.jpg"), oldCover, 0o600))
 	localMeta, err := lib.SaveItem(itemDir, library.ItemMetadata{
 		Version:              1,
 		ID:                   bvid,
@@ -279,9 +266,7 @@ func TestBilibiliVideoConflictReplaceCoverSniffSidecarDefragAndMissingFallback(t
 		}},
 		Parts: []library.VideoPartRecord{{CID: 99, Page: 1, File: "P01.mp4"}},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	detail := site.VideoDetail{
 		BVID:   bvid,
@@ -379,15 +364,9 @@ func TestBilibiliDynamicStagedUpgradeAtSuffixLivePhotoMOVAndDowngradeGuard(t *te
 		dynID := "9001001"
 		itemDir := filepath.Join(lib.CacheDir(), "bilibili", "2003", "dynamics", dynID)
 		imgDir := filepath.Join(itemDir, "images")
-		if err := os.MkdirAll(imgDir, 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(imgDir, "01.jpg"), smallJPG, 0o600); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(imgDir, "02.png"), v1HighPNG, 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.MkdirAll(imgDir, 0o700))
+		testutil.NoError(t, os.WriteFile(filepath.Join(imgDir, "01.jpg"), smallJPG, 0o600))
+		testutil.NoError(t, os.WriteFile(filepath.Join(imgDir, "02.png"), v1HighPNG, 0o600))
 		sum1 := sha256.Sum256(smallJPG)
 		sum2 := sha256.Sum256(v1HighPNG)
 		prev, err := lib.SaveItem(itemDir, library.ItemMetadata{
@@ -404,9 +383,7 @@ func TestBilibiliDynamicStagedUpgradeAtSuffixLivePhotoMOVAndDowngradeGuard(t *te
 				{Role: "image", Path: "images/02.png", Bytes: int64(len(v1HighPNG)), SHA256: hex.EncodeToString(sum2[:]), Source: base + "/bfs/dyn/img2.png@640w.webp"},
 			},
 		})
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 
 		dyn := site.DynamicItem{
 			ID:        dynID,
@@ -493,12 +470,8 @@ func TestBilibiliVideoCoverV4UpgradeAndDowngradeProtection(t *testing.T) {
 
 	t.Run("upgrade_at_suffix_and_ext_mismatch", func(t *testing.T) {
 		dir := filepath.Join(lib.CacheDir(), "bilibili", "2004", "videos", "BV1cov0000001")
-		if err := os.MkdirAll(dir, 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(dir, "cover.jpg"), smallJPG, 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.MkdirAll(dir, 0o700))
+		testutil.NoError(t, os.WriteFile(filepath.Join(dir, "cover.jpg"), smallJPG, 0o600))
 		sum := sha256.Sum256(smallJPG)
 		meta := library.ItemMetadata{
 			Site:                 "bilibili",
@@ -527,12 +500,8 @@ func TestBilibiliVideoCoverV4UpgradeAndDowngradeProtection(t *testing.T) {
 
 	t.Run("reject_pixel_downgrade_keep_verified_v1", func(t *testing.T) {
 		dir := filepath.Join(lib.CacheDir(), "bilibili", "2004", "videos", "BV1cov0000002")
-		if err := os.MkdirAll(dir, 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(dir, "cover.png"), v1HighPNG, 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.MkdirAll(dir, 0o700))
+		testutil.NoError(t, os.WriteFile(filepath.Join(dir, "cover.png"), v1HighPNG, 0o600))
 		sum := sha256.Sum256(v1HighPNG)
 		meta := library.ItemMetadata{
 			Site:                 "bilibili",
@@ -560,13 +529,9 @@ func TestBilibiliVideoCoverV4UpgradeAndDowngradeProtection(t *testing.T) {
 func TestBilibiliAudioQuality192kDoesNotSetPermanentUpgradeAvailable(t *testing.T) {
 	t.Parallel()
 	videoM4S, err := BuildSyntheticVideoM4S(30, 30)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	aacM4S, err := BuildSyntheticAudioM4S(47)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	flacM4S := buildSynthFragmentedAudioM4SWithCodec(t, "fLaC", 24)
 
 	var base string
@@ -664,12 +629,8 @@ func TestBilibiliDynamicStagedUpgradePropagatesStopAndCancelWithoutStampingV4(t 
 			dynID := "9009001"
 			itemDir := filepath.Join(lib.CacheDir(), "bilibili", "2009", "dynamics", dynID)
 			imgDir := filepath.Join(itemDir, "images")
-			if err := os.MkdirAll(imgDir, 0o700); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(filepath.Join(imgDir, "01.jpg"), smallJPG, 0o600); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, os.MkdirAll(imgDir, 0o700))
+			testutil.NoError(t, os.WriteFile(filepath.Join(imgDir, "01.jpg"), smallJPG, 0o600))
 			prev, err := lib.SaveItem(itemDir, library.ItemMetadata{
 				Version:              1,
 				ID:                   "dynamic:" + dynID,
@@ -687,9 +648,7 @@ func TestBilibiliDynamicStagedUpgradePropagatesStopAndCancelWithoutStampingV4(t 
 					Source: base + "/bfs/dyn/stop.jpg@320w.webp",
 				}},
 			})
-			if err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, err)
 
 			dyn := site.DynamicItem{
 				ID:        dynID,
@@ -738,13 +697,9 @@ func TestBilibiliDynamicStagedUpgradePropagatesStopAndCancelWithoutStampingV4(t 
 func TestBilibiliUpgradeAudioPreferenceToggleAndDegradationProtection(t *testing.T) {
 	t.Parallel()
 	videoM4S, err := BuildSyntheticVideoM4S(30, 30)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	aacM4S, err := BuildSyntheticAudioM4S(47)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	flacFrag := buildSynthFragmentedAudioM4SWithCodec(t, "fLaC", 24)
 	dolbyFrag := buildSynthFragmentedAudioM4SWithCodec(t, "ec-3", 24)
 
@@ -753,16 +708,12 @@ func TestBilibiliUpgradeAudioPreferenceToggleAndDegradationProtection(t *testing
 		tmpDir := t.TempDir()
 		src := filepath.Join(tmpDir, "src.m4s")
 		dst := filepath.Join(tmpDir, "dst.m4a")
-		if err := os.WriteFile(src, raw, 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.WriteFile(src, raw, 0o600))
 		if _, err := DefragmentAudioM4SContext(context.Background(), src, dst); err != nil {
 			t.Fatal(err)
 		}
 		out, err := os.ReadFile(dst)
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		return out
 	}
 	flacProg := buildProgressiveSidecar(t, flacFrag)
@@ -952,18 +903,12 @@ func TestBilibiliUpgradeAudioPreferenceToggleAndDegradationProtection(t *testing
 			mgr.UpdateSettings(cfg)
 
 			itemDir := filepath.Join(lib.CacheDir(), "bilibili", "2101", "videos", tc.bvid)
-			if err := os.MkdirAll(itemDir, 0o700); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, os.MkdirAll(itemDir, 0o700))
 			oldMP4Bytes := []byte("ORIGINAL_LOCAL_1080P_MP4_" + tc.bvid)
 			oldMP4Sum := sha256.Sum256(oldMP4Bytes)
-			if err := os.WriteFile(filepath.Join(itemDir, "P01.mp4"), oldMP4Bytes, 0o600); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, os.WriteFile(filepath.Join(itemDir, "P01.mp4"), oldMP4Bytes, 0o600))
 			sideSum := sha256.Sum256(tc.localSidecarBytes)
-			if err := os.WriteFile(filepath.Join(itemDir, tc.localSidecarRel), tc.localSidecarBytes, 0o600); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, os.WriteFile(filepath.Join(itemDir, tc.localSidecarRel), tc.localSidecarBytes, 0o600))
 			audioName, _ := site.BilibiliAudioQualityInfo(tc.localAudioQuality)
 			if _, err := lib.SaveItem(itemDir, library.ItemMetadata{
 				Version:              1,
@@ -1039,13 +984,9 @@ func TestBilibiliUpgradeAudioPreferenceToggleAndDegradationProtection(t *testing
 func TestBilibiliMultiPartUpgradeSkipsDowngradedPartAndUpgradesBetterPart(t *testing.T) {
 	t.Parallel()
 	videoM4S, err := BuildSyntheticVideoM4S(30, 30)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	aacM4S, err := BuildSyntheticAudioM4S(47)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	cases := []struct {
 		name                string
@@ -1160,19 +1101,13 @@ func TestBilibiliMultiPartUpgradeSkipsDowngradedPartAndUpgradesBetterPart(t *tes
 			mgr.UpdateSettings(cfg)
 
 			itemDir := filepath.Join(lib.CacheDir(), "bilibili", "2102", "videos", tc.bvid)
-			if err := os.MkdirAll(itemDir, 0o700); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, os.MkdirAll(itemDir, 0o700))
 			p1Orig := []byte("LOCAL_P1_BYTES_" + tc.bvid)
 			p2Orig := []byte("LOCAL_P2_BYTES_" + tc.bvid)
 			p1Sum := sha256.Sum256(p1Orig)
 			p2Sum := sha256.Sum256(p2Orig)
-			if err := os.WriteFile(filepath.Join(itemDir, "P01.mp4"), p1Orig, 0o600); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(filepath.Join(itemDir, "P02.mp4"), p2Orig, 0o600); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, os.WriteFile(filepath.Join(itemDir, "P01.mp4"), p1Orig, 0o600))
+			testutil.NoError(t, os.WriteFile(filepath.Join(itemDir, "P02.mp4"), p2Orig, 0o600))
 			if _, err := lib.SaveItem(itemDir, library.ItemMetadata{
 				Version:              1,
 				ID:                   "video:" + tc.bvid,
@@ -1219,13 +1154,9 @@ func TestBilibiliMultiPartUpgradeSkipsDowngradedPartAndUpgradesBetterPart(t *tes
 			}
 
 			p1After, err := os.ReadFile(filepath.Join(itemDir, "P01.mp4"))
-			if err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, err)
 			p2After, err := os.ReadFile(filepath.Join(itemDir, "P02.mp4"))
-			if err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, err)
 			if tc.wantP1Untouched {
 				if string(p1After) != string(p1Orig) {
 					t.Fatal("downgraded P1 media file was modified")

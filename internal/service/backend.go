@@ -114,7 +114,6 @@ type Backend struct {
 	maxPreviewBytes             int64
 	corruptFiles                []string
 	updateHistory               *update.HistoryStore
-	installedDevVersion         func() string
 	autostartReg                AutostartRegistry
 	autostartExePath            string
 	autostartVersion            string

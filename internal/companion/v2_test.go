@@ -29,6 +29,7 @@ import (
 	"trace.invalid/trace/internal/site"
 	"trace.invalid/trace/internal/site/bilibili"
 	"trace.invalid/trace/internal/subscription"
+	"trace.invalid/trace/internal/testutil"
 )
 
 // ---- Helpers for fake sleep inhibitor, fake mDNS socket, synthetic fMP4, and live preview backend wrapper ----
@@ -240,7 +241,7 @@ func TestMDNSAdvertiserWireInterfaceFilteringAndNoSecretLeak(t *testing.T) {
 	fakeSock := newFakeMDNSSocket()
 	mgr, err := NewManager(ManagerOptions{
 		DataDir:         root,
-		Channel:         companionapi.ChannelDev,
+		Channel:         companionapi.ChannelStable,
 		NodeName:        "DeskPC",
 		Version:         "0.2.0-dev",
 		Backend:         backend,
@@ -254,9 +255,7 @@ func TestMDNSAdvertiserWireInterfaceFilteringAndNoSecretLeak(t *testing.T) {
 			}}, nil
 		},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer mgr.Shutdown(companionapi.ByeReasonExit)
 
 	port := pickFreeLoopbackPort(t)
@@ -277,7 +276,7 @@ func TestMDNSAdvertiserWireInterfaceFilteringAndNoSecretLeak(t *testing.T) {
 		t.Fatalf("expected initial mDNS announcement packet")
 	}
 	initPkt := pkts[0].payload
-	if !bytes.Contains(initPkt, []byte("_trace-companion")) || !bytes.Contains(initPkt, []byte("node="+mgr.Store().NodeID())) || !bytes.Contains(initPkt, []byte("channel=dev")) || !bytes.Contains(initPkt, []byte("proto=1")) || !bytes.Contains(initPkt, []byte("v=0.2.0-dev")) {
+	if !bytes.Contains(initPkt, []byte("_trace-companion")) || !bytes.Contains(initPkt, []byte("node="+mgr.Store().NodeID())) || !bytes.Contains(initPkt, []byte("channel=stable")) || !bytes.Contains(initPkt, []byte("proto=1")) || !bytes.Contains(initPkt, []byte("v=0.2.0-dev")) {
 		t.Fatalf("initial mDNS announcement missing expected DNS-SD records: %q", string(initPkt))
 	}
 
@@ -362,7 +361,7 @@ func TestSleepInhibitorLifecycleAndClientTransitions(t *testing.T) {
 	inhib := &mockSleepInhibitor{}
 	mgr, err := NewManager(ManagerOptions{
 		DataDir:            root,
-		Channel:            companionapi.ChannelDev,
+		Channel:            companionapi.ChannelStable,
 		NodeName:           "SleepPC",
 		Version:            "0.2.0-dev",
 		Backend:            backend,
@@ -370,18 +369,14 @@ func TestSleepInhibitorLifecycleAndClientTransitions(t *testing.T) {
 		AdvertiseOverrides: []string{"127.0.0.1"},
 		SleepInhibitor:     inhib,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	port := pickFreeLoopbackPort(t)
 	if err := mgr.ApplySettings(true, port); err != nil {
 		t.Fatalf("ApplySettings(true): %v", err)
 	}
-	_, token, err := mgr.Store().AddDevice("Phone", "Pixel", "android", companionapi.ChannelDev, "127.0.0.1", time.Now())
-	if err != nil {
-		t.Fatal(err)
-	}
+	_, token, err := mgr.Store().AddDevice("Phone", "Pixel", "android", companionapi.ChannelStable, "127.0.0.1", time.Now())
+	testutil.NoError(t, err)
 	fp := mgr.Status().Fingerprint
 	phone := newPinnedPhoneClient(fp, fmt.Sprintf("https://127.0.0.1:%d", port))
 
@@ -438,16 +433,12 @@ func TestSleepInhibitorLifecycleAndClientTransitions(t *testing.T) {
 	// 8. Re-enable preventSleep -> activates; disable companion -> immediately clears!
 	mgr.SetPreventSleep(true)
 	waitSleep(true)
-	if err := mgr.ApplySettings(false, port); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, mgr.ApplySettings(false, port))
 	_ = ws3.Close()
 	waitSleep(false)
 
 	// 9. Re-enable + connect ws4 -> activates; Shutdown clears and closes inhibitor!
-	if err := mgr.ApplySettings(true, port); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, mgr.ApplySettings(true, port))
 	ws4 := phone.dialWS(t, companionapi.PathEvents, token)
 	defer ws4.Close()
 	waitSleep(true)
@@ -469,9 +460,7 @@ func TestLiveRecordingPreviewRangeHLSStreamAndLockFreeRename(t *testing.T) {
 
 	wrapped := &livePreviewBackendWrapper{BackendAPI: baseBackend}
 	itemDir := filepath.Join(root, "live_item")
-	if err := os.MkdirAll(itemDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(itemDir, 0o700))
 	partPath := filepath.Join(itemDir, "part-001.mp4.part")
 	initBytes, frags := buildSyntheticFMP4(3)
 	// Write init + 2 complete fragments + 1 incomplete trailing moof header (must NOT be served!).
@@ -479,9 +468,7 @@ func TestLiveRecordingPreviewRangeHLSStreamAndLockFreeRename(t *testing.T) {
 	committedTwo := append(append([]byte(nil), initBytes...), frags[0]...)
 	committedTwo = append(committedTwo, frags[1]...)
 	diskInitial := append(append([]byte(nil), committedTwo...), incompleteTail...)
-	if err := os.WriteFile(partPath, diskInitial, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(partPath, diskInitial, 0o600))
 
 	const recKey = "bilibili:1001:223344"
 	acct := service.LiveAccountState{
@@ -534,7 +521,7 @@ func TestLiveRecordingPreviewRangeHLSStreamAndLockFreeRename(t *testing.T) {
 
 	mgr, err := NewManager(ManagerOptions{
 		DataDir:            filepath.Join(root, "data"),
-		Channel:            companionapi.ChannelDev,
+		Channel:            companionapi.ChannelStable,
 		NodeName:           "LivePC",
 		Version:            "0.2.0-dev",
 		Backend:            wrapped,
@@ -542,19 +529,13 @@ func TestLiveRecordingPreviewRangeHLSStreamAndLockFreeRename(t *testing.T) {
 		AdvertiseOverrides: []string{"127.0.0.1"},
 		SleepInhibitor:     &mockSleepInhibitor{},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer mgr.Shutdown(companionapi.ByeReasonExit)
 
 	port := pickFreeLoopbackPort(t)
-	if err := mgr.ApplySettings(true, port); err != nil {
-		t.Fatal(err)
-	}
-	_, token, err := mgr.Store().AddDevice("Phone", "Pixel", "android", companionapi.ChannelDev, "127.0.0.1", time.Now())
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, mgr.ApplySettings(true, port))
+	_, token, err := mgr.Store().AddDevice("Phone", "Pixel", "android", companionapi.ChannelStable, "127.0.0.1", time.Now())
+	testutil.NoError(t, err)
 	fp := mgr.Status().Fingerprint
 	phone := newPinnedPhoneClient(fp, fmt.Sprintf("https://127.0.0.1:%d", port))
 
@@ -627,7 +608,7 @@ func TestLiveRecordingPreviewRangeHLSStreamAndLockFreeRename(t *testing.T) {
 	streamReq, _ := http.NewRequestWithContext(streamCtx, http.MethodGet, phone.baseURL+companionapi.LiveRecordingPreviewPath(recKey)+"?mode=stream", nil)
 	streamReq.Header.Set("Authorization", "Bearer "+token)
 	streamReq.Header.Set(companionapi.HeaderProtocol, companionapi.ProtocolVersion)
-	streamReq.Header.Set(companionapi.HeaderChannel, companionapi.ChannelDev)
+	streamReq.Header.Set(companionapi.HeaderChannel, companionapi.ChannelStable)
 	streamResp, err := phone.httpCli.Do(streamReq)
 	if err != nil {
 		t.Fatalf("GET preview?mode=stream: %v", err)
@@ -724,9 +705,7 @@ func TestV2LoopbackClientAndProxyEndToEnd(t *testing.T) {
 	root := t.TempDir()
 	dataDir := filepath.Join(root, "data")
 	cacheDir := filepath.Join(root, "cache")
-	if err := os.MkdirAll(dataDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(dataDir, 0o700))
 
 	const (
 		sentinelCookie    = "SENTINEL_V2_SESSDATA_COOKIE_777"
@@ -755,17 +734,15 @@ func TestV2LoopbackClientAndProxyEndToEnd(t *testing.T) {
 		}},
 	}
 	rawSeed, _ := json.Marshal(seedConflict)
-	if err := os.WriteFile(filepath.Join(dataDir, "cache-conflicts.json"), rawSeed, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(filepath.Join(dataDir, "cache-conflicts.json"), rawSeed, 0o600))
 
 	biliRT := &v2SynthBiliRT{}
 	loc := appdirs.Locations{
 		Mode:            "portable",
-		Channel:         "dev",
-		AppName:         "trace-dev",
-		DisplayName:     "TRACE Dev",
-		Identifier:      "app.desktop.trace-dev",
+		Channel:         "stable",
+		AppName:         "trace",
+		DisplayName:     "TRACE",
+		Identifier:      "app.desktop.trace",
 		DataDir:         dataDir,
 		DefaultCacheDir: cacheDir,
 		CredentialsDir:  filepath.Join(dataDir, "credentials"),
@@ -872,7 +849,7 @@ func TestV2LoopbackClientAndProxyEndToEnd(t *testing.T) {
 	inhib := &mockSleepInhibitor{}
 	mgr, err := NewManager(ManagerOptions{
 		DataDir:            dataDir,
-		Channel:            companionapi.ChannelDev,
+		Channel:            companionapi.ChannelStable,
 		NodeName:           "V2Desktop",
 		Version:            "0.2.0-dev",
 		Backend:            wrapped,
@@ -885,32 +862,24 @@ func TestV2LoopbackClientAndProxyEndToEnd(t *testing.T) {
 			fmt.Fprintf(&logBuf, f+"\n", a...)
 		},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer mgr.Shutdown(companionapi.ByeReasonExit)
 
 	port := pickFreeLoopbackPort(t)
 	mgr.SetPreventSleep(true)
-	if err := mgr.ApplySettings(true, port); err != nil {
-		t.Fatal(err)
-	}
-	_, token, err := mgr.Store().AddDevice("PhoneV2", "Pixel 9", "android", companionapi.ChannelDev, "127.0.0.1", time.Now())
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, mgr.ApplySettings(true, port))
+	_, token, err := mgr.Store().AddDevice("PhoneV2", "Pixel 9", "android", companionapi.ChannelStable, "127.0.0.1", time.Now())
+	testutil.NoError(t, err)
 	addr := fmt.Sprintf("127.0.0.1:%d", port)
 	cli, err := companionclient.NewClient(companionclient.PairingRecord{
 		Node:     mgr.Store().NodeID(),
 		Name:     "V2Desktop",
-		Channel:  companionapi.ChannelDev,
+		Channel:  companionapi.ChannelStable,
 		FP:       mgr.Status().Fingerprint,
 		Addrs:    []string{addr},
 		LastAddr: addr,
-	}, token, "0.2.0-dev", companionapi.ChannelDev)
-	if err != nil {
-		t.Fatal(err)
-	}
+	}, token, "0.2.0-dev", companionapi.ChannelStable)
+	testutil.NoError(t, err)
 	defer cli.Close()
 
 	ctx := context.Background()
@@ -1090,21 +1059,15 @@ func TestV2LoopbackClientAndProxyEndToEnd(t *testing.T) {
 	proxy, err := companionclient.NewMediaProxy(cli.HTTPClient(), func() (string, string, string, string, bool) {
 		return cli.ActiveBaseURL(), cli.Token(), cli.AppVersion(), cli.Channel(), true
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer proxy.Close()
 
 	previewURL, ticket1, err := proxy.IssueLivePreviewTicket(liveRecKey)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	reqP, _ := http.NewRequest(http.MethodGet, previewURL, nil)
 	reqP.Header.Set("Range", "bytes=0-31")
 	respP, err := http.DefaultClient.Do(reqP)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	bodyP, _ := io.ReadAll(respP.Body)
 	respP.Body.Close()
 	if respP.StatusCode != http.StatusPartialContent || !bytes.Equal(bodyP, livePayload[:32]) {
@@ -1113,13 +1076,9 @@ func TestV2LoopbackClientAndProxyEndToEnd(t *testing.T) {
 	proxy.RevokeTicket(ticket1)
 
 	hlsURL, ticket2, err := proxy.IssueLivePreviewHLSTicket(liveRecKey)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	respM3U8, err := http.Get(hlsURL)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	m3u8Bytes, _ := io.ReadAll(respM3U8.Body)
 	respM3U8.Body.Close()
 	if respM3U8.StatusCode != http.StatusOK || !strings.Contains(string(m3u8Bytes), "preview?part=1&t=") {

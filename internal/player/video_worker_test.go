@@ -5,6 +5,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"trace.invalid/trace/internal/testutil"
 )
 
 // slowDecoder makes every video decode take delay, as software decoding of a
@@ -41,9 +43,7 @@ func TestAdvanceNeverDecodesOnTheUIThread(t *testing.T) {
 	dec := &slowDecoder{SynthDecoder: NewSynthDecoder(64, 36, 30*time.Second, 30), delay: 150 * time.Millisecond}
 	c := NewController(Options{AudioSink: NewNullAudioSink()})
 	defer c.Close()
-	if err := c.LoadDecoder("slow.mp4", dec); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, c.LoadDecoder("slow.mp4", dec))
 	notified := make(chan struct{}, 8)
 	c.SetFrameNotify(func() { notified <- struct{}{} })
 
@@ -64,9 +64,7 @@ func TestAdvanceNeverDecodesOnTheUIThread(t *testing.T) {
 	// Paused seek: the frame arrives later, with a redraw request.
 	c.Pause()
 	start := time.Now()
-	if err := c.Seek(12); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, c.Seek(12))
 	if took := time.Since(start); took > 200*time.Millisecond+dec.delay {
 		t.Fatalf("Seek waited %v", took)
 	}
@@ -94,9 +92,7 @@ func TestStaleFramesAreDroppedAndShownBufferIsNotReused(t *testing.T) {
 	dec := &slowDecoder{SynthDecoder: NewSynthDecoder(64, 36, 30*time.Second, 30), delay: 20 * time.Millisecond}
 	c := NewController(Options{AudioSink: NewNullAudioSink()})
 	defer c.Close()
-	if err := c.LoadDecoder("slow.mp4", dec); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, c.LoadDecoder("slow.mp4", dec))
 	w := c.worker
 	w.mu.Lock()
 	initialShown := w.shown

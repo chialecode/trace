@@ -1,11 +1,15 @@
 //go:build windows
 
-package download
+package diskspace
 
-import "golang.org/x/sys/windows"
+import (
+	"errors"
 
-func getFreeDiskBytesForHLS(dir string) (uint64, error) {
-	target := nearestExistingDirForDisk(dir)
+	"golang.org/x/sys/windows"
+)
+
+func Available(dir, caller string) (uint64, error) {
+	target := NearestExistingDir(dir)
 	ptr, err := windows.UTF16PtrFromString(target)
 	if err != nil {
 		return 0, err
@@ -15,4 +19,8 @@ func getFreeDiskBytesForHLS(dir string) (uint64, error) {
 		return 0, err
 	}
 	return freeBytesAvailable, nil
+}
+
+func IsFull(err error) bool {
+	return errors.Is(err, windows.ERROR_DISK_FULL) || errors.Is(err, windows.ERROR_HANDLE_DISK_FULL)
 }

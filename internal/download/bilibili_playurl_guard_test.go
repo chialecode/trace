@@ -18,6 +18,7 @@ import (
 	"trace.invalid/trace/internal/library"
 	"trace.invalid/trace/internal/settings"
 	"trace.invalid/trace/internal/site"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func TestBilibiliPreDownloadPreviewDurationGuardInVideoAndReplace(t *testing.T) {
@@ -103,14 +104,10 @@ func TestBilibiliPreDownloadPreviewDurationGuardInVideoAndReplace(t *testing.T) 
 	// 2. Replace path (executeBilibiliVideoConflictReplace) also rejects truncated preview before downloading
 	//    and keeps the verified local V1 file intact.
 	itemDir := filepath.Join(libStore.CacheDir(), "bilibili", "901", "videos", "BV1prev000002")
-	if err := os.MkdirAll(itemDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(itemDir, 0o700))
 	v1Path := filepath.Join(itemDir, "P01.mp4")
 	v1Body := []byte("VERIFIED_FULL_V1_MP4")
-	if err := os.WriteFile(v1Path, v1Body, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(v1Path, v1Body, 0o600))
 	v1Sum := sha256.Sum256(v1Body)
 	v1Meta := library.ItemMetadata{
 		Version:  1,
@@ -405,13 +402,9 @@ func TestBilibiliUpgrade4KSDRBeats1080pHDRAndRefusesDowngrade(t *testing.T) {
 
 	seedLocal := func(bvid string, qn, w, h int) string {
 		dir := filepath.Join(libStore.CacheDir(), "bilibili", "903", "videos", bvid)
-		if err := os.MkdirAll(dir, 0o700); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.MkdirAll(dir, 0o700))
 		body := []byte("SEED_" + bvid)
-		if err := os.WriteFile(filepath.Join(dir, "P01.mp4"), body, 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.WriteFile(filepath.Join(dir, "P01.mp4"), body, 0o600))
 		sum := sha256.Sum256(body)
 		if _, err := libStore.SaveItem(dir, library.ItemMetadata{
 			Version: 1, Site: "bilibili", Kind: "video", ID: "video:" + bvid, Status: "complete",
@@ -544,13 +537,9 @@ func TestBilibiliUpgradePreservesLocalVideoAboveCapWithoutUnwantedVideoUpgrade(t
 
 	seedLocal := func(bvid string, qn, w, h int) string {
 		dir := filepath.Join(libStore.CacheDir(), "bilibili", "904", "videos", bvid)
-		if err := os.MkdirAll(dir, 0o700); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.MkdirAll(dir, 0o700))
 		body := []byte("SEED_" + bvid)
-		if err := os.WriteFile(filepath.Join(dir, "P01.mp4"), body, 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.WriteFile(filepath.Join(dir, "P01.mp4"), body, 0o600))
 		sum := sha256.Sum256(body)
 		if _, err := libStore.SaveItem(dir, library.ItemMetadata{
 			Version: 1, Site: "bilibili", Kind: "video", ID: "video:" + bvid, Status: "complete",

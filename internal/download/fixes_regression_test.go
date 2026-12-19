@@ -22,6 +22,7 @@ import (
 	"github.com/Eyevinn/mp4ff/mp4"
 	"trace.invalid/trace/internal/library"
 	"trace.invalid/trace/internal/site"
+	"trace.invalid/trace/internal/testutil"
 )
 
 // Live-photo motion clips must stay under a temporary *.part name until
@@ -83,18 +84,14 @@ func TestLivePhotoMotionStagedBeforeFinalRename(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	if err := mgr.Start(ctx); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, mgr.Start(ctx))
 	defer mgr.Stop()
 
 	// 1. Broken motion clip must never materialize as final images/01_live.mp4.
 	serveBroken.Store(true)
 	checkNames := watchNames(t, lib.CacheDir())
 	tBroken, err := mgr.EnqueueDynamic(ctx, DynamicEnqueueRequest{DynamicID: "900000001"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	waitForTaskStatus(t, mgr, tBroken.TaskID, "partial", 5*time.Second)
 	checkNames()
 	if meta, ok, err := lib.GetItem("dynamic:900000001"); err != nil || !ok {
@@ -107,9 +104,7 @@ func TestLivePhotoMotionStagedBeforeFinalRename(t *testing.T) {
 	serveBroken.Store(false)
 	checkValidNames := watchNames(t, lib.CacheDir())
 	tOK, err := mgr.EnqueueDynamic(ctx, DynamicEnqueueRequest{DynamicID: "900000002"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	waitForTaskStatus(t, mgr, tOK.TaskID, "completed", 5*time.Second)
 	checkValidNames()
 	meta, ok, err := lib.GetItem("dynamic:900000002")
@@ -176,15 +171,11 @@ func TestOriginalURLsNetworkFailureDoesNotPoisonTaskStatus(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	if err := mgr.Start(ctx); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, mgr.Start(ctx))
 	defer mgr.Stop()
 
 	task, err := mgr.EnqueueDouyinWork(ctx, DouyinWorkEnqueueRequest{AwemeID: awemeID})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	done := waitForTaskStatus(t, mgr, task.TaskID, "completed", 8*time.Second)
 	// Wait for the worker to exit runTask so saveTaskProgress -> emitUpdate("completed") has returned.
 	if err := mgr.WaitTasks(ctx, task.TaskID); err != nil {
@@ -311,9 +302,7 @@ func TestDownloadStreamRefreshPropagatesAuthRequiredAndPausesConcurrentSiteTasks
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	defer close(siblingRelease)
-	if err := mgr.Start(ctx); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, mgr.Start(ctx))
 	defer mgr.Stop()
 
 	detail := func(bvid string) *site.VideoDetail {
@@ -324,13 +313,9 @@ func TestDownloadStreamRefreshPropagatesAuthRequiredAndPausesConcurrentSiteTasks
 		}
 	}
 	t1, err := mgr.EnqueueVideo(ctx, VideoEnqueueRequest{BVID: "BV1authSib01", Detail: detail("BV1authSib01")})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	t2, err := mgr.EnqueueVideo(ctx, VideoEnqueueRequest{BVID: "BV1authExp02", Detail: detail("BV1authExp02")})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	done2 := waitForTaskStatus(t, mgr, t2[0].TaskID, "paused", 6*time.Second)
 	if done2.PauseReason != "auth_required" || done2.ErrorKind != site.ErrKindAuthRequired {
@@ -434,16 +419,12 @@ func TestDouyinNoteCoverErrorsNotSwallowedAndSharedPlanRefresh(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	if err := mgr.Start(ctx); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, mgr.Start(ctx))
 	defer mgr.Stop()
 
 	// Run Case A.
 	tRisk, err := mgr.EnqueueDouyinWork(ctx, DouyinWorkEnqueueRequest{AwemeID: noteRisk})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	stRisk := waitForTaskStatus(t, mgr, tRisk.TaskID, "paused", 5*time.Second)
 	if stRisk.PauseReason != "risk_control" || pageHitsAfterRisk.Load() != 0 {
 		t.Fatalf("cover 412 did not stop note immediately: status=%+v pageHits=%d", stRisk, pageHitsAfterRisk.Load())
@@ -451,9 +432,7 @@ func TestDouyinNoteCoverErrorsNotSwallowedAndSharedPlanRefresh(t *testing.T) {
 
 	// Run Case B.
 	tCov, err := mgr.EnqueueDouyinWork(ctx, DouyinWorkEnqueueRequest{AwemeID: noteMissingCover})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	waitForTaskStatus(t, mgr, tCov.TaskID, "partial", 5*time.Second)
 	metaCov, ok, err := lib.GetItem("douyin:dynamic:" + noteMissingCover)
 	if err != nil || !ok || metaCov.Status != "partial" {
@@ -471,9 +450,7 @@ func TestDouyinNoteCoverErrorsNotSwallowedAndSharedPlanRefresh(t *testing.T) {
 
 	// Run Case C.
 	tRef, err := mgr.EnqueueDouyinWork(ctx, DouyinWorkEnqueueRequest{AwemeID: noteSharedRefresh})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	waitForTaskStatus(t, mgr, tRef.TaskID, "completed", 5*time.Second)
 	if got := planner.callCount(noteSharedRefresh); got != 2 {
 		t.Fatalf("expected 1 enqueue + 1 shared refresh (total 2 calls), got %d", got)
@@ -487,9 +464,7 @@ func TestLockItemIsContextCancellableAndEvictsUnusedKeys(t *testing.T) {
 	mgr, _, _ := setupDownloadEnv(t, http.NewServeMux(), 1)
 
 	unlock1, err := mgr.lockItem(context.Background(), "BV1lock0001")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	cancelCtx, cancel := context.WithCancel(context.Background())
 	errCh := make(chan error, 1)
@@ -566,12 +541,8 @@ func TestCleanTaskPartFilesRemovesCompletedTempStagingOnly(t *testing.T) {
 	dir := t.TempDir()
 	tempStream := filepath.Join(dir, ".trace-P01.video-80-7.m4s")
 	finalMP4 := filepath.Join(dir, "P01.mp4")
-	if err := os.WriteFile(tempStream, []byte("temp-m4s"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(finalMP4, []byte("final-mp4"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(tempStream, []byte("temp-m4s"), 0o600))
+	testutil.NoError(t, os.WriteFile(finalMP4, []byte("final-mp4"), 0o600))
 
 	cleanTaskPartFiles(Task{
 		ItemDir: dir,
@@ -603,13 +574,9 @@ func TestPauseForSiteAndPauseAllEmitTaskUpdates(t *testing.T) {
 	}
 
 	bTask, err := mgr.enqueueSingleTask(Task{Site: "bilibili", Kind: "video", TargetID: "BV1emit0001", Page: 1})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	dTask, err := mgr.enqueueSingleTask(Task{Site: "douyin", Kind: "video", TargetID: "7399000000000000301", Page: 1})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	mgr.PauseForSite(site.Bilibili, "auth_required", "已暂停")
 	mu.Lock()
@@ -647,9 +614,7 @@ func TestSanitizeMediaEndpointAndRejectUnknownAudio(t *testing.T) {
 	}
 
 	badPath := filepath.Join(t.TempDir(), "unknown.bin")
-	if err := os.WriteFile(badPath, []byte{0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08}, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(badPath, []byte{0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08}, 0o600))
 	if ext, err := sniffAudioExtension(badPath, "application/octet-stream"); err == nil {
 		t.Fatalf("expected unknown binary audio payload to be rejected, got ext=%q", ext)
 	}
@@ -673,9 +638,7 @@ func TestMovedCoverNotRedownloadedWhenAllowMovedFilesEnabled(t *testing.T) {
 	lib.SetAllowMovedFiles(true)
 
 	itemDir := filepath.Join(lib.CacheDir(), "bilibili", "999", "videos", "BV1CovMv001")
-	if err := os.MkdirAll(itemDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(itemDir, 0o700))
 	meta := library.ItemMetadata{
 		Version: 1, Site: "bilibili", Kind: "video", ID: "video:BV1CovMv001",
 		Status: "partial", Title: "Moved Cover", ItemDir: itemDir,
@@ -694,9 +657,7 @@ func TestMovedCoverNotRedownloadedWhenAllowMovedFilesEnabled(t *testing.T) {
 	}
 
 	// Simulate remote rclone move removing cover.jpg from local disk.
-	if err := os.Remove(filepath.Join(itemDir, "cover.jpg")); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.Remove(filepath.Join(itemDir, "cover.jpg")))
 
 	// P2 must recognize cover.jpg was already completed and moved away.
 	if err := mgr.saveVideoCover(context.Background(), &task, &meta, srv.URL+"/media/cover.jpg", cfg); err != nil {
@@ -798,18 +759,12 @@ func TestUpgradeNetworkExhaustionPausesAndRecordsAttempts(t *testing.T) {
 	mgr.UpdateSettings(cfg)
 
 	itemDir := filepath.Join(lib.CacheDir(), "bilibili", "300", "videos", "BV1upgNet001")
-	if err := os.MkdirAll(itemDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(itemDir, 0o700))
 	vBytes, err := BuildSyntheticVideoM4S(30, 30)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	p1Path := filepath.Join(itemDir, "P01.mp4")
 	sum, err := DefragmentFMP4Bytes(vBytes, p1Path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if _, err := lib.SaveItem(itemDir, library.ItemMetadata{
 		Version: 1, Site: "bilibili", Kind: "video", ID: "video:BV1upgNet001", Status: "complete",
 		Title: "Upgrade Net Pause", ItemDir: itemDir, Author: library.ItemAuthor{Mid: 300, Name: "UP"},
@@ -822,15 +777,11 @@ func TestUpgradeNetworkExhaustionPausesAndRecordsAttempts(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	if err := mgr.Start(ctx); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, mgr.Start(ctx))
 	defer mgr.Stop()
 
 	upgTask, err := mgr.Upgrade(ctx, "BV1upgNet001")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	paused := waitForTaskStatus(t, mgr, upgTask.TaskID, "paused", 6*time.Second)
 	if paused.PauseReason != "network" {
 		t.Fatalf("expected upgrade task paused(network), got %+v", paused)
@@ -839,9 +790,7 @@ func TestUpgradeNetworkExhaustionPausesAndRecordsAttempts(t *testing.T) {
 		t.Fatalf("expected child retry attempts propagated to parent task, got %d", len(paused.Attempts))
 	}
 	var dbAttempts int
-	if err := mgr.db.QueryRow(`SELECT COUNT(*) FROM task_attempts WHERE task_id = ?`, upgTask.TaskID).Scan(&dbAttempts); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, mgr.db.QueryRow(`SELECT COUNT(*) FROM task_attempts WHERE task_id = ?`, upgTask.TaskID).Scan(&dbAttempts))
 	if dbAttempts < 5 {
 		t.Fatalf("expected >=5 rows in task_attempts for parent upgrade task, got %d", dbAttempts)
 	}
@@ -953,16 +902,12 @@ func TestCacheDouyinOriginalAllowsPublicRedirectsAndRejectsUnsafeRedirects(t *te
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	if err := mgr.Start(ctx); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, mgr.Start(ctx))
 	defer mgr.Stop()
 
 	// Public HTTPS 443 edge redirect on chunk 2 succeeds as original.
 	tk1, err := mgr.EnqueueDouyinWork(ctx, DouyinWorkEnqueueRequest{AwemeID: "7399000000000000201"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	done1 := waitForTaskStatus(t, mgr, tk1.TaskID, "completed", 8*time.Second)
 	if !sawPublicEdge.Load() {
 		t.Fatal("expected chunk 2 to follow public HTTPS redirect to edge-vendor.example-cdn.net")
@@ -978,9 +923,7 @@ func TestCacheDouyinOriginalAllowsPublicRedirectsAndRejectsUnsafeRedirects(t *te
 	// Unsafe plain-HTTP redirect on chunk 2 stays blocked, discards orig, and falls back cleanly to smaller VideoURLs.
 	unsafeChunk2.Store(true)
 	tk2, err := mgr.EnqueueDouyinWork(ctx, DouyinWorkEnqueueRequest{AwemeID: "7399000000000000202"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	done2 := waitForTaskStatus(t, mgr, tk2.TaskID, "completed", 8*time.Second)
 	item2, ok, err := lib.GetItem(done2.ItemKey)
 	if err != nil || !ok || item2.DouyinVideo == nil || item2.DouyinVideo.Gear != "normal_1080_0" {
@@ -1050,15 +993,11 @@ func TestOriginalURLsPartialChunkFailureFallsBackToSmallerVideoURLsWithoutPoison
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	if err := mgr.Start(ctx); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, mgr.Start(ctx))
 	defer mgr.Stop()
 
 	task, err := mgr.EnqueueDouyinWork(ctx, DouyinWorkEnqueueRequest{AwemeID: awemeID})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	done := waitForTaskStatus(t, mgr, task.TaskID, "completed", 8*time.Second)
 	if origSeg2Hits.Load() < 5 {
 		t.Fatalf("expected OriginalURLs chunk 2 to exhaust 5 retries before fallback, got %d hits", origSeg2Hits.Load())
@@ -1144,9 +1083,7 @@ func TestPrePoisonedDouyinTaskRetriesCleanlyWhenPartFileMissing(t *testing.T) {
 	mgr.RegisterWorkPlanner(planner)
 
 	itemDir := filepath.Join(lib.CacheDir(), "douyin", site.DouyinAuthorDir(secUID), "works", awemeID)
-	if err := os.MkdirAll(itemDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(itemDir, 0o700))
 	poisonedFiles, _ := json.Marshal([]TaskFileProgress{
 		{Owned: true, Role: "video", Path: "video.mp4", Status: "failed", DownloadedBytes: 8388608, TotalBytes: 46636542},
 	})
@@ -1169,9 +1106,7 @@ func TestPrePoisonedDouyinTaskRetriesCleanlyWhenPartFileMissing(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	if err := mgr.Start(ctx); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, mgr.Start(ctx))
 	defer mgr.Stop()
 
 	res, err := mgr.RetryActionable(map[string]bool{"douyin": true})

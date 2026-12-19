@@ -24,6 +24,7 @@ import (
 	"trace.invalid/trace/internal/site/douyin"
 	"trace.invalid/trace/internal/site/weibo"
 	"trace.invalid/trace/internal/site/x"
+	"trace.invalid/trace/internal/testutil"
 )
 
 type stubQueueJobStrategy struct {
@@ -200,9 +201,7 @@ func TestCacheQueueStrategyDispatchAndPolicies(t *testing.T) {
 			Desktop:          NewMockDesktop(),
 			DisableBgWorkers: true,
 		})
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		defer b.Close()
 
 		cur := b.GetSettings()
@@ -235,9 +234,7 @@ func TestCacheQueueStrategyPrioritySelectionAndPreemption(t *testing.T) {
 		CacheQueueClock:  clk,
 		CacheQueueRand:   func(int) int { return 0 },
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer b.Close()
 
 	// 1. Logged out on Bilibili: normal-priority creator_list is auth-paused,
@@ -320,9 +317,7 @@ func TestCacheQueueStrategyStepOutcomeTransitions(t *testing.T) {
 			CacheQueueClock:  clk,
 			CacheQueueRand:   func(int) int { return 0 },
 		})
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		t.Cleanup(func() { _ = b.Close() })
 		return b, clk
 	}
@@ -583,9 +578,7 @@ func TestCacheQueueStrategyTypedStateDecoupling(t *testing.T) {
 		CacheQueueClock:  clk,
 		CacheQueueRand:   func(int) int { return 0 },
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer b.Close()
 
 	// 1. creatorListJob: typed state handles pager retries & exhausted non-advanceable completion.
@@ -654,12 +647,8 @@ func TestCacheQueueStrategyTypedStateDecoupling(t *testing.T) {
 
 	// 3. OnPhaseBFinished stamps QualityRecheckedAt for qualityRecheck and due full_cache, not manual creator_list.
 	itemDir := filepath.Join(b.GetSettings().CacheDir, "douyin", "sec_qr", "works", "7700001")
-	if err := os.MkdirAll(itemDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(itemDir, "video.mp4"), []byte("MP4_SYNTH"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(itemDir, 0o700))
+	testutil.NoError(t, os.WriteFile(filepath.Join(itemDir, "video.mp4"), []byte("MP4_SYNTH"), 0o600))
 	pubTs := now.Add(-48 * time.Hour).Unix()
 	cachedAt := now.Add(-47 * time.Hour).Format(time.RFC3339)
 	savedMeta, err := b.lib.SaveItem(itemDir, library.ItemMetadata{
@@ -674,9 +663,7 @@ func TestCacheQueueStrategyTypedStateDecoupling(t *testing.T) {
 		Author:   library.ItemAuthor{Site: "douyin", UID: "sec_qr", Name: "QR"},
 		Media:    []library.MediaFile{{Role: "video", Path: "video.mp4", Bytes: int64(len("MP4_SYNTH"))}},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	// Manual creator_list must NOT stamp QualityRecheckedAt.
 	(&creatorListJob{}).OnPhaseBFinished(b, cacheQueueRecord{Site: "douyin", List: "works", Origin: ""}, queuePhaseBResult{
 		itemKey: savedMeta.ItemKey, allSucceeded: true, now: now,
@@ -810,9 +797,7 @@ func TestCacheQueueV3SchemaRoundTripCompatibility(t *testing.T) {
   ]
 }`
 
-	if err := os.WriteFile(queuePath, []byte(v3JSON), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(queuePath, []byte(v3JSON), 0o600))
 
 	m, backup, err := newCacheQueueManager(nil, queuePath, newFakeQueueClock(time.Now().UTC()), func(int) int { return 0 }, nil)
 	if err != nil {
@@ -850,16 +835,10 @@ func TestCacheQueueV3SchemaRoundTripCompatibility(t *testing.T) {
 	}
 
 	reReadRaw, err := os.ReadFile(queuePath)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	var origObj, roundTripObj map[string]any
-	if err := json.Unmarshal([]byte(v3JSON), &origObj); err != nil {
-		t.Fatal(err)
-	}
-	if err := json.Unmarshal(reReadRaw, &roundTripObj); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, json.Unmarshal([]byte(v3JSON), &origObj))
+	testutil.NoError(t, json.Unmarshal(reReadRaw, &roundTripObj))
 	if !reflect.DeepEqual(origObj, roundTripObj) {
 		t.Fatalf("cache-queue.json v3 round-trip drift!\norig: %s\ngot:  %s", v3JSON, string(reReadRaw))
 	}
@@ -1010,9 +989,7 @@ func TestWeiboBackfillStrategyDeclarativeOutcomes(t *testing.T) {
 			}
 		}
 		b, err := NewBackend(opts)
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		t.Cleanup(func() { _ = b.Close() })
 		b.dl.SetBackoffScale(time.Millisecond)
 		return b, clk
@@ -1282,9 +1259,7 @@ func TestSiteBackfillStrategyDeclarativeOutcomes(t *testing.T) {
 				Endpoints:      douyin.Endpoints{AwemeDetail: dySrv.URL + "/aweme/detail/"},
 			},
 		})
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		defer b.Close()
 
 		img := makeServiceTestJPEG(t, 800, 600, color.RGBA{R: 120, G: 80, B: 60, A: 255})
@@ -1428,9 +1403,7 @@ func TestSiteBackfillStrategyDeclarativeOutcomes(t *testing.T) {
 				},
 			},
 		})
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		defer b.Close()
 		seedXCookieCred(t, b)
 
@@ -1485,9 +1458,7 @@ func TestSiteBackfillStrategyDeclarativeOutcomes(t *testing.T) {
 				},
 			},
 		})
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		defer b.Close()
 
 		curSet := b.GetSettings()
@@ -1503,9 +1474,7 @@ func TestSiteBackfillStrategyDeclarativeOutcomes(t *testing.T) {
 		b.subs.RecordSiteAutomaticStopFor(string(site.Bilibili), "subscription", site.ErrKindRiskControl)
 
 		fragAudio, err := download.BuildSyntheticAudioM4S(16)
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		pubTs := baseNow.Add(-10 * 24 * time.Hour).Unix()
 		probedAt := baseNow.Add(-2 * 24 * time.Hour).Format(time.RFC3339)
 		item := saveSynthMediaItem(t, b, "bilibili/9001/videos/BV1strat00001", library.ItemMetadata{
@@ -1569,9 +1538,7 @@ func TestSiteBackfillStrategyDeclarativeOutcomes(t *testing.T) {
 			CacheQueueClock:  clk,
 			CacheQueueRand:   func(int) int { return 0 },
 		})
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		defer b.Close()
 
 		sbJob := &siteBackfillJob{}

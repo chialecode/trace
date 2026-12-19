@@ -14,10 +14,11 @@ import (
 	"golang.org/x/sys/windows/registry"
 
 	"trace.invalid/trace/internal/appdirs"
+	"trace.invalid/trace/internal/testutil"
 )
 
 // TestCompiledNSISShortcutBehavior compiles the real channel installer scripts
-// (assets/installer/{dev,stable,test}.nsh + shortcuts.nsh) through
+// (assets/installer/{stable,test}.nsh + shortcuts.nsh) through
 // PatchInstallerScript and real makensis, then executes isolated installers
 // redirected exclusively to temporary Start Menu / Desktop directories and a
 // dedicated test HKCU uninstall key so the host user's real shortcuts and
@@ -31,20 +32,16 @@ func TestCompiledNSISShortcutBehavior(t *testing.T) {
 		t.Skip("makensis not installed on this host")
 	}
 	root, err := filepath.Abs(filepath.Join("..", "..", ".."))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
-	// 1. Verify all three real channel scripts compile cleanly without warnings
+	// 1. Verify both real channel scripts compile cleanly without warnings
 	//    after PatchInstallerScript (zero execution, compile-only check).
-	for _, ch := range []string{ChannelStable, ChannelDev, ChannelTest} {
+	for _, ch := range []string{ChannelStable, ChannelTest} {
 		t.Run("compile_"+ch, func(t *testing.T) {
 			id := IdentityOf(ch)
 			work := t.TempDir()
-			dummyExe := filepath.Join(work, "trace.exe")
-			if err := os.WriteFile(dummyExe, []byte("MZ"), 0o644); err != nil {
-				t.Fatal(err)
-			}
+			dummyExe := filepath.Join(work, "TRACE.exe")
+			testutil.NoError(t, os.WriteFile(dummyExe, []byte("MZ"), 0o644))
 			outExe := filepath.Join(work, "setup-"+ch+".exe")
 			includeAbs := filepath.Join(root, filepath.FromSlash(id.InstallerInclude))
 			nsi := buildMyGoShapedNSI(id.DisplayName, id.DisplayName, id.Identifier, dummyExe, outExe, includeAbs, ch != ChannelStable)
@@ -53,9 +50,7 @@ func TestCompiledNSISShortcutBehavior(t *testing.T) {
 				t.Fatalf("PatchInstallerScript(%s): %v", ch, err)
 			}
 			nsiPath := filepath.Join(work, "installer.nsi")
-			if err := os.WriteFile(nsiPath, patched, 0o644); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, os.WriteFile(nsiPath, patched, 0o644))
 			cmd := exec.Command(makensis, "-V2", nsiPath)
 			appdirs.SetSubprocessQuiet(cmd)
 			out, err := cmd.CombinedOutput()
@@ -68,176 +63,131 @@ func TestCompiledNSISShortcutBehavior(t *testing.T) {
 		})
 	}
 
-	// 2. Execute isolated dev and stable installers to verify runtime behavior
+	// 2. Execute isolated test and stable installers to verify runtime behavior
 	//    in temporary Start Menu / Desktop folders (never touching real ones).
 	work := t.TempDir()
 	fakeSM := filepath.Join(work, "sm")
 	fakeDT := filepath.Join(work, "dt")
-	if err := os.MkdirAll(fakeSM, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(fakeDT, 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(fakeSM, 0o755))
+	testutil.NoError(t, os.MkdirAll(fakeDT, 0o755))
 
-	const devTestID = "app.desktop.trace-nsis-unit-dev"
 	const stableTestID = "app.desktop.trace-nsis-unit-stable"
 	const testChanTestID = "app.desktop.trace-nsis-unit-test"
 	const testRunRegKey = `Software\Microsoft\Windows\CurrentVersion\Uninstall\app.desktop.trace-nsis-unit-run`
 	t.Cleanup(func() {
-		_ = registry.DeleteKey(registry.CURRENT_USER, `Software\Microsoft\Windows\CurrentVersion\Uninstall\`+devTestID)
 		_ = registry.DeleteKey(registry.CURRENT_USER, `Software\Microsoft\Windows\CurrentVersion\Uninstall\`+stableTestID)
 		_ = registry.DeleteKey(registry.CURRENT_USER, `Software\Microsoft\Windows\CurrentVersion\Uninstall\`+testChanTestID)
 		_ = registry.DeleteKey(registry.CURRENT_USER, testRunRegKey)
 	})
 
-	devSetup := compileIsolatedSetup(t, makensis, root, work, ChannelDev, devTestID, fakeSM, fakeDT, testRunRegKey)
 	stableSetup := compileIsolatedSetup(t, makensis, root, work, ChannelStable, stableTestID, fakeSM, fakeDT, testRunRegKey)
 	testSetup := compileIsolatedSetup(t, makensis, root, work, ChannelTest, testChanTestID, fakeSM, fakeDT, testRunRegKey)
 
-	// Pre-place stable shortcut sentinels to prove dev never clobbers TRACE.lnk.
+	// Pre-place stable shortcut sentinels to prove test never clobbers TRACE.lnk.
 	stableSM := filepath.Join(fakeSM, "TRACE.lnk")
 	stableDT := filepath.Join(fakeDT, "TRACE.lnk")
 	past := time.Now().Add(-2 * time.Hour).Truncate(time.Second)
 	for _, p := range []string{stableSM, stableDT} {
-		if err := os.WriteFile(p, []byte("stable-sentinel"), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Chtimes(p, past, past); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.WriteFile(p, []byte("stable-sentinel"), 0o644))
+		testutil.NoError(t, os.Chtimes(p, past, past))
 	}
 
-	devInstDir := filepath.Join(work, "inst-dev")
-	devSM := filepath.Join(fakeSM, "TRACE Dev.lnk")
-	devDT := filepath.Join(fakeDT, "TRACE Dev.lnk")
-
-	// 2a. Dev silent FIRST install: creates Start Menu + Desktop, leaves stable TRACE.lnk untouched.
-	runQuietSetup(t, devSetup, "/S", "/D="+devInstDir)
-	assertFileExists(t, devSM, true)
-	assertFileExists(t, devDT, true)
-	assertSentinelUnchanged(t, stableSM, "stable-sentinel", past)
-	assertSentinelUnchanged(t, stableDT, "stable-sentinel", past)
-
-	// 2b. Dev silent OVER-INSTALL when user deleted Start Menu & Desktop:
-	//     Start Menu stays ABSENT; Desktop is RE-CREATED; stable untouched.
-	if err := os.Remove(devSM); err != nil {
-		t.Fatal(err)
+	keepTime := past
+	testInstDir := filepath.Join(work, "inst-test")
+	runQuietSetup(t, testSetup, "/S", "/D="+testInstDir)
+	for _, dir := range []string{fakeSM, fakeDT} {
+		assertFileExists(t, filepath.Join(dir, "TRACE Test.lnk"), true)
+		assertSentinelUnchanged(t, filepath.Join(dir, "TRACE.lnk"), "stable-sentinel", past)
 	}
-	if err := os.Remove(devDT); err != nil {
-		t.Fatal(err)
-	}
-	runQuietSetup(t, devSetup, "/S", "/D="+devInstDir)
-	assertFileExists(t, devSM, false)
-	assertFileExists(t, devDT, true)
-	assertSentinelUnchanged(t, stableSM, "stable-sentinel", past)
-	assertSentinelUnchanged(t, stableDT, "stable-sentinel", past)
-
-	// 2c. Dev silent OVER-INSTALL via InstallDirRegKey (plain /S without /D=, matching
-	//     tools/package -install) when Start Menu IS PRESENT:
-	//     Start Menu is NOT overwritten/touched (exact sentinel bytes & ModTime);
-	//     Desktop IS re-created.
-	keepTime := time.Now().Add(-90 * time.Minute).Truncate(time.Second)
-	if err := os.WriteFile(devSM, []byte("keep-dev-start-menu"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chtimes(devSM, keepTime, keepTime); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Remove(devDT); err != nil {
-		t.Fatal(err)
-	}
-	runQuietSetup(t, devSetup, "/S")
-	assertSentinelUnchanged(t, devSM, "keep-dev-start-menu", keepTime)
-	assertFileExists(t, devDT, true)
-
-	// 2d. Dev silent OVER-INSTALL with /NODESKTOP:
-	//     Desktop stays absent; Start Menu still untouched.
-	if err := os.Remove(devDT); err != nil {
-		t.Fatal(err)
-	}
-	runQuietSetup(t, devSetup, "/S", "/NODESKTOP", "/D="+devInstDir)
-	assertFileExists(t, devDT, false)
-	assertSentinelUnchanged(t, devSM, "keep-dev-start-menu", keepTime)
-
-	// 2e. Dev full uninstall removes both shortcuts, install dir, uninstall registry
-	//     entry, and ONLY the dev channel's autostart value in the isolated test Run key.
 	stableAutoVal := appdirs.AutostartValueNameForChannel(ChannelStable)
-	devAutoVal := appdirs.AutostartValueNameForChannel(ChannelDev)
 	testAutoVal := appdirs.AutostartValueNameForChannel(ChannelTest)
 	runKey, _, err := registry.CreateKey(registry.CURRENT_USER, testRunRegKey, registry.SET_VALUE|registry.QUERY_VALUE)
 	if err != nil {
 		t.Fatalf("create isolated test Run key: %v", err)
 	}
-	if err := runKey.SetStringValue(stableAutoVal, `"C:\Apps\trace\trace.exe" --background`); err != nil {
+	if err := runKey.SetStringValue(stableAutoVal, `"C:\Apps\trace\TRACE.exe" --background`); err != nil {
 		runKey.Close()
 		t.Fatal(err)
 	}
-	if err := runKey.SetStringValue(devAutoVal, `"C:\Apps\trace-dev\trace.exe" --background`); err != nil {
-		runKey.Close()
-		t.Fatal(err)
-	}
-	if err := runKey.SetStringValue(testAutoVal, `"C:\Apps\trace-test\trace.exe" --background`); err != nil {
+	if err := runKey.SetStringValue(testAutoVal, `"C:\Apps\trace-test\TRACE.exe" --background`); err != nil {
 		runKey.Close()
 		t.Fatal(err)
 	}
 	runKey.Close()
 
-	runQuietSetup(t, devSetup, "/S", "/D="+devInstDir) // restore devDT so uninstall deletes both
-	assertFileExists(t, devDT, true)
-	runQuietSetup(t, filepath.Join(devInstDir, "Uninstall.exe"), "/S")
-	waitUntilRemoved(t, devInstDir)
-	assertFileExists(t, devSM, false)
-	assertFileExists(t, devDT, false)
-	if _, ok, _ := LookupInstall(devTestID); ok {
-		t.Fatal("dev uninstall left registry entry")
+	runQuietSetup(t, testSetup, "/S")
+	for _, dir := range []string{fakeSM, fakeDT} {
+		assertSentinelUnchanged(t, filepath.Join(dir, "TRACE.lnk"), "stable-sentinel", past)
 	}
-	assertTestRegStringAbsent(t, testRunRegKey, devAutoVal)
-	assertTestRegStringValue(t, testRunRegKey, stableAutoVal, `"C:\Apps\trace\trace.exe" --background`)
-	assertTestRegStringValue(t, testRunRegKey, testAutoVal, `"C:\Apps\trace-test\trace.exe" --background`)
-
 	// 2f. Stable silent first install & silent over-install (neither Start Menu nor Desktop regenerated).
 	_ = os.Remove(stableSM)
 	_ = os.Remove(stableDT)
-	stableInstDir := filepath.Join(work, "inst-stable")
+	stableInstDir := filepath.Join(work, "Programs", "TRACE")
 	runQuietSetup(t, stableSetup, "/S", "/D="+stableInstDir)
 	assertFileExists(t, stableSM, true)
 	assertFileExists(t, stableDT, true)
 
+	// Simulate the previous installation's NTFS spelling and upgrade in place.
+	verifyName := func(parent, want string) {
+		t.Helper()
+		entries, err := os.ReadDir(parent)
+		testutil.NoError(t, err)
+		for _, e := range entries {
+			if e.Name() == want {
+				return
+			}
+		}
+		t.Fatalf("%s missing in %v", want, entries)
+	}
+	verifyName(stableInstDir, "TRACE.exe")
+	testutil.NoError(t, os.Rename(filepath.Join(stableInstDir, "TRACE.exe"), filepath.Join(stableInstDir, "trace.exe")))
+	lowerDir := filepath.Join(work, "Programs", "trace")
+	testutil.NoError(t, os.Rename(stableInstDir, lowerDir))
+	runQuietSetup(t, stableSetup, "/S", "/D="+lowerDir)
+	verifyName(filepath.Dir(stableInstDir), "TRACE")
+	verifyName(stableInstDir, "TRACE.exe")
+	if got, ok, err := LookupInstall(stableTestID); err != nil || !ok || got.Location != stableInstDir {
+		t.Fatalf("install entry: %+v, %v", got, err)
+	}
 	// Delete both and silently over-install stable: neither should be created.
-	if err := os.Remove(stableSM); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Remove(stableDT); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.Remove(stableSM))
+	testutil.NoError(t, os.Remove(stableDT))
 	runQuietSetup(t, stableSetup, "/S", "/D="+stableInstDir)
 	assertFileExists(t, stableSM, false)
 	assertFileExists(t, stableDT, false)
 
 	// Present Start Menu on stable over-install stays untouched with exact timestamp.
-	if err := os.WriteFile(stableSM, []byte("keep-stable-sm"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chtimes(stableSM, keepTime, keepTime); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(stableSM, []byte("keep-stable-sm"), 0o644))
+	testutil.NoError(t, os.Chtimes(stableSM, keepTime, keepTime))
 	runQuietSetup(t, stableSetup, "/S", "/D="+stableInstDir)
 	assertSentinelUnchanged(t, stableSM, "keep-stable-sm", keepTime)
 	assertFileExists(t, stableDT, false)
 
-	// Clean uninstall of stable test install: removes only stable's autostart value.
+	// A portable profile and a custom library can both be inside the install tree.
+	userFiles := []string{"portable.flag", "trace-data/settings.json", "custom/video.mp4"}
+	for _, name := range userFiles {
+		path := filepath.Join(stableInstDir, name)
+		testutil.NoError(t, os.MkdirAll(filepath.Dir(path), 0700))
+		testutil.NoError(t, os.WriteFile(path, []byte("user data"), 0600))
+	}
 	runQuietSetup(t, filepath.Join(stableInstDir, "Uninstall.exe"), "/S")
-	waitUntilRemoved(t, stableInstDir)
+	waitUntilRemoved(t, filepath.Join(stableInstDir, "Uninstall.exe"))
+	assertFileExists(t, filepath.Join(stableInstDir, "TRACE.exe"), false)
+	for _, name := range userFiles {
+		data, err := os.ReadFile(filepath.Join(stableInstDir, name))
+		if err != nil || string(data) != "user data" {
+			t.Fatalf("uninstall damaged %s: %v", name, err)
+		}
+	}
 	assertFileExists(t, stableSM, false)
 	if _, ok, _ := LookupInstall(stableTestID); ok {
 		t.Fatal("stable uninstall left registry entry")
 	}
 	assertTestRegStringAbsent(t, testRunRegKey, stableAutoVal)
-	assertTestRegStringValue(t, testRunRegKey, testAutoVal, `"C:\Apps\trace-test\trace.exe" --background`)
+	assertTestRegStringValue(t, testRunRegKey, testAutoVal, `"C:\Apps\trace-test\TRACE.exe" --background`)
 
 	// 2g. Test channel install & full uninstall: removes only test channel's autostart value.
-	testInstDir := filepath.Join(work, "inst-test")
+
 	runQuietSetup(t, testSetup, "/S", "/NODESKTOP", "/D="+testInstDir)
 	runQuietSetup(t, filepath.Join(testInstDir, "Uninstall.exe"), "/S")
 	waitUntilRemoved(t, testInstDir)
@@ -251,39 +201,28 @@ func compileIsolatedSetup(t *testing.T, makensis, root, work, ch, testID, fakeSM
 	t.Helper()
 	id := IdentityOf(ch)
 	chWork := filepath.Join(work, "build-"+ch)
-	if err := os.MkdirAll(chWork, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	dummyExe := filepath.Join(chWork, "trace.exe")
-	if err := os.WriteFile(dummyExe, []byte("MZ"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(chWork, 0o755))
+	dummyExe := filepath.Join(chWork, "TRACE.exe")
+	testutil.NoError(t, os.WriteFile(dummyExe, []byte("MZ"), 0o644))
 
 	// Copy the channel .nsh and shortcuts.nsh into chWork, redirecting only
 	// $SMPROGRAMS, $DESKTOP, and the HKCU Run key to isolated test locations
 	// while keeping 100% of the control flow verbatim.
 	redirect := func(raw []byte) []byte {
+		raw = bytes.ReplaceAll(raw, []byte("$LOCALAPPDATA"), []byte(work))
 		raw = bytes.ReplaceAll(raw, []byte("$SMPROGRAMS"), []byte(fakeSM))
 		raw = bytes.ReplaceAll(raw, []byte("$DESKTOP"), []byte(fakeDT))
 		raw = bytes.ReplaceAll(raw, []byte(`Software\Microsoft\Windows\CurrentVersion\Run`), []byte(fakeRunRegKey))
 		return raw
 	}
 	shortcutsRaw, err := os.ReadFile(filepath.Join(root, "assets", "installer", "shortcuts.nsh"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(chWork, "shortcuts.nsh"), redirect(shortcutsRaw), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
+	testutil.NoError(t, os.WriteFile(filepath.Join(chWork, "shortcuts.nsh"), redirect(shortcutsRaw), 0o644))
 	chanBase := filepath.Base(id.InstallerInclude)
 	chanRaw, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(id.InstallerInclude)))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	chanInclude := filepath.Join(chWork, chanBase)
-	if err := os.WriteFile(chanInclude, chanRaw, 0o644); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(chanInclude, chanRaw, 0o644))
 
 	outExe := filepath.Join(chWork, "setup-"+ch+".exe")
 	nsi := buildMyGoShapedNSI(id.DisplayName, id.DisplayName, testID, dummyExe, outExe, chanInclude, ch != ChannelStable)
@@ -293,9 +232,7 @@ func compileIsolatedSetup(t *testing.T, makensis, root, work, ch, testID, fakeSM
 	}
 	isolatedNSI := redirect(patched)
 	nsiPath := filepath.Join(chWork, "installer.nsi")
-	if err := os.WriteFile(nsiPath, isolatedNSI, 0o644); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(nsiPath, isolatedNSI, 0o644))
 	cmd := exec.Command(makensis, "-V2", nsiPath)
 	appdirs.SetSubprocessQuiet(cmd)
 	if out, err := cmd.CombinedOutput(); err != nil {
@@ -322,7 +259,7 @@ InstallDir "$LOCALAPPDATA\Programs\trace-nsis-unit-default"
 InstallDirRegKey HKCU "` + uninstallKey + `" "InstallLocation"
 RequestExecutionLevel user
 BrandingText " "
-!define MUI_FINISHPAGE_RUN "$INSTDIR\trace.exe"
+!define MUI_FINISHPAGE_RUN "$INSTDIR\TRACE.exe"
 !define MUI_FINISHPAGE_SHOWREADME
 !define MUI_FINISHPAGE_SHOWREADME_TEXT "$(MYGO_DESKTOP_SHORTCUT)"
 !define MUI_FINISHPAGE_SHOWREADME_FUNCTION CreateDesktopShortcut
@@ -345,7 +282,7 @@ Section
   SetOutPath "$INSTDIR"
   File "` + dummyExe + `"
   WriteUninstaller "$INSTDIR\Uninstall.exe"
-` + renamedBlock + `  CreateShortCut "$SMPROGRAMS\` + shortcut + `.lnk" "$INSTDIR\trace.exe"
+` + renamedBlock + `  CreateShortCut "$SMPROGRAMS\` + shortcut + `.lnk" "$INSTDIR\TRACE.exe"
   WriteRegStr HKCU "` + uninstallKey + `" "DisplayName" "` + displayName + `"
   WriteRegStr HKCU "` + uninstallKey + `" "DisplayVersion" "0.1.0-test"
   WriteRegStr HKCU "` + uninstallKey + `" "InstallLocation" "$INSTDIR"
@@ -358,7 +295,7 @@ SectionEnd
 
 Function CreateDesktopShortcut
   SetOutPath "$INSTDIR"
-  CreateShortCut "$DESKTOP\` + shortcut + `.lnk" "$INSTDIR\trace.exe"
+  CreateShortCut "$DESKTOP\` + shortcut + `.lnk" "$INSTDIR\TRACE.exe"
 FunctionEnd
 
 Function un.DeleteShortcut

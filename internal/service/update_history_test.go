@@ -16,20 +16,17 @@ import (
 	"trace.invalid/trace/internal/site/bilibili"
 	"trace.invalid/trace/internal/site/douyin"
 	"trace.invalid/trace/internal/storage"
+	"trace.invalid/trace/internal/testutil"
 	"trace.invalid/trace/internal/update"
 )
 
 func TestBackendUpdateHistoryNewerVersionRefused(t *testing.T) {
 	t.Parallel()
 	loc := testLocations(t)
-	if err := os.MkdirAll(loc.DataDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(loc.DataDir, 0o700))
 	uhPath := filepath.Join(loc.DataDir, update.HistoryFileName)
 	futurePayload := []byte("{\n  \"version\": 2,\n  \"checks\": [],\n  \"updates\": []\n}\n")
-	if err := os.WriteFile(uhPath, futurePayload, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(uhPath, futurePayload, 0o600))
 
 	b, err := NewBackend(Options{
 		Locations:        loc,
@@ -45,9 +42,7 @@ func TestBackendUpdateHistoryNewerVersionRefused(t *testing.T) {
 	}
 
 	after, err := os.ReadFile(uhPath)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if !bytes.Equal(after, futurePayload) {
 		t.Fatalf("update-history.json was overwritten on NewerDataError:\ngot:  %s\nwant: %s", after, futurePayload)
 	}
@@ -77,14 +72,10 @@ func TestBackendUpdateHistoryCorruptRecoveryAndExistingSchemasUnchanged(t *testi
 	}
 
 	loc := testLocations(t)
-	if err := os.MkdirAll(loc.DataDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(loc.DataDir, 0o700))
 	uhPath := filepath.Join(loc.DataDir, update.HistoryFileName)
 	corruptRaw := `{"version": 1, "checks": [BROKEN_JSON`
-	if err := os.WriteFile(uhPath, []byte(corruptRaw), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(uhPath, []byte(corruptRaw), 0o600))
 
 	b, err := NewBackend(Options{
 		Locations:        loc,
@@ -139,7 +130,7 @@ func TestBackendUpdateHistoryCorruptRecoveryAndExistingSchemasUnchanged(t *testi
 	}
 }
 
-func TestBackendUpdateHistoryPrivacySentinelAndInstalledDevVersion(t *testing.T) {
+func TestBackendUpdateHistoryPrivacySentinel(t *testing.T) {
 	t.Parallel()
 	const (
 		biliSessSentinel = "SENTINEL_BILI_SESS_u1_901"
@@ -162,14 +153,10 @@ func TestBackendUpdateHistoryPrivacySentinelAndInstalledDevVersion(t *testing.T)
 	defer srv.Close()
 
 	loc := testLocations(t)
-	injectedDevVer := "0.1.2-dev.202611151001"
 	b, err := NewBackend(Options{
 		Locations:        loc,
 		Desktop:          NewMockDesktop(),
 		DisableBgWorkers: true,
-		InstalledDevVersion: func() string {
-			return injectedDevVer
-		},
 		BilibiliOpts: bilibili.ClientOptions{
 			Endpoints: bilibili.Endpoints{
 				APIBase: srv.URL, PassportBase: srv.URL, WWWBase: srv.URL,
@@ -186,18 +173,8 @@ func TestBackendUpdateHistoryPrivacySentinelAndInstalledDevVersion(t *testing.T)
 			AllowLocalhost: true,
 		},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer b.Close()
-
-	if got := b.InstalledDevVersion(); got != "0.1.2-dev.202611151001" {
-		t.Fatalf("InstalledDevVersion = %q, want 0.1.2-dev.202611151001", got)
-	}
-	injectedDevVer = "https://evil.example/0.1.3?token=bad"
-	if got := b.InstalledDevVersion(); got != "" {
-		t.Fatalf("dirty InstalledDevVersion should sanitize to empty, got %q", got)
-	}
 
 	if _, err := b.ImportCookie(context.Background(), fmt.Sprintf("SESSDATA=%s; bili_jct=%s; DedeUserID=10001", biliSessSentinel, biliCsrfSentinel), ""); err != nil {
 		t.Fatalf("ImportCookie bilibili: %v", err)

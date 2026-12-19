@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"trace.invalid/trace/internal/appdirs"
+	"trace.invalid/trace/internal/testutil"
 	"trace.invalid/trace/internal/ui"
 	mygoui "github.com/egoist/mygo/ui"
 )
@@ -34,9 +35,7 @@ func createDirLink(t *testing.T, linkPath, targetDir string) {
 func TestValidateCLIOutDir(t *testing.T) {
 	repoRoot := t.TempDir()
 	artifactsDir := filepath.Join(repoRoot, "artifacts")
-	if err := os.MkdirAll(artifactsDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(artifactsDir, 0o755))
 	outsideDir := t.TempDir()
 
 	// Valid subdirectories inside <repo>/artifacts/
@@ -72,9 +71,7 @@ func TestValidateCLIOutDir(t *testing.T) {
 
 	// Reject regular file at target path.
 	fileTarget := filepath.Join(artifactsDir, "not-a-dir")
-	if err := os.WriteFile(fileTarget, []byte("x"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(fileTarget, []byte("x"), 0o644))
 	if _, err := validateCLIOutDir(repoRoot, "artifacts/not-a-dir"); err == nil {
 		t.Fatal("validateCLIOutDir accepted regular file path")
 	}
@@ -100,18 +97,12 @@ func TestPrepareCleanOutDirPreservesNonGeneratedAndRejectsSymlink(t *testing.T) 
 		"keep.txt":              "important notes",
 		"custom.json":           `{"keep":true}`,
 	} {
-		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o644); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte(content), 0o644))
 	}
 	subDir := filepath.Join(dir, "subdir")
-	if err := os.MkdirAll(subDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(subDir, 0o755))
 	nestedPNG := filepath.Join(subDir, "nested.png")
-	if err := os.WriteFile(nestedPNG, []byte("nested"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(nestedPNG, []byte("nested"), 0o644))
 
 	if err := prepareCleanOutDir(dir); err != nil {
 		t.Fatalf("prepareCleanOutDir failed: %v", err)
@@ -135,12 +126,8 @@ func TestPrepareCleanOutDirPreservesNonGeneratedAndRejectsSymlink(t *testing.T) 
 	targetDir := t.TempDir()
 	targetPNG := filepath.Join(targetDir, "victim.png")
 	targetJSON := filepath.Join(targetDir, "assertions.json")
-	if err := os.WriteFile(targetPNG, []byte("keep"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(targetJSON, []byte("{}"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(targetPNG, []byte("keep"), 0o644))
+	testutil.NoError(t, os.WriteFile(targetJSON, []byte("{}"), 0o644))
 	linkPath := filepath.Join(t.TempDir(), "out-link")
 	createDirLink(t, linkPath, targetDir)
 
@@ -280,13 +267,9 @@ func TestUIShotsScenesAndStructuredAssertions(t *testing.T) {
 
 	// Seed a non-generated file to verify runUIShots preserves it while cleaning stale PNGs.
 	keepFile := filepath.Join(outDir, "README.txt")
-	if err := os.WriteFile(keepFile, []byte("keep me"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(keepFile, []byte("keep me"), 0o644))
 	stalePNG := filepath.Join(outDir, "stale-removed-1280x860.png")
-	if err := os.WriteFile(stalePNG, []byte("stale"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(stalePNG, []byte("stale"), 0o644))
 
 	// Verify all 145+ scenes x 3 widths layout/accessibility assertions while
 	// rasterizing & encoding PNGs for 2 representative scenes (6 PNGs) so `go test`
@@ -418,7 +401,7 @@ func TestUIShotsScenesAndStructuredAssertions(t *testing.T) {
 		"tasks-attention-manual",
 		"tasks-conflicts",
 		"settings-update",
-		"settings-update-dev",
+		"settings-update-offline",
 		"settings-about",
 		"login",
 		"login-douyin",
@@ -555,9 +538,7 @@ func TestValidateReadmeOutDir(t *testing.T) {
 	repoRoot := t.TempDir()
 	outsideDir := t.TempDir()
 	assetsDir := filepath.Join(repoRoot, "docs", "assets")
-	if err := os.MkdirAll(assetsDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(assetsDir, 0o755))
 
 	for _, rel := range []string{"docs/assets", "docs/assets/sub"} {
 		got, err := validateReadmeOutDir(repoRoot, rel)

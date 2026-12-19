@@ -23,6 +23,7 @@ import (
 	"trace.invalid/trace/internal/site/douyin"
 	"trace.invalid/trace/internal/storage"
 	"trace.invalid/trace/internal/subscription"
+	"trace.invalid/trace/internal/testutil"
 )
 
 type queueDualHarness struct {
@@ -1005,9 +1006,7 @@ func TestCacheQueueRestartAuthPauseResumeCancelAndDedupe(t *testing.T) {
 	newerPath := filepath.Join(locNewer.DataDir, "cache-queue.json")
 	_ = os.MkdirAll(locNewer.DataDir, 0o700)
 	newerBytes := []byte(`{"version":99,"tasks":[]}`)
-	if err := os.WriteFile(newerPath, newerBytes, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(newerPath, newerBytes, 0o600))
 	_, newerErr := NewBackend(Options{Locations: locNewer, Desktop: NewMockDesktop(), DisableBgWorkers: true})
 	var ndErr *storage.NewerDataError
 	if !errors.As(newerErr, &ndErr) || ndErr.File != "cache-queue.json" {
@@ -1020,9 +1019,7 @@ func TestCacheQueueRestartAuthPauseResumeCancelAndDedupe(t *testing.T) {
 
 	locCorrupt := testLocations(t)
 	_ = os.MkdirAll(locCorrupt.DataDir, 0o700)
-	if err := os.WriteFile(filepath.Join(locCorrupt.DataDir, "cache-queue.json"), []byte(`{"version":1,"tasks":[broken`), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(filepath.Join(locCorrupt.DataDir, "cache-queue.json"), []byte(`{"version":1,"tasks":[broken`), 0o600))
 	bCorrupt, cErr := NewBackend(Options{Locations: locCorrupt, Desktop: NewMockDesktop(), DisableBgWorkers: true})
 	if cErr != nil {
 		t.Fatalf("corrupt cache-queue.json was not recovered: %v", cErr)

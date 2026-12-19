@@ -37,16 +37,16 @@ import (
 // and active recordings without starting background workers or real network requests.
 type screenshotBackend struct {
 	service.BackendAPI
-	rooms           []live.RoomState
-	dyStatus        credential.Status
-	wbStatus        credential.Status
-	xStatus         credential.Status
-	schedulers      map[string]service.SiteSchedulerStatus
-	liveAccts       []service.LiveAccountState
-	queue           []service.CacheQueueTask
-	conflicts       []service.CacheConflictDTO
-	updateHist      *update.History
-	installedDevVer string
+	rooms      []live.RoomState
+	dyStatus   credential.Status
+	wbStatus   credential.Status
+	xStatus    credential.Status
+	schedulers map[string]service.SiteSchedulerStatus
+	liveAccts  []service.LiveAccountState
+	queue      []service.CacheQueueTask
+	conflicts  []service.CacheConflictDTO
+	updateHist *update.History
+
 	autostartStatus *service.AutostartStatus
 	// 我的 fixtures (mine_fixture.go): lists come from memory, never the network.
 	mineDouyinOut  bool
@@ -148,13 +148,6 @@ func (b *screenshotBackend) GetUpdateHistory() update.History {
 		}
 	}
 	return b.BackendAPI.GetUpdateHistory()
-}
-
-func (b *screenshotBackend) InstalledDevVersion() string {
-	if b.installedDevVer != "" {
-		return b.installedDevVer
-	}
-	return b.BackendAPI.InstalledDevVersion()
 }
 
 func (b *screenshotBackend) AutostartStatus() service.AutostartStatus {
@@ -680,10 +673,10 @@ func seedFixtures() (env *fixtureEnv, err error) {
 	}
 
 	loc := appdirs.Locations{
-		Channel:         "dev",
-		Mode:            "dev",
-		AppName:         "trace-dev",
-		DisplayName:     "TRACE Dev",
+		Channel:         "stable",
+		Mode:            "installed",
+		AppName:         "trace",
+		DisplayName:     "TRACE",
 		DataDir:         filepath.Join(env.tmpRoot, "data"),
 		DefaultCacheDir: filepath.Join(env.tmpRoot, "cache"),
 		CredentialsDir:  filepath.Join(env.tmpRoot, "data", "credentials"),

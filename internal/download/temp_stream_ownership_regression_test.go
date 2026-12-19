@@ -17,6 +17,7 @@ import (
 
 	"trace.invalid/trace/internal/library"
 	"trace.invalid/trace/internal/site"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func TestLinkedVideoTaskFileExistsAndSanitizePreservesPrefixedTempOwnership(t *testing.T) {
@@ -26,21 +27,15 @@ func TestLinkedVideoTaskFileExistsAndSanitizePreservesPrefixedTempOwnership(t *t
 	vidDir := filepath.Join(root, "bilibili", "90101", "videos", "BV1tmpOwn01")
 	fwdDir := filepath.Join(root, "bilibili", "90101", "forwards", "BV1tmpOwn02")
 	for _, d := range []string{dynDir, vidDir, fwdDir} {
-		if err := os.MkdirAll(d, 0o700); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.MkdirAll(d, 0o700))
 	}
 
 	audioRel := ".trace-P01.audio-30280.m4s"
 	audioFull := filepath.Join(vidDir, audioRel)
-	if err := os.WriteFile(audioFull, []byte("synthetic-audio-m4s"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(audioFull, []byte("synthetic-audio-m4s"), 0o600))
 	videoPartRel := ".trace-P01.video-80-7.m4s"
 	videoPartFull := filepath.Join(fwdDir, videoPartRel+".part")
-	if err := os.WriteFile(videoPartFull, []byte("synthetic-video-part"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(videoPartFull, []byte("synthetic-video-part"), 0o600))
 
 	prefixedAudio := TaskFileProgress{
 		Owned:           true,
@@ -126,9 +121,7 @@ func TestLinkedVideoTaskFileExistsAndSanitizePreservesPrefixedTempOwnership(t *t
 		Status:  "failed",
 	}
 	failedLinkedFull := filepath.Join(vidDir, ".trace-P01.audio-30216.m4s")
-	if err := os.WriteFile(failedLinkedFull, []byte("dead-failed-linked"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(failedLinkedFull, []byte("dead-failed-linked"), 0o600))
 	retryTask := Task{
 		Status:  "partial",
 		ItemDir: dynDir,
@@ -150,9 +143,7 @@ func TestLinkedVideoTaskFileExistsAndSanitizePreservesPrefixedTempOwnership(t *t
 		vidCoverPart: "vid-cover-part",
 		unownedTemp:  "foreign-unowned",
 	} {
-		if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.WriteFile(p, []byte(body), 0o600))
 	}
 	beforeEmptyRoot := Task{
 		ItemDir: "",
@@ -190,13 +181,9 @@ func TestLinkedVideoTaskFileExistsAndSanitizePreservesPrefixedTempOwnership(t *t
 func TestBilibiliDynamicLinkedVideoMuxFailureRegistersAudioAndRetriesWithoutStorageError(t *testing.T) {
 	t.Parallel()
 	vBytes, err := BuildSyntheticVideoM4S(30, 30)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	aBytes, err := BuildSyntheticAudioM4S(47)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	imgBytes := syntheticJPEGMini()
 
 	runScenario := func(t *testing.T, retryViaStandalone bool, dynID, bvid string, cid int64) {
@@ -289,9 +276,7 @@ func TestBilibiliDynamicLinkedVideoMuxFailureRegistersAudioAndRetriesWithoutStor
 
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
-		if err := mgr.Start(ctx); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, mgr.Start(ctx))
 		defer mgr.Stop()
 
 		dynTask, err := mgr.EnqueueDynamic(ctx, DynamicEnqueueRequest{
@@ -386,13 +371,9 @@ func TestBilibiliDynamicLinkedVideoMuxFailureRegistersAudioAndRetriesWithoutStor
 func TestProtectedUpgradeFailureCleansTempStreamsAndAllowsSubsequentUpgrade(t *testing.T) {
 	t.Parallel()
 	vBytes, err := BuildSyntheticVideoM4S(60, 30)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	aBytes, err := BuildSyntheticAudioM4S(94)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	t.Run("AudioStreamTerminalFailureCleansVideoM4S", func(t *testing.T) {
 		var failAudio atomic.Bool
@@ -450,14 +431,10 @@ func TestProtectedUpgradeFailureCleansTempStreamsAndAllowsSubsequentUpgrade(t *t
 		mgr.UpdateSettings(cfg)
 
 		itemDir := filepath.Join(libStore.CacheDir(), "bilibili", "93101", "videos", "BV1upgCln001")
-		if err := os.MkdirAll(itemDir, 0o700); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.MkdirAll(itemDir, 0o700))
 		origMP4 := filepath.Join(itemDir, "P01.mp4")
 		origBody := []byte("original-1080p-192k-protected")
-		if err := os.WriteFile(origMP4, origBody, 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.WriteFile(origMP4, origBody, 0o600))
 		if _, err := libStore.SaveItem(itemDir, library.ItemMetadata{
 			Version: 1, ID: "video:BV1upgCln001", Site: "bilibili", Kind: "video", Status: "complete",
 			Title: "ProtectedUpgradeClean", Author: library.ItemAuthor{Mid: 93101, Name: "SynthUpgClean"},
@@ -474,9 +451,7 @@ func TestProtectedUpgradeFailureCleansTempStreamsAndAllowsSubsequentUpgrade(t *t
 
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
-		if err := mgr.Start(ctx); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, mgr.Start(ctx))
 		defer mgr.Stop()
 
 		// Run 1: video_stream (.trace-P01.video-120-7.m4s) succeeds, audio-30280 fails unavailable.
@@ -573,14 +548,10 @@ func TestProtectedUpgradeFailureCleansTempStreamsAndAllowsSubsequentUpgrade(t *t
 		mgr.UpdateSettings(cfg)
 
 		itemDir := filepath.Join(libStore.CacheDir(), "bilibili", "93102", "videos", "BV1upgHi001")
-		if err := os.MkdirAll(itemDir, 0o700); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.MkdirAll(itemDir, 0o700))
 		origMP4 := filepath.Join(itemDir, "P01.mp4")
 		origBody := []byte("original-1080p-aac-protected")
-		if err := os.WriteFile(origMP4, origBody, 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.WriteFile(origMP4, origBody, 0o600))
 		if _, err := libStore.SaveItem(itemDir, library.ItemMetadata{
 			Version: 1, ID: "video:BV1upgHi001", Site: "bilibili", Kind: "video", Status: "complete",
 			Title: "ProtectedHighAudioClean", Author: library.ItemAuthor{Mid: 93102, Name: "SynthUpgHi"},
@@ -618,13 +589,9 @@ func TestProtectedUpgradeFailureCleansTempStreamsAndAllowsSubsequentUpgrade(t *t
 func TestProtectedUpgradeNetworkPauseRetainsTempStreamsForResumeAndCleansOnCancel(t *testing.T) {
 	t.Parallel()
 	vBytes, err := BuildSyntheticVideoM4S(60, 30)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	aBytes, err := BuildSyntheticAudioM4S(94)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	chunkSize := int64(len(aBytes) / 3)
 	if chunkSize <= 0 {
 		t.Fatalf("synthetic audio too small: %d", len(aBytes))
@@ -688,14 +655,10 @@ func TestProtectedUpgradeNetworkPauseRetainsTempStreamsForResumeAndCleansOnCance
 		mgr.UpdateSettings(cfg)
 
 		itemDir := filepath.Join(libStore.CacheDir(), "bilibili", "93201", "videos", bvid)
-		if err := os.MkdirAll(itemDir, 0o700); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.MkdirAll(itemDir, 0o700))
 		origMP4 := filepath.Join(itemDir, "P01.mp4")
 		origBody := []byte("original-720p-protected-mp4")
-		if err := os.WriteFile(origMP4, origBody, 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.WriteFile(origMP4, origBody, 0o600))
 		if _, err := libStore.SaveItem(itemDir, library.ItemMetadata{
 			Version: 1, ID: "video:" + bvid, Site: "bilibili", Kind: "video", Status: "complete",
 			Title: "ProtectedUpgradePause", Author: library.ItemAuthor{Mid: 93201, Name: "SynthUpgPause"},
@@ -712,9 +675,7 @@ func TestProtectedUpgradeNetworkPauseRetainsTempStreamsForResumeAndCleansOnCance
 
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
-		if err := mgr.Start(ctx); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, mgr.Start(ctx))
 		defer mgr.Stop()
 
 		upg, err := mgr.Upgrade(ctx, bvid)
@@ -787,13 +748,9 @@ func TestProtectedUpgradeNetworkPauseRetainsTempStreamsForResumeAndCleansOnCance
 func TestForeignUntrackedM4SStillRejectedWithErrKindStorageAndPreserved(t *testing.T) {
 	t.Parallel()
 	vBytes, err := BuildSyntheticVideoM4S(30, 30)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	aBytes, err := BuildSyntheticAudioM4S(47)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	t.Run("FreshVideoForeignAudioTempPreserved", func(t *testing.T) {
 		var apiURL string
@@ -835,14 +792,10 @@ func TestForeignUntrackedM4SStillRejectedWithErrKindStorageAndPreserved(t *testi
 		mgr.UpdateSettings(cfg)
 
 		vidDir := filepath.Join(libStore.CacheDir(), "bilibili", "93301", "videos", "BV1forFresh1")
-		if err := os.MkdirAll(vidDir, 0o700); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.MkdirAll(vidDir, 0o700))
 		foreignAudio := filepath.Join(vidDir, ".trace-P01.audio-30280.m4s")
 		foreignBody := []byte("user-owned-untracked-audio-file")
-		if err := os.WriteFile(foreignAudio, foreignBody, 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.WriteFile(foreignAudio, foreignBody, 0o600))
 
 		task := Task{TaskID: "dl-for-fresh", Site: "bilibili", Kind: "video", TargetID: "BV1forFresh1", CID: 933101, Page: 1}
 		runErr := mgr.executeVideoTask(context.Background(), &task)
@@ -895,14 +848,10 @@ func TestForeignUntrackedM4SStillRejectedWithErrKindStorageAndPreserved(t *testi
 		mgr.UpdateSettings(cfg)
 
 		vidDir := filepath.Join(libStore.CacheDir(), "bilibili", "93302", "videos", "BV1forUpg01")
-		if err := os.MkdirAll(vidDir, 0o700); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.MkdirAll(vidDir, 0o700))
 		origMP4 := filepath.Join(vidDir, "P01.mp4")
 		origBody := []byte("protected-local-video")
-		if err := os.WriteFile(origMP4, origBody, 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.WriteFile(origMP4, origBody, 0o600))
 		if _, err := libStore.SaveItem(vidDir, library.ItemMetadata{
 			Version: 1, ID: "video:BV1forUpg01", Site: "bilibili", Kind: "video", Status: "complete",
 			Title: "ForeignUpgrade", Author: library.ItemAuthor{Mid: 93302, Name: "SynthForUpg"},
@@ -918,9 +867,7 @@ func TestForeignUntrackedM4SStillRejectedWithErrKindStorageAndPreserved(t *testi
 		}
 		foreignAudio := filepath.Join(vidDir, ".trace-P01.audio-30280.m4s")
 		foreignBody := []byte("foreign-user-file-must-survive")
-		if err := os.WriteFile(foreignAudio, foreignBody, 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.WriteFile(foreignAudio, foreignBody, 0o600))
 
 		upg := Task{TaskID: "dl-for-upg", Site: "bilibili", Kind: "upgrade", TargetID: "BV1forUpg01"}
 		runErr := mgr.executeUpgradeTask(context.Background(), &upg)
@@ -976,14 +923,10 @@ func TestForeignUntrackedM4SStillRejectedWithErrKindStorageAndPreserved(t *testi
 		mgr.UpdateSettings(cfg)
 
 		vidDir := filepath.Join(libStore.CacheDir(), "bilibili", "93303", "videos", "BV1forPre01")
-		if err := os.MkdirAll(vidDir, 0o700); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.MkdirAll(vidDir, 0o700))
 		origMP4 := filepath.Join(vidDir, "P01.mp4")
 		origBody := []byte("protected-local-preclaim")
-		if err := os.WriteFile(origMP4, origBody, 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.WriteFile(origMP4, origBody, 0o600))
 		if _, err := libStore.SaveItem(vidDir, library.ItemMetadata{
 			Version: 1, ID: "video:BV1forPre01", Site: "bilibili", Kind: "video", Status: "complete",
 			Title: "ForeignPreClaim", Author: library.ItemAuthor{Mid: 93303, Name: "SynthForPre"},
@@ -999,9 +942,7 @@ func TestForeignUntrackedM4SStillRejectedWithErrKindStorageAndPreserved(t *testi
 		}
 		foreignPart := filepath.Join(vidDir, ".trace-P01.audio-30280.m4s.part")
 		foreignPartBody := []byte("foreign-unclaimed-part")
-		if err := os.WriteFile(foreignPart, foreignPartBody, 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.WriteFile(foreignPart, foreignPartBody, 0o600))
 
 		upg := Task{TaskID: "dl-for-pre", Site: "bilibili", Kind: "upgrade", TargetID: "BV1forPre01"}
 		runErr := mgr.executeUpgradeTask(context.Background(), &upg)
@@ -1017,13 +958,9 @@ func TestForeignUntrackedM4SStillRejectedWithErrKindStorageAndPreserved(t *testi
 func TestProtectedUpgradePauseThenResumeTerminalFailureCleansOwnedM4SAndAllowsSubsequentUpgrade(t *testing.T) {
 	t.Parallel()
 	vBytes, err := BuildSyntheticVideoM4S(60, 30)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	aBytes, err := BuildSyntheticAudioM4S(94)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	chunkSize := int64(len(aBytes) / 3)
 	if chunkSize <= 0 {
 		t.Fatalf("synthetic audio too small: %d", len(aBytes))
@@ -1097,14 +1034,10 @@ func TestProtectedUpgradePauseThenResumeTerminalFailureCleansOwnedM4SAndAllowsSu
 		mgr.UpdateSettings(cfg)
 
 		itemDir := filepath.Join(libStore.CacheDir(), "bilibili", "93401", "videos", bvid)
-		if err := os.MkdirAll(itemDir, 0o700); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.MkdirAll(itemDir, 0o700))
 		origMP4 := filepath.Join(itemDir, "P01.mp4")
 		origBody := []byte("original-720p-protected-before-pause")
-		if err := os.WriteFile(origMP4, origBody, 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.WriteFile(origMP4, origBody, 0o600))
 		if _, err := libStore.SaveItem(itemDir, library.ItemMetadata{
 			Version: 1, ID: "video:" + bvid, Site: "bilibili", Kind: "video", Status: "complete",
 			Title: "ProtectedResumeTerminal", Author: library.ItemAuthor{Mid: 93401, Name: "SynthResTerm"},
@@ -1121,9 +1054,7 @@ func TestProtectedUpgradePauseThenResumeTerminalFailureCleansOwnedM4SAndAllowsSu
 
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
-		if err := mgr.Start(ctx); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, mgr.Start(ctx))
 		defer mgr.Stop()
 
 		// Step 1: Complete video_stream (.trace-P01.video-120-7.m4s), then network-pause during audio_stream.
@@ -1197,13 +1128,9 @@ func TestProtectedUpgradePauseThenResumeTerminalFailureCleansOwnedM4SAndAllowsSu
 func TestCancelAndResumeWorkerTeardownCleanupHandOff(t *testing.T) {
 	t.Parallel()
 	vBytes, err := BuildSyntheticVideoM4S(60, 30)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	aBytes, err := BuildSyntheticAudioM4S(94)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	chunkSize := int64(len(aBytes) / 3)
 	if chunkSize <= 0 {
 		t.Fatalf("synthetic audio too small: %d", len(aBytes))
@@ -1272,12 +1199,8 @@ func TestCancelAndResumeWorkerTeardownCleanupHandOff(t *testing.T) {
 		origMP4 := filepath.Join(itemDir, "P01.mp4")
 		origBody := []byte("original-720p-protected-teardown")
 		if seedProtectedLocal {
-			if err := os.MkdirAll(itemDir, 0o700); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(origMP4, origBody, 0o600); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, os.MkdirAll(itemDir, 0o700))
+			testutil.NoError(t, os.WriteFile(origMP4, origBody, 0o600))
 			if _, err := libStore.SaveItem(itemDir, library.ItemMetadata{
 				Version: 1, ID: "video:" + bvid, Site: "bilibili", Kind: "video", Status: "complete",
 				Title: "TeardownHandOff", Author: library.ItemAuthor{Mid: 93501, Name: "SynthTeardown"},
@@ -1323,9 +1246,7 @@ func TestCancelAndResumeWorkerTeardownCleanupHandOff(t *testing.T) {
 		}
 		mgr.mu.Unlock()
 
-		if err := mgr.Start(ctx); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, mgr.Start(ctx))
 		defer mgr.Stop()
 		defer release()
 
@@ -1405,9 +1326,7 @@ func TestCancelAndResumeWorkerTeardownCleanupHandOff(t *testing.T) {
 
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
-		if err := mgr.Start(ctx); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, mgr.Start(ctx))
 		defer mgr.Stop()
 
 		upg, err := mgr.Upgrade(ctx, "BV1tdCan02")
@@ -1485,9 +1404,7 @@ func TestCancelAndResumeWorkerTeardownCleanupHandOff(t *testing.T) {
 			}
 			mgr.mu.Unlock()
 
-			if err := mgr.Start(ctx); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, mgr.Start(ctx))
 			defer mgr.Stop()
 			defer release()
 
@@ -1567,23 +1484,15 @@ func TestCancelAndResumeWorkerTeardownCleanupHandOff(t *testing.T) {
 		for i := 0; i < 40; i++ {
 			taskID := "dl-race-teardown-" + strconv.Itoa(i)
 			itemDir := filepath.Join(root, "item-"+strconv.Itoa(i))
-			if err := os.MkdirAll(itemDir, 0o700); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, os.MkdirAll(itemDir, 0o700))
 			vidRel := ".trace-P01.video-120-7.m4s"
 			audRel := ".trace-P01.audio-30280.m4s"
 			vidTemp := filepath.Join(itemDir, vidRel)
 			audPart := filepath.Join(itemDir, audRel+".part")
 			origMP4 := filepath.Join(itemDir, "P01.mp4")
-			if err := os.WriteFile(vidTemp, []byte("vid-temp"), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(audPart, []byte("aud-part"), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(origMP4, []byte("keep-mp4"), 0o600); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, os.WriteFile(vidTemp, []byte("vid-temp"), 0o600))
+			testutil.NoError(t, os.WriteFile(audPart, []byte("aud-part"), 0o600))
+			testutil.NoError(t, os.WriteFile(origMP4, []byte("keep-mp4"), 0o600))
 
 			filesJSON, _ := json.Marshal([]TaskFileProgress{
 				{Owned: true, Role: "video_stream", Path: vidRel, Status: "completed", DownloadedBytes: 8, TotalBytes: 8},

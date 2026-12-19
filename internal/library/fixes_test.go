@@ -6,31 +6,24 @@ import (
 	"testing"
 
 	"trace.invalid/trace/internal/storage"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func TestAllowMovedFilesPreservesCompleteStatus(t *testing.T) {
 	t.Parallel()
 	tmp := t.TempDir()
 	db, _, _, err := storage.OpenSQLite(filepath.Join(tmp, "library.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer db.Close()
 	cacheDir := filepath.Join(tmp, "export")
 	store, err := OpenWithDataDir(db, cacheDir, tmp)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	store.SetAllowMovedFiles(true)
 
 	itemDir := filepath.Join(cacheDir, "bilibili", "1001_UP", "lives", "live_42_100")
-	if err := os.MkdirAll(itemDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(itemDir, 0o700))
 	// Simulate segment 1 already uploaded & deleted locally while segment 2 finishes.
-	if err := os.WriteFile(filepath.Join(itemDir, "part-002.mp4"), []byte("seg2-bytes"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(filepath.Join(itemDir, "part-002.mp4"), []byte("seg2-bytes"), 0o600))
 	saved, err := store.SaveItem(itemDir, ItemMetadata{
 		Version: 1,
 		ID:      "42:100",
@@ -201,15 +194,11 @@ func TestGetItemLiveShortKeyLikeEscapeAndDotLabel(t *testing.T) {
 	t.Parallel()
 	tmp := t.TempDir()
 	db, _, _, err := storage.OpenSQLite(filepath.Join(tmp, "library.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer db.Close()
 	cacheDir := filepath.Join(tmp, "cache")
 	store, err := OpenWithDataDir(db, cacheDir, tmp)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	liveDir := filepath.Join(cacheDir, "bilibili", "1001_UP", "lives", "live_42_100")
 	_ = os.MkdirAll(liveDir, 0o700)
 	_ = os.WriteFile(filepath.Join(liveDir, "part-001.mp4"), []byte("live"), 0o600)
@@ -266,15 +255,11 @@ func TestPlanDeleteFailsClosedOnDBError(t *testing.T) {
 	t.Parallel()
 	tmp := t.TempDir()
 	db, _, _, err := storage.OpenSQLite(filepath.Join(tmp, "library.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer db.Close()
 	cacheDir := filepath.Join(tmp, "cache")
 	store, err := OpenWithDataDir(db, cacheDir, tmp)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	vidDir := filepath.Join(cacheDir, "bilibili", "1001_UP", "videos", "video_BV1shared")
 	dynDir := filepath.Join(cacheDir, "bilibili", "1001_UP", "dynamics", "dyn_1")
 	_ = os.MkdirAll(vidDir, 0o700)

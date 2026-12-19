@@ -12,6 +12,7 @@ import (
 
 	"trace.invalid/trace/internal/library"
 	"trace.invalid/trace/internal/service"
+	"trace.invalid/trace/internal/testutil"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -49,12 +50,8 @@ func TestXNestedOriginMediaHomePostCardAndBadge(t *testing.T) {
 
 	// 1. Exact Issue #422 scenario: RT -> Quote (text only, no own media) -> Nested Quote (1 portrait image).
 	rtNestedDir := filepath.Join(cacheDir, "x", "900050001_rt_user", "forwards", "1900000000000050001")
-	if err := os.MkdirAll(filepath.Join(rtNestedDir, "images"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(rtNestedDir, "images", "01.png"), portraitPNG, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(filepath.Join(rtNestedDir, "images"), 0o700))
+	testutil.NoError(t, os.WriteFile(filepath.Join(rtNestedDir, "images", "01.png"), portraitPNG, 0o600))
 	savedRTNested, err := stub.raw.LibraryStore().SaveItem(rtNestedDir, library.ItemMetadata{
 		Version:     1,
 		ID:          "1900000000000050001",
@@ -165,9 +162,7 @@ func TestXNestedOriginMediaHomePostCardAndBadge(t *testing.T) {
 
 	// 2. Multi-image + GIF in nested origin: GIF badge (not 实况) and InlineLoopMuted in viewer.
 	gifDir := filepath.Join(cacheDir, "x", "900050001_rt_user", "forwards", "1900000000000050010")
-	if err := os.MkdirAll(filepath.Join(gifDir, "images"), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(filepath.Join(gifDir, "images"), 0o700))
 	_ = os.WriteFile(filepath.Join(gifDir, "images", "01.png"), widePNG, 0o600)
 	_ = os.WriteFile(filepath.Join(gifDir, "images", "02.png"), portraitPNG, 0o600)
 	_ = os.WriteFile(filepath.Join(gifDir, "images", "02.mp4"), []byte("ftypisom"), 0o600)
@@ -233,9 +228,7 @@ func TestXNestedOriginMediaHomePostCardAndBadge(t *testing.T) {
 
 	// 3. Single standalone MP4 video in nested origin (no NotePages).
 	vidDir := filepath.Join(cacheDir, "x", "900050001_rt_user", "forwards", "1900000000000050020")
-	if err := os.MkdirAll(vidDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(vidDir, 0o700))
 	_ = os.WriteFile(filepath.Join(vidDir, "cover.png"), widePNG, 0o600)
 	_ = os.WriteFile(filepath.Join(vidDir, "video.mp4"), []byte("ftypisom"), 0o600)
 	savedVid, err := stub.raw.LibraryStore().SaveItem(vidDir, library.ItemMetadata{
@@ -306,9 +299,7 @@ func TestXNestedOriginMediaHomePostCardAndBadge(t *testing.T) {
 
 	// 4. Media on BOTH middle (FromOrigin only) AND nested (FromOrigin + FromNestedOrigin).
 	bothDir := filepath.Join(cacheDir, "x", "900050001_rt_user", "forwards", "1900000000000050030")
-	if err := os.MkdirAll(filepath.Join(bothDir, "images"), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(filepath.Join(bothDir, "images"), 0o700))
 	_ = os.WriteFile(filepath.Join(bothDir, "images", "01.png"), widePNG, 0o600)
 	_ = os.WriteFile(filepath.Join(bothDir, "images", "02.png"), portraitPNG, 0o600)
 	_ = os.WriteFile(filepath.Join(bothDir, "images", "03.png"), widePNG, 0o600)
@@ -367,9 +358,7 @@ func TestXNestedOriginMediaHomePostCardAndBadge(t *testing.T) {
 
 	// 5. Legacy item (FromOrigin=true, FromNestedOrigin=false) stays in middle box without regression.
 	legacyDir := filepath.Join(cacheDir, "x", "900050001_rt_user", "forwards", "1900000000000050040")
-	if err := os.MkdirAll(filepath.Join(legacyDir, "images"), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(filepath.Join(legacyDir, "images"), 0o700))
 	_ = os.WriteFile(filepath.Join(legacyDir, "images", "01.png"), widePNG, 0o600)
 	savedLegacy, err := stub.raw.LibraryStore().SaveItem(legacyDir, library.ItemMetadata{
 		Version: 1, ID: "1900000000000050040", RawID: "1900000000000050040", Site: "x", Kind: "dynamic",
@@ -468,9 +457,7 @@ func TestXNestedOriginMediaOfflineDetail(t *testing.T) {
 
 	// 1. Offline detail: RT -> Quote (no own media) -> Nested Quote (1 image).
 	imgDir := filepath.Join(cacheDir, "x", "900051001_off_rt", "forwards", "1900000000000051001")
-	if err := os.MkdirAll(filepath.Join(imgDir, "images"), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(filepath.Join(imgDir, "images"), 0o700))
 	_ = os.WriteFile(filepath.Join(imgDir, "images", "01.png"), portraitPNG, 0o600)
 	savedImg, err := stub.raw.LibraryStore().SaveItem(imgDir, library.ItemMetadata{
 		Version: 1, ID: "1900000000000051001", RawID: "1900000000000051001", Site: "x", Kind: "dynamic",
@@ -530,9 +517,7 @@ func TestXNestedOriginMediaOfflineDetail(t *testing.T) {
 
 	// 2. Offline detail: RT -> Quote -> Nested single standalone MP4 video.
 	vidDir := filepath.Join(cacheDir, "x", "900051001_off_rt", "forwards", "1900000000000051010")
-	if err := os.MkdirAll(vidDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(vidDir, 0o700))
 	_ = os.WriteFile(filepath.Join(vidDir, "cover.png"), widePNG, 0o600)
 	_ = os.WriteFile(filepath.Join(vidDir, "video.mp4"), []byte("ftypisom"), 0o600)
 	savedVid, err := stub.raw.LibraryStore().SaveItem(vidDir, library.ItemMetadata{
@@ -602,9 +587,7 @@ func TestXNestedOriginMediaOnlinePostDetailAndUserCard(t *testing.T) {
 	// Seed a locally cached RT -> Quote -> Nested Quote (with nested image + nested link, distinct from outer link)
 	// to verify online views resolve local nested files and never bleed outer cached.Links into depth == 1.
 	cachedDir := filepath.Join(cacheDir, "x", "900052001_on_rt", "forwards", "1900000000000052001")
-	if err := os.MkdirAll(filepath.Join(cachedDir, "images"), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(filepath.Join(cachedDir, "images"), 0o700))
 	_ = os.WriteFile(filepath.Join(cachedDir, "images", "01.png"), widePNG, 0o600)
 	cachedMeta, err := stub.raw.LibraryStore().SaveItem(cachedDir, library.ItemMetadata{
 		Version: 1, ID: "1900000000000052001", RawID: "1900000000000052001", Site: "x", Kind: "dynamic",

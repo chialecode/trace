@@ -3,6 +3,8 @@
 package live
 
 import (
+	"trace.invalid/trace/internal/diskspace"
+
 	"fmt"
 	"os"
 
@@ -10,7 +12,7 @@ import (
 )
 
 func probeVolumeStorage(dir string) VolumeStorageInfo {
-	target := nearestExistingDir(dir)
+	target := diskspace.NearestExistingDir(dir)
 	var st unix.Stat_t
 	if err := unix.Stat(target, &st); err != nil {
 		return VolumeStorageInfo{}

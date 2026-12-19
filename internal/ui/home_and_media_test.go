@@ -13,6 +13,7 @@ import (
 	"trace.invalid/trace/internal/library"
 	"trace.invalid/trace/internal/service"
 	"trace.invalid/trace/internal/subscription"
+	"trace.invalid/trace/internal/testutil"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -72,9 +73,7 @@ func TestLocalThumbnailsLoadInTheBackgroundAndAreScaled(t *testing.T) {
 	seedUIFeed(t, app, 1)
 	lib := app.backend.(interface{ LibraryStore() *library.Store }).LibraryStore()
 	dir := filepath.Join(lib.CacheDir(), "dynamic", "thumbsrc")
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(dir, 0o755))
 	img := image.NewRGBA(image.Rect(0, 0, 3000, 2000))
 	for y := 0; y < 2000; y += 50 {
 		for x := 0; x < 3000; x++ {
@@ -82,18 +81,12 @@ func TestLocalThumbnailsLoadInTheBackgroundAndAreScaled(t *testing.T) {
 		}
 	}
 	f, err := os.Create(filepath.Join(dir, "big.png"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := png.Encode(f, img); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
+	testutil.NoError(t, png.Encode(f, img))
 	f.Close()
 	item, err := lib.SaveItem(dir, library.ItemMetadata{Site: "bilibili", Kind: "dynamic", ID: "thumbsrc", Title: "big image", PubTs: 99,
 		Media: []library.MediaFile{{Role: "image", Path: "big.png", Width: 3000, Height: 2000}}})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	done := make(chan func(), 1)
 	app.dispatch = func(fn func()) { done <- fn }
@@ -167,9 +160,7 @@ func TestCapabilityTagsToggleInSubscriptionDetailAndCountInSettings(t *testing.T
 	var subs []subscription.Subscription
 	for i, uid := range []string{"3001", "3002"} {
 		sub, err := app.backend.CreateSubscription(fmt.Sprintf("订阅%d", i), "", []subscription.AccountRef{{Site: "bilibili", UID: uid}}, subscription.EmptySubRules())
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		subs = append(subs, sub)
 	}
 	app.RefreshData()
@@ -195,13 +186,9 @@ func TestCapabilityTagsToggleInSubscriptionDetailAndCountInSettings(t *testing.T
 	if !tt.HasText("追踪：仅手动") {
 		t.Fatalf("empty subscription should display 追踪：仅手动, texts=%v", tt.Texts())
 	}
-	if err := tt.Click("订阅缓存标签菜单"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("订阅缓存标签菜单"))
 	tt.Frame()
-	if err := tt.ChooseMenuItem("自定义原子标签"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.ChooseMenuItem("自定义原子标签"))
 	tt.Frame()
 	for _, label := range []string{"订阅原子标签：定时检查", "订阅原子标签：自动缓存视频", "订阅原子标签：自动缓存图文"} {
 		if err := tt.Click(label); err != nil {
@@ -214,9 +201,7 @@ func TestCapabilityTagsToggleInSubscriptionDetailAndCountInSettings(t *testing.T
 		t.Fatalf("expected matched preset 追踪：追更并保存, texts=%v", tt.Texts())
 	}
 	// Removing 自动缓存图文 makes it a custom combination ([scheduled_check, cache_video]).
-	if err := tt.Click("订阅原子标签：自动缓存图文"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("订阅原子标签：自动缓存图文"))
 	tt.Frame()
 	if !tt.HasText("追踪：自定义") {
 		t.Fatalf("expected custom tracking mode after removing 自动缓存图文, texts=%v", tt.Texts())
@@ -228,17 +213,11 @@ func TestCapabilityTagsToggleInSubscriptionDetailAndCountInSettings(t *testing.T
 	// On subs[1], enable only cache_video (without scheduled_check) -> shows dependency warning!
 	app.OpenSubscriptionDetail(subs[1])
 	tt.Frame()
-	if err := tt.Click("订阅缓存标签菜单"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("订阅缓存标签菜单"))
 	tt.Frame()
-	if err := tt.ChooseMenuItem("自定义原子标签"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.ChooseMenuItem("自定义原子标签"))
 	tt.Frame()
-	if err := tt.Click("订阅原子标签：自动缓存视频"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("订阅原子标签：自动缓存视频"))
 	tt.Frame()
 	if _, ok := tt.Find("订阅缓存标签：自动缓存视频"); !ok {
 		t.Fatalf("expected active chip 订阅缓存标签：自动缓存视频, texts=%v", tt.Texts())
@@ -255,13 +234,9 @@ func TestCapabilityTagsToggleInSubscriptionDetailAndCountInSettings(t *testing.T
 	}
 
 	// Jump to Settings → 缓存标签 from the subscription tag menu item.
-	if err := tt.Click("订阅缓存标签菜单"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("订阅缓存标签菜单"))
 	tt.Frame()
-	if err := tt.ChooseMenuItem("批量管理缓存标签"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.ChooseMenuItem("批量管理缓存标签"))
 	tt.Frame()
 	if app.CurrentRoute != RouteSettings || app.SettingsCategory != "rules" {
 		t.Fatalf("expected navigation to Settings rules, got route=%s cat=%s", app.CurrentRoute, app.SettingsCategory)
@@ -276,13 +251,9 @@ func TestCapabilityTagsToggleInSubscriptionDetailAndCountInSettings(t *testing.T
 	// "清空全部标签" in Subscription Detail resets tags to empty ("仅手动").
 	app.OpenSubscriptionDetail(subs[1])
 	tt.Frame()
-	if err := tt.Click("订阅缓存标签菜单"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("订阅缓存标签菜单"))
 	tt.Frame()
-	if err := tt.ChooseMenuItem("清空全部标签"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.ChooseMenuItem("清空全部标签"))
 	tt.Frame()
 	if !tt.HasText("追踪：仅手动") || app.tagUseCount(subscription.TagCacheVideo) != 1 {
 		t.Fatalf("expected 清空全部标签 to clear sub[1] tags; count=%d texts=%v", app.tagUseCount(subscription.TagCacheVideo), tt.Texts())

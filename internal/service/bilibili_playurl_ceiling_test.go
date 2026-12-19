@@ -15,6 +15,7 @@ import (
 	"trace.invalid/trace/internal/library"
 	"trace.invalid/trace/internal/settings"
 	"trace.invalid/trace/internal/site/bilibili"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func TestBilibiliPartStreamAtCeilingResolutionAwareCaps(t *testing.T) {
@@ -156,9 +157,7 @@ func TestBackendCheckUpgradeKeysResolutionAware2160CapAnd4KOver1080HDR(t *testin
 			AllowLocalhost: true,
 		},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	ctx := context.Background()
 	defer func() { _ = b.Close() }()
 	if _, err := b.ImportCookie(ctx, "SESSDATA=synth_2160; bili_jct=csrf_2160; DedeUserID=778899", ""); err != nil {
@@ -327,9 +326,7 @@ func TestProbeBilibiliCachedVideoPreservesLocalVideoAboveCap(t *testing.T) {
 			AllowLocalhost: true,
 		},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	ctx := context.Background()
 	defer func() { _ = b.Close() }()
 	if _, err := b.ImportCookie(ctx, "SESSDATA=synth_prb; bili_jct=csrf_prb; DedeUserID=778900", ""); err != nil {

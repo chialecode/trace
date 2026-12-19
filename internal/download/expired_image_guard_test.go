@@ -20,6 +20,7 @@ import (
 
 	"trace.invalid/trace/internal/library"
 	"trace.invalid/trace/internal/site"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func TestExpiredImagesRecoverViaPublicCDNCacheWithoutLeakingSecrets(t *testing.T) {
@@ -518,12 +519,8 @@ func TestValidCachedImagesNeverOverwrittenByExpiredOrDeletedReCache(t *testing.T
 	// 3. Even if library.db has no row yet, an existing TRACE-owned item.json + valid images/01.jpg on disk is preserved!
 	const wbUnindexed = "5000000000007202"
 	unindexedDir := filepath.Join(libStore.CacheDir(), "weibo", "1000000001", "posts", wbUnindexed)
-	if err := os.MkdirAll(filepath.Join(unindexedDir, "images"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(unindexedDir, "images", "01.jpg"), origJPG, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(filepath.Join(unindexedDir, "images"), 0o700))
+	testutil.NoError(t, os.WriteFile(filepath.Join(unindexedDir, "images", "01.jpg"), origJPG, 0o600))
 	sumJPG := sha256.Sum256(origJPG)
 	rawItemJSON, err := json.Marshal(library.ItemMetadata{
 		Version: 1,
@@ -539,12 +536,8 @@ func TestValidCachedImagesNeverOverwrittenByExpiredOrDeletedReCache(t *testing.T
 			SHA256: hex.EncodeToString(sumJPG[:]),
 		}},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(unindexedDir, "item.json"), rawItemJSON, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
+	testutil.NoError(t, os.WriteFile(filepath.Join(unindexedDir, "item.json"), rawItemJSON, 0o600))
 	wbPlanner.setPlan(wbUnindexed, func(_ int) (site.DownloadPlan, error) {
 		return site.DownloadPlan{
 			Site:       site.Weibo,
@@ -577,13 +570,9 @@ func TestValidCachedImagesNeverOverwrittenByExpiredOrDeletedReCache(t *testing.T
 	serveExpired.Store(false)
 	const wbForeign = "5000000000007203"
 	foreignDir := filepath.Join(libStore.CacheDir(), "weibo", "1000000001", "posts", wbForeign, "images")
-	if err := os.MkdirAll(foreignDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(foreignDir, 0o700))
 	userBytes := append([]byte(nil), origPNG...)
-	if err := os.WriteFile(filepath.Join(foreignDir, "01.jpg"), userBytes, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(filepath.Join(foreignDir, "01.jpg"), userBytes, 0o600))
 	wbPlanner.setPlan(wbForeign, func(_ int) (site.DownloadPlan, error) {
 		return site.DownloadPlan{
 			Site:       site.Weibo,

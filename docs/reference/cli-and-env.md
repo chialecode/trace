@@ -2,11 +2,12 @@
 
 本文汇总 TRACE Windows 桌面端、Linux 远程服务端 `trace-server`、安装包静默参数、运行时环境变量及仓库工程工具命令的完整参考。
 
-## 1. Windows 桌面端（`trace.exe`）启动参数
+## 1. Windows 桌面端（`TRACE.exe`）启动参数
 
 | 参数 | 作用 |
 | --- | --- |
-| `--background` | 启动后直接驻留系统托盘，不自动弹出主窗口（Windows 开机自启与开发版更新重开均使用此参数）。 |
+| `--local-install` | 本机打包工具传入，版本变更时记录为“本机打包安装”。 |
+| `--background` | 启动后直接驻留系统托盘，不自动弹出主窗口（Windows 开机自启与本机更新重开均使用此参数）。 |
 | `--quit-for-update` | 通过单实例控制通道通知同通道正在运行的 TRACE 优雅退出：自动暂停进行中的缓存任务、收尾直播录制并保存界面状态，无确认弹窗，供安装器与更新流程使用。 |
 
 ### Windows NSIS 安装包静默参数
@@ -15,7 +16,7 @@
 | --- | --- |
 | `/S` | 静默安装（无交互界面；首次安装自动创建开始菜单与桌面快捷方式，覆盖安装保留用户开始菜单快捷方式现状）。 |
 | `/NODESKTOP` | 与 `/S` 配合使用时跳过创建桌面快捷方式。 |
-| `/RELAUNCH` | 静默安装完成后自动拉起当前通道的 `trace.exe`。 |
+| `/RELAUNCH` | 静默安装完成后自动拉起当前通道的 `TRACE.exe`。 |
 | `/D=<目标目录>` | 指定安装目录（按 NSIS 规则必须置于命令行末尾且不加引号）。 |
 
 ## 2. Linux 远程服务端（`trace-server`）子命令
@@ -44,7 +45,7 @@
 | `TRACE_CACHE_DIR` | 目录路径 | 强制指定默认媒体缓存目录（优先级高于便携模式与“文档”目录推算）。 |
 | `TRACE_DOCUMENTS_DIR` | 目录路径 | 覆盖系统“文档”目录推算路径（测试与隔离冒烟常用）。 |
 | `TRACE_PORTABLE` | `1` / `0` | `1` 强制便携模式（数据落 `<安装目录>/trace-data`）；`0` 强制安装模式（忽略 `portable.flag`）。 |
-| `TRACE_CHANNEL` | `stable` / `dev` / `test` | 覆盖运行时通道名称与目录标识（默认沿用编译期注入通道）。 |
+| `TRACE_CHANNEL` | `stable` / `test` | 冒烟使用 `test` 隔离目录和锁，编译为演练身份的程序始终使用 `test`。 |
 | `TRACE_UI_ACCENT` | `blue` / `green` | 切换界面强调色主题（默认 `blue`）。 |
 | `HTTP_PROXY` / `HTTPS_PROXY` | 代理 URL | 当“设置 › 网络”处于“跟随系统”模式时生效，且优先级高于 Windows 系统代理设置。 |
 
@@ -52,8 +53,8 @@
 
 | 环境变量 | 取值 | 说明 |
 | --- | --- | --- |
-| `TRACE_QUIET` | `1` / `hidden` | 启用全局安静模式（仅 `dev`/`source` 通道生效）：窗口隐藏或不抢焦点、静音空音频输出、禁用 mDNS 广播与防睡眠系统调用、禁止子进程闪黑框。 |
-| `TRACE_DEV_AUTO_INSTALL` | `0` | 设为 `0` 时跳过 `go run ./tools/package -install` 的本机静默安装步骤（`CI=true` 时同样自动跳过）。 |
+| `TRACE_QUIET` | `1` / `hidden` | 启用全局安静模式（仅 `TRACE_CHANNEL=test` 生效）：窗口隐藏或不抢焦点、静音空音频输出、禁用 mDNS 广播与防睡眠系统调用、禁止子进程闪黑框。 |
+| `TRACE_AUTO_INSTALL` | `0` | 设为 `0` 时跳过 `go run ./tools/package -install` 的本机静默安装步骤（`CI=true` 时同样自动跳过）。 |
 | `TRACE_REFERENCE_DIR` | 目录路径 | 显式指定本机只读参考索引目录，供 `tools/checkdocs` 检查参考项目名泄漏。 |
 | `TRACE_RUN_INSTALLER_TEST` | `1` | 在 Windows 本地显式启用真实 NSIS 安装器与 `trace-test` 通道集成测试。 |
 | `RCLONE_CONFIG` | 文件路径 | `trace-server` 未在 `server.json` 显式填写 `upload.config` 时读取的 rclone 配置文件路径。 |
@@ -61,11 +62,11 @@
 
 ## 4. 仓库工程工具命令（开发者参考）
 
-全部工具均位于 `tools/` 下，由纯 Go 编写（建议在 Windows 终端设置 `$env:TRACE_QUIET='1'` 保持安静运行）：
+全部工具均位于 `tools/` 下，由纯 Go 编写（安静调试使用独立终端，设置 `$env:TRACE_CHANNEL='test'; $env:TRACE_QUIET='1'`）：
 
 | 命令 | 用途 |
 | --- | --- |
-| `$env:TRACE_DATA_DIR='tmp/dev-data'; go tool mygo dev` | 隔离数据目录启动热重载桌面开发环境。 |
+| `$env:TRACE_CHANNEL='test'; $env:TRACE_DATA_DIR='tmp/dev-data'; $env:TRACE_CACHE_DIR='tmp/dev-cache'; go tool mygo dev` | 隔离数据目录启动热重载桌面开发环境。 |
 | `go run ./tools/check` | 全量质量门禁：`gofmt`、`go vet ./...`、全量依赖方向、Linux `trace-server` 双架构构建、`tools/checkdocs`、`git diff --check HEAD` 与全量 `go test ./...`。 |
 | `go run ./tools/check -fast` | 本地增量快速门禁：纯文档与 `docs/assets/*.{png,svg}` 仅跑文档与空白检查；源码改动按变更包与反向依赖跑 `-short`。 |
 | `go run ./tools/check -skip-test` | 仅运行全部静态门禁与跨平台构建（供 CI 与单趟 `-race` 拆分复用）。 |
@@ -73,10 +74,11 @@
 | `go run ./tools/checkdocs` | 工作区与 Git Index 双快照校验 Markdown 相对链接/锚点、本机绝对路径、四站点凭据/签名 URL、参考索引词、动态同级仓库名防泄漏及文档新鲜度。 |
 | `go run ./tools/uishots -out artifacts/uishots` | 无头渲染全部 150 场景 × 3 宽度（450 张 PNG）并校验布局/无障碍断言（输出 `assertions.json`）。 |
 | `go run ./tools/uishots -readme-out docs/assets` | 按最高 PNG 压缩导出 4 张精选桌面端 README 合成截图至 `docs/assets/`（`trace-mobile.png` 由 `cmd/trace-mobile` 合成测试单独导出）。 |
-| `go run ./tools/package [-install \| -install-only]` | 构建 `trace-dev` Windows 安装包与校验清单；带 `-install` 自动静默更新本机开发版。 |
+| `go run ./tools/package [-install \| -install-only]` | 构建正式版 Windows 安装包。`-install` 自动导入旧版数据并安装，`-install-only` 安装已构建的包。`TRACE_AUTO_INSTALL=0` 可跳过本机安装。 |
+| `go run ./tools/package -mobile` | 构建 Android 正式包名 APK，默认同步到电脑端。`-stage=false` 仅打包。 |
 | `go run ./tools/package -server` | 交叉编译 `linux/amd64` 与 `linux/arm64` 的 `trace-server` 发布归档（输出至 `dist/trace-server/`）。 |
-| `go run ./tools/smoke -pkg dist/trace-dev -out artifacts/smoke` | 隔离临时目录端到端桌面冒烟（校验单实例、零 WebView2、零杂散目录、托盘重建与脱敏日志）。 |
+| `go run ./tools/smoke -pkg dist/trace-local -out artifacts/smoke` | 隔离临时目录端到端桌面冒烟（校验单实例、零 WebView2、零杂散目录、托盘重建与脱敏日志）。 |
 | `go run ./tools/smoke -server` | 无外网 `trace-server` 端到端冒烟（含假 `rclone` 上传与信号优雅退出校验）。 |
 | `go run ./tools/deps [-audit \| -check-notices]` | 依赖最新稳定版本盘点（无发布冷却期限制）；`-audit` 调用固定版本 `govulncheck` 检查被调用路径漏洞；`-check-notices` 校验宽松许可白名单与 `THIRD-PARTY-NOTICES.txt` 覆盖。 |
 | `go run ./tools/companiondev` | 在临时目录启动合成媒体库的桌面伴侣服务，方便 Android 端快速联调。 |
-| `go run ./tools/icons` | 按 `internal/brandicon` 重新生成 `assets/icon.png` 与 `assets/icon-dev.png`。 |
+| `go run ./tools/icons` | 按 `internal/brandicon` 重新生成 `assets/icon.png` 与 `assets/icon-test.png`。 |

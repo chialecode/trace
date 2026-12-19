@@ -13,6 +13,7 @@ import (
 	"github.com/Eyevinn/mp4ff/mp4"
 	"trace.invalid/trace/internal/download"
 	"trace.invalid/trace/internal/library"
+	"trace.invalid/trace/internal/testutil"
 )
 
 // overlappingLiveFMP4 is two HLS-like fMP4 segments of video (track 1, 30 fps)
@@ -25,18 +26,12 @@ func overlappingLiveFMP4(t *testing.T) []byte {
 	init := mp4.CreateEmptyInit()
 	init.Moov.Mvhd.Timescale = 1000
 	v := init.AddEmptyTrack(30000, "video", "und")
-	if err := v.SetAVCDescriptor("avc1", [][]byte{sps}, [][]byte{pps}, true); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, v.SetAVCDescriptor("avc1", [][]byte{sps}, [][]byte{pps}, true))
 	v.Tkhd.Width, v.Tkhd.Height = mp4.Fixed32(640<<16), mp4.Fixed32(360<<16)
 	a := init.AddEmptyTrack(48000, "audio", "und")
-	if err := a.SetAACDescriptor(aac.AAClc, 48000); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, a.SetAACDescriptor(aac.AAClc, 48000))
 	var buf bytes.Buffer
-	if err := init.Encode(&buf); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, init.Encode(&buf))
 	videoSample := append([]byte{0, 0, 0, byte(len(sps))}, sps...)
 	audioSample := []byte{0x21, 0x10, 0x04, 0x60, 0x8c, 0x1c}
 	sync := mp4.SampleFlags{SampleDependsOn: 2}.Encode()
@@ -47,9 +42,7 @@ func overlappingLiveFMP4(t *testing.T) []byte {
 		for i := 0; i < 30; i++ {
 			vf.AddFullSample(mp4.FullSample{Sample: mp4.Sample{Flags: sync, Dur: 1000, Size: uint32(len(videoSample))}, DecodeTime: uint64(segment*30+i) * 1000, Data: videoSample})
 		}
-		if err := vf.Encode(&buf); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, vf.Encode(&buf))
 		af, _ := mp4.CreateFragment(seq, 2)
 		seq++
 		start := uint64(segment) * 47 * 1024
@@ -59,9 +52,7 @@ func overlappingLiveFMP4(t *testing.T) []byte {
 		for i := 0; i < 47; i++ {
 			af.AddFullSample(mp4.FullSample{Sample: mp4.Sample{Flags: sync, Dur: 1024, Size: uint32(len(audioSample))}, DecodeTime: start + uint64(i)*1024, Data: audioSample})
 		}
-		if err := af.Encode(&buf); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, af.Encode(&buf))
 	}
 	return buf.Bytes()
 }
@@ -71,17 +62,13 @@ func TestFinalizeLivePartTrimsSubFrameFragmentOverlap(t *testing.T) {
 	raw := overlappingLiveFMP4(t)
 	// mp4ff alone rejects this overlap, which left real recordings as ".part".
 	parsed, err := mp4.DecodeFile(bytes.NewReader(raw), mp4.WithDecodeFlags(mp4.DecStartOnMoof))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if err := mp4.Defragment(parsed, bytes.NewReader(raw), &bytes.Buffer{}); err == nil {
 		t.Fatal("fixture does not reproduce the overlap Defragment rejects")
 	}
 	dir := t.TempDir()
 	part := filepath.Join(dir, "part-001.mp4.part")
-	if err := os.WriteFile(part, raw, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(part, raw, 0o600))
 	summary, err := finalizeLivePart(context.Background(), part, filepath.Join(dir, "part-001.mp4"))
 	if err != nil {
 		t.Fatalf("finalize: %v", err)
@@ -99,9 +86,7 @@ func TestRecoveryConvertsUnconvertedSegmentUnderFinalName(t *testing.T) {
 	session := regressionLiveSession(t, lib)
 	raw := overlappingLiveFMP4(t)
 	final := filepath.Join(session.itemDir, "part-001.mp4")
-	if err := os.WriteFile(final, raw, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(final, raw, 0o600))
 	meta := session.itemMeta
 	meta.PendingParts, meta.Status = nil, "complete"
 	meta.Media = []library.MediaFile{{Role: "live_segment", Path: "part-001.mp4", Bytes: int64(len(raw))}}

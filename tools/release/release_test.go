@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"trace.invalid/trace/internal/appdirs"
+	"trace.invalid/trace/internal/testutil"
 	"trace.invalid/trace/internal/update"
 	"trace.invalid/trace/tools/internal/build"
 )
@@ -20,9 +21,7 @@ import (
 func testKey(t *testing.T) (ed25519.PublicKey, ed25519.PrivateKey) {
 	t.Helper()
 	pub, key, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	return pub, key
 }
 
@@ -47,18 +46,10 @@ func newRepo(t *testing.T, pub ed25519.PublicKey) string {
 	cfg := `{"name":"trace","slug":"trace","identifier":"app.desktop.trace","version":"0.1.0","license":"MIT","resources":["LICENSE"],` +
 		`"updates":{"publicKey":"` + base64.StdEncoding.EncodeToString(pub) + `","github":"release-owner/trace"},` +
 		`"windows":{"displayName":"TRACE","installDirName":"trace"}}`
-	if err := os.WriteFile(filepath.Join(dir, "mygo.json"), []byte(cfg), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "LICENSE"), []byte("MIT License\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "CHANGELOG.md"), []byte(changelogHeader+"\n## 0.1.1\n\n- 第一个正式版\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, ".gitignore"), []byte("dist/\nartifacts/\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(filepath.Join(dir, "mygo.json"), []byte(cfg), 0o644))
+	testutil.NoError(t, os.WriteFile(filepath.Join(dir, "LICENSE"), []byte("MIT License\n"), 0o644))
+	testutil.NoError(t, os.WriteFile(filepath.Join(dir, "CHANGELOG.md"), []byte(changelogHeader+"\n## 0.1.1\n\n- 第一个正式版\n"), 0o644))
+	testutil.NoError(t, os.WriteFile(filepath.Join(dir, ".gitignore"), []byte("dist/\nartifacts/\n"), 0o644))
 	git(t, dir, "add", ".")
 	git(t, dir, "commit", "-q", "-m", "first")
 	return dir
@@ -134,8 +125,8 @@ func fakeBuild(t *testing.T, key ed25519.PrivateKey, seen *[]string) func(root, 
 			"size": len(archive), "signature": sig, "notes": "- 第一个正式版", "date": "2026-11-09T00:00:00Z",
 		}, "", "  ")
 		files := map[string][]byte{
-			"trace.exe": []byte("exe"), build.SetupName(build.ChannelStable, cfg.Version): []byte("setup"),
-			name: archive, manifestName: manifest, "install.ps1": []byte("# install"), ".mygo-files": []byte("trace.exe"),
+			"TRACE.exe": []byte("exe"), build.SetupName(build.ChannelStable, cfg.Version): []byte("setup"),
+			name: archive, manifestName: manifest, "install.ps1": []byte("# install"), ".mygo-files": []byte("TRACE.exe"),
 		}
 		for n, data := range files {
 			if err := os.WriteFile(filepath.Join(dir, n), data, 0o644); err != nil {
@@ -189,9 +180,7 @@ func TestSigningKeyRequired(t *testing.T) {
 		t.Fatalf("other key: %v", err)
 	}
 	file := filepath.Join(t.TempDir(), "update-signing.key")
-	if err := os.WriteFile(file, []byte(base64.StdEncoding.EncodeToString(key)+"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(file, []byte(base64.StdEncoding.EncodeToString(key)+"\n"), 0o600))
 	if got, err := signingKey(none, file, base64.StdEncoding.EncodeToString(pub)); err != nil || !got.Equal(key) {
 		t.Fatalf("key file: %v", err)
 	}
@@ -214,9 +203,7 @@ func TestReleaseNeedsCleanTreeOnOriginMain(t *testing.T) {
 	root := newRepo(t, pub)
 	var seen []string
 	o := testOptions(t, root, key, &seen)
-	if err := os.WriteFile(filepath.Join(root, "new.txt"), []byte("x"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(filepath.Join(root, "new.txt"), []byte("x"), 0o644))
 	if _, err := run(o); err == nil || !strings.Contains(err.Error(), "work tree has changes") {
 		t.Fatalf("dirty tree: %v", err)
 	}
@@ -226,9 +213,7 @@ func TestReleaseNeedsCleanTreeOnOriginMain(t *testing.T) {
 	}
 	head := git(t, root, "rev-parse", "HEAD")
 	git(t, root, "update-ref", "refs/remotes/origin/main", head)
-	if err := os.WriteFile(filepath.Join(root, "later.txt"), []byte("x"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(filepath.Join(root, "later.txt"), []byte("x"), 0o644))
 	git(t, root, "add", ".")
 	git(t, root, "commit", "-q", "-m", "later")
 	if _, err := run(o); err == nil || !strings.Contains(err.Error(), "not the latest commit of origin/main") {
@@ -299,13 +284,9 @@ func TestReleaseFiles(t *testing.T) {
 	var seen []string
 	o := testOptions(t, root, key, &seen)
 	o.allowDirty = true
-	if err := os.WriteFile(filepath.Join(root, "CHANGELOG.md"), []byte(changelogHeader+"\n## 0.1.3\n\n- 第三版\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(filepath.Join(root, "CHANGELOG.md"), []byte(changelogHeader+"\n## 0.1.3\n\n- 第三版\n"), 0o644))
 	res, err := run(o)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if res.Version != "0.1.3" || res.Published || !strings.HasSuffix(res.Commit, "-dirty") || res.Rehearsal != "passed" {
 		t.Fatalf("%+v", res)
 	}
@@ -314,21 +295,17 @@ func TestReleaseFiles(t *testing.T) {
 	}
 	dist := filepath.Join(root, "dist", "trace")
 	names, err := build.VerifySums(dist, releaseSums)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	want := []string{"LICENSE", "THIRD-PARTY-NOTICES.txt", "VERSION.txt", "install.ps1", "trace-0.1.3-windows-amd64.tar.gz", "trace-setup-0.1.3-amd64.exe", manifestName}
 	if strings.Join(names, ",") != strings.Join(want, ",") {
 		t.Fatalf("SHA256SUMS lists %v", names)
 	}
-	if _, err := os.Stat(filepath.Join(dist, "trace.exe")); err == nil {
+	if _, err := os.Stat(filepath.Join(dist, "TRACE.exe")); err == nil {
 		t.Fatal("the release ships the unpacked program")
 	}
 	raw, _ := os.ReadFile(filepath.Join(dist, manifestName))
 	var m map[string]any
-	if err := json.Unmarshal(raw, &m); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, json.Unmarshal(raw, &m))
 	att, _ := base64.StdEncoding.DecodeString(m[update.AttestationField].(string))
 	if !ed25519.Verify(pub, update.AttestationMessage("0.1.3", m["signature"].(string)), att) {
 		t.Fatal("manifest without a valid attestation")
@@ -385,9 +362,7 @@ func TestChangelog(t *testing.T) {
 	pub, _ := testKey(t)
 	root := newRepo(t, pub)
 	git(t, root, "tag", "v0.1.1")
-	if err := os.WriteFile(filepath.Join(root, "a.txt"), []byte("a"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(filepath.Join(root, "a.txt"), []byte("a"), 0o644))
 	git(t, root, "add", ".")
 	git(t, root, "commit", "-q", "-m", "订阅支持合集 (#7)")
 	notes, drafted, err := ensureChangelog(filepath.Join(root, "CHANGELOG.md"), "0.1.2", "v0.1.1", root)
@@ -416,20 +391,14 @@ func TestAllowDirtyDoesNotMutateChangelogAndCleansReleaseArtifacts(t *testing.T)
 	pub, key := testKey(t)
 	root := newRepo(t, pub)
 	git(t, root, "tag", "v0.1.1")
-	if err := os.WriteFile(filepath.Join(root, "next.txt"), []byte("next"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(filepath.Join(root, "next.txt"), []byte("next"), 0o644))
 	git(t, root, "add", ".")
 	git(t, root, "commit", "-q", "-m", "feat: new feature for rehearsal")
 
 	origChangelog := must(os.ReadFile(filepath.Join(root, "CHANGELOG.md")))
 	staleFile := filepath.Join(root, "artifacts", "release", "stale.json")
-	if err := os.MkdirAll(filepath.Dir(staleFile), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(staleFile, []byte("stale"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(filepath.Dir(staleFile), 0o755))
+	testutil.NoError(t, os.WriteFile(staleFile, []byte("stale"), 0o644))
 
 	var seen []string
 	var seenChangelogPath string
@@ -507,9 +476,7 @@ func TestReleaseFailsWhenOthersChangedInRehearsal(t *testing.T) {
 	}
 	raw := must(os.ReadFile(filepath.Join(root, "artifacts", "release", "rehearsal.json")))
 	var saved rehearsalResult
-	if err := json.Unmarshal(raw, &saved); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, json.Unmarshal(raw, &saved))
 	if saved.Status != "failed" || saved.OthersSame {
 		t.Fatalf("saved rehearsal.json = %+v, want failed with OthersSame=false", saved)
 	}
@@ -521,9 +488,7 @@ func TestReleaseFailsWhenOthersChangedInRehearsal(t *testing.T) {
 func TestGitIgnoresOuterHookGitDir(t *testing.T) {
 	outerRepo := t.TempDir()
 	git(t, outerRepo, "init", "-q", "-b", "main")
-	if err := os.WriteFile(filepath.Join(outerRepo, "README.md"), []byte("outer\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(filepath.Join(outerRepo, "README.md"), []byte("outer\n"), 0o644))
 	git(t, outerRepo, "add", ".")
 	git(t, outerRepo, "commit", "-q", "-m", "outer")
 	outerBefore := git(t, outerRepo, "rev-parse", "HEAD")
@@ -571,7 +536,7 @@ func TestReleaseSourceBindingKeyParityAndPEAudit(t *testing.T) {
 		t.Fatalf("build ran despite key parity failure: %v", seen)
 	}
 
-	// 2. PE audit failure blocks release before rehearsal/publish (including missing trace.exe).
+	// 2. PE audit failure blocks release before rehearsal/publish (including missing TRACE.exe).
 	o = testOptions(t, dir, key, &seen)
 	o.auditPE = func(string) (build.PEImportReport, error) {
 		return build.PEImportReport{}, os.ErrPermission
@@ -584,13 +549,13 @@ func TestReleaseSourceBindingKeyParityAndPEAudit(t *testing.T) {
 	o.build = func(root, out, ldflags string, env []string) (string, error) {
 		s, err := baseBuild(root, out, ldflags, env)
 		if err == nil {
-			_ = os.Remove(filepath.Join(out, "windows-amd64", "trace.exe"))
+			_ = os.Remove(filepath.Join(out, "windows-amd64", "TRACE.exe"))
 		}
 		return s, err
 	}
 	o.auditPE = build.AuditPEImports
 	if _, err := run(o); err == nil || !strings.Contains(err.Error(), "PE import audit failed") {
-		t.Fatalf("expected missing trace.exe to fail PE audit closed, got: %v", err)
+		t.Fatalf("expected missing TRACE.exe to fail PE audit closed, got: %v", err)
 	}
 
 	// 3. Successful release binds gitHeadSha and sourceFingerprint into release.json and rehearsal.json.
@@ -611,13 +576,9 @@ func TestReleaseSourceBindingKeyParityAndPEAudit(t *testing.T) {
 		t.Fatalf("VerifySourceBinding on release receipt failed: %v", err)
 	}
 	rawReh, err := os.ReadFile(filepath.Join(dir, "artifacts", "release", "rehearsal.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	var reh rehearsalResult
-	if err := json.Unmarshal(rawReh, &reh); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, json.Unmarshal(rawReh, &reh))
 	if reh.GitHeadSHA != wantHead || reh.SourceFingerprint != res.SourceFingerprint {
 		t.Fatalf("rehearsal.json binding mismatch: %+v vs release %+v", reh, res)
 	}

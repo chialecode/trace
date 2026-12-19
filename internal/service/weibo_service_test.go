@@ -28,6 +28,7 @@ import (
 	"trace.invalid/trace/internal/site/douyin"
 	"trace.invalid/trace/internal/site/weibo"
 	"trace.invalid/trace/internal/subscription"
+	"trace.invalid/trace/internal/testutil"
 )
 
 const (
@@ -68,19 +69,13 @@ func synthWeiboMP4Bytes(t *testing.T) []byte {
 	vPath := filepath.Join(dir, "v.m4s")
 	aPath := filepath.Join(dir, "a.m4s")
 	outPath := filepath.Join(dir, "out.mp4")
-	if err := os.WriteFile(vPath, vBytes, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(aPath, aBytes, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(vPath, vBytes, 0o600))
+	testutil.NoError(t, os.WriteFile(aPath, aBytes, 0o600))
 	if _, err := download.MuxDASHFiles(vPath, aPath, outPath); err != nil {
 		t.Fatalf("MuxDASHFiles: %v", err)
 	}
 	raw, err := os.ReadFile(outPath)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	return raw
 }
 
@@ -1283,12 +1278,8 @@ func TestWeiboHLSOnlyBackfillAndInspectAntiLoopAndMP4Recovery(t *testing.T) {
 
 	writeFileAndRecord := func(dir, rel, role, source string, w, h int, data []byte) library.MediaFile {
 		full := filepath.Join(dir, filepath.FromSlash(rel))
-		if err := os.MkdirAll(filepath.Dir(full), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(full, data, 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.MkdirAll(filepath.Dir(full), 0o700))
+		testutil.NoError(t, os.WriteFile(full, data, 0o600))
 		return library.MediaFile{
 			Role:   role,
 			Path:   rel,
@@ -1309,9 +1300,7 @@ func TestWeiboHLSOnlyBackfillAndInspectAntiLoopAndMP4Recovery(t *testing.T) {
 	)
 
 	dirReplay, err := library.WeiboPostDir(h.backend.lib.CacheDir(), synthWeiboUID, midReplay, false)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	covReplay := writeFileAndRecord(dirReplay, "cover.jpg", "cover", "https://wx1.sinaimg.cn/large/replay_cov_931.jpg", 1280, 720, hdCover)
 	metaReplay := library.ItemMetadata{
 		Version:      1,
@@ -1338,9 +1327,7 @@ func TestWeiboHLSOnlyBackfillAndInspectAntiLoopAndMP4Recovery(t *testing.T) {
 	}
 
 	dirAlone, err := library.WeiboPostDir(h.backend.lib.CacheDir(), synthWeiboUID, oidAlone, false)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	covAlone := writeFileAndRecord(dirAlone, "cover.jpg", "cover", "https://wx1.sinaimg.cn/large/alone_cov_932.jpg", 1280, 720, hdCover)
 	metaAlone := library.ItemMetadata{
 		Version:      1,
@@ -1364,9 +1351,7 @@ func TestWeiboHLSOnlyBackfillAndInspectAntiLoopAndMP4Recovery(t *testing.T) {
 	}
 
 	dirMixed, err := library.WeiboPostDir(h.backend.lib.CacheDir(), synthWeiboUID, midMixed, false)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	imgMix := writeFileAndRecord(dirMixed, "images/01.jpg", "image", "https://wx1.sinaimg.cn/large/mix_933_01.jpg", 1200, 900, hdPhoto)
 	nowmMix := writeFileAndRecord(dirMixed, "images/01_nowm.jpg", "image_nowm", "https://wx1.sinaimg.cn/oslarge/mix_933_01.jpg", 1200, 900, hdPhoto)
 	covMix := writeFileAndRecord(dirMixed, "images/02.jpg", "cover", "https://wx1.sinaimg.cn/large/mix_933_02.jpg", 1280, 720, hdCover)

@@ -19,6 +19,7 @@ import (
 	"trace.invalid/trace/internal/site"
 	"trace.invalid/trace/internal/site/douyin/guard"
 	"trace.invalid/trace/internal/site/douyin/sign"
+	"trace.invalid/trace/internal/testutil"
 )
 
 const (
@@ -70,9 +71,7 @@ func awemeNodes(t *testing.T, prefix string, n int) string {
 	var detail struct {
 		AwemeDetail map[string]any `json:"aweme_detail"`
 	}
-	if err := json.Unmarshal([]byte(mustReadFixture(t, "aweme_detail_video.json")), &detail); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, json.Unmarshal([]byte(mustReadFixture(t, "aweme_detail_video.json")), &detail))
 	out := make([]map[string]any, 0, n)
 	for i := 0; i < n; i++ {
 		node := map[string]any{}
@@ -101,9 +100,7 @@ func TestPOSTSignFormBodyFeedsABogusAndGETUnchanged(t *testing.T) {
 		in.ContentType = formContentType
 		in.Entropy = newDeterministicEntropy(0x44)
 		res, err := signer.Sign(context.Background(), in)
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		return res.SignedQuery
 	}
 	a, b, a2 := signWith("count=20&cursor=0"), signWith("count=20&cursor=7"), signWith("count=20&cursor=0")
@@ -119,9 +116,7 @@ func TestPOSTSignFormBodyFeedsABogusAndGETUnchanged(t *testing.T) {
 		return 200, `{"status_code":0,"aweme_list":` + awemeNodes(t, "71000000000000001", 2) + `,"has_more":1,"cursor":20}`
 	})
 	page, err := client.Collection(context.Background(), "")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	r := (*seen)[0]
 	if r.method != http.MethodPost || r.path != pathListCollection || r.body != "count=20&cursor=0" {
 		t.Fatalf("request = %s %s body=%q", r.method, r.path, r.body)
@@ -186,9 +181,7 @@ func TestFollowingsMaxTimeCursorAndStall(t *testing.T) {
 	})
 	ctx := context.Background()
 	p1, err := client.Followings(ctx, selfSecUID, "")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	q := (*seen)[0].query
 	for k, want := range map[string]string{"user_id": selfSecUID, "sec_user_id": selfSecUID, "offset": "0", "count": "20", "source_type": "1", "min_change": "0"} {
 		if q.Get(k) != want {
@@ -430,9 +423,7 @@ func TestFavoritesSessionFallbackMSTokenCookieSyncAndExtendedCookies(t *testing.
 	}
 
 	// Logout clears session fallback msToken; re-login generates a fresh session fallback.
-	if err := client.LogoutCredential(); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, client.LogoutCredential())
 	if _, err := store.SaveDouyinManual("sessionid=SYNTH_SESS_NO_MS_02"); err != nil {
 		t.Fatal(err)
 	}
@@ -464,9 +455,7 @@ func TestFavoritesCursorFieldsAndDedup(t *testing.T) {
 	})
 	ctx := context.Background()
 	p1, err := client.Favorites(ctx, selfSecUID, "")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if len(p1.Works) != 3 || p1.NextCursor != "1699" || !p1.HasMore {
 		t.Fatalf("p1 = works %d cursor %q more %v", len(p1.Works), p1.NextCursor, p1.HasMore)
 	}
@@ -494,9 +483,7 @@ func TestCollectFolderListAndWorks(t *testing.T) {
 	})
 	ctx := context.Background()
 	f, err := client.CollectFolders(ctx, "")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if len(f.Folders) != 2 || f.Folders[0].ID != "7300000000000000127" || f.Folders[0].Count != 12 || f.Folders[0].CoverURL == "" || f.Folders[1].ID != "7" || f.HasMore {
 		t.Fatalf("folders = %+v", f)
 	}
@@ -753,9 +740,7 @@ func TestTicketGuardHandshakeSigningAndLogoutRotation(t *testing.T) {
 
 	// Logout clears guard state; subsequent login without server-data rotates to a fresh P-256
 	// keypair and must NOT send unregistered bd-ticket-guard-* headers on profile/self or favorites.
-	if err := client.LogoutCredential(); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, client.LogoutCredential())
 	if store.DouyinGuard() != nil {
 		t.Fatal("LogoutCredential did not clear DouyinGuard")
 	}
@@ -1115,9 +1100,7 @@ func TestSyncedWebIDFromLoginWarmupTTWIDBindingAndOrder(t *testing.T) {
 		}
 
 		// 3. ttwid rotation inside store invalidates user A's synced webIDA immediately.
-		if err := store.MergeContextCookies(map[string]string{"ttwid": "SYNTH_TTWID_ROTATED"}); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, store.MergeContextCookies(map[string]string{"ttwid": "SYNTH_TTWID_ROTATED"}))
 		if _, err := client.Followings(ctx, selfSecUID, ""); err != nil {
 			t.Fatal(err)
 		}
@@ -1126,9 +1109,7 @@ func TestSyncedWebIDFromLoginWarmupTTWIDBindingAndOrder(t *testing.T) {
 		}
 
 		// 4. Logout clears syncedWebID; re-seeding user B warms up and syncs webIDB.
-		if err := client.LogoutCredential(); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, client.LogoutCredential())
 		if _, err := store.SaveVerifiedDouyinManual(map[string]string{
 			"sessionid": "SYNTH_SESS_B",
 			"ttwid":     "SYNTH_TTWID_B",
@@ -1472,9 +1453,7 @@ func TestSyncedWebIDFromLoginWarmupTTWIDBindingAndOrder(t *testing.T) {
 			time.Sleep(20 * time.Millisecond)
 
 			// Rotate ttwid before canceling leader so waiter retries with SYNTH_TTWID_NEW.
-			if err := store.MergeContextCookies(map[string]string{"ttwid": "SYNTH_TTWID_NEW"}); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, store.MergeContextCookies(map[string]string{"ttwid": "SYNTH_TTWID_NEW"}))
 			cancelLeader()
 
 			if err := <-leaderErrCh; !site.IsKind(err, site.ErrKindNetwork) {
@@ -1697,9 +1676,7 @@ func TestParseAccountWorksItemFaultToleranceAndLastPageNullList(t *testing.T) {
 	t.Run("skips_single_broken_malformed_and_deleted_items_without_failing_page", func(t *testing.T) {
 		validRaw := awemeNodes(t, "7600000000000000", 2)
 		var validArr []json.RawMessage
-		if err := json.Unmarshal([]byte(validRaw), &validArr); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, json.Unmarshal([]byte(validRaw), &validArr))
 		mixed := []json.RawMessage{
 			validArr[0],
 			json.RawMessage(`null`),
@@ -1780,9 +1757,7 @@ func TestCollectionTombstonesAndBackwardCompatibility(t *testing.T) {
 		var detail struct {
 			AwemeDetail map[string]any `json:"aweme_detail"`
 		}
-		if err := json.Unmarshal([]byte(mustReadFixture(t, "aweme_detail_video.json")), &detail); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, json.Unmarshal([]byte(mustReadFixture(t, "aweme_detail_video.json")), &detail))
 		cloneNode := func(id string, mutate func(m map[string]any)) json.RawMessage {
 			m := make(map[string]any, len(detail.AwemeDetail))
 			for k, v := range detail.AwemeDetail {

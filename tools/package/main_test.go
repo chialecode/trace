@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"trace.invalid/trace/internal/appdirs"
+	"trace.invalid/trace/internal/testutil"
 	"trace.invalid/trace/tools/internal/build"
 )
 
@@ -37,62 +38,56 @@ func runTestGit(t *testing.T, dir string, args ...string) string {
 	return strings.TrimSpace(string(out))
 }
 
-// TestDevInfoAndInstallSupportCleanPRBranch verifies that tools/package builds
-// and installs TRACE Dev from a clean non-main PR branch (so local dev builds
+// TestPackageInfoAndInstallSupportCleanPRBranch verifies that tools/package builds
+// and installs TRACE from a clean non-main PR branch (so local builds
 // can be installed for user testing before PR review/merge).
-func TestDevInfoAndInstallSupportCleanPRBranch(t *testing.T) {
+func TestPackageInfoAndInstallSupportCleanPRBranch(t *testing.T) {
 	dir := t.TempDir()
 	runTestGit(t, dir, "init", "-q", "-b", "main")
-	if err := os.WriteFile(filepath.Join(dir, "mygo.json"), []byte(`{"name":"trace","version":"0.1.0"}`+"\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(filepath.Join(dir, "mygo.json"), []byte(`{"name":"trace","version":"0.1.0"}`+"\n"), 0o644))
 	runTestGit(t, dir, "add", "mygo.json")
 	runTestGit(t, dir, "commit", "-q", "-m", "initial")
 	runTestGit(t, dir, "tag", "v0.1.2")
 
 	// Switch to a PR branch and add a clean commit.
 	runTestGit(t, dir, "checkout", "-q", "-b", "fix/152-skip-start-menu-on-dev-reinstall")
-	if err := os.WriteFile(filepath.Join(dir, "change.txt"), []byte("pr change\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(filepath.Join(dir, "change.txt"), []byte("pr change\n"), 0o644))
 	runTestGit(t, dir, "add", "change.txt")
 	runTestGit(t, dir, "commit", "-q", "-m", "fix: sample pr change")
 	headShort := runTestGit(t, dir, "rev-parse", "--short=12", "HEAD")
 
 	now := time.Date(2026, 11, 27, 4, 30, 0, 0, time.UTC)
-	info, _, err := devInfo(dir, now)
+	info, _, err := packageInfo(dir, now)
 	if err != nil {
-		t.Fatalf("devInfo on clean PR branch failed: %v", err)
+		t.Fatalf("packageInfo on clean PR branch failed: %v", err)
 	}
-	if info.Channel != build.ChannelDev || info.Version != "0.1.3-dev.202611270430" || info.Commit != headShort {
-		t.Fatalf("unexpected devInfo on PR branch: %+v (want commit %s)", info, headShort)
+	if info.Channel != build.ChannelStable || info.Version != "0.1.3" || info.Commit != headShort {
+		t.Fatalf("unexpected packageInfo on PR branch: %+v (want commit %s)", info, headShort)
 	}
 	if strings.HasSuffix(info.Commit, "-dirty") {
 		t.Fatalf("clean PR branch marked dirty: %+v", info)
 	}
 
-	// Verify devInstaller upgrades an existing TRACE Dev install to the PR branch build.
-	m := newMachine().withDev("0.1.3-dev.202611261215", true)
+	// Verify desktopInstaller upgrades an existing TRACE install to the PR branch build.
+	m := newMachine().withInstalled("0.1.2", true)
 	m.installsVer = info.Version
 	m.quitAfter = time.Second
 	d := m.installer()
 	d.Version = info.Version
 	res, err := d.Run()
 	if err != nil {
-		t.Fatalf("devInstaller on PR branch build failed: %v", err)
+		t.Fatalf("desktopInstaller on PR branch build failed: %v", err)
 	}
 	if !res.Installed || res.FirstInstall || string(res.NewVersion) != info.Version || !res.Relaunched || !res.Background {
 		t.Fatalf("unexpected install result: %+v", res)
 	}
-	stableUntouched(t, m)
+	testAppUntouched(t, m)
 
 	// Uncommitted edits are marked -dirty in commit metadata.
-	if err := os.WriteFile(filepath.Join(dir, "change.txt"), []byte("dirty\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	dirtyInfo, _, err := devInfo(dir, now)
+	testutil.NoError(t, os.WriteFile(filepath.Join(dir, "change.txt"), []byte("dirty\n"), 0o644))
+	dirtyInfo, _, err := packageInfo(dir, now)
 	if err != nil {
-		t.Fatalf("devInfo on dirty PR branch failed: %v", err)
+		t.Fatalf("packageInfo on dirty PR branch failed: %v", err)
 	}
 	if dirtyInfo.Commit != headShort+"-dirty" {
 		t.Fatalf("dirty commit = %q, want %q", dirtyInfo.Commit, headShort+"-dirty")

@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"trace.invalid/trace/internal/testutil"
 )
 
 func TestManualCookieParserWhitelistAndBounds(t *testing.T) {
@@ -184,16 +186,12 @@ func TestDPAPIStoreRoundTripCorruptAndConfirmState(t *testing.T) {
 func TestAtomicReplaceCredential(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "credentials", "bilibili.bin")
 	store, _, err := Open(path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if _, err := store.SaveQR(map[string]string{"SESSDATA": "synthetic-old", "bili_jct": "synthetic-csrf"}, "old-refresh", 42, "Original", ""); err != nil {
 		t.Fatal(err)
 	}
 	original, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	before := store.Status()
 	// A file cannot be the parent directory of the new destination. This fails
 	// before replacing either the encrypted original or the in-memory record.
@@ -226,16 +224,12 @@ func TestAtomicReplaceCredential(t *testing.T) {
 func TestExpiredCredentialIsBlockedWhenStatusCannotPersist(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "bilibili.bin")
 	store, _, err := Open(path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if _, err := store.SaveManual("SESSDATA=synthetic; bili_jct=csrf", ""); err != nil {
 		t.Fatal(err)
 	}
 	before, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	store.path = filepath.Join(path, "cannot-write")
 	status, err := store.MarkState("expired", "登录已失效")
 	if err == nil || status.LoggedIn || store.HasActiveCredential() {
@@ -253,9 +247,7 @@ func TestExpiredCredentialIsBlockedWhenStatusCannotPersist(t *testing.T) {
 func TestRedactEncodedSecretsAndCookieInjectionGuard(t *testing.T) {
 	dir := t.TempDir()
 	biliStore, _, err := Open(filepath.Join(dir, "bilibili.bin"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	rawSess := "abc,def%2Cxyz|123"
 	rawCSRF := "csrf_token_9999"
 	if _, err := biliStore.SaveVerifiedManual(map[string]string{
@@ -283,9 +275,7 @@ func TestRedactEncodedSecretsAndCookieInjectionGuard(t *testing.T) {
 		t.Fatal("expected Bilibili store to reject SaveVerifiedDouyinManual")
 	}
 	dyStore, _, err := OpenDouyin(filepath.Join(dir, "douyin.bin"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if _, err := dyStore.SaveVerifiedManual(map[string]string{"SESSDATA": "synth_bili"}, "", 1, "u", ""); err == nil {
 		t.Fatal("expected Douyin store to reject SaveVerifiedManual")
 	}
@@ -398,9 +388,7 @@ func TestDouyinWebIDPersistenceAndBackwardsCompat(t *testing.T) {
 	}
 	// Cross-site guard rejects SaveDouyinWebID on Bilibili store.
 	biliStore, _, err := Open(filepath.Join(dir, BilibiliFileName))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if err := biliStore.SaveDouyinWebID("7412345678901234567"); err == nil {
 		t.Fatal("expected SaveDouyinWebID rejected on Bilibili store")
 	}

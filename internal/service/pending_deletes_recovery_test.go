@@ -8,14 +8,13 @@ import (
 	"testing"
 
 	"trace.invalid/trace/internal/library"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func TestNewBackendCorruptLibraryDBDefersPendingDeleteCleanupAndPreservesRecachedItem(t *testing.T) {
 	t.Parallel()
 	loc := testLocations(t)
-	if err := os.MkdirAll(loc.DataDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(loc.DataDir, 0o700))
 
 	// 1. Initial startup creates settings.json (with CacheDir) and library.db.
 	b1, err := NewBackend(Options{
@@ -30,13 +29,9 @@ func TestNewBackendCorruptLibraryDBDefersPendingDeleteCleanupAndPreservesRecache
 
 	// Save re-cached item A cleanly on disk.
 	dirA := filepath.Join(cacheDir, "bilibili", "70001", "videos", "BV1e2eRecached")
-	if err := os.MkdirAll(dirA, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(dirA, 0o700))
 	mp4A := filepath.Join(dirA, "P01.mp4")
-	if err := os.WriteFile(mp4A, []byte("recached-e2e-video"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(mp4A, []byte("recached-e2e-video"), 0o600))
 	if _, err := b1.LibraryStore().SaveItem(dirA, library.ItemMetadata{
 		Version: 1,
 		Site:    "bilibili",
@@ -57,27 +52,17 @@ func TestNewBackendCorruptLibraryDBDefersPendingDeleteCleanupAndPreservesRecache
 
 	// Create genuinely stale pending-delete item B (no item.json).
 	dirB := filepath.Join(cacheDir, "bilibili", "70002", "videos", "BV1e2eStale")
-	if err := os.MkdirAll(dirB, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(dirB, 0o700))
 	mp4B := filepath.Join(dirB, "P01.mp4")
-	if err := os.WriteFile(mp4B, []byte("stale-e2e-video"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(mp4B, []byte("stale-e2e-video"), 0o600))
 
 	// Create uncertain pending-delete item C (corrupt item.json).
 	dirC := filepath.Join(cacheDir, "bilibili", "70003", "videos", "BV1e2eUncertain")
-	if err := os.MkdirAll(dirC, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(dirC, 0o700))
 	mp4C := filepath.Join(dirC, "P01.mp4")
 	manifestC := filepath.Join(dirC, "item.json")
-	if err := os.WriteFile(mp4C, []byte("uncertain-e2e-video"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(manifestC, []byte("{broken-e2e-manifest"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(mp4C, []byte("uncertain-e2e-video"), 0o600))
+	testutil.NoError(t, os.WriteFile(manifestC, []byte("{broken-e2e-manifest"), 0o600))
 
 	// Write stock pending-deletes.json containing A (re-cached), B (stale), and C (uncertain).
 	ledgerPath := filepath.Join(loc.DataDir, "pending-deletes.json")
@@ -103,18 +88,12 @@ func TestNewBackendCorruptLibraryDBDefersPendingDeleteCleanupAndPreservesRecache
 			RegisteredFiles: []string{mp4C, manifestC},
 		},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(ledgerPath, ledgerRaw, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
+	testutil.NoError(t, os.WriteFile(ledgerPath, ledgerRaw, 0o600))
 
 	// 2. Corrupt library.db so startup enters OpenSQLite's recovered=true branch.
 	dbPath := filepath.Join(loc.DataDir, "library.db")
-	if err := os.WriteFile(dbPath, []byte("corrupted-library-db-payload"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(dbPath, []byte("corrupted-library-db-payload"), 0o600))
 
 	// 3. Reopen backend: must recover library.db, defer cleanup until after RebuildIndex,
 	// keep A indexed & intact, delete stale B, and retain uncertain C untouched.
@@ -180,9 +159,7 @@ func TestNewBackendCorruptLibraryDBDefersPendingDeleteCleanupAndPreservesRecache
 func TestNewBackendCorruptLibraryDBAndCorruptPendingDeletesPreservesLedger(t *testing.T) {
 	t.Parallel()
 	loc := testLocations(t)
-	if err := os.MkdirAll(loc.DataDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(loc.DataDir, 0o700))
 
 	b1, err := NewBackend(Options{
 		Locations:        loc,
@@ -196,22 +173,14 @@ func TestNewBackendCorruptLibraryDBAndCorruptPendingDeletesPreservesLedger(t *te
 	_ = b1.Close()
 
 	itemDir := filepath.Join(cacheDir, "bilibili", "70010", "videos", "BV1corruptBoth")
-	if err := os.MkdirAll(itemDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(itemDir, 0o700))
 	mp4Path := filepath.Join(itemDir, "P01.mp4")
-	if err := os.WriteFile(mp4Path, []byte("keep-on-corrupt-ledger"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(mp4Path, []byte("keep-on-corrupt-ledger"), 0o600))
 
 	ledgerPath := filepath.Join(loc.DataDir, "pending-deletes.json")
 	brokenLedger := []byte("{corrupt-pending-ledger")
-	if err := os.WriteFile(ledgerPath, brokenLedger, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(loc.DataDir, "library.db"), []byte("corrupt-db"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(ledgerPath, brokenLedger, 0o600))
+	testutil.NoError(t, os.WriteFile(filepath.Join(loc.DataDir, "library.db"), []byte("corrupt-db"), 0o600))
 
 	b2, err := NewBackend(Options{
 		Locations:        loc,

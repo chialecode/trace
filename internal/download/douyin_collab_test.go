@@ -10,6 +10,7 @@ import (
 
 	"trace.invalid/trace/internal/library"
 	"trace.invalid/trace/internal/site"
+	"trace.invalid/trace/internal/testutil"
 )
 
 // A work by someone else found in an account's works list (a co-creation)
@@ -82,9 +83,7 @@ func TestDouyinCoCreationIsStoredUnderTheAccountItWasCachedFor(t *testing.T) {
 		t.Fatalf("cached works of the member = %v %v, want the co-creation counted", counts, err)
 	}
 	tasks, err := mgr.ListTasks()
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	var persisted *library.ItemVia
 	for _, tk := range tasks {
 		if tk.TargetID == collab {

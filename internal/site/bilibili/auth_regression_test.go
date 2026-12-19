@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"sync/atomic"
 	"testing"
+
+	"trace.invalid/trace/internal/testutil"
 )
 
 func TestRenewalRejectsUnverifiedAccount(t *testing.T) {
@@ -67,9 +69,7 @@ func TestQRConfirmationRequiresValidCandidate(t *testing.T) {
 		}
 	}), -1)
 	session, err := client.StartQR(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	result, err := client.PollQR(context.Background(), session.FlowID)
 	if err == nil || result.State == "confirmed" || store.Cookies()["SESSDATA"] != "test_sess_1" || store.Status().Source != "manual" {
 		t.Fatalf("invalid QR result replaced existing credential: %+v %v", result, err)

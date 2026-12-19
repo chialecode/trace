@@ -18,6 +18,7 @@ import (
 	"trace.invalid/trace/internal/settings"
 	"trace.invalid/trace/internal/site"
 	"trace.invalid/trace/internal/storage"
+	"trace.invalid/trace/internal/testutil"
 	"trace.invalid/trace/internal/uistate"
 )
 
@@ -777,15 +778,11 @@ func TestSchemaV2FaultInjectionMatrixAndBackupAbort(t *testing.T) {
 	t.Run("MixedSiteCheckSkipsDouyinUntilFetcherWired", func(t *testing.T) {
 		dir := t.TempDir()
 		db, _, _, err := storage.OpenSQLite(filepath.Join(dir, "library.db"))
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		defer db.Close()
 		client := &fakeBiliClient{authed: true, allowLocalhost: true}
 		mgr, err := NewManagerWithUpdatesDB(db, db, filepath.Join(dir, "subscriptions.json"), nil, nil, client, settings.Default(dir).Subscription, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		sub, err := mgr.Create("MixedCheck", "", []AccountRef{
 			{Site: "douyin", UID: "MS4wLjABAAAA__Synthetic_Only"},
 		}, SubRules{ScheduledCheck: true})

@@ -100,11 +100,7 @@ func NewServer(opt ServerOptions) *Server {
 		opt.Version = appdirs.BuildInfo().Version
 	}
 	if opt.Channel == "" {
-		if ch, ok := companionapi.NormalizeChannel(appdirs.BuildInfo().Channel); ok {
-			opt.Channel = ch
-		} else {
-			opt.Channel = companionapi.ChannelDev
-		}
+		opt.Channel = appdirs.BuildInfo().Channel
 	}
 	if opt.PollMaxWait <= 0 {
 		opt.PollMaxWait = companionapi.PairPollMaxWait
@@ -226,7 +222,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if isMobileUpdateRoute {
 		if clientCh := strings.TrimSpace(r.Header.Get(companionapi.HeaderChannel)); clientCh != "" {
 			if normCh, ok := companionapi.NormalizeChannel(clientCh); !ok || normCh != s.channel {
-				writeError(w, http.StatusConflict, companionapi.CodeChannelMismatch, "通道不一致：正式版只能更新正式版，开发版只能更新开发版", func(b *companionapi.ErrorBody) {
+				writeError(w, http.StatusConflict, companionapi.CodeChannelMismatch, "通道不一致：请使用 TRACE 正式版更新", func(b *companionapi.ErrorBody) {
 					b.Error.ServerChannel = s.channel
 					b.Error.ClientChannel = clientCh
 				})
@@ -339,7 +335,7 @@ func (s *Server) handlePairStart(w http.ResponseWriter, r *http.Request, ipStr s
 	// Channel match check (FR-MOB-004, design §4.3).
 	reqCh, ok := companionapi.NormalizeChannel(req.Channel)
 	if !ok || reqCh != s.channel {
-		writeError(w, http.StatusConflict, companionapi.CodeChannelMismatch, "通道不一致：正式版只能配对正式版，开发版只能配对开发版", func(b *companionapi.ErrorBody) {
+		writeError(w, http.StatusConflict, companionapi.CodeChannelMismatch, "通道不一致：请使用 TRACE 正式版重新配对", func(b *companionapi.ErrorBody) {
 			b.Error.ServerChannel = s.channel
 			b.Error.ClientChannel = req.Channel
 		})

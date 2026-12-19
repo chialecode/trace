@@ -16,8 +16,8 @@
 完整规则见[开发流程](docs/dev-rules/workflow.md#change-loop)，要点：
 
 - **一个 issue 一个小 PR**：分支 `<type>/<issue号>-<简短描述>`（如 `fix/42-tray-restore`），Conventional Commits + DCO（`git commit -s`）。
-- **自己完成到底**：实现 → 门禁 `go run ./tools/check` → push → 建 PR（按 PR 模板写验证证据）→ CI `repository-quality` 通过 → 独立审查（干净上下文的子代理或另一个 Agent，按 [REVIEW](REVIEW.md)）→ 需用户审核/测试的 PR 先在干净 PR 分支运行 `go run ./tools/package -install` 更新本机开发版并把回执写入 PR 正文或评论 → 合并 → 拉取 `main` 后[同步安装开发版](docs/dev-rules/engineering.md#dev-install)。push 与建 PR 长期授权。
-- **合并**：低风险 PR 审查通过后由 Agent 直接 squash 合并；碰到[高风险清单](docs/dev-rules/workflow.md#high-risk)的 PR 加 `risk:high` 标签，先从干净 PR 分支更新本机开发版供用户实测，再等用户审核与合并。
+- **自己完成到底**：实现 → 门禁 `go run ./tools/check` → push → 建 PR（按 PR 模板写验证证据）→ CI `repository-quality` 通过 → 独立审查（干净上下文的子代理或另一个 Agent，按 [REVIEW](REVIEW.md)）→ 需用户审核/测试的 PR 先在干净 PR 分支运行 `go run ./tools/package -install` 更新本机正式版并把回执写入 PR 正文或评论 → 合并 → 拉取 `main` 后[同步安装正式版](docs/dev-rules/engineering.md#dev-install)。push 与建 PR 长期授权。
+- **合并**：低风险 PR 审查通过后由 Agent 直接 squash 合并；碰到[高风险清单](docs/dev-rules/workflow.md#high-risk)的 PR 加 `risk:high` 标签，先从干净 PR 分支更新本机正式版供用户实测，再等用户审核与合并。
 - **需要用户时**：会改变数据含义、授权范围或造成不可逆结果的决定、必须真人判断的实机检查、常设授权之外的真实站点请求，以及要用户对具体动作授权的远端操作，才建 `needs-user` issue（完整列表见[什么时候找用户](docs/dev-rules/workflow.md#user-actions)）；其余按推荐的可逆默认值继续做，并在 PR 里写明。
 - **收尾**：如实说明结果、验证证据（命令 / 结果 / 未运行项）、限制与一个首选下一步；新教训写进 [LESSONS](LESSONS.md)。
 
@@ -41,7 +41,7 @@
 ## 约束
 
 - 不覆盖、不回退他人改动，不顺带扩大任务范围。
-- 通道隔离：正式版 `trace`、开发版 `trace-dev` 与演练用测试身份的安装目录、数据目录、缓存目录、单实例锁与卸载项严格分开，全用小写；开发版自动安装只碰 `trace-dev`，从不触碰正式版。
+- 正式版品牌、安装目录、数据与默认媒体根目录使用 `TRACE`，程序为 `TRACE.exe`，内部目录与技术标识保持小写（[DEC-117](docs/decisions.md#dec-117)）。本机交付统一安装正式版，更新前递增版本并验证安装回执。旧开发版仅作为首次导入来源，保留原数据与媒体路径。演练身份 `trace-test` 的安装、数据、缓存、锁与卸载项独立。
 - 凭证与公开内容：不提交 Cookie、凭证、签名 URL、更新签名私钥、`.env.local`、真实账号数据、本机绝对路径、参考项目名或同级仓库名；测试只用合成样本。
 - 真实站点请求只在[真实站点请求](docs/dev-rules/workflow.md#site-requests)写明的授权、对象与额度内进行，经 `internal/sitecheck` 账本在发出前拒绝超额；遇到挑战、限流或权限不明立即停止，不重试、不碰验证码。
 - 默认有界验证：单轮约 10 分钟，长测先请用户授权（[有界验证](docs/dev-rules/engineering.md#bounded-validation)）；测试、截图与冒烟一律安静运行（[安静测试](docs/dev-rules/engineering.md#quiet-tests)）。缺环境如实记 `not-run`，不写成通过，不靠删除或弱化测试来通过。

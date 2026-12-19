@@ -9,6 +9,7 @@ import (
 
 	"trace.invalid/trace/internal/settings"
 	"trace.invalid/trace/internal/storage"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func accountKeys(accounts []AccountRef) []string {
@@ -35,16 +36,12 @@ func TestSubscriptionAccountsCanonicalSiteOrderAndStableSameSiteOrder(t *testing
 	t.Parallel()
 	tmp := t.TempDir()
 	db, _, _, err := storage.OpenSQLite(filepath.Join(tmp, "library.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer db.Close()
 
 	subsPath := filepath.Join(tmp, "subscriptions.json")
 	mgr, err := NewManagerWithUpdatesDB(db, db, subsPath, nil, nil, nil, settings.Default(tmp).Subscription, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	const (
 		dy1 = "MS4wLjABAAAA__SiteOrder_DY_First"
@@ -161,12 +158,8 @@ func TestSubscriptionAccountsCanonicalSiteOrderAndStableSameSiteOrder(t *testing
 		},
 	}
 	encoded, err := json.MarshalIndent(rawDoc, "", "  ")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(diskPath, encoded, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
+	testutil.NoError(t, os.WriteFile(diskPath, encoded, 0o600))
 	if err := mgr.SetSubscriptionsPath(diskPath); err != nil {
 		t.Fatalf("SetSubscriptionsPath: %v", err)
 	}

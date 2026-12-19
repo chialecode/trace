@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"trace.invalid/trace/internal/testutil"
 )
 
 func TestRecordTextHistoryOnUpdateMonotonicRules(t *testing.T) {
@@ -135,13 +137,9 @@ func TestTextHistorySanitizeMergeArchiveAndPortableRoundTrip(t *testing.T) {
 	t.Parallel()
 	store, cacheDir := openTestLibraryStore(t)
 	dir := filepath.Join(cacheDir, "bilibili", "1001", "videos", "BV1RoundTrip1")
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(dir, 0o700))
 	mp4Bytes := []byte("synthetic-mp4-data")
-	if err := os.WriteFile(filepath.Join(dir, "P01.mp4"), mp4Bytes, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(filepath.Join(dir, "P01.mp4"), mp4Bytes, 0o600))
 
 	rawMeta := ItemMetadata{
 		Version: 1,

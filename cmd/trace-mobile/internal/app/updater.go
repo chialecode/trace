@@ -102,11 +102,6 @@ func (a *App) AppUpdateSnapshot() pagekit.AppUpdateSnapshot {
 	if instVer == "" {
 		instVer = a.appVersion
 	}
-	chLabel := "正式版"
-	if a.channel == companionapi.ChannelDev {
-		chLabel = "开发版"
-	}
-
 	var prog float64
 	if a.upd.totalBytes > 0 && a.upd.downloadedBytes > 0 {
 		prog = float64(a.upd.downloadedBytes) / float64(a.upd.totalBytes)
@@ -128,7 +123,7 @@ func (a *App) AppUpdateSnapshot() pagekit.AppUpdateSnapshot {
 		InstalledVersionCode: a.upd.installed.VersionCode,
 		InstalledPackage:     a.upd.installed.PackageName,
 		InstalledABIs:        append([]string(nil), a.upd.installed.SupportedABIs...),
-		ChannelLabel:         chLabel,
+		ChannelLabel:         "正式版",
 		Remote:               rem,
 		Compatible:           a.upd.compatible,
 		IncompatReason:       a.upd.incompatReason,

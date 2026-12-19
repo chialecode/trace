@@ -16,6 +16,7 @@ import (
 	"trace.invalid/trace/internal/player"
 	"trace.invalid/trace/internal/service"
 	"trace.invalid/trace/internal/subscription"
+	"trace.invalid/trace/internal/testutil"
 	"trace.invalid/trace/internal/uistate"
 	"github.com/egoist/mygo/ui"
 )
@@ -287,9 +288,7 @@ func TestHomeRestoresReadingPositionPerSiteFilter(t *testing.T) {
 		t.Fatal("no post older than the position")
 	}
 	olderKey := page.Items[0].FeedKey
-	if err := lib.DeleteItem(pos.Key, true); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, lib.DeleteItem(pos.Key, true))
 	afterDelete, view2 := restart()
 	defer afterDelete.Close()
 	if got := homeTop(t, afterDelete, view2); got.key != olderKey || got.off != 0 {
@@ -363,9 +362,7 @@ func homeSubsFixture(t *testing.T, app *App) map[string]subscription.Subscriptio
 	subs := map[string]subscription.Subscription{}
 	mk := func(name, siteID, uid string) {
 		s, err := app.backend.CreateSubscription(name, "", []subscription.AccountRef{{Site: siteID, UID: uid, Name: name}}, subscription.SubRules{})
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		subs[name] = s
 	}
 	post := func(id, siteID, uid string, mid int64, ts int64) {
@@ -390,9 +387,7 @@ func homeSubsFixture(t *testing.T, app *App) map[string]subscription.Subscriptio
 	post("d3", "douyin", "MS4wLjABAAAA_synth_unread_c", 0, 6000)
 	post("d4", "bilibili", "3004", 3004, 3000)
 	post("d5", "bilibili", "3005", 3005, 2000)
-	if err := app.backend.SaveAnchor(uistate.FeedAnchor{Order: "newest", Key: "bilibili:dynamic:d4", PubTs: 4000}); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, app.backend.SaveAnchor(uistate.FeedAnchor{Order: "newest", Key: "bilibili:dynamic:d4", PubTs: 4000}))
 	app.CompleteLogin()
 	app.RestartHomeSession()
 	app.RefreshData()
@@ -436,9 +431,7 @@ func TestHomePanelSubscriptionsUnreadOrderAndDots(t *testing.T) {
 		t.Fatal("a subscription without cached content is listed")
 	}
 
-	if err := tt.Click("主页订阅：未读乙"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("主页订阅：未读乙"))
 	settle(tt, 2)
 	if _, ok := tt.Find("未读圆点：未读乙"); ok {
 		t.Fatal("the dot stayed after opening")
@@ -539,9 +532,7 @@ func TestHomePanelLiveFirstNoTitlesAndNarrowStrip(t *testing.T) {
 			t.Fatalf("the Home panel shows %q", gone)
 		}
 	}
-	if err := tt.Click("主页订阅：无内容"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("主页订阅：无内容"))
 	settle(tt, 1)
 	if app.HomeActorFilter == nil || app.HomeActorFilter.SubID != subs["无内容"].ID {
 		t.Fatalf("a live row opens its subscription's feed, got %+v", app.HomeActorFilter)

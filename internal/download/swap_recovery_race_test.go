@@ -16,6 +16,7 @@ import (
 	"trace.invalid/trace/internal/library"
 	"trace.invalid/trace/internal/settings"
 	"trace.invalid/trace/internal/storage"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func makeSyntheticJPEG(t *testing.T, w, h int, c color.RGBA) []byte {
@@ -376,9 +377,7 @@ func TestReadPathsNeverTouchActiveOrPausedStageDir(t *testing.T) {
 	itemDir, v1Meta := setupTwoImageBilibiliDynamicItem(t, libStore, "910301", v1Img1, v1Img2)
 
 	// Remove images/02.jpg so item looks missing on read (which previously triggered RecoverInterruptedItemSwap).
-	if err := os.Remove(filepath.Join(itemDir, "images", "02.jpg")); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.Remove(filepath.Join(itemDir, "images", "02.jpg")))
 
 	// Create a ".trace-stage-*" directory belonging to a paused download task (per #280 ownership).
 	stageDir := filepath.Join(itemDir, library.SwapStageDirPrefix+"paused280")
@@ -521,9 +520,7 @@ func TestIsStageDirOwnedInDBStandaloneStartupProtector(t *testing.T) {
 	cacheDir := filepath.Join(tmp, "cache")
 
 	db, _, _, err := storage.OpenSQLite(dbPath)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	libStore, err := library.OpenWithDataDir(db, cacheDir, tmp)
 	if err != nil {
 		_ = db.Close()
@@ -561,9 +558,7 @@ func TestIsStageDirOwnedInDBStandaloneStartupProtector(t *testing.T) {
 	_ = db.Close()
 
 	db2, _, _, err := storage.OpenSQLite(dbPath)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer db2.Close()
 
 	// Reopen library.Store with DeferSwapRecovery=false and injected download.IsStageDirOwnedInDB

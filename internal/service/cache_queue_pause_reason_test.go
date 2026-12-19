@@ -15,6 +15,7 @@ import (
 	"trace.invalid/trace/internal/library"
 	"trace.invalid/trace/internal/site"
 	"trace.invalid/trace/internal/site/douyin"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func waitDownloadTaskStatus(t *testing.T, b *Backend, taskID, wantStatus string) {
@@ -76,9 +77,7 @@ func TestCacheQueueRiskControlAndStoragePauseSurviveRestartAndSitePause(t *testi
 
 	// Seed a legacy Douyin item so site_backfill would immediately hit dySrv if woken.
 	dyItemDir := filepath.Join(b1.GetSettings().CacheDir, "douyin", "MS4wLjABAAAA_synth_bug3", "works", "7600000000000009001")
-	if err := os.MkdirAll(dyItemDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(dyItemDir, 0o700))
 	if _, err := b1.lib.SaveItem(dyItemDir, library.ItemMetadata{
 		Site:                 "douyin",
 		Kind:                 "dynamic",

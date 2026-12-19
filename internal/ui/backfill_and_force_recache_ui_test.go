@@ -14,6 +14,7 @@ import (
 	"trace.invalid/trace/internal/library"
 	"trace.invalid/trace/internal/service"
 	"trace.invalid/trace/internal/site/bilibili"
+	"trace.invalid/trace/internal/testutil"
 )
 
 type backfillAndForceStub struct {
@@ -346,9 +347,7 @@ func TestDetailMenusForceRecacheConfirmModalAllFourSites(t *testing.T) {
 	seedUIFeed(t, app, 0)
 	cacheDir := app.backend.GetSettings().CacheDir
 	dummyDir := filepath.Join(cacheDir, "dummy")
-	if err := os.MkdirAll(dummyDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(dummyDir, 0o700))
 
 	items := map[string]library.ItemMetadata{
 		"weibo:dynamic:5098000000000001": {
@@ -533,17 +532,11 @@ func TestPausedAutoRecheckTasksQueueViewerAndSettingsJumpUI(t *testing.T) {
 	saveItem := func(subPath string, meta library.ItemMetadata, files map[string][]byte) library.ItemMetadata {
 		t.Helper()
 		dir := filepath.Join(cacheRoot, filepath.FromSlash(subPath))
-		if err := os.MkdirAll(dir, 0o700); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.MkdirAll(dir, 0o700))
 		for rel, data := range files {
 			full := filepath.Join(dir, filepath.FromSlash(rel))
-			if err := os.MkdirAll(filepath.Dir(full), 0o700); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(full, data, 0o600); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, os.MkdirAll(filepath.Dir(full), 0o700))
+			testutil.NoError(t, os.WriteFile(full, data, 0o600))
 		}
 		saved, err := rawBackend.LibraryStore().SaveItem(dir, meta)
 		if err != nil {

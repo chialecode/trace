@@ -22,6 +22,7 @@ import (
 	"trace.invalid/trace/internal/library"
 	"trace.invalid/trace/internal/site"
 	"trace.invalid/trace/internal/subscription"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func TestSignedURLNeverLeaksIntoErrorsOrRoomState(t *testing.T) {
@@ -128,20 +129,14 @@ func TestLiveCoverWriteOrderOwnershipAndSignedDouyinCover(t *testing.T) {
 
 	// 2. Douyin saveDouyinLiveCover protects pre-existing unowned cover.jpg.
 	dyDir := filepath.Join(lib.CacheDir(), "douyin", "unowned-cover-test")
-	if err := os.MkdirAll(dyDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(dyDir, 0o700))
 	existingCover := filepath.Join(dyDir, "cover.jpg")
-	if err := os.WriteFile(existingCover, []byte("USER_OWNED_PHOTO"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(existingCover, []byte("USER_OWNED_PHOTO"), 0o600))
 	dyMeta, err := lib.SaveItem(dyDir, library.ItemMetadata{
 		Site: "douyin", Kind: "live", ID: "live:7400991", Status: "recording",
 		Live: &library.LiveRecordingInfo{RoomIDStr: "7400991"},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	dySess := &recordSession{
 		siteID:   string(site.Douyin),
 		itemDir:  dyDir,
@@ -158,9 +153,7 @@ func TestLiveCoverWriteOrderOwnershipAndSignedDouyinCover(t *testing.T) {
 
 	// 3. Douyin saveDouyinLiveCover rejects >16 MiB cover overflow instead of silently truncating.
 	hugeDir := filepath.Join(lib.CacheDir(), "douyin", "huge-cover-test")
-	if err := os.MkdirAll(hugeDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(hugeDir, 0o700))
 	hugeMeta, _ := lib.SaveItem(hugeDir, library.ItemMetadata{
 		Site: "douyin", Kind: "live", ID: "live:7400992", Status: "recording",
 		Live: &library.LiveRecordingInfo{RoomIDStr: "7400992"},
@@ -188,9 +181,7 @@ func TestLiveCoverWriteOrderOwnershipAndSignedDouyinCover(t *testing.T) {
 	}
 	mgr.RegisterSiteProvider(dyProv)
 	st, err := mgr.CheckAccountLiveStatus(context.Background(), site.Douyin, secUID, "99301", true)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if strings.Contains(st.Cover, "COVER_SIG_SECRET") {
 		t.Fatalf("RoomState.Cover leaked signed query: %q", st.Cover)
 	}
@@ -250,17 +241,13 @@ func TestDiskFreeWalksUpAndRecordersRecreateDeletedItemDir(t *testing.T) {
 
 	// Remove itemDir completely (simulating rclone move removing emptied dir) before HLS and FLV writes.
 	sessHLS := regressionLiveSession(t, lib)
-	if err := os.RemoveAll(sessHLS.itemDir); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.RemoveAll(sessHLS.itemDir))
 	if n, err := mgr.recordHLSSegment(context.Background(), sessHLS, []string{base + "/index"}, filepath.Join(sessHLS.itemDir, "part-001.mp4.part"), true); err != nil || n == 0 {
 		t.Fatalf("HLS recording failed after empty itemDir removal: n=%d err=%v", n, err)
 	}
 
 	sessFLV := regressionLiveSession(t, lib)
-	if err := os.RemoveAll(sessFLV.itemDir); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.RemoveAll(sessFLV.itemDir))
 	var conn *activeFLVConn
 	defer func() {
 		if conn != nil {
@@ -415,18 +402,12 @@ func TestFinalizeLivePartAcceptsCrossTrackLateAudioOffset(t *testing.T) {
 	init := mp4.CreateEmptyInit()
 	init.Moov.Mvhd.Timescale = 1000
 	v := init.AddEmptyTrack(30000, "video", "und")
-	if err := v.SetAVCDescriptor("avc1", [][]byte{sps}, [][]byte{pps}, true); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, v.SetAVCDescriptor("avc1", [][]byte{sps}, [][]byte{pps}, true))
 	v.Tkhd.Width, v.Tkhd.Height = mp4.Fixed32(640<<16), mp4.Fixed32(360<<16)
 	a := init.AddEmptyTrack(48000, "audio", "und")
-	if err := a.SetAACDescriptor(aac.AAClc, 48000); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, a.SetAACDescriptor(aac.AAClc, 48000))
 	var buf bytes.Buffer
-	if err := init.Encode(&buf); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, init.Encode(&buf))
 	videoSample := append([]byte{0, 0, 0, byte(len(sps))}, sps...)
 	audioSample := testAACSilentFrame
 	syncFlags := mp4.SampleFlags{SampleDependsOn: 2}.Encode()
@@ -440,9 +421,7 @@ func TestFinalizeLivePartAcceptsCrossTrackLateAudioOffset(t *testing.T) {
 			Data:       videoSample,
 		})
 	}
-	if err := vf.Encode(&buf); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, vf.Encode(&buf))
 	af, _ := mp4.CreateFragment(2, 2)
 	audioStart := uint64(86400) // 1.8s at 48kHz
 	for i := 0; i < 94; i++ {
@@ -452,16 +431,12 @@ func TestFinalizeLivePartAcceptsCrossTrackLateAudioOffset(t *testing.T) {
 			Data:       audioSample,
 		})
 	}
-	if err := af.Encode(&buf); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, af.Encode(&buf))
 
 	dir := t.TempDir()
 	partPath := filepath.Join(dir, "part-001.mp4.part")
 	finalPath := filepath.Join(dir, "part-001.mp4")
-	if err := os.WriteFile(partPath, buf.Bytes(), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(partPath, buf.Bytes(), 0o600))
 	summary, err := finalizeLivePart(context.Background(), partPath, finalPath)
 	if err != nil {
 		t.Fatalf("finalizeLivePart rejected valid recording with >1s late audio offset: %v", err)
@@ -579,9 +554,7 @@ func TestShortSegmentClampsDurationAndRecoverySkipsMovedShortSegment(t *testing.
 	mgr, lib, _ := regressionRecorder(t, http.NotFoundHandler())
 	lib.SetAllowMovedFiles(true)
 	dir := filepath.Join(lib.CacheDir(), "bilibili", "short-moved")
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(dir, 0o700))
 	// Legacy finalized <0.5s segment with Duration=0, SHA256 set, Live.Segments DurationSec=0.35, moved away.
 	saved, err := lib.SaveItem(dir, library.ItemMetadata{
 		Site:   "bilibili",
@@ -596,9 +569,7 @@ func TestShortSegmentClampsDurationAndRecoverySkipsMovedShortSegment(t *testing.
 			Segments: []library.LiveSegmentInfo{{File: "part-001.mp4", Bytes: 12345, SHA256: "deadbeef", DurationSec: 0.35}},
 		},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	mgr.RecoverOrphanParts()
 
@@ -665,9 +636,7 @@ func TestDouyinStatusCacheInvalidationOfflinePreserveAndCacheHitAutoStart(t *tes
 
 	online.Store(false)
 	offSt, err := mgr.CheckAccountLiveStatus(context.Background(), site.Douyin, secUID, "770101", true)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if offSt.RoomKey != "douyin:user:"+secUID || offSt.RecordItemDir != st.RecordItemDir || len(offSt.Incidents) != 1 || offSt.StopReason != "ended" {
 		t.Fatalf("offline transition lost RecordItemDir/Incidents/StopReason: %+v", offSt)
 	}
@@ -1067,13 +1036,9 @@ func TestM3U8ParserEdgeCasesAndRecoveryDedupAndMultiSubORMerge(t *testing.T) {
 	})
 	mgr.RecoverOrphanParts()
 	rawEmpty, err := os.ReadFile(filepath.Join(emptyDir, "item.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	diskEmpty, err := library.ParseItemMetadata(rawEmpty)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if len(diskEmpty.PendingParts) != 0 || diskEmpty.Status != "failed" || len(diskEmpty.Live.Incidents) != 0 {
 		t.Fatalf("empty PendingParts not cleared or marked failed in item.json: %+v", diskEmpty)
 	}
@@ -1228,9 +1193,7 @@ func TestBilibiliReconnectInnerRetryNeverUsesZeroedSelectionAndAudioStallBounded
 	remuxer := NewFLVRemuxer(bytes.NewReader(fb.buf.Bytes()), FLVRemuxOptions{})
 	partPath := filepath.Join(t.TempDir(), "stall.mp4.part")
 	f, err := os.Create(partPath)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	cp, err := remuxer.WritePart(context.Background(), f, nil)
 	_ = f.Close()
 	if err != nil || cp.BytesWritten <= 0 {
@@ -1257,9 +1220,7 @@ func TestFinishPartRetainsPendingPartsOnSaveErrorAndEmitsOnState(t *testing.T) {
 	mgr.mu.Unlock()
 
 	partPath := filepath.Join(sess.itemDir, "part-001.mp4.part")
-	if err := os.WriteFile(partPath, append(append([]byte(nil), initBytes...), fragBytes...), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(partPath, append(append([]byte(nil), initBytes...), fragBytes...), 0o600))
 	if err := mgr.finishPart(sess, partJob{path: partPath, partRel: "part-001.mp4", pending: "part-001.mp4.part", codec: "avc"}); err != nil {
 		t.Fatalf("finishPart: %v", err)
 	}
@@ -1273,16 +1234,10 @@ func TestFinishPartRetainsPendingPartsOnSaveErrorAndEmitsOnState(t *testing.T) {
 	// Failure case: place a conflicting item.json in badDir so SaveItem rejects manifest save;
 	// PendingParts must retain part-002.mp4.part and .part file must remain on disk!
 	badDir := filepath.Join(lib.CacheDir(), "conflict-save-dir")
-	if err := os.MkdirAll(badDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(badDir, "item.json"), []byte(`{"version":1,"site":"bilibili","kind":"live","id":"live:other:999"}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(badDir, 0o700))
+	testutil.NoError(t, os.WriteFile(filepath.Join(badDir, "item.json"), []byte(`{"version":1,"site":"bilibili","kind":"live","id":"live:other:999"}`), 0o600))
 	badPart := filepath.Join(badDir, "part-002.mp4.part")
-	if err := os.WriteFile(badPart, append(append([]byte(nil), initBytes...), fragBytes...), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(badPart, append(append([]byte(nil), initBytes...), fragBytes...), 0o600))
 	badSess := &recordSession{
 		roomID:  43,
 		itemDir: badDir,

@@ -32,35 +32,34 @@ type mobileBuildSummary struct {
 	CertSHA256  string   `json:"certSha256"`
 	FileName    string   `json:"fileName"`
 	OutputDir   string   `json:"outputDir"`
-	StagedDev   bool     `json:"stagedDev"`
+	Staged      bool     `json:"staged"`
 }
 
 type mobileBuildOptions struct {
 	Root            string
 	Now             time.Time
 	ABI             string
-	StageDev        bool
-	StageDevDir     string // optional test override; when empty uses installed dev DataDir/mobile-updates
+	Stage           bool
+	StageDir        string // optional test override; when empty uses installed DataDir/mobile-updates
 	RunAndroidBuild func(mobileDir, outAbs, platform, ldflags string) (string, error)
 	GenerateNotices func(root, outPath string) error
 	Output          io.Writer
 }
 
-// buildMobile builds the Android dev APK for cmd/trace-mobile into
-// dist/trace-mobile/dev/, verifies it with pure-Go companion.InspectAPK,
-// optionally stages it into the local dev DataDir/mobile-updates/ (never
-// touching stable), and prints a structured summary.
-func buildMobile(now time.Time, abiFlag string, stageDev bool) error {
+// buildMobile builds the Android APK for cmd/trace-mobile into
+// dist/trace-mobile/stable/, verifies it with pure-Go companion.InspectAPK,
+// optionally stages it into the local DataDir/mobile-updates/, and prints a structured summary.
+func buildMobile(now time.Time, abiFlag string, stage bool) error {
 	root, err := os.Getwd()
 	if err != nil {
 		return err
 	}
 	_, err = buildMobileWith(mobileBuildOptions{
-		Root:     root,
-		Now:      now,
-		ABI:      abiFlag,
-		StageDev: stageDev,
-		Output:   os.Stdout,
+		Root:   root,
+		Now:    now,
+		ABI:    abiFlag,
+		Stage:  stage,
+		Output: os.Stdout,
 	})
 	return err
 }
@@ -87,15 +86,15 @@ func buildMobileWith(opt mobileBuildOptions) (mobileBuildSummary, error) {
 		return mobileBuildSummary{}, err
 	}
 
-	info, _, err := devInfo(opt.Root, opt.Now)
+	info, _, err := packageInfo(opt.Root, opt.Now)
 	if err != nil {
 		return mobileBuildSummary{}, err
 	}
-	id, err := build.MobileIdentityOf(build.ChannelDev)
+	id, err := build.MobileIdentityOf(build.ChannelStable)
 	if err != nil {
 		return mobileBuildSummary{}, err
 	}
-	versionCode, err := build.MobileVersionCode(build.ChannelDev, info.Version, opt.Now)
+	versionCode, err := build.MobileVersionCode(info.Version)
 	if err != nil {
 		return mobileBuildSummary{}, err
 	}
@@ -132,7 +131,7 @@ func buildMobileWith(opt mobileBuildOptions) (mobileBuildSummary, error) {
 
 	cfg, err := build.MobileChannelConfig(
 		mobileBase,
-		build.ChannelDev,
+		build.ChannelStable,
 		info.Version,
 		versionCode,
 		stagingAbs,
@@ -142,7 +141,7 @@ func buildMobileWith(opt mobileBuildOptions) (mobileBuildSummary, error) {
 		return mobileBuildSummary{}, err
 	}
 
-	ldflags := build.MobileLDFlags(build.ChannelDev, info.Version)
+	ldflags := build.MobileLDFlags(info.Version)
 	fmt.Fprintf(outW, "==> [package -mobile] building %s %s (versionCode=%d, platform=%s, commit=%s)...\n",
 		id.DisplayName, info.Version, versionCode, platformArg, info.Commit)
 
@@ -207,32 +206,32 @@ func buildMobileWith(opt mobileBuildOptions) (mobileBuildSummary, error) {
 		return mobileBuildSummary{}, err
 	}
 
-	destRel := filepath.ToSlash(filepath.Join("dist", "trace-mobile", build.ChannelDev))
-	destDir := filepath.Join(opt.Root, "dist", "trace-mobile", build.ChannelDev)
+	destRel := filepath.ToSlash(filepath.Join("dist", "trace-mobile", build.ChannelStable))
+	destDir := filepath.Join(opt.Root, "dist", "trace-mobile", build.ChannelStable)
 	if err := build.PublishBundle(bundleDir, destDir, append(files, "SHA256SUMS.txt"), true); err != nil {
 		return mobileBuildSummary{}, err
 	}
 	fmt.Fprintf(outW, "==> [package -mobile] staged and verified into %s:\n%s", destRel, sums)
 
-	stagedDev := false
-	if opt.StageDev {
-		stageDir := strings.TrimSpace(opt.StageDevDir)
+	staged := false
+	if opt.Stage {
+		stageDir := strings.TrimSpace(opt.StageDir)
 		if stageDir == "" {
-			devDir, dErr := resolveDevMobileUpdatesDir()
+			dataDir, dErr := resolveMobileUpdatesDir()
 			if dErr != nil {
 				return mobileBuildSummary{}, dErr
 			}
-			stageDir = devDir
+			stageDir = dataDir
 		}
 		if err := stageMobileAPKToDir(filepath.Join(destDir, apkName), stageDir, id.Slug, meta); err != nil {
-			return mobileBuildSummary{}, fmt.Errorf("stage dev mobile APK: %w", err)
+			return mobileBuildSummary{}, fmt.Errorf("stage mobile APK: %w", err)
 		}
-		stagedDev = true
-		fmt.Fprintf(outW, "==> [package -mobile] synced dev APK to dev mobile-updates directory (stable untouched)\n")
+		staged = true
+		fmt.Fprintf(outW, "==> [package -mobile] synced APK to mobile-updates directory\n")
 	}
 
 	summary := mobileBuildSummary{
-		Channel:     build.ChannelDev,
+		Channel:     build.ChannelStable,
 		PackageName: meta.PackageName,
 		Version:     meta.VersionName,
 		VersionCode: meta.VersionCode,
@@ -243,7 +242,7 @@ func buildMobileWith(opt mobileBuildOptions) (mobileBuildSummary, error) {
 		CertSHA256:  meta.CertSHA256,
 		FileName:    apkName,
 		OutputDir:   destRel,
-		StagedDev:   stagedDev,
+		Staged:      staged,
 	}
 	if rawSummary, mErr := json.MarshalIndent(summary, "", "  "); mErr == nil {
 		fmt.Fprintf(outW, "==> [package -mobile] summary:\n%s\n", rawSummary)
@@ -251,18 +250,26 @@ func buildMobileWith(opt mobileBuildOptions) (mobileBuildSummary, error) {
 	return summary, nil
 }
 
-// resolveDevMobileUpdatesDir resolves the dev-channel DataDir/mobile-updates/
-// directory and enforces strict channel isolation so stable ("trace") is never touched.
-func resolveDevMobileUpdatesDir() (string, error) {
+// resolveMobileUpdatesDir resolves the stable DataDir/mobile-updates/
+// directory for the installed TRACE application.
+func resolveMobileUpdatesDir() (string, error) {
 	loc, err := appdirs.ResolveWithOptions(appdirs.Options{
-		Channel:   build.ChannelDev,
+		Channel:   build.ChannelStable,
 		ForceMode: "installed",
 	})
 	if err != nil {
-		return "", fmt.Errorf("resolve dev appdirs: %w", err)
+		return "", fmt.Errorf("resolve appdirs: %w", err)
 	}
-	if loc.Channel != build.ChannelDev || loc.AppName != "trace-dev" {
-		return "", errors.New("refusing to stage mobile APK outside dev channel directory")
+	if loc.Channel != build.ChannelStable || loc.AppName != "trace" {
+		return "", errors.New("refusing to stage mobile APK outside stable channel directory")
+	}
+	if os.Getenv("TRACE_DATA_DIR") != "" {
+		return "", errors.New("refusing to stage into a custom data directory")
+	}
+	if pending, err := appdirs.LegacyDataPending(filepath.Dir(loc.DataDir)); err != nil {
+		return "", err
+	} else if pending {
+		return "", errors.New("run tools/package -install to import TRACE Dev first")
 	}
 	return filepath.Join(loc.DataDir, companion.MobileUpdatesRelDir), nil
 }

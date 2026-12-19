@@ -16,6 +16,7 @@ import (
 
 	"trace.invalid/trace/internal/library"
 	"trace.invalid/trace/internal/site"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func TestWeiboPartialRetryDoesNotFalseDegradeMissingPageAndResetsPlaceholderProgress(t *testing.T) {
@@ -45,9 +46,7 @@ func TestWeiboPartialRetryDoesNotFalseDegradeMissingPageAndResetsPlaceholderProg
 
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
-	if err := mgr.Start(ctx); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, mgr.Start(ctx))
 	defer mgr.Stop()
 
 	// 1. Static 2-image post: page 1 valid, page 2 expired placeholder GIF.
@@ -70,9 +69,7 @@ func TestWeiboPartialRetryDoesNotFalseDegradeMissingPageAndResetsPlaceholderProg
 	})
 
 	tk1, err := mgr.EnqueueWeiboWork(ctx, WeiboWorkEnqueueRequest{TargetID: staticTarget, Source: "manual"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	done1 := waitForTaskTerminal(t, mgr, tk1.TaskID, 10*time.Second)
 	if done1.Status != "partial" {
 		t.Fatalf("initial run status = %q (%q / %q), want partial", done1.Status, done1.ErrorKind, done1.ErrorMessage)
@@ -146,9 +143,7 @@ func TestWeiboPartialRetryDoesNotFalseDegradeMissingPageAndResetsPlaceholderProg
 		}, nil
 	})
 	tkLP, err := mgr.EnqueueWeiboWork(ctx, WeiboWorkEnqueueRequest{TargetID: liveTarget, Source: "manual"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	doneLP := waitForTaskTerminal(t, mgr, tkLP.TaskID, 10*time.Second)
 	if doneLP.Status != "partial" {
 		t.Fatalf("livephoto initial status = %q, want partial", doneLP.Status)
@@ -178,9 +173,7 @@ func TestWeiboPartialRetryDoesNotFalseDegradeMissingPageAndResetsPlaceholderProg
 		}, nil
 	})
 	tkZero, err := mgr.EnqueueWeiboWork(ctx, WeiboWorkEnqueueRequest{TargetID: zeroTarget, Source: "manual"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	doneZero := waitForTaskTerminal(t, mgr, tkZero.TaskID, 10*time.Second)
 	if doneZero.Status != "partial" {
 		t.Fatalf("zero-media expired status = %q, want partial", doneZero.Status)
@@ -213,17 +206,13 @@ func TestWeiboPartialRetryDoesNotFalseDegradeMissingPageAndResetsPlaceholderProg
 		}, nil
 	})
 	tkF1, err := mgr.EnqueueWeiboWork(ctx, WeiboWorkEnqueueRequest{TargetID: forceTarget, Source: "manual"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if err := mgr.WaitTasks(ctx, tkF1.TaskID); err != nil {
 		t.Fatalf("initial force target failed: %v", err)
 	}
 	serveExpired.Store(true)
 	tkF2, err := mgr.EnqueueWeiboWork(WithForceOverwrite(ctx), WeiboWorkEnqueueRequest{TargetID: forceTarget, Source: "manual"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if waitErr := mgr.WaitTasks(ctx, tkF2.TaskID); !errors.Is(waitErr, ErrRemoteDegradedRefused) {
 		t.Fatalf("ForceOverwrite placeholder waitErr = %v, want ErrRemoteDegradedRefused", waitErr)
 	}
@@ -285,23 +274,15 @@ func TestWeiboLegacyPlaceholderGIFIsNeverCopiedBackOnStaticOrLivePhoto(t *testin
 
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
-	if err := mgr.Start(ctx); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, mgr.Start(ctx))
 	defer mgr.Stop()
 
 	seedLegacyPlaceholderItem := func(targetID, pageKind string) string {
 		t.Helper()
 		itemDir := filepath.Join(libStore.CacheDir(), "weibo", "2700000002", "posts", targetID)
-		if err := os.MkdirAll(filepath.Join(itemDir, "images"), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(itemDir, "images", "01.jpg"), validJPG, 0o600); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(itemDir, "images", "02.gif"), placeholderGIF, 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.MkdirAll(filepath.Join(itemDir, "images"), 0o700))
+		testutil.NoError(t, os.WriteFile(filepath.Join(itemDir, "images", "01.jpg"), validJPG, 0o600))
+		testutil.NoError(t, os.WriteFile(filepath.Join(itemDir, "images", "02.gif"), placeholderGIF, 0o600))
 		meta := library.ItemMetadata{
 			Version:  1,
 			ID:       "dynamic:" + targetID,
@@ -348,9 +329,7 @@ func TestWeiboLegacyPlaceholderGIFIsNeverCopiedBackOnStaticOrLivePhoto(t *testin
 		}, nil
 	})
 	tkStatic, err := mgr.EnqueueWeiboWork(ctx, WeiboWorkEnqueueRequest{TargetID: staticID, Source: "manual"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	doneStatic := waitForTaskTerminal(t, mgr, tkStatic.TaskID, 10*time.Second)
 	if doneStatic.Status != "partial" {
 		t.Fatalf("static legacy placeholder task status = %q (%q), want partial", doneStatic.Status, doneStatic.ErrorMessage)
@@ -387,9 +366,7 @@ func TestWeiboLegacyPlaceholderGIFIsNeverCopiedBackOnStaticOrLivePhoto(t *testin
 		}, nil
 	})
 	tkLive, err := mgr.EnqueueWeiboWork(ctx, WeiboWorkEnqueueRequest{TargetID: liveID, Source: "manual"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	doneLive := waitForTaskTerminal(t, mgr, tkLive.TaskID, 10*time.Second)
 	if doneLive.Status != "partial" {
 		t.Fatalf("live_photo legacy placeholder task status = %q (%q), want partial", doneLive.Status, doneLive.ErrorMessage)
@@ -429,9 +406,7 @@ func TestWeiboLegacyPlaceholderGIFIsNeverCopiedBackOnStaticOrLivePhoto(t *testin
 		}, nil
 	})
 	tkGif, err := mgr.EnqueueWeiboWork(ctx, WeiboWorkEnqueueRequest{TargetID: gifID, Source: "manual"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	doneGif := waitForTaskTerminal(t, mgr, tkGif.TaskID, 10*time.Second)
 	if doneGif.Status != "completed" {
 		t.Fatalf("gif slot task status = %q (%q), want completed (Signal 3 does not apply to GIF slots)", doneGif.Status, doneGif.ErrorMessage)
@@ -449,9 +424,7 @@ func TestResumeAndRetryActionablePruneStaleStageFilesAndPreserveOwnedPart(t *tes
 
 	// 1. Seed a failed task polluted with .trace-stage-* rows, orphaned .part rows, ghost downloading rows, and stale 99% bytes.
 	itemDir1 := filepath.Join(libStore.CacheDir(), "weibo", "2700000003", "posts", "5930000000000001")
-	if err := os.MkdirAll(itemDir1, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(itemDir1, 0o700))
 	pollutedFiles, _ := json.Marshal([]TaskFileProgress{
 		{Owned: true, Role: "", Path: "images/01.jpg.part", Status: "waiting", ItemDir: filepath.Join(itemDir1, ".trace-stage-old1")},
 		{Owned: true, Role: "image", Path: "images/02.img.part", Status: "downloading", DownloadedBytes: 8844, TotalBytes: 8844},
@@ -487,12 +460,8 @@ func TestResumeAndRetryActionablePruneStaleStageFilesAndPreserveOwnedPart(t *tes
 
 	// 2. Seed a paused task with an ACTUAL on-disk owned video.mp4.part plus a dead .trace-stage-* row.
 	itemDir2 := filepath.Join(libStore.CacheDir(), "bilibili", "20002", "videos", "BV1ownedPart01")
-	if err := os.MkdirAll(itemDir2, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(itemDir2, "P01.mp4.part"), []byte("partial-data"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(itemDir2, 0o700))
+	testutil.NoError(t, os.WriteFile(filepath.Join(itemDir2, "P01.mp4.part"), []byte("partial-data"), 0o600))
 	mixedFiles, _ := json.Marshal([]TaskFileProgress{
 		{Owned: true, Role: "", Path: "P01.mp4.part", Status: "waiting", ItemDir: filepath.Join(itemDir2, ".trace-stage-dead")},
 		{Owned: true, Role: "video", Path: "P01.mp4", Status: "downloading", DownloadedBytes: 12, TotalBytes: 100},

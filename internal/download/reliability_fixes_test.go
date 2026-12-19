@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"trace.invalid/trace/internal/site"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func TestDownloadRangeRefreshesOnZeroByteNetworkDeadMirror(t *testing.T) {
@@ -57,9 +58,7 @@ func TestDownloadRangeRefreshesOnZeroByteNetworkDeadMirror(t *testing.T) {
 		TargetID: "BV1dead0001",
 		ItemDir:  dir,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	var refreshCalls atomic.Int32
 	spec := mgr.transportRangeSpec(localhostTransport(site.Bilibili), "video", true)
@@ -137,9 +136,7 @@ func TestDownloadRangeSkipsDuplicateAttemptOnIdentical404Refresh(t *testing.T) {
 			TargetID: "wb404same",
 			ItemDir:  dir,
 		})
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		sameURL := srv.URL + "/missing.jpg"
 		var refreshCalls atomic.Int32
 		spec := mgr.transportRangeSpec(localhostTransport(site.Weibo), "image", false)
@@ -175,9 +172,7 @@ func TestDownloadRangeSkipsDuplicateAttemptOnIdentical404Refresh(t *testing.T) {
 			TargetID: "wb404fresh",
 			ItemDir:  dir,
 		})
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		spec := mgr.transportRangeSpec(localhostTransport(site.Weibo), "image", false)
 		n, _, _, err := mgr.downloadRangeWithRefresh(
 			context.Background(),
@@ -227,9 +222,7 @@ func TestDownloadRangeDoesNotRefreshAfterPartialNetworkProgress(t *testing.T) {
 		TargetID: "BV1part0001",
 		ItemDir:  dir,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	var refreshCalls atomic.Int32
 	spec := mgr.transportRangeSpec(localhostTransport(site.Bilibili), "video", true)
@@ -270,9 +263,7 @@ func TestDownloadRangeZeroByteNetworkPreservesErrWhenRefreshUnavailable(t *testi
 		TargetID: "7500000000009999",
 		ItemDir:  dir,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	spec := mgr.transportRangeSpec(localhostTransport(site.Douyin), "video", true)
 	_, _, _, err = mgr.downloadRangeWithRefresh(
@@ -303,15 +294,9 @@ func TestEnqueueSingleTaskSupersedesPriorFailedAndPartialRows(t *testing.T) {
 	resumablePart := filepath.Join(itemDir, "video.mp4.part")
 	droppedTempPart := filepath.Join(itemDir, ".trace-tmp.m4s.part")
 	unownedUserFile := filepath.Join(itemDir, "personal-notes.part")
-	if err := os.WriteFile(resumablePart, []byte("partial-video-bytes"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(droppedTempPart, []byte("stale-temp-bytes"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(unownedUserFile, []byte("keep-user-file"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(resumablePart, []byte("partial-video-bytes"), 0o600))
+	testutil.NoError(t, os.WriteFile(droppedTempPart, []byte("stale-temp-bytes"), 0o600))
+	testutil.NoError(t, os.WriteFile(unownedUserFile, []byte("keep-user-file"), 0o600))
 
 	failedFilesJSON, _ := json.Marshal([]TaskFileProgress{
 		{Role: "video", Path: "video.mp4", Status: "downloading", DownloadedBytes: 19, TotalBytes: 100, Owned: true},
@@ -566,9 +551,7 @@ func TestDownloadRangeDeduplicatesResigned404Refresh(t *testing.T) {
 			TargetID: "wb404lp_resigned",
 			ItemDir:  dir,
 		})
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		initialURL := srv.URL + "/media/play?livephoto=" + url.QueryEscape(srv.URL+"/001.mov?Expires=1700000001&ssig=OLD_SIG&KID=unistore,video")
 		refreshedURL := srv.URL + "/media/play?livephoto=" + url.QueryEscape(srv.URL+"/001.mov?Expires=1700000002&ssig=NEW_SIG&KID=unistore,video")
 
@@ -611,9 +594,7 @@ func TestDownloadRangeDeduplicatesResigned404Refresh(t *testing.T) {
 			TargetID: "wb404direct_resigned",
 			ItemDir:  dir,
 		})
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		initialURL := srv.URL + "/direct404.mov?Expires=1700000001&ssig=OLD_SIG&KID=unistore,video"
 		refreshedURL := srv.URL + "/direct404.mov?Expires=1700000002&ssig=NEW_SIG&KID=unistore,video"
 
@@ -649,9 +630,7 @@ func TestDownloadRangeDeduplicatesResigned404Refresh(t *testing.T) {
 			TargetID: "wb404mixed_alt",
 			ItemDir:  dir,
 		})
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		spec := mgr.transportRangeSpec(localhostTransport(site.Weibo), "motion", true)
 		n, _, _, err := mgr.downloadRangeWithRefresh(
 			context.Background(),
@@ -684,9 +663,7 @@ func TestDownloadRangeDeduplicatesResigned404Refresh(t *testing.T) {
 			TargetID: "wb403_resigned",
 			ItemDir:  dir,
 		})
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		spec := mgr.transportRangeSpec(localhostTransport(site.Weibo), "motion", true)
 		n, _, _, err := mgr.downloadRangeWithRefresh(
 			context.Background(),
@@ -717,9 +694,7 @@ func TestDownloadRangeDeduplicatesResigned404Refresh(t *testing.T) {
 			TargetID: "wb404lp_distinct",
 			ItemDir:  dir,
 		})
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		initialURL := srv.URL + "/media/play?livephoto=" + url.QueryEscape(srv.URL+"/001.mov?Expires=100&ssig=OLD&KID=unistore,video")
 		refreshedURL := srv.URL + "/media/play?livephoto=" + url.QueryEscape(srv.URL+"/002.mov?Expires=200&ssig=NEW&KID=unistore,video")
 
@@ -753,9 +728,7 @@ func TestDownloadRangeDeduplicatesResigned404Refresh(t *testing.T) {
 			TargetID: "BV1mix403404",
 			ItemDir:  dir,
 		})
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		spec := mgr.transportRangeSpec(localhostTransport(site.Bilibili), "video", true)
 		n, _, _, err := mgr.downloadRangeWithRefresh(
 			context.Background(),
@@ -798,9 +771,7 @@ func TestDownloadRangeDeduplicatesResigned404Refresh(t *testing.T) {
 			TargetID: "BV1mix404403",
 			ItemDir:  dir,
 		})
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		spec := mgr.transportRangeSpec(localhostTransport(site.Bilibili), "video", true)
 		n, _, _, err := mgr.downloadRangeWithRefresh(
 			context.Background(),
@@ -837,9 +808,7 @@ func TestDownloadRangeDeduplicatesResigned404Refresh(t *testing.T) {
 			TargetID: "wb_mix_5xx_404",
 			ItemDir:  dir,
 		})
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		spec := mgr.transportRangeSpec(localhostTransport(site.Weibo), "video", true)
 		n, _, _, err := mgr.downloadRangeWithRefresh(
 			context.Background(),
@@ -931,9 +900,7 @@ func TestDownloadRangeResetsRetriesOnForwardProgressAndBoundsTrickle(t *testing.
 			TargetID: "wb_h2_512k_progress",
 			ItemDir:  dir,
 		})
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 
 		streamURL := srv.URL + "/video.mp4"
 		spec := mgr.transportRangeSpec(localhostTransport(site.Weibo), "video", true)
@@ -985,9 +952,7 @@ func TestDownloadRangeResetsRetriesOnForwardProgressAndBoundsTrickle(t *testing.
 			TargetID: "wb_trickle_16b",
 			ItemDir:  dir,
 		})
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 
 		spec := mgr.transportRangeSpec(localhostTransport(site.Weibo), "video", true)
 		_, _, _, err = mgr.downloadRange(context.Background(), spec, []string{srv.URL + "/trickle.mp4"}, dest, &task)
@@ -1028,9 +993,7 @@ func TestDownloadRangeResetsRetriesOnForwardProgressAndBoundsTrickle(t *testing.
 			TargetID: "wb_partial_cap",
 			ItemDir:  dir,
 		})
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 
 		spec := mgr.transportRangeSpec(localhostTransport(site.Weibo), "video", true)
 		_, _, _, err = mgr.downloadRange(context.Background(), spec, []string{srv.URL + "/capped.mp4"}, dest, &task)
@@ -1081,9 +1044,7 @@ func TestDownloadRangeResetsRetriesOnForwardProgressAndBoundsTrickle(t *testing.
 			TargetID: "wb_partial_cap_rotate",
 			ItemDir:  dir,
 		})
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 
 		spec := mgr.transportRangeSpec(localhostTransport(site.Weibo), "video", true)
 		n, sha, _, err := mgr.downloadRange(

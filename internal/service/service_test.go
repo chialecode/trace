@@ -208,7 +208,7 @@ func TestServiceAuthIsolationOpenLinkAndRedaction(t *testing.T) {
 
 	tmp := t.TempDir()
 	loc, err := appdirs.ResolveWithOptions(appdirs.Options{
-		Channel:   "dev",
+		Channel:   "test",
 		ForceMode: "portable",
 		DataDir:   filepath.Join(tmp, "trace-data"),
 		CacheDir:  filepath.Join(tmp, "trace-cache"),

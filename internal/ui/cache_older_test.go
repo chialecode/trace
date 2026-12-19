@@ -10,6 +10,7 @@ import (
 	"trace.invalid/trace/internal/library"
 	"trace.invalid/trace/internal/service"
 	"trace.invalid/trace/internal/site/bilibili"
+	"trace.invalid/trace/internal/testutil"
 )
 
 type cacheQueueMenuStub struct {
@@ -84,9 +85,7 @@ func TestUserPageCacheAllQueueEntry(t *testing.T) {
 
 	tt := newTestTester(app.View, 1280, 860)
 	tt.Frame()
-	if err := tt.Click("空间更多"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("空间更多"))
 	for _, legacy := range []string{"缓存更早的内容", "10 条", "20 条（推荐）", "50 条"} {
 		if tt.HasText(legacy) {
 			t.Fatalf("legacy count-based menu option %q still rendered", legacy)
@@ -111,9 +110,7 @@ func TestUserPageCacheAllQueueEntry(t *testing.T) {
 
 	// Reopening "⋯" on the same list now offers "在缓存队列中查看" and jumps to that queue task.
 	tt.Frame()
-	if err := tt.Click("空间更多"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("空间更多"))
 	if tt.HasText("全部缓存") {
 		t.Fatal("expected 全部缓存 to be replaced by 在缓存队列中查看 while unfinished in queue")
 	}
@@ -136,9 +133,7 @@ func TestUserPageCacheAllQueueEntry(t *testing.T) {
 	}
 	app.CurrentRoute = RouteDouyinUser
 	tt.Frame()
-	if err := tt.Click("抖音作者更多"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("抖音作者更多"))
 	if tt.HasText("全部缓存") || tt.HasText("在缓存队列中查看") {
 		t.Fatalf("private Douyin account must not expose cache-all entry: %v", tt.Texts())
 	}
@@ -170,24 +165,18 @@ func TestUserPageUncachedFilter(t *testing.T) {
 	if !tt.HasText("合成正文01") {
 		t.Fatal("全部 hides a cached post")
 	}
-	if err := tt.Click("用户页筛选：未缓存"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("用户页筛选：未缓存"))
 	tt.Frame()
 	if tt.HasText("合成正文01") || !tt.HasText("合成正文00") || !tt.HasText("合成正文02") {
 		t.Fatalf("未缓存 shows the wrong posts: %v", tt.Texts())
 	}
-	if err := tt.Click("用户页筛选：全部"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("用户页筛选：全部"))
 	tt.Frame()
 	if !tt.HasText("合成正文01") {
 		t.Fatal("全部 does not bring the cached post back")
 	}
 	// A reload of the same length holds other posts: the filter follows the posts, not the count.
-	if err := tt.Click("用户页筛选：未缓存"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("用户页筛选：未缓存"))
 	tt.Frame()
 	app.UserDynamics = nil
 	for _, id := range []string{"d01", "d03", "d04"} {

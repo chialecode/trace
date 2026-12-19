@@ -14,6 +14,7 @@ import (
 
 	"trace.invalid/trace/internal/library"
 	"trace.invalid/trace/internal/site"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func TestHLSMidPartNonHTTPSRedirectAndSegmentURLFailover(t *testing.T) {
@@ -112,9 +113,7 @@ func TestHLSMidPartNonHTTPSRedirectAndSegmentURLFailover(t *testing.T) {
 		}))
 		defer goodSrv.Close()
 		goodParsed, err := url.Parse(goodSrv.URL)
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		goodHostURL := fmt.Sprintf("http://localhost:%s", goodParsed.Port())
 
 		var srvURL string

@@ -18,6 +18,7 @@ import (
 
 	"trace.invalid/trace/internal/library"
 	"trace.invalid/trace/internal/site"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func buildDistinctSynthJPEG(t *testing.T, w, h int, c color.RGBA) []byte {
@@ -54,19 +55,13 @@ func buildSynthSingleMP4ForTest(t *testing.T, frames int) []byte {
 	vp := filepath.Join(tmp, "v.m4s")
 	ap := filepath.Join(tmp, "a.m4s")
 	out := filepath.Join(tmp, "out.mp4")
-	if err := os.WriteFile(vp, vBytes, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(ap, aBytes, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(vp, vBytes, 0o600))
+	testutil.NoError(t, os.WriteFile(ap, aBytes, 0o600))
 	if _, err := MuxDASHFiles(vp, ap, out); err != nil {
 		t.Fatalf("MuxDASHFiles: %v", err)
 	}
 	raw, err := os.ReadFile(out)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	return raw
 }
 
@@ -79,12 +74,8 @@ func TestClassifyWorkPlanMissingMediaIDGuards(t *testing.T) {
 		t.Helper()
 		itemDir := filepath.Join(dir, sub)
 		full := filepath.Join(itemDir, filepath.FromSlash(rel))
-		if err := os.MkdirAll(filepath.Dir(full), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(full, data, 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.MkdirAll(filepath.Dir(full), 0o700))
+		testutil.NoError(t, os.WriteFile(full, data, 0o600))
 		return itemDir
 	}
 
@@ -275,16 +266,10 @@ func TestClassifyWorkPlanMissingMediaIDGuards(t *testing.T) {
 				},
 			}
 			rawJSON, err := json.Marshal(rawMeta)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(filepath.Join(itemDir, "item.json"), rawJSON, 0o600); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, err)
+			testutil.NoError(t, os.WriteFile(filepath.Join(itemDir, "item.json"), rawJSON, 0o600))
 			local, err := library.ParseItemMetadata(rawJSON)
-			if err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, err)
 			local.ItemDir = itemDir
 			local.ItemKey = string(tc.site) + ":dynamic:29510"
 
@@ -316,9 +301,7 @@ func TestClassifyWorkPlanMissingMediaIDGuards(t *testing.T) {
 func TestWeiboLegacySingleVideoVerifiedByOwnVideoLink(t *testing.T) {
 	mp4Bytes := buildSynthSingleMP4ForTest(t, 60)
 	itemDir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(itemDir, "video.mp4"), mp4Bytes, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(filepath.Join(itemDir, "video.mp4"), mp4Bytes, 0o600))
 	local := library.ItemMetadata{
 		Version: 1, Site: "weibo", Kind: "dynamic",
 		ID: "weibo:dynamic:29510", RawID: "29510", ItemKey: "weibo:dynamic:29510",
@@ -398,12 +381,8 @@ func TestMissingMediaIDAutoPathAdditiveOnlyAndNoSilentReplace(t *testing.T) {
 	// Case 1: Old ID-less Weibo post, remote has same count (1) but swapped larger image.
 	// Auto/queue recheck MUST report conflict and NEVER replace local images/01.jpg.
 	wb1Dir := filepath.Join(cacheDir, "weibo", "1000000001", "posts", "595001")
-	if err := os.MkdirAll(filepath.Join(wb1Dir, "images"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(wb1Dir, "images", "01.jpg"), imgOrig1, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(filepath.Join(wb1Dir, "images"), 0o700))
+	testutil.NoError(t, os.WriteFile(filepath.Join(wb1Dir, "images", "01.jpg"), imgOrig1, 0o600))
 	wb1Meta := library.ItemMetadata{
 		Version: 1, Site: "weibo", Kind: "dynamic", ID: "weibo:dynamic:595001", RawID: "595001",
 		Status: "complete", Title: "旧微博", Text: "旧微博正文",
@@ -442,12 +421,8 @@ func TestMissingMediaIDAutoPathAdditiveOnlyAndNoSilentReplace(t *testing.T) {
 	// Remote serves different bytes for slot 1 (same dims) + valid slot 2.
 	// Auto completion MUST download missing slot 2, NEVER overwrite valid slot 1, and backfill IDs!
 	wb2Dir := filepath.Join(cacheDir, "weibo", "1000000001", "posts", "595002")
-	if err := os.MkdirAll(filepath.Join(wb2Dir, "images"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(wb2Dir, "images", "01.jpg"), imgOrig1, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(filepath.Join(wb2Dir, "images"), 0o700))
+	testutil.NoError(t, os.WriteFile(filepath.Join(wb2Dir, "images", "01.jpg"), imgOrig1, 0o600))
 	wb2Meta := library.ItemMetadata{
 		Version: 1, Site: "weibo", Kind: "dynamic", ID: "weibo:dynamic:595002", RawID: "595002",
 		Status: "partial", Title: "缺图补全", Text: "缺图补全正文",
@@ -503,12 +478,8 @@ func TestMissingMediaIDAutoPathAdditiveOnlyAndNoSilentReplace(t *testing.T) {
 
 	// Case 3: Old ID-less Douyin single video, remote same duration + higher res upgrade -> conflict, video.mp4 untouched!
 	dyDir := filepath.Join(cacheDir, "douyin", "MS4wLjABAAAA_sec1", "works", "795003")
-	if err := os.MkdirAll(dyDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dyDir, "video.mp4"), mp4Orig, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(dyDir, 0o700))
+	testutil.NoError(t, os.WriteFile(filepath.Join(dyDir, "video.mp4"), mp4Orig, 0o600))
 	dyMeta := library.ItemMetadata{
 		Version: 1, Site: "douyin", Kind: "video", ID: "douyin:video:795003", RawID: "795003",
 		Status: "complete", Title: "旧视频", Desc: "旧视频", Duration: 2,
@@ -546,12 +517,8 @@ func TestMissingMediaIDAutoPathAdditiveOnlyAndNoSilentReplace(t *testing.T) {
 	// 4a: Swapped same-dims image -> offline derivation catches conflict, local images/01.jpg untouched!
 	// 4b: Matching image URL + GraphQL MediaKey + added 2nd image -> NO false conflict, caches slot 2, upgrades MediaID to 3_1995004!
 	xDir := filepath.Join(cacheDir, "x", "1000000002", "posts", "1995004")
-	if err := os.MkdirAll(filepath.Join(xDir, "images"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(xDir, "images", "01.jpg"), imgOrig1, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(filepath.Join(xDir, "images"), 0o700))
+	testutil.NoError(t, os.WriteFile(filepath.Join(xDir, "images", "01.jpg"), imgOrig1, 0o600))
 	xMeta := library.ItemMetadata{
 		Version: 1, Site: "x", Kind: "dynamic", ID: "x:dynamic:1995004", RawID: "1995004",
 		Status: "complete", Title: "旧X帖", Text: "旧X帖正文",
@@ -571,25 +538,17 @@ func TestMissingMediaIDAutoPathAdditiveOnlyAndNoSilentReplace(t *testing.T) {
 	// Simulate pre-sanitization legacy item.json containing public Media[].Source on disk.
 	xRawPath := filepath.Join(xDir, "item.json")
 	xRawBytes, err := os.ReadFile(xRawPath)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	var xDoc map[string]any
-	if err := json.Unmarshal(xRawBytes, &xDoc); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, json.Unmarshal(xRawBytes, &xDoc))
 	if mList, ok := xDoc["media"].([]any); ok && len(mList) > 0 {
 		if m0, ok := mList[0].(map[string]any); ok {
 			m0["source"] = "https://pbs.twimg.com/media/OrigXTok12345?format=jpg&name=orig"
 		}
 	}
 	xPatched, err := json.MarshalIndent(xDoc, "", "  ")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(xRawPath, xPatched, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
+	testutil.NoError(t, os.WriteFile(xRawPath, xPatched, 0o600))
 
 	// 4a: Remote swapped image (same dims, different pbs.twimg.com token) -> conflict!
 	xSwapPlan := WorkDownloadPlan{

@@ -101,11 +101,7 @@ func New(opts Options) *App {
 	}
 	ch := companionclient.NormalizeChannel(opts.Channel)
 	if ch == "" {
-		if mygo.IsDev() {
-			ch = "dev"
-		} else {
-			ch = "stable"
-		}
+		ch = companionapi.ChannelStable
 	}
 	ver := strings.TrimSpace(opts.AppVersion)
 	if ver == "" {
@@ -806,10 +802,6 @@ func snapshotFromStatus(rec companionclient.PairingRecord, addr string, st compa
 	if ch == "" {
 		ch = rec.Channel
 	}
-	chLabel := "正式版"
-	if ch == "dev" {
-		chLabel = "开发版"
-	}
 	sites := make([]pagekit.SiteAuthStatus, 0, len(st.Sites))
 	for _, s := range st.Sites {
 		sites = append(sites, pagekit.SiteAuthStatus{
@@ -824,7 +816,7 @@ func snapshotFromStatus(rec companionclient.PairingRecord, addr string, st compa
 		ComputerName: name,
 		Version:      st.Version,
 		Channel:      ch,
-		ChannelLabel: chLabel,
+		ChannelLabel: "正式版",
 		StartedAt:    st.StartedAt,
 		UptimeText:   formatUptime(st.UptimeSec, st.StartedAt),
 		CurrentAddr:  addr,

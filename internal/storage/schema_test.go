@@ -7,15 +7,15 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"trace.invalid/trace/internal/testutil"
 )
 
 func TestSchemaGuardRefusesNewerJSONWithoutWriting(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "settings.json")
 	raw := []byte(`{"version": 7, "cacheRoot": "kept"}`)
-	if err := os.WriteFile(path, raw, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(path, raw, 0o600))
 	_, err := GuardDataSchemas(dir, DataSchemas)
 	if !IsNewerData(err) {
 		t.Fatalf("newer settings.json: %v", err)
@@ -33,15 +33,11 @@ func TestSchemaGuardRefusesNewerSQLite(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "library.db")
 	db, _, _, err := OpenSQLite(path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if _, err := db.Exec(`CREATE TABLE t (x INTEGER)`); err != nil {
 		t.Fatal(err)
 	}
-	if err := StampSQLiteSchema(db, 5); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, StampSQLiteSchema(db, 5))
 	if _, err := CheckSQLiteSchema(db, "library.db", 1); !IsNewerData(err) {
 		t.Fatalf("open database of a newer version: %v", err)
 	}
@@ -56,17 +52,13 @@ func TestSchemaGuardBacksUpBeforeMigrationKeepingLatest(t *testing.T) {
 	path := filepath.Join(dir, "ui-state.json")
 	schemas := []SchemaFile{{Name: "ui-state.json", Kind: SchemaJSON, Current: 3}}
 
-	if err := os.WriteFile(path, []byte(`{"lastRoute":"/home"}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(path, []byte(`{"lastRoute":"/home"}`), 0o600))
 	backups, err := GuardDataSchemas(dir, schemas)
 	if err != nil || len(backups) != 1 || filepath.Base(backups[0]) != "ui-state.json.premigrate-1" {
 		t.Fatalf("unversioned file is version 1 and is backed up: %v %v", backups, err)
 	}
 	// A later migration from version 2 replaces the copy of version 1.
-	if err := os.WriteFile(path, []byte(`{"version":2,"lastRoute":"/library"}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(path, []byte(`{"version":2,"lastRoute":"/library"}`), 0o600))
 	backups, err = GuardDataSchemas(dir, schemas)
 	if err != nil || len(backups) != 1 {
 		t.Fatalf("second migration: %v %v", backups, err)
@@ -80,9 +72,7 @@ func TestSchemaGuardBacksUpBeforeMigrationKeepingLatest(t *testing.T) {
 		t.Fatalf("backup content %q", got)
 	}
 	// Current files are left alone.
-	if err := os.WriteFile(path, []byte(`{"version":3}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(path, []byte(`{"version":3}`), 0o600))
 	if backups, err := GuardDataSchemas(dir, schemas); err != nil || len(backups) != 0 {
 		t.Fatalf("current file: %v %v", backups, err)
 	}
@@ -96,18 +86,12 @@ func TestSchemaGuardCurrentDataUntouched(t *testing.T) {
 		"subscriptions.json": `{"version":5,"subscriptions":[]}`,
 		"history.json":       `not json at all`,
 	} {
-		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte(body), 0o600))
 	}
 	for _, dbName := range []string{"library.db", "updates.db"} {
 		db, _, _, err := OpenSQLite(filepath.Join(dir, dbName))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := StampSQLiteSchema(db, 2); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
+		testutil.NoError(t, StampSQLiteSchema(db, 2))
 		_ = db.Close()
 	}
 	backups, err := GuardDataSchemas(dir, DataSchemas)
@@ -120,23 +104,15 @@ func TestSchemaGuardBacksUpSQLiteWALAndSHM(t *testing.T) {
 	dir := t.TempDir()
 	dbPath := filepath.Join(dir, "library.db")
 	db, _, _, err := OpenSQLite(dbPath)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if _, err := db.Exec(`CREATE TABLE sample (id INTEGER PRIMARY KEY)`); err != nil {
 		t.Fatal(err)
 	}
-	if err := StampSQLiteSchema(db, 1); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, StampSQLiteSchema(db, 1))
 	_ = db.Close()
 
-	if err := os.WriteFile(dbPath+"-wal", []byte("synthetic-wal-v1"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(dbPath+"-shm", []byte("synthetic-shm-v1"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(dbPath+"-wal", []byte("synthetic-wal-v1"), 0o600))
+	testutil.NoError(t, os.WriteFile(dbPath+"-shm", []byte("synthetic-shm-v1"), 0o600))
 
 	backups, err := GuardDataSchemas(dir, DataSchemas)
 	if err != nil || len(backups) != 1 {
@@ -153,12 +129,8 @@ func TestSchemaGuardBacksUpSQLiteWALAndSHM(t *testing.T) {
 	_ = os.Remove(dbPath + "-wal")
 	_ = os.Remove(dbPath + "-shm")
 	db2, _, _, err := OpenSQLite(dbPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := StampSQLiteSchema(db2, 2); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
+	testutil.NoError(t, StampSQLiteSchema(db2, 2))
 	_ = db2.Close()
 
 	v3Schemas := []SchemaFile{{Name: "library.db", Kind: SchemaSQLite, Current: 3}}
@@ -176,13 +148,9 @@ func TestSchemaGuardBackupFailureAbortsAndMixedNewerWritesNothing(t *testing.T) 
 		dir := t.TempDir()
 		uiPath := filepath.Join(dir, "ui-state.json")
 		orig := `{"version":1,"feedFilter":{"kind":"all","site":"bilibili"}}`
-		if err := os.WriteFile(uiPath, []byte(orig), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.WriteFile(uiPath, []byte(orig), 0o600))
 		// Force BackupBeforeMigration to fail by blocking target path with a directory.
-		if err := os.Mkdir(uiPath+".premigrate-1", 0o700); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.Mkdir(uiPath+".premigrate-1", 0o700))
 		if _, err := GuardDataSchemas(dir, DataSchemas); err == nil {
 			t.Fatal("expected backup failure error")
 		}
@@ -194,12 +162,8 @@ func TestSchemaGuardBackupFailureAbortsAndMixedNewerWritesNothing(t *testing.T) 
 
 	t.Run("mixed v1 and newer file writes nothing", func(t *testing.T) {
 		dir := t.TempDir()
-		if err := os.WriteFile(filepath.Join(dir, "ui-state.json"), []byte(`{"version":1}`), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(dir, "subscriptions.json"), []byte(`{"version":9}`), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.WriteFile(filepath.Join(dir, "ui-state.json"), []byte(`{"version":1}`), 0o600))
+		testutil.NoError(t, os.WriteFile(filepath.Join(dir, "subscriptions.json"), []byte(`{"version":9}`), 0o600))
 		_, err := GuardDataSchemas(dir, DataSchemas)
 		if !IsNewerData(err) {
 			t.Fatalf("expected NewerDataError, got %v", err)
@@ -211,16 +175,10 @@ func TestSchemaGuardBackupFailureAbortsAndMixedNewerWritesNothing(t *testing.T) 
 
 	t.Run("all-v1 DataSchemas rejects v2 data without writing", func(t *testing.T) {
 		dir := t.TempDir()
-		if err := os.WriteFile(filepath.Join(dir, "ui-state.json"), []byte(`{"version":2}`), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.WriteFile(filepath.Join(dir, "ui-state.json"), []byte(`{"version":2}`), 0o600))
 		db, _, _, err := OpenSQLite(filepath.Join(dir, "library.db"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := StampSQLiteSchema(db, 2); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
+		testutil.NoError(t, StampSQLiteSchema(db, 2))
 		_ = db.Close()
 
 		v1Schemas := []SchemaFile{
@@ -247,9 +205,7 @@ func TestWriteMigratedJSONAtomicPreRenameFaultCleansTemp(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "ui-state.json")
 	orig := `{"version":1}`
-	if err := os.WriteFile(path, []byte(orig), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(path, []byte(orig), 0o600))
 	restore := SetBeforeMigrationRenameHookForTest(func(targetPath, tmpPath string) error {
 		if _, err := os.Stat(tmpPath); err != nil {
 			t.Fatalf("expected synced temp file before rename: %v", err)
@@ -276,20 +232,12 @@ func TestSchemaGuardCorruptFileDoesNotOverwritePremigrateBackup(t *testing.T) {
 	uiPath := filepath.Join(dir, "ui-state.json")
 	origBackup := uiPath + ".premigrate-1"
 	const savedV1 = `{"version":1,"lastRoute":"/saved-v1"}`
-	if err := os.WriteFile(origBackup, []byte(savedV1), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(uiPath, []byte("{corrupt json"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(origBackup, []byte(savedV1), 0o600))
+	testutil.NoError(t, os.WriteFile(uiPath, []byte("{corrupt json"), 0o600))
 	dbPath := filepath.Join(dir, "library.db")
 	origDBBackup := dbPath + ".premigrate-1"
-	if err := os.WriteFile(origDBBackup, []byte("precious-v1-db"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(dbPath, []byte("not-a-sqlite-file"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(origDBBackup, []byte("precious-v1-db"), 0o600))
+	testutil.NoError(t, os.WriteFile(dbPath, []byte("not-a-sqlite-file"), 0o600))
 
 	backups, err := GuardDataSchemas(dir, DataSchemas)
 	if err != nil {
@@ -312,30 +260,20 @@ func TestSchemaGuardReadsUncheckpointedWALUserVersion(t *testing.T) {
 	dir := t.TempDir()
 	dbPath := filepath.Join(dir, "library.db")
 	db, _, _, err := OpenSQLite(dbPath)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if _, err := db.Exec(`CREATE TABLE t (id INTEGER PRIMARY KEY)`); err != nil {
 		t.Fatal(err)
 	}
-	if err := StampSQLiteSchema(db, 1); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, StampSQLiteSchema(db, 1))
 	// Hold a read transaction on a second connection so page 1 stays in -wal
 	// when the first connection commits user_version = 5.
 	reader, err := sql.Open("sqlite", dbPath)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer reader.Close()
 	tx, err := reader.Begin()
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	var cnt int
-	if err := tx.QueryRow(`SELECT COUNT(*) FROM t`).Scan(&cnt); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tx.QueryRow(`SELECT COUNT(*) FROM t`).Scan(&cnt))
 
 	if _, err := db.Exec(`PRAGMA wal_autocheckpoint = 0`); err != nil {
 		t.Fatal(err)
@@ -361,9 +299,7 @@ func TestSchemaGuardReadsUncheckpointedWALUserVersion(t *testing.T) {
 
 	// Verify main DB header still reads version 1 so the test truly exercises WAL parsing.
 	mainBytes, err := os.ReadFile(filepath.Join(snapDir, "library.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if mainVer := int(int32(binary.BigEndian.Uint32(mainBytes[60:64]))); mainVer != 1 {
 		t.Fatalf("expected uncheckpointed main header version 1, got %d", mainVer)
 	}
@@ -390,26 +326,14 @@ func TestSchemaGuardV2ToV3BackupIdempotencyAndNewerDataRejection(t *testing.T) {
 	dir := t.TempDir()
 	uiV2 := `{"version":2,"feedFilter":{"kind":"all","site":"bilibili"}}`
 	subsV2 := `{"version":2,"subscriptions":[]}`
-	if err := os.WriteFile(filepath.Join(dir, "ui-state.json"), []byte(uiV2), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "ui-state.json.premigrate-1"), []byte(`{"version":1}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "subscriptions.json"), []byte(subsV2), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "subscriptions.json.premigrate-1"), []byte(`{"version":1}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(filepath.Join(dir, "ui-state.json"), []byte(uiV2), 0o600))
+	testutil.NoError(t, os.WriteFile(filepath.Join(dir, "ui-state.json.premigrate-1"), []byte(`{"version":1}`), 0o600))
+	testutil.NoError(t, os.WriteFile(filepath.Join(dir, "subscriptions.json"), []byte(subsV2), 0o600))
+	testutil.NoError(t, os.WriteFile(filepath.Join(dir, "subscriptions.json.premigrate-1"), []byte(`{"version":1}`), 0o600))
 	for _, dbName := range []string{"library.db", "updates.db"} {
 		db, _, _, err := OpenSQLite(filepath.Join(dir, dbName))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := StampSQLiteSchema(db, 2); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
+		testutil.NoError(t, StampSQLiteSchema(db, 2))
 		_ = db.Close()
 	}
 
@@ -437,12 +361,8 @@ func TestSchemaGuardV2ToV3BackupIdempotencyAndNewerDataRejection(t *testing.T) {
 	// Once files are upgraded to v3, v3 GuardDataSchemas is a no-op (idempotent).
 	uiV3 := `{"version":3,"feedFilter":{"kind":"all","site":"weibo"}}`
 	subsV3 := `{"version":3,"subscriptions":[]}`
-	if err := os.WriteFile(filepath.Join(dir, "ui-state.json"), []byte(uiV3), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "subscriptions.json"), []byte(subsV3), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(filepath.Join(dir, "ui-state.json"), []byte(uiV3), 0o600))
+	testutil.NoError(t, os.WriteFile(filepath.Join(dir, "subscriptions.json"), []byte(subsV3), 0o600))
 	backups2, err := GuardDataSchemas(dir, v3Schemas)
 	if err != nil || len(backups2) != 0 {
 		t.Fatalf("idempotent GuardDataSchemas on v3 = (%v, %v), want (nil, nil)", backups2, err)
@@ -467,12 +387,8 @@ func TestSchemaGuardV2ToV3BackupIdempotencyAndNewerDataRejection(t *testing.T) {
 
 	// Simulated v3 build refuses v4+ files without writing backups.
 	v4Dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(v4Dir, "ui-state.json"), []byte(`{"version":4,"feedFilter":{"kind":"all","site":"x"}}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(v4Dir, "subscriptions.json"), []byte(`{"version":2}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(filepath.Join(v4Dir, "ui-state.json"), []byte(`{"version":4,"feedFilter":{"kind":"all","site":"x"}}`), 0o600))
+	testutil.NoError(t, os.WriteFile(filepath.Join(v4Dir, "subscriptions.json"), []byte(`{"version":2}`), 0o600))
 	if _, err := GuardDataSchemas(v4Dir, v3Schemas); !IsNewerData(err) {
 		t.Fatalf("v3 GuardDataSchemas on v4 ui-state = %v, want NewerDataError", err)
 	}
@@ -500,32 +416,16 @@ func TestSchemaGuardV3ToV4BackupIdempotencyAndDowngradeRejection(t *testing.T) {
 	dir := t.TempDir()
 	uiV3 := `{"version":3,"feedFilter":{"kind":"all","site":"weibo"}}`
 	subsV3 := `{"version":3,"subscriptions":[]}`
-	if err := os.WriteFile(filepath.Join(dir, "ui-state.json"), []byte(uiV3), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "ui-state.json.premigrate-2"), []byte(`{"version":2}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "subscriptions.json"), []byte(subsV3), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "subscriptions.json.premigrate-2"), []byte(`{"version":2}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "history.json"), []byte(`{"version":1,"items":[{"site":"x","kind":"dynamic","id":"1000000000000000009","title":"synth","canonicalUrl":"https://x.com/i/web/status/1000000000000000009"}]}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "settings.json"), []byte(`{"version":1}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(filepath.Join(dir, "ui-state.json"), []byte(uiV3), 0o600))
+	testutil.NoError(t, os.WriteFile(filepath.Join(dir, "ui-state.json.premigrate-2"), []byte(`{"version":2}`), 0o600))
+	testutil.NoError(t, os.WriteFile(filepath.Join(dir, "subscriptions.json"), []byte(subsV3), 0o600))
+	testutil.NoError(t, os.WriteFile(filepath.Join(dir, "subscriptions.json.premigrate-2"), []byte(`{"version":2}`), 0o600))
+	testutil.NoError(t, os.WriteFile(filepath.Join(dir, "history.json"), []byte(`{"version":1,"items":[{"site":"x","kind":"dynamic","id":"1000000000000000009","title":"synth","canonicalUrl":"https://x.com/i/web/status/1000000000000000009"}]}`), 0o600))
+	testutil.NoError(t, os.WriteFile(filepath.Join(dir, "settings.json"), []byte(`{"version":1}`), 0o600))
 	for _, dbName := range []string{"library.db", "updates.db"} {
 		db, _, _, err := OpenSQLite(filepath.Join(dir, dbName))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := StampSQLiteSchema(db, 2); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
+		testutil.NoError(t, StampSQLiteSchema(db, 2))
 		_ = db.Close()
 	}
 
@@ -574,20 +474,14 @@ func TestSchemaGuardV3ToV4BackupIdempotencyAndDowngradeRejection(t *testing.T) {
 	// Upgrading v4 subscriptions.json to v5 creates .premigrate-4; once at current (ui v4, subs v5), GuardDataSchemas is idempotent.
 	uiV4 := `{"version":4,"feedFilter":{"kind":"all","site":"x"}}`
 	subsV4 := `{"version":4,"subscriptions":[{"id":"s1","accounts":[{"site":"x","uid":"1000000000000000001"}]}]}`
-	if err := os.WriteFile(filepath.Join(dir, "ui-state.json"), []byte(uiV4), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "subscriptions.json"), []byte(subsV4), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(filepath.Join(dir, "ui-state.json"), []byte(uiV4), 0o600))
+	testutil.NoError(t, os.WriteFile(filepath.Join(dir, "subscriptions.json"), []byte(subsV4), 0o600))
 	backupsV4, err := GuardDataSchemas(dir, DataSchemas)
 	if err != nil || len(backupsV4) != 1 || filepath.Base(backupsV4[0]) != "subscriptions.json.premigrate-4" {
 		t.Fatalf("GuardDataSchemas on v4 subscriptions.json = (%v, %v), want [subscriptions.json.premigrate-4]", backupsV4, err)
 	}
 	subsV5 := `{"version":5,"subscriptions":[{"id":"s1","tags":[],"accounts":[{"site":"x","uid":"1000000000000000001"}]}]}`
-	if err := os.WriteFile(filepath.Join(dir, "subscriptions.json"), []byte(subsV5), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(filepath.Join(dir, "subscriptions.json"), []byte(subsV5), 0o600))
 	backups2, err := GuardDataSchemas(dir, DataSchemas)
 	if err != nil || len(backups2) != 0 {
 		t.Fatalf("idempotent GuardDataSchemas on current (ui v4, subs v5) = (%v, %v), want (nil, nil)", backups2, err)
@@ -614,12 +508,8 @@ func TestSchemaGuardV3ToV4BackupIdempotencyAndDowngradeRejection(t *testing.T) {
 
 	// Current build refuses future ui-state v5+ or subscriptions v6+ without writing backups.
 	v5Dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(v5Dir, "ui-state.json"), []byte(`{"version":5}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(v5Dir, "subscriptions.json"), []byte(`{"version":4}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(filepath.Join(v5Dir, "ui-state.json"), []byte(`{"version":5}`), 0o600))
+	testutil.NoError(t, os.WriteFile(filepath.Join(v5Dir, "subscriptions.json"), []byte(`{"version":4}`), 0o600))
 	if _, err := GuardDataSchemas(v5Dir, DataSchemas); !IsNewerData(err) {
 		t.Fatalf("GuardDataSchemas on v5 ui-state = %v, want NewerDataError", err)
 	}
@@ -627,12 +517,8 @@ func TestSchemaGuardV3ToV4BackupIdempotencyAndDowngradeRejection(t *testing.T) {
 		t.Fatalf("GuardDataSchemas created backups before rejecting v5 ui-state: %v", matches)
 	}
 	v6SubsDir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(v6SubsDir, "ui-state.json"), []byte(`{"version":4}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(v6SubsDir, "subscriptions.json"), []byte(`{"version":6}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(filepath.Join(v6SubsDir, "ui-state.json"), []byte(`{"version":4}`), 0o600))
+	testutil.NoError(t, os.WriteFile(filepath.Join(v6SubsDir, "subscriptions.json"), []byte(`{"version":6}`), 0o600))
 	if _, err := GuardDataSchemas(v6SubsDir, DataSchemas); !IsNewerData(err) {
 		t.Fatalf("GuardDataSchemas on v6 subscriptions.json = %v, want NewerDataError", err)
 	}

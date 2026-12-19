@@ -15,6 +15,7 @@ import (
 
 	"trace.invalid/trace/internal/credential"
 	"trace.invalid/trace/internal/site"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func newTestXStoreAt(t *testing.T, dir string, rawCookie string) (*credential.Store, string) {
@@ -557,9 +558,7 @@ func TestVerifyCredentialUpdatesProfileAndLogoutClearsStore(t *testing.T) {
 func TestDefaultAccountSettingsEndpointUsesAPIHost(t *testing.T) {
 	t.Parallel()
 	u, err := url.Parse(DefaultAccountSettingsURL)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if u.Scheme != "https" || u.Hostname() != "api.x.com" || u.Path != "/1.1/account/settings.json" {
 		t.Fatalf("DefaultAccountSettingsURL = %q, want https://api.x.com/1.1/account/settings.json", DefaultAccountSettingsURL)
 	}

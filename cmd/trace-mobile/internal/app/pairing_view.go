@@ -5,6 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
+
+	"trace.invalid/trace/internal/brandicon"
 	"time"
 
 	"trace.invalid/trace/cmd/trace-mobile/internal/qrscanner"
@@ -132,18 +135,13 @@ func (a *App) pairingStepTitle() string {
 	}
 }
 
+var pairingLogo = sync.OnceValue(func() *ui.Bitmap {
+	return ui.NewBitmap(brandicon.Draw(296, brandicon.Options{}))
+})
+
 func (a *App) renderPairingGuide(c *ui.Context) {
 	ui.Column(c).FillWidth().Gap(10).AlignItems(ui.Center).Padding(20, 0, 6, 0).Children(func() {
-		ui.Box(c).
-			Size(74, 74).
-			Radius(24).
-			Material(glass.Glass{Style: glass.Regular, Tint: ui.RGBA(255, 255, 255, 0.78)}).
-			Border(1, theme.ColorGlassRim).
-			Shadow(0, 10, 26, -4, theme.ColorAccent.Alpha(0.18)).
-			Center().
-			Children(func() {
-				theme.DrawIcon(c, "qr", 34, theme.ColorAccent, 2.0)
-			})
+		ui.Image(c, pairingLogo()).Label("TRACE 标志").Size(74, 74).Fit(ui.Contain)
 		ui.Text(c, "连接你的电脑").FontSize(24).FontWeight(700).TextColor(theme.ColorTextMain)
 		ui.Text(c, "手机是电脑端 TRACE 的查看器与遥控器，数据与站点登录均保留在电脑上。").
 			FontSize(13.5).
@@ -240,7 +238,7 @@ func (a *App) renderPairingQR(c *ui.Context) {
 }
 
 func (a *App) renderPairingManualForm(c *ui.Context) {
-	defaultHint := fmt.Sprintf("例如 192.168.1.20:%d", companionclient.DefaultPortForChannel(a.channel))
+	defaultHint := fmt.Sprintf("例如 192.168.1.20:%d", companionapi.DefaultStablePort)
 	theme.GlassCard(c).Padding(18).Gap(16).Children(func() {
 		ui.Column(c).FillWidth().Gap(6).Children(func() {
 			ui.Text(c, "电脑地址").FontSize(13).FontWeight(600).TextColor(theme.ColorTextMuted)
@@ -479,7 +477,7 @@ func (a *App) submitQRText(raw string) {
 }
 
 func (a *App) startManualProbe() {
-	defaultPort := companionclient.DefaultPortForChannel(a.channel)
+	defaultPort := companionapi.DefaultStablePort
 	addr, err := companionclient.NormalizeEndpoint(a.pair.manualAddr, defaultPort)
 	if err != nil {
 		a.pair.errMsg = err.Error()

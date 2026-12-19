@@ -19,6 +19,7 @@ import (
 	"trace.invalid/trace/internal/library"
 	"trace.invalid/trace/internal/settings"
 	"trace.invalid/trace/internal/site"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func assertProgressiveMP4(t *testing.T, path string) {
@@ -626,9 +627,7 @@ func TestLiveStagingDestFreeSpaceAccounting(t *testing.T) {
 	hddDirB := filepath.Join(cacheDir, "hdd-b")
 	otherVolDir := filepath.Join(t.TempDir(), "other-hdd")
 	for _, d := range []string{hddDirA, hddDirB, otherVolDir} {
-		if err := os.MkdirAll(d, 0o700); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.MkdirAll(d, 0o700))
 	}
 	cleanOther := cleanLiveDirKey(otherVolDir)
 	mgr.volumeProbeFunc = func(dir string) VolumeStorageInfo {
@@ -680,9 +679,7 @@ func TestLiveStagingCrashRecoveryLegacySameVolumeAndCollisionGuard(t *testing.T)
 
 	// 1. Crash recovery from SSD staging directory with trailing uncommitted bytes past PendingBytes.
 	itemDir := filepath.Join(cacheDir, "bilibili", "17001", "lives", "live_staged_crash")
-	if err := os.MkdirAll(itemDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(itemDir, 0o700))
 	meta := library.ItemMetadata{
 		Version:      1,
 		Site:         "bilibili",
@@ -703,24 +700,16 @@ func TestLiveStagingCrashRecoveryLegacySameVolumeAndCollisionGuard(t *testing.T)
 		t.Fatalf("SaveLiveItem: %v", err)
 	}
 	stagedPart := StagingPartPath(stagingRoot, saved.ItemKey, "part-001.mp4.part")
-	if err := os.MkdirAll(filepath.Dir(stagedPart), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(filepath.Dir(stagedPart), 0o700))
 	corruptTail := append(append([]byte(nil), validFMP4...), []byte("UNCOMMITTED_TRAILING_GARBAGE")...)
-	if err := os.WriteFile(stagedPart, corruptTail, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(stagedPart, corruptTail, 0o600))
 
 	// 2. Legacy same-volume recovery: fragmented part-001.mp4 in itemDir with PendingParts=["part-001.mp4.part"]
 	// (no .part in staging or itemDir) must rename strictly within itemDir and never cross-volume into stagingRoot!
 	legacyDir := filepath.Join(cacheDir, "bilibili", "17002", "lives", "live_legacy_samevol")
-	if err := os.MkdirAll(legacyDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(legacyDir, 0o700))
 	legacyFinal := filepath.Join(legacyDir, "part-001.mp4")
-	if err := os.WriteFile(legacyFinal, validFMP4, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(legacyFinal, validFMP4, 0o600))
 	legacySaved, err := lib.SaveLiveItem(legacyDir, library.ItemMetadata{
 		Version:      1,
 		Site:         "bilibili",
@@ -764,9 +753,7 @@ func TestLiveStagingCrashRecoveryLegacySameVolumeAndCollisionGuard(t *testing.T)
 
 	// 3. Pre-O_EXCL 3-candidate collision check: an unregistered file in stagingRoot blocks overwrite!
 	collisionDir := filepath.Join(cacheDir, "bilibili", "17003", "lives", "live_collision")
-	if err := os.MkdirAll(collisionDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(collisionDir, 0o700))
 	collisionSaved, err := lib.SaveLiveItem(collisionDir, library.ItemMetadata{
 		Version: 1,
 		Site:    "bilibili",
@@ -777,17 +764,11 @@ func TestLiveStagingCrashRecoveryLegacySameVolumeAndCollisionGuard(t *testing.T)
 		Author:  library.ItemAuthor{Site: "bilibili", Mid: 17003, Name: "CollisionHost"},
 		Live:    &library.LiveRecordingInfo{RoomID: 7003},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	preExisting := StagingPartPath(stagingRoot, collisionSaved.ItemKey, "part-001.mp4.part")
-	if err := os.MkdirAll(filepath.Dir(preExisting), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(filepath.Dir(preExisting), 0o700))
 	sentinel := []byte("DO-NOT-OVERWRITE-STAGED-PART")
-	if err := os.WriteFile(preExisting, sentinel, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(preExisting, sentinel, 0o600))
 
 	sess := &recordSession{
 		siteID:    string(site.Bilibili),
@@ -837,9 +818,7 @@ func TestLiveStagingCleanupOnDeleteAndStartupSweep(t *testing.T) {
 
 	createLiveItem := func(id, status string, pending []string) library.ItemMetadata {
 		dir := filepath.Join(cacheDir, "bilibili", "18001", "lives", "live_"+strings.ReplaceAll(id, ":", "_"))
-		if err := os.MkdirAll(dir, 0o700); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.MkdirAll(dir, 0o700))
 		saved, err := lib.SaveLiveItem(dir, library.ItemMetadata{
 			Version:      1,
 			Site:         "bilibili",
@@ -851,20 +830,14 @@ func TestLiveStagingCleanupOnDeleteAndStartupSweep(t *testing.T) {
 			PendingParts: pending,
 			Live:         &library.LiveRecordingInfo{RoomID: 8001},
 		})
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		return saved
 	}
 
 	writeStaged := func(itemKey, rel string) string {
 		p := StagingPartPath(stagingRoot, itemKey, rel)
-		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(p, []byte("staged-part-data"), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.MkdirAll(filepath.Dir(p), 0o700))
+		testutil.NoError(t, os.WriteFile(p, []byte("staged-part-data"), 0o600))
 		return p
 	}
 
@@ -1365,9 +1338,7 @@ func TestSweepOrphanStagingProtectsPostScanCreationRecoveringDirsAndOver200LiveI
 	createLive := func(idx int, pending []string) library.ItemMetadata {
 		id := fmt.Sprintf("9001:%04d", idx)
 		dir := filepath.Join(cacheDir, "bilibili", "19001", "lives", fmt.Sprintf("live_%04d", idx))
-		if err := os.MkdirAll(dir, 0o700); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.MkdirAll(dir, 0o700))
 		saved, err := lib.SaveLiveItem(dir, library.ItemMetadata{
 			Version:      1,
 			Site:         "bilibili",
@@ -1386,12 +1357,8 @@ func TestSweepOrphanStagingProtectsPostScanCreationRecoveringDirsAndOver200LiveI
 	}
 	writeStaged := func(itemKey, rel string) string {
 		p := StagingPartPath(stagingRoot, itemKey, rel)
-		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(p, []byte("staged-payload"), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.MkdirAll(filepath.Dir(p), 0o700))
+		testutil.NoError(t, os.WriteFile(p, []byte("staged-payload"), 0o600))
 		return p
 	}
 

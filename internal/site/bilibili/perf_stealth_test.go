@@ -16,6 +16,7 @@ import (
 
 	"trace.invalid/trace/internal/credential"
 	"trace.invalid/trace/internal/site"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func TestDanmakuWBIPersistenceAndClearCachesReset(t *testing.T) {
@@ -95,9 +96,7 @@ func TestWBIRetryGatedByKeyAge60Seconds(t *testing.T) {
 	t.Cleanup(srv.Close)
 	credPath := filepath.Join(t.TempDir(), "cred.dpapi")
 	store, _, err := credential.Open(credPath)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	_, _ = store.SaveManual("SESSDATA=s1; bili_jct=c1; DedeUserID=10001", "rt")
 	client := NewClient(ClientOptions{
 		CredStore: store,
@@ -236,9 +235,7 @@ func TestWBIKeyTTL6hWebIDCache256AndRealisticDMImg(t *testing.T) {
 	t.Cleanup(srv.Close)
 	credPath := filepath.Join(t.TempDir(), "cred.dpapi")
 	store, _, err := credential.Open(credPath)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	_, _ = store.SaveManual("SESSDATA=s1; bili_jct=c1; DedeUserID=10001", "rt")
 	client := NewClient(ClientOptions{
 		CredStore: store,

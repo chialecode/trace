@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"trace.invalid/trace/internal/storage"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func TestWeiboNoWatermarkCompanionLifecycleDeleteMergeArchiveRefresh(t *testing.T) {
@@ -27,17 +28,11 @@ func TestWeiboNoWatermarkCompanionLifecycleDeleteMergeArchiveRefresh(t *testing.
 	}
 
 	itemDir := filepath.Join(cacheDir, "weibo", "1000000001", "posts", "5000000000009101")
-	if err := os.MkdirAll(filepath.Join(itemDir, "images"), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(filepath.Join(itemDir, "images"), 0o700))
 	primaryBytes := []byte("synthetic-primary-original-jpeg-bytes-01")
 	nowmBytes := []byte("synthetic-nowm-companion-jpeg-bytes-01")
-	if err := os.WriteFile(filepath.Join(itemDir, "images", "01.jpg"), primaryBytes, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(itemDir, "images", "01_nowm.jpg"), nowmBytes, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(filepath.Join(itemDir, "images", "01.jpg"), primaryBytes, 0o600))
+	testutil.NoError(t, os.WriteFile(filepath.Join(itemDir, "images", "01_nowm.jpg"), nowmBytes, 0o600))
 	sumPrimary := sha256.Sum256(primaryBytes)
 	sumNoWM := sha256.Sum256(nowmBytes)
 
@@ -119,9 +114,7 @@ func TestWeiboNoWatermarkCompanionLifecycleDeleteMergeArchiveRefresh(t *testing.
 	}
 
 	// 5. RefreshIndex detects missing companion when manually removed on disk, then Delete removes all.
-	if err := os.Remove(filepath.Join(itemDir, "images", "01_nowm.jpg")); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.Remove(filepath.Join(itemDir, "images", "01_nowm.jpg")))
 	report, err := store.RefreshIndex()
 	if err != nil {
 		t.Fatalf("RefreshIndex: %v", err)
@@ -131,9 +124,7 @@ func TestWeiboNoWatermarkCompanionLifecycleDeleteMergeArchiveRefresh(t *testing.
 	}
 
 	// Restore companion and verify PlanDelete + Delete cleans up both primary and companion.
-	if err := os.WriteFile(filepath.Join(itemDir, "images", "01_nowm.jpg"), nowmBytes, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(filepath.Join(itemDir, "images", "01_nowm.jpg"), nowmBytes, 0o600))
 	plan, err := store.PlanDelete(saved.ItemKey)
 	if err != nil {
 		t.Fatalf("PlanDelete: %v", err)

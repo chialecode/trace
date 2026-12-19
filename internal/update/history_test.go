@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"trace.invalid/trace/internal/storage"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func TestUpdateHistorySchemaV1AndRetention(t *testing.T) {
@@ -116,9 +117,7 @@ func TestUpdateHistoryRefusesNewerVersionWithoutOverwriting(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, HistoryFileName)
 	futurePayload := []byte("{\n  \"version\": 2,\n  \"checks\": \"future-layout\",\n  \"futureField\": true\n}\n")
-	if err := os.WriteFile(path, futurePayload, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(path, futurePayload, 0o600))
 
 	if err := GuardHistorySchema(dir); !storage.IsNewerData(err) {
 		t.Fatalf("GuardHistorySchema err = %v, want NewerDataError", err)
@@ -128,9 +127,7 @@ func TestUpdateHistoryRefusesNewerVersionWithoutOverwriting(t *testing.T) {
 	}
 
 	after, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if !bytes.Equal(after, futurePayload) {
 		t.Fatalf("newer update-history.json was modified:\ngot:  %s\nwant: %s", after, futurePayload)
 	}
@@ -150,9 +147,7 @@ func TestUpdateHistoryCorruptBackupAndRebuild(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
 			path := filepath.Join(dir, HistoryFileName)
-			if err := os.WriteFile(path, []byte(tc.raw), 0o600); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, os.WriteFile(path, []byte(tc.raw), 0o600))
 			if err := GuardHistorySchema(dir); err != nil {
 				t.Fatalf("GuardHistorySchema should leave corrupt file to loader, got %v", err)
 			}
@@ -224,9 +219,7 @@ func TestUpdateHistoryPrivacyScrubbingReadAndWrite(t *testing.T) {
     }
   ]
 }`
-	if err := os.WriteFile(path, []byte(dirtyOnDisk), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(path, []byte(dirtyOnDisk), 0o600))
 
 	store, backup, err := OpenHistoryStore(path, redactor)
 	if err != nil || backup != "" {
@@ -252,9 +245,7 @@ func TestUpdateHistoryPrivacyScrubbingReadAndWrite(t *testing.T) {
 	}
 
 	raw, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	diskStr := string(raw)
 	forbidden := []string{
 		"http://",

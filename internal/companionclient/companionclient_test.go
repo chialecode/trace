@@ -24,14 +24,13 @@ import (
 	"time"
 
 	"trace.invalid/trace/internal/companionapi"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func generateTestCert(t *testing.T) (tls.Certificate, string) {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	tmpl := &x509.Certificate{
 		SerialNumber: big.NewInt(1),
 		NotBefore:    time.Now().Add(-time.Hour),
@@ -41,9 +40,7 @@ func generateTestCert(t *testing.T) (tls.Certificate, string) {
 		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 	}
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	return tls.Certificate{
 		Certificate: [][]byte{der},
 		PrivateKey:  key,
@@ -56,21 +53,19 @@ func TestQRCodeRoundTripAndValidation(t *testing.T) {
 		Version:     1,
 		Node:        "node-1",
 		Name:        "My-PC",
-		Channel:     "dev",
+		Channel:     "stable",
 		Port:        47382,
 		Addrs:       []string{"192.168.1.20:47382", "10.0.0.5"},
 		Fingerprint: fp,
 		Code:        "secret-128",
 	}
 	encoded, err := EncodeQRCode(in)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	got, err := ParseQRCode(encoded)
 	if err != nil {
 		t.Fatalf("ParseQRCode failed: %v", err)
 	}
-	if got.Node != "node-1" || got.Channel != "dev" || got.Fingerprint != fp {
+	if got.Node != "node-1" || got.Channel != "stable" || got.Fingerprint != fp {
 		t.Fatalf("unexpected decoded payload: %+v", got)
 	}
 	if len(got.Addrs) != 2 || got.Addrs[1] != "10.0.0.5:47382" {
@@ -143,9 +138,7 @@ func TestPinnedHTTPClientRejectsMismatchedCert(t *testing.T) {
 	defer srv.Close()
 
 	client, err := PinnedHTTPClient(fp2, 5*time.Second)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	_, err = client.Get(srv.URL + "/api/v1/status")
 	if err == nil {
 		t.Fatal("expected TLS pinning error")
@@ -180,21 +173,15 @@ func TestMediaProxyRangeTicketsAndRevocation(t *testing.T) {
 	defer srv.Close()
 
 	pinned, err := PinnedHTTPClient(fp, 5*time.Second)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	proxy, err := NewMediaProxy(pinned, func() (string, string, string, string, bool) {
-		return srv.URL, wantToken, "0.1.0", "dev", true
+		return srv.URL, wantToken, "0.1.0", "stable", true
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer proxy.Close()
 
 	playURL, ticket, err := proxy.IssueTicket("bili:123", "video.mp4")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if !strings.HasPrefix(playURL, "http://127.0.0.1:") {
 		t.Fatalf("expected loopback URL, got %q", playURL)
 	}
@@ -203,9 +190,7 @@ func TestMediaProxyRangeTicketsAndRevocation(t *testing.T) {
 	req, _ := http.NewRequest(http.MethodGet, playURL, nil)
 	req.Header.Set("Range", "bytes=10-19")
 	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	body, _ := io.ReadAll(resp.Body)
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusPartialContent {
@@ -221,9 +206,7 @@ func TestMediaProxyRangeTicketsAndRevocation(t *testing.T) {
 	// Wrong path with valid ticket -> 403.
 	wrongPathURL := strings.Replace(playURL, "video.mp4", "other.mp4", 1)
 	resp2, err := http.Get(wrongPathURL)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	resp2.Body.Close()
 	if resp2.StatusCode != http.StatusForbidden {
 		t.Fatalf("wrong path status = %d, want 403", resp2.StatusCode)
@@ -232,9 +215,7 @@ func TestMediaProxyRangeTicketsAndRevocation(t *testing.T) {
 	// Revoke ticket -> 403.
 	proxy.RevokeTicket(ticket)
 	resp3, err := http.Get(playURL)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	resp3.Body.Close()
 	if resp3.StatusCode != http.StatusForbidden {
 		t.Fatalf("revoked ticket status = %d, want 403", resp3.StatusCode)
@@ -325,10 +306,8 @@ func TestWebSocketEventsAndHeartbeatTimeout(t *testing.T) {
 	defer srv.Close()
 
 	pinned, err := PinnedHTTPClient(fp, 5*time.Second)
-	if err != nil {
-		t.Fatal(err)
-	}
-	ec, err := DialEvents(context.Background(), pinned, srv.URL, "tok", "0.1.0", "dev", 120*time.Millisecond)
+	testutil.NoError(t, err)
+	ec, err := DialEvents(context.Background(), pinned, srv.URL, "tok", "0.1.0", "stable", 120*time.Millisecond)
 	if err != nil {
 		t.Fatalf("DialEvents failed: %v", err)
 	}
@@ -367,7 +346,7 @@ func TestConnectStatusFailoverLoggedOutAndNoLeakSentinel(t *testing.T) {
 				Name:     "Desk-PC",
 				Version:  "0.1.0-dev",
 				Protocol: "1",
-				Channel:  "dev",
+				Channel:  "stable",
 				LoggedIn: loggedIn.Load(),
 				Disk:     companionapi.DiskSpace{FreeBytes: 10 << 30, TotalBytes: 100 << 30},
 			})
@@ -401,9 +380,7 @@ func TestConnectStatusFailoverLoggedOutAndNoLeakSentinel(t *testing.T) {
 
 	// Closed local port for first address so ConnectStatus fails over to srv.
 	deadLn, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	deadAddr := deadLn.Addr().String()
 	_ = deadLn.Close()
 	liveAddr := strings.TrimPrefix(srv.URL, "https://")
@@ -411,15 +388,13 @@ func TestConnectStatusFailoverLoggedOutAndNoLeakSentinel(t *testing.T) {
 	rec := PairingRecord{
 		Node:     "node-1",
 		Name:     "Desk-PC",
-		Channel:  "dev",
+		Channel:  "stable",
 		FP:       fp,
 		Addrs:    []string{deadAddr, liveAddr},
 		LastAddr: deadAddr,
 	}
-	cli, err := NewClient(rec, sentinelToken, "0.1.0-dev", "dev")
-	if err != nil {
-		t.Fatal(err)
-	}
+	cli, err := NewClient(rec, sentinelToken, "0.1.0-dev", "stable")
+	testutil.NoError(t, err)
 	defer cli.Close()
 
 	// 1. Failover succeeds to liveAddr, returns KindDesktopLoggedOut when loggedIn=false.
@@ -447,7 +422,7 @@ func TestConnectStatusFailoverLoggedOutAndNoLeakSentinel(t *testing.T) {
 		PairSecret: sentinelSecret,
 		DeviceName: "Pixel",
 		Platform:   "android",
-		Channel:    "dev",
+		Channel:    "stable",
 	})
 	if err != nil || winAddr != liveAddr || len(freshAddrs) == 0 {
 		t.Fatalf("RescanUpdateAddrs = (%v, %q, %v)", freshAddrs, winAddr, err)
@@ -459,7 +434,7 @@ func TestConnectStatusFailoverLoggedOutAndNoLeakSentinel(t *testing.T) {
 		PairSecret: sentinelSecret,
 		DeviceName: "Pixel",
 		Platform:   "android",
-		Channel:    "stable",
+		Channel:    "dev",
 	}, nil)
 	if KindOf(err) != KindChannelMismatch {
 		t.Fatalf("expected KindChannelMismatch, got %v", err)
@@ -476,9 +451,7 @@ func TestPinnedHTTPClientLongPollAnd401InvalidCodeAndRescanPortNormalization(t *
 
 	// 1. Long-poll client (>30s timeout) must not keep 30s ResponseHeaderTimeout.
 	pollCli, err := PinnedHTTPClient(fp, 70*time.Second)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	tr, ok := pollCli.Transport.(*http.Transport)
 	if !ok {
 		t.Fatalf("expected *http.Transport, got %T", pollCli.Transport)
@@ -517,12 +490,10 @@ func TestPinnedHTTPClientLongPollAnd401InvalidCodeAndRescanPortNormalization(t *
 	addr := srv.Listener.Addr().String()
 
 	_, wantPort, err := net.SplitHostPort(addr)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	gotAddrs, winAddr, err := RescanUpdateAddrs(context.Background(), []string{addr}, fp, "tok-123", companionapi.PairRequest{
 		Code:    "ABCD-EFGH",
-		Channel: "dev",
+		Channel: "stable",
 	})
 	if err != nil || winAddr != addr {
 		t.Fatalf("RescanUpdateAddrs = (%v, %q, %v)", gotAddrs, winAddr, err)
@@ -556,7 +527,7 @@ func TestRescanUpdateAddrsRejectsNonUpdatedStatus(t *testing.T) {
 
 	_, _, err := RescanUpdateAddrs(context.Background(), []string{addr}, fp, "stale-tok", companionapi.PairRequest{
 		Code:    "ABCD-EFGH",
-		Channel: "dev",
+		Channel: "stable",
 	})
 	if KindOf(err) != KindUnauthorized {
 		t.Fatalf("RescanUpdateAddrs pending response err = %v, want KindUnauthorized", err)
@@ -614,28 +585,20 @@ func TestMediaProxyLivePreviewTicketsHLSAndRevokeCancelsStream(t *testing.T) {
 	defer srv.Close()
 
 	pinned, err := PinnedHTTPClient(fp, 5*time.Second)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	proxy, err := NewMediaProxy(pinned, func() (string, string, string, string, bool) {
-		return srv.URL, wantToken, "0.2.0-dev", "dev", true
+		return srv.URL, wantToken, "0.2.0-dev", "stable", true
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer proxy.Close()
 
 	// 1. Live preview ticket + Range + cross-recording rejection.
 	playURL, ticket, err := proxy.IssueLivePreviewTicket("bilibili:1:2")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	req, _ := http.NewRequest(http.MethodGet, playURL, nil)
 	req.Header.Set("Range", "bytes=0-15")
 	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	body, _ := io.ReadAll(resp.Body)
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusPartialContent || string(body) != string(payload[:16]) {
@@ -646,9 +609,7 @@ func TestMediaProxyLivePreviewTicketsHLSAndRevokeCancelsStream(t *testing.T) {
 		t.Fatalf("test setup bug: playURL did not contain recordingKey: %q", playURL)
 	}
 	respBad, err := http.Get(badURL)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	respBad.Body.Close()
 	if respBad.StatusCode != http.StatusForbidden {
 		t.Fatalf("cross-recording ticket status = %d, want 403", respBad.StatusCode)
@@ -676,13 +637,9 @@ func TestMediaProxyLivePreviewTicketsHLSAndRevokeCancelsStream(t *testing.T) {
 
 	// 3. HLS preview ticket rewrites URI and authorizes byte-range segment under same ticket.
 	hlsURL, hlsTicket, err := proxy.IssueLivePreviewHLSTicket("bilibili:1:2")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	respM3U, err := http.Get(hlsURL)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	m3u, _ := io.ReadAll(respM3U.Body)
 	respM3U.Body.Close()
 	if respM3U.StatusCode != http.StatusOK || !strings.Contains(string(m3u), `URI="preview?part=1&t=`) {
@@ -698,9 +655,7 @@ func TestMediaProxyLivePreviewTicketsHLSAndRevokeCancelsStream(t *testing.T) {
 	segReq, _ := http.NewRequest(http.MethodGet, segURL, nil)
 	segReq.Header.Set("Range", "bytes=16-31")
 	respSeg, err := http.DefaultClient.Do(segReq)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	segBody, _ := io.ReadAll(respSeg.Body)
 	respSeg.Body.Close()
 	if respSeg.StatusCode != http.StatusPartialContent || string(segBody) != string(payload[16:32]) {
@@ -712,13 +667,11 @@ func TestMediaProxyLivePreviewTicketsHLSAndRevokeCancelsStream(t *testing.T) {
 	cli, err := NewClient(PairingRecord{
 		Node:     "n1",
 		FP:       fp,
-		Channel:  "dev",
+		Channel:  "stable",
 		Addrs:    []string{"192.168.1.10:47382"},
 		LastAddr: "192.168.1.10:47382",
-	}, wantToken, "0.2.0-dev", "dev")
-	if err != nil {
-		t.Fatal(err)
-	}
+	}, wantToken, "0.2.0-dev", "stable")
+	testutil.NoError(t, err)
 	defer cli.Close()
 	cli.UpdateAddrs([]string{"192.168.1.99:47382", "192.168.1.10:47382"})
 	rec := cli.Record()
@@ -762,20 +715,14 @@ func TestMediaProxyRevokeCancelsStaticStreamAndCloseCompletesPromptly(t *testing
 	defer srv.Close()
 
 	pinned, err := PinnedHTTPClient(fp, 5*time.Second)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	proxy, err := NewMediaProxy(pinned, func() (string, string, string, string, bool) {
-		return srv.URL, wantToken, "0.2.0-dev", "dev", true
+		return srv.URL, wantToken, "0.2.0-dev", "stable", true
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	mediaURL, ticket, err := proxy.IssueTicket("k-static", "P01.mp4")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	doneRead := make(chan int, 1)
 	go func() {
 		resp, err := http.Get(mediaURL)
@@ -815,9 +762,7 @@ func TestMediaProxyRevokeCancelsStaticStreamAndCloseCompletesPromptly(t *testing
 
 	// Subsequent request using revoked ticket is rejected with 403.
 	resp403, err := http.Get(mediaURL)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	resp403.Body.Close()
 	if resp403.StatusCode != http.StatusForbidden {
 		t.Fatalf("revoked static ticket status = %d, want 403", resp403.StatusCode)

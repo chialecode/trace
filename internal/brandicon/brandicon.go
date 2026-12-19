@@ -1,10 +1,4 @@
-// Package brandicon draws the TRACE mark: a white "T" on a dark gray rounded
-// square, with an amber "DEV" badge for the development channels. The
-// application icons (tools/icons, 1024x1024) and the tray icon (internal/shell,
-// 32x32) are drawn from the same shapes, so every place shows the same channel.
-// The background, letter height (250-780 of 1024), stroke (110), corner radius
-// and badge are fixed values (the person's choice of 2026-11-14), and the
-// badge letters are drawn as shapes, so the result never depends on a font.
+// Package brandicon draws the TRACE playback mark for the app and tray.
 package brandicon
 
 import (
@@ -27,19 +21,23 @@ const Design = 1024
 const downsampleCutoff = 256
 
 var (
-	darkGray = color.RGBA{R: 0x3c, G: 0x40, B: 0x43, A: 0xff}
-	amber    = color.RGBA{R: 0xf3, G: 0xa1, B: 0x15, A: 0xff}
-	white    = color.RGBA{R: 0xff, G: 0xff, B: 0xff, A: 0xff}
-	darkText = color.RGBA{R: 0x20, G: 0x21, B: 0x24, A: 0xff}
+	mint      = color.RGBA{R: 0x10, G: 0xde, B: 0xbe, A: 0xff}
+	border    = color.RGBA{R: 0xd5, G: 0xdf, B: 0xe8, A: 255}
+	teal      = color.RGBA{R: 0x04, G: 0xc5, B: 0xb7, A: 255}
+	blue      = color.RGBA{R: 0x42, G: 0x4e, B: 0xe4, A: 255}
+	coolWhite = color.RGBA{R: 0xf0, G: 0xf5, B: 0xfa, A: 255}
+	white     = color.RGBA{R: 255, G: 255, B: 255, A: 255}
+	amber     = color.RGBA{R: 0xf3, G: 0xa1, B: 0x15, A: 0xff}
+	darkText  = color.RGBA{R: 0x20, G: 0x21, B: 0x24, A: 0xff}
 
 	masterOnce [4]sync.Once
 	masters    [4]*image.RGBA
 )
 
-// Options chooses what the mark carries besides the "T".
+// Options chooses what the mark carries besides the playback mark.
 type Options struct {
-	// Badge adds the amber "DEV" badge in the lower right corner
-	// (development and test identities).
+	// Badge adds the amber "TEST" badge in the lower right corner
+	// (isolated installer rehearsal).
 	Badge bool
 	// Activity adds an optional amber dot in the upper right corner, ringed in
 	// the background color (tray icons keep Activity false so status is checked
@@ -105,16 +103,33 @@ func PNG(size int, o Options) ([]byte, error) {
 func drawRaster(size int, o Options) *image.RGBA {
 	img := image.NewRGBA(image.Rect(0, 0, size, size))
 	p := painter{dst: img, size: size, f: float32(size) / Design}
-	p.fill(roundedRect(48, 48, Design-48, Design-48, 200), darkGray)
-	// The "T" mark: a bar and a stem, centered (DEC-046 ②, no dot).
-	p.fill(roundedRect(272, 250, 752, 360, 28), white)
-	p.fill(roundedRect(457, 250, 567, 780, 28), white)
+	p.fill(tile(0), border)
+	p.fillImage(tile(5), diagonalGradient(size, white, coolWhite))
+
+	// One continuous gradient across the rounded play outline and its trail.
+	p.fillImage(func(r *vector.Rasterizer, f float32) {
+		r.MoveTo(313*f, 346*f)
+		r.CubeTo(313*f, 242*f, 402*f, 193*f, 505*f, 235*f)
+		r.CubeTo(606*f, 276*f, 740*f, 353*f, 799*f, 409*f)
+		r.CubeTo(867*f, 474*f, 867*f, 550*f, 799*f, 615*f)
+		r.CubeTo(740*f, 671*f, 606*f, 748*f, 505*f, 789*f)
+		r.CubeTo(402*f, 831*f, 313*f, 782*f, 313*f, 678*f)
+		r.CubeTo(313*f, 612*f, 413*f, 612*f, 413*f, 678*f)
+		r.CubeTo(413*f, 700*f, 428*f, 713*f, 468*f, 697*f)
+		r.CubeTo(552*f, 663*f, 675*f, 591*f, 729*f, 544*f)
+		r.CubeTo(754*f, 522*f, 754*f, 502*f, 729*f, 480*f)
+		r.CubeTo(675*f, 433*f, 552*f, 361*f, 468*f, 327*f)
+		r.CubeTo(428*f, 311*f, 413*f, 324*f, 413*f, 346*f)
+		r.CubeTo(413*f, 412*f, 313*f, 412*f, 313*f, 346*f)
+		r.ClosePath()
+		roundedRect(215, 462, 519, 562, 50)(r, f)
+	}, diagonalGradient(size, teal, blue))
 	if o.Badge {
 		p.fill(roundedRect(560, 800, 960, 960, 52), amber)
-		p.drawDEV()
+		p.drawTestBadge()
 	}
 	if o.Activity {
-		p.fill(circle(808, 216, 168), darkGray)
+		p.fill(circle(808, 216, 168), mint)
 		p.fill(circle(808, 216, 124), amber)
 	}
 	return img
@@ -195,25 +210,70 @@ type painter struct {
 type shape func(r *vector.Rasterizer, f float32)
 
 func (p painter) fill(s shape, c color.RGBA) {
-	r := vector.NewRasterizer(p.size, p.size)
-	s(r, p.f)
-	r.Draw(p.dst, p.dst.Bounds(), image.NewUniform(c), image.Point{})
+	p.fillImage(s, image.NewUniform(c))
 }
 
-// drawDEV draws the badge's "DEV" (cap height 839-925, stroke 18, centered
-// on x 760) as shapes.
-func (p painter) drawDEV() {
-	// D: outer bowl with inner counter subtracted in one single-pass path so
-	// the counter edge is anti-aliased once without an amber-over-dark seam.
+func (p painter) fillImage(s shape, src image.Image) {
+	r := vector.NewRasterizer(p.size, p.size)
+	s(r, p.f)
+	r.Draw(p.dst, p.dst.Bounds(), src, image.Point{})
+}
+
+// Light falls from the upper left. Keep the ends of the ramp flat at the edges.
+func diagonalGradient(size int, start, end color.RGBA) *image.RGBA {
+	img := image.NewRGBA(image.Rect(0, 0, size, size))
+	for y := range size {
+		for x := range size {
+			position := (0.3*float64(x) + 0.7*float64(y)) / float64(size)
+			t := min(1.0, max(0.0, (position-0.17)/0.76))
+			mix := func(a, b uint8) uint8 {
+				return uint8(math.Round(float64(a)*(1-t) + float64(b)*t))
+			}
+			img.SetRGBA(x, y, color.RGBA{R: mix(start.R, end.R), G: mix(start.G, end.G), B: mix(start.B, end.B), A: 255})
+		}
+	}
+	return img
+}
+
+// Scale the continuous corners about the center for the inset white face.
+func tile(inset float32) shape {
+	return func(r *vector.Rasterizer, f float32) {
+		scale := f * (Design - 2*inset) / Design
+		pos := func(v float32) float32 { return v*scale + inset*f }
+		r.MoveTo(pos(360), pos(48))
+		r.LineTo(pos(664), pos(48))
+		r.CubeTo(pos(900), pos(48), pos(976), pos(124), pos(976), pos(360))
+		r.LineTo(pos(976), pos(664))
+		r.CubeTo(pos(976), pos(900), pos(900), pos(976), pos(664), pos(976))
+		r.LineTo(pos(360), pos(976))
+		r.CubeTo(pos(124), pos(976), pos(48), pos(900), pos(48), pos(664))
+		r.LineTo(pos(48), pos(360))
+		r.CubeTo(pos(48), pos(124), pos(124), pos(48), pos(360), pos(48))
+		r.ClosePath()
+	}
+}
+
+// drawTestBadge labels the isolated installer rehearsal.
+func (p painter) drawTestBadge() {
+	for _, x := range []float32{610, 838} {
+		p.fill(polygon(x, 839, x+68, 839, x+68, 857, x+44, 857, x+44, 925, x+24, 925, x+24, 857, x, 857), darkText)
+	}
+	p.fill(polygon(690, 839, 746, 839, 746, 857, 708, 857, 708, 873, 740, 873, 740, 891, 708, 891, 708, 907, 746, 907, 746, 925, 690, 925), darkText)
 	p.fill(func(r *vector.Rasterizer, f float32) {
-		rightRounded(636, 839, 710, 925, 40)(r, f)
-		rightRoundedHole(654, 857, 692, 907, 22)(r, f)
+		r.MoveTo(824*f, 839*f)
+		r.LineTo(784*f, 839*f)
+		r.CubeTo(748*f, 839*f, 748*f, 891*f, 784*f, 891*f)
+		r.LineTo(800*f, 891*f)
+		r.CubeTo(811*f, 891*f, 811*f, 907*f, 800*f, 907*f)
+		r.LineTo(760*f, 907*f)
+		r.LineTo(760*f, 925*f)
+		r.LineTo(800*f, 925*f)
+		r.CubeTo(836*f, 925*f, 836*f, 873*f, 800*f, 873*f)
+		r.LineTo(784*f, 873*f)
+		r.CubeTo(773*f, 873*f, 773*f, 857*f, 784*f, 857*f)
+		r.LineTo(824*f, 857*f)
+		r.ClosePath()
 	}, darkText)
-	p.fill(polygon(
-		726, 839, 782, 839, 782, 857, 744, 857, 744, 873, 776, 873,
-		776, 891, 744, 891, 744, 907, 782, 907, 782, 925, 726, 925,
-	), darkText)
-	p.fill(polygon(796, 839, 815, 839, 840, 903, 865, 839, 884, 839, 850, 925, 830, 925), darkText)
 }
 
 const k = 0.5523 // cubic approximation of a quarter circle
@@ -230,35 +290,6 @@ func roundedRect(x0, y0, x1, y1, rad float32) shape {
 		r.CubeTo(x0+rad-rad*k, y1, x0, y1-rad+rad*k, x0, y1-rad)
 		r.LineTo(x0, y0+rad)
 		r.CubeTo(x0, y0+rad-rad*k, x0+rad-rad*k, y0, x0+rad, y0)
-		r.ClosePath()
-	}
-}
-
-// rightRounded is a clockwise rectangle with only its two right-hand corners rounded.
-func rightRounded(x0, y0, x1, y1, rad float32) shape {
-	return func(r *vector.Rasterizer, f float32) {
-		x0, y0, x1, y1, rad := x0*f, y0*f, x1*f, y1*f, rad*f
-		r.MoveTo(x0, y0)
-		r.LineTo(x1-rad, y0)
-		r.CubeTo(x1-rad+rad*k, y0, x1, y0+rad-rad*k, x1, y0+rad)
-		r.LineTo(x1, y1-rad)
-		r.CubeTo(x1, y1-rad+rad*k, x1-rad+rad*k, y1, x1-rad, y1)
-		r.LineTo(x0, y1)
-		r.ClosePath()
-	}
-}
-
-// rightRoundedHole is the counter-clockwise counterpart of rightRounded,
-// subtracting an inner counter within the same rasterizer pass.
-func rightRoundedHole(x0, y0, x1, y1, rad float32) shape {
-	return func(r *vector.Rasterizer, f float32) {
-		x0, y0, x1, y1, rad := x0*f, y0*f, x1*f, y1*f, rad*f
-		r.MoveTo(x0, y0)
-		r.LineTo(x0, y1)
-		r.LineTo(x1-rad, y1)
-		r.CubeTo(x1-rad+rad*k, y1, x1, y1-rad+rad*k, x1, y1-rad)
-		r.LineTo(x1, y0+rad)
-		r.CubeTo(x1, y0+rad-rad*k, x1-rad+rad*k, y0, x1-rad, y0)
 		r.ClosePath()
 	}
 }

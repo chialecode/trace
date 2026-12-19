@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"trace.invalid/trace/internal/storage"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func TestWeiboKeysSanitizationRebuildCountsAndMediaFilters(t *testing.T) {
@@ -14,15 +15,11 @@ func TestWeiboKeysSanitizationRebuildCountsAndMediaFilters(t *testing.T) {
 	dataDir := t.TempDir()
 	cacheDir := filepath.Join(dataDir, "cache")
 	db, _, _, err := storage.OpenSQLite(filepath.Join(dataDir, "library.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer db.Close()
 
 	store, err := OpenWithDataDir(db, cacheDir, dataDir)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	// 1. NormalizeRawID and CanonicalItemKey for Weibo posts and standalone 1034: videos.
 	if got := NormalizeRawID("dynamic", "weibo:dynamic:5000000000000001"); got != "5000000000000001" {
@@ -46,19 +43,13 @@ func TestWeiboKeysSanitizationRebuildCountsAndMediaFilters(t *testing.T) {
 
 	// 2. Save a Weibo single-video post (itemKey = weibo:dynamic:<mid>, media role = video) with signed URLs to scrub.
 	vidPostDir, err := WeiboPostDir(cacheDir, uidAuthor, "5000000000000001", false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(vidPostDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
+	testutil.NoError(t, os.MkdirAll(vidPostDir, 0o700))
 	for rel, body := range map[string]string{
 		"video.mp4": "synthetic-weibo-video",
 		"cover.jpg": "synthetic-weibo-cover",
 	} {
-		if err := os.WriteFile(filepath.Join(vidPostDir, rel), []byte(body), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.WriteFile(filepath.Join(vidPostDir, rel), []byte(body), 0o600))
 	}
 	savedVidPost, err := store.SaveItem(vidPostDir, ItemMetadata{
 		Version:     1,
@@ -93,9 +84,7 @@ func TestWeiboKeysSanitizationRebuildCountsAndMediaFilters(t *testing.T) {
 		t.Fatalf("signed Weibo author face should be scrubbed, got %q", savedVidPost.Author.Face)
 	}
 	rawManifest, err := os.ReadFile(filepath.Join(vidPostDir, "item.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	for _, forbidden := range []string{"SYNTHSIG01", "SYNTHSIG02", "SYNTHSIG03", "ssig=", "Expires=", "KID=", "weibocdn.com"} {
 		if strings.Contains(string(rawManifest), forbidden) {
 			t.Fatalf("item.json leaked Weibo signed URL fragment %q:\n%s", forbidden, rawManifest)
@@ -104,21 +93,15 @@ func TestWeiboKeysSanitizationRebuildCountsAndMediaFilters(t *testing.T) {
 
 	// 3. Save a Weibo image + LivePhoto + mixed-video post (itemKey = weibo:dynamic:<mid>).
 	imgPostDir, err := WeiboPostDir(cacheDir, uidAuthor, "5000000000000002", false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(filepath.Join(imgPostDir, "images"), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
+	testutil.NoError(t, os.MkdirAll(filepath.Join(imgPostDir, "images"), 0o700))
 	for rel, body := range map[string]string{
 		"images/01.jpg":      "still-01",
 		"images/02.gif":      "GIF89a-anim",
 		"images/03.jpg":      "live-still",
 		"images/03_live.mp4": "live-motion",
 	} {
-		if err := os.WriteFile(filepath.Join(imgPostDir, filepath.FromSlash(rel)), []byte(body), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.WriteFile(filepath.Join(imgPostDir, filepath.FromSlash(rel)), []byte(body), 0o600))
 	}
 	if _, err := store.SaveItem(imgPostDir, ItemMetadata{
 		Version:     1,
@@ -153,15 +136,9 @@ func TestWeiboKeysSanitizationRebuildCountsAndMediaFilters(t *testing.T) {
 
 	// 4. Save a forwarded Weibo post under forwarder's forwards/ folder with via (DEC-056).
 	fwdDir, err := WeiboPostDir(cacheDir, uidForwarder, "5000000000000003", true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(filepath.Join(fwdDir, "images"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(fwdDir, "images", "01.jpg"), []byte("fwd-img"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
+	testutil.NoError(t, os.MkdirAll(filepath.Join(fwdDir, "images"), 0o700))
+	testutil.NoError(t, os.WriteFile(filepath.Join(fwdDir, "images", "01.jpg"), []byte("fwd-img"), 0o600))
 	if _, err := store.SaveItem(fwdDir, ItemMetadata{
 		Version:     1,
 		ID:          "5000000000000003",
@@ -181,19 +158,11 @@ func TestWeiboKeysSanitizationRebuildCountsAndMediaFilters(t *testing.T) {
 	// 5. External library root with standalone Weibo 1034: video and a forwarded post for AddLibraryRoot + RebuildIndex.
 	extRoot := t.TempDir()
 	extVidDir, err := WeiboPostDir(extRoot, uidAuthor, "1034:5000000000000009", false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(extVidDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(extVidDir, "video.mp4"), []byte("standalone-video"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
+	testutil.NoError(t, os.MkdirAll(extVidDir, 0o700))
+	testutil.NoError(t, os.WriteFile(filepath.Join(extVidDir, "video.mp4"), []byte("standalone-video"), 0o600))
 	extManifest := `{"version":1,"id":"1034:5000000000000009","site":"weibo","kind":"video","title":"独立视频页","pubTs":1730000400,"author":{"site":"weibo","uid":"1000000001","name":"合成博主一"},"media":[{"role":"video","path":"video.mp4"}]}`
-	if err := os.WriteFile(filepath.Join(extVidDir, "item.json"), []byte(extManifest), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(filepath.Join(extVidDir, "item.json"), []byte(extManifest), 0o600))
 
 	addRep, err := store.AddLibraryRoot(extRoot)
 	if err != nil || addRep.Added != 1 {
@@ -257,15 +226,11 @@ func TestWeiboOriginSanitizationMergeAndFeedViaForwardAttribution(t *testing.T) 
 	dataDir := t.TempDir()
 	cacheDir := filepath.Join(dataDir, "cache")
 	db, _, _, err := storage.OpenSQLite(filepath.Join(dataDir, "library.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer db.Close()
 
 	store, err := OpenWithDataDir(db, cacheDir, dataDir)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	const (
 		subUID  = "1000000011"
@@ -274,12 +239,8 @@ func TestWeiboOriginSanitizationMergeAndFeedViaForwardAttribution(t *testing.T) 
 
 	// 1. Save a regular retweet with Origin + Card containing signed URL tokens to scrub.
 	regDir, err := WeiboPostDir(cacheDir, subUID, "5000000000000011", true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(filepath.Join(regDir, "images"), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
+	testutil.NoError(t, os.MkdirAll(filepath.Join(regDir, "images"), 0o700))
 	_ = os.WriteFile(filepath.Join(regDir, "images", "01.jpg"), []byte("outer"), 0o600)
 	_ = os.WriteFile(filepath.Join(regDir, "images", "02.jpg"), []byte("origin"), 0o600)
 
@@ -336,9 +297,7 @@ func TestWeiboOriginSanitizationMergeAndFeedViaForwardAttribution(t *testing.T) 
 		t.Fatalf("SaveItem regular retweet: %v", err)
 	}
 	rawReg, err := os.ReadFile(filepath.Join(regDir, "item.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	for _, secret := range []string{"CARDSIG", "ORIGURLSIG", "ORIGFACESIG", "TEXTSIG", "LEAKSUB999", "ssig=", "Expires=", "KID="} {
 		if strings.Contains(string(rawReg), secret) {
 			t.Fatalf("regular retweet item.json leaked %q:\n%s", secret, rawReg)
@@ -380,9 +339,7 @@ func TestWeiboOriginSanitizationMergeAndFeedViaForwardAttribution(t *testing.T) 
 		t.Fatalf("MergeItemMetadata did not upgrade FromOrigin: pages=%+v media=%+v", merged.NotePages, merged.Media)
 	}
 	portableBytes, err := PortableManifest(merged)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	reparsed, err := ParseItemMetadata(portableBytes)
 	if err != nil || reparsed.Origin == nil || reparsed.Origin.ID != "5000000000000091" || !reparsed.NotePages[1].FromOrigin {
 		t.Fatalf("PortableManifest round-trip lost Origin/FromOrigin: %+v err=%v", reparsed, err)
@@ -390,12 +347,8 @@ func TestWeiboOriginSanitizationMergeAndFeedViaForwardAttribution(t *testing.T) 
 
 	// 3. Save a fast-retweet (Author.UID = origUID, Via = {ViaForward, UID = subUID}) under subUID/forwards/.
 	fastDir, err := WeiboPostDir(cacheDir, subUID, "5000000000000012", true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(filepath.Join(fastDir, "images"), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
+	testutil.NoError(t, os.MkdirAll(filepath.Join(fastDir, "images"), 0o700))
 	_ = os.WriteFile(filepath.Join(fastDir, "images", "01.jpg"), []byte("fast"), 0o600)
 	if _, err := store.SaveItem(fastDir, ItemMetadata{
 		Version:     1,

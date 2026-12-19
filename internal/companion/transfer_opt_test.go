@@ -20,6 +20,7 @@ import (
 	"trace.invalid/trace/internal/companionapi"
 	"trace.invalid/trace/internal/library"
 	"trace.invalid/trace/internal/service"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func TestThumbCacheHotMemSingleflightPassthroughAndEviction(t *testing.T) {
@@ -36,12 +37,8 @@ func TestThumbCacheHotMemSingleflightPassthroughAndEviction(t *testing.T) {
 		}
 	}
 	var pngBuf bytes.Buffer
-	if err := png.Encode(&pngBuf, img); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(pngPath, pngBuf.Bytes(), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, png.Encode(&pngBuf, img))
+	testutil.NoError(t, os.WriteFile(pngPath, pngBuf.Bytes(), 0o600))
 
 	const nConc = 6
 	var wg sync.WaitGroup
@@ -90,9 +87,7 @@ func TestThumbCacheHotMemSingleflightPassthroughAndEviction(t *testing.T) {
 	// 3. Already-sized JPEG fast-path pass-through returns identical bytes without re-encoding.
 	smallJPEG := synthJPEG(320, 200)
 	jpgPath := filepath.Join(dir, "small.jpg")
-	if err := os.WriteFile(jpgPath, smallJPEG, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(jpgPath, smallJPEG, 0o600))
 	passBytes, err := tc.GetOrBuildContext(context.Background(), "item-2", "small.jpg", jpgPath, 480)
 	if err != nil {
 		t.Fatalf("small JPEG GetOrBuildContext failed: %v", err)
@@ -133,9 +128,7 @@ func TestMediaGzipTextAssetsAndETagIfRangePreservesNoStore(t *testing.T) {
 
 	cacheDir := backend.Locations().DefaultCacheDir
 	vDir := filepath.Join(cacheDir, "bilibili", "1001", "videos", "BV1TRANSFER01")
-	if err := os.MkdirAll(vDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(vDir, 0o700))
 
 	// Large compressible danmaku XML (~35 KiB) + binary MP4 (8 KiB).
 	var dmBuf strings.Builder
@@ -147,12 +140,8 @@ func TestMediaGzipTextAssetsAndETagIfRangePreservesNoStore(t *testing.T) {
 	danmakuBytes := []byte(dmBuf.String())
 	mp4Bytes := bytes.Repeat([]byte("MP4-BINARY-FRAME"), 512) // 8192 bytes
 
-	if err := os.WriteFile(filepath.Join(vDir, "P01.danmaku.xml"), danmakuBytes, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(vDir, "P01.mp4"), mp4Bytes, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(filepath.Join(vDir, "P01.danmaku.xml"), danmakuBytes, 0o600))
+	testutil.NoError(t, os.WriteFile(filepath.Join(vDir, "P01.mp4"), mp4Bytes, 0o600))
 
 	meta, err := backend.LibraryStore().SaveItem(vDir, library.ItemMetadata{
 		Version: 1,
@@ -169,13 +158,11 @@ func TestMediaGzipTextAssetsAndETagIfRangePreservesNoStore(t *testing.T) {
 			{Role: "danmaku", Path: "P01.danmaku.xml", Bytes: int64(len(danmakuBytes)), SHA256: hexSHA256(danmakuBytes)},
 		},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	mgr, err := NewManager(ManagerOptions{
 		DataDir:            filepath.Join(root, "data"),
-		Channel:            companionapi.ChannelDev,
+		Channel:            companionapi.ChannelStable,
 		NodeName:           "TransferPC",
 		Version:            "0.2.0-dev",
 		Backend:            backend,
@@ -183,19 +170,13 @@ func TestMediaGzipTextAssetsAndETagIfRangePreservesNoStore(t *testing.T) {
 		AdvertiseOverrides: []string{"127.0.0.1"},
 		SleepInhibitor:     &mockSleepInhibitor{},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer mgr.Shutdown(companionapi.ByeReasonExit)
 
 	port := pickFreeLoopbackPort(t)
-	if err := mgr.ApplySettings(true, port); err != nil {
-		t.Fatal(err)
-	}
-	_, token, err := mgr.Store().AddDevice("Phone", "Pixel", "android", companionapi.ChannelDev, "127.0.0.1", time.Now())
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, mgr.ApplySettings(true, port))
+	_, token, err := mgr.Store().AddDevice("Phone", "Pixel", "android", companionapi.ChannelStable, "127.0.0.1", time.Now())
+	testutil.NoError(t, err)
 	baseURL := fmt.Sprintf("https://127.0.0.1:%d", port)
 	phone := newPinnedPhoneClient(mgr.Status().Fingerprint, baseURL)
 	// Disable Go automatic gunzip on a separate raw transport to inspect wire Content-Encoding & size.
@@ -206,23 +187,17 @@ func TestMediaGzipTextAssetsAndETagIfRangePreservesNoStore(t *testing.T) {
 	doWire := func(path string, hdrs map[string]string) (*http.Response, []byte) {
 		t.Helper()
 		req, err := http.NewRequest(http.MethodGet, baseURL+path, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		req.Header.Set(companionapi.HeaderProtocol, companionapi.ProtocolVersion)
 		req.Header.Set("Authorization", "Bearer "+token)
 		for k, v := range hdrs {
 			req.Header.Set(k, v)
 		}
 		resp, err := rawCli.Do(req)
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		body, err := io.ReadAll(resp.Body)
 		resp.Body.Close()
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		return resp, body
 	}
 
@@ -242,9 +217,7 @@ func TestMediaGzipTextAssetsAndETagIfRangePreservesNoStore(t *testing.T) {
 		t.Fatalf("expected strong gzip compression on danmaku XML: wire=%d orig=%d", len(gzBody), len(danmakuBytes))
 	}
 	gr, err := gzip.NewReader(bytes.NewReader(gzBody))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	unpacked, err := io.ReadAll(gr)
 	_ = gr.Close()
 	if err != nil || !bytes.Equal(unpacked, danmakuBytes) {
@@ -298,9 +271,7 @@ func TestLivePreviewIncrementalFMP4ScanMatchesFullScan(t *testing.T) {
 	written = append(written, initB...)
 	written = append(written, frags[0]...)
 	written = append(written, frags[1]...)
-	if err := os.WriteFile(partPath, written, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(partPath, written, 0o600))
 
 	info := service.LiveRecordingPreviewInfo{PartPath: partPath, PartIndex: 1}
 	s1, err := scanLivePartSnapshot(partPath, info)
@@ -318,9 +289,7 @@ func TestLivePreviewIncrementalFMP4ScanMatchesFullScan(t *testing.T) {
 	written = append(written, frags[2]...)
 	halfFrag3 := frags[3][:len(frags[3])/2]
 	partial := append(append([]byte(nil), written...), halfFrag3...)
-	if err := os.WriteFile(partPath, partial, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(partPath, partial, 0o600))
 	s2, err := scanLivePartSnapshot(partPath, info)
 	if err != nil || len(s2.frags) != 3 || s2.committedEnd != int64(len(written)) {
 		t.Fatalf("step 2 incremental scan with trailing partial = (%+v, %v), want 3 frags committed=%d", s2, err, len(written))
@@ -329,9 +298,7 @@ func TestLivePreviewIncrementalFMP4ScanMatchesFullScan(t *testing.T) {
 	// Complete frag 3 + add frag 4.
 	written = append(written, frags[3]...)
 	written = append(written, frags[4]...)
-	if err := os.WriteFile(partPath, written, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(partPath, written, 0o600))
 	s3, err := scanLivePartSnapshot(partPath, info)
 	if err != nil {
 		t.Fatalf("step 3 scan failed: %v", err)
@@ -339,14 +306,10 @@ func TestLivePreviewIncrementalFMP4ScanMatchesFullScan(t *testing.T) {
 
 	// Compare incremental result against a brand-new full scan from offset 0.
 	f, err := os.Open(partPath)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	full, err := scanLiveFMP4(f, int64(len(written)))
 	_ = f.Close()
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if s3.initEnd != full.initEnd || s3.committedEnd != full.committedEnd || len(s3.frags) != len(full.frags) {
 		t.Fatalf("incremental=%+v != full=%+v", s3, full)
 	}
@@ -358,9 +321,7 @@ func TestLivePreviewIncrementalFMP4ScanMatchesFullScan(t *testing.T) {
 
 	// Truncating below 16 bytes must evict the stale scan cache entry so a fresh
 	// recording at the same path cannot inherit old cached fragments.
-	if err := os.WriteFile(partPath, []byte("short"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(partPath, []byte("short"), 0o600))
 	sEmpty, err := scanLivePartSnapshot(partPath, info)
 	if err != nil || sEmpty.initEnd != 0 || len(sEmpty.frags) != 0 {
 		t.Fatalf("truncated scan = (%+v, %v), want empty", sEmpty, err)

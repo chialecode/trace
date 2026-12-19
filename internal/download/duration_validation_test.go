@@ -19,6 +19,7 @@ import (
 	"github.com/Eyevinn/mp4ff/mp4"
 	"trace.invalid/trace/internal/library"
 	"trace.invalid/trace/internal/site"
+	"trace.invalid/trace/internal/testutil"
 )
 
 type synthDeclaredDurOpts struct {
@@ -275,12 +276,8 @@ func TestMuxDASHIntactShortAudioPassesAndMatchesClaimedDuration(t *testing.T) {
 	vPath := filepath.Join(dir, "v.m4s")
 	aPath := filepath.Join(dir, "a.m4s")
 	outPath := filepath.Join(dir, "P01.mp4")
-	if err := os.WriteFile(vPath, vBytes, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(aPath, aBytes, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(vPath, vBytes, 0o600))
+	testutil.NoError(t, os.WriteFile(aPath, aBytes, 0o600))
 
 	summary, err := MuxDASHFilesContext(context.Background(), vPath, aPath, outPath)
 	if err != nil {
@@ -394,12 +391,8 @@ func TestMuxDASHRejectsTruncatedHeaderMismatchLongerAudioAndHeaderlessShortAudio
 			vp := filepath.Join(dir, "v.m4s")
 			ap := filepath.Join(dir, "a.m4s")
 			out := filepath.Join(dir, "out.mp4")
-			if err := os.WriteFile(vp, tc.vBytes, 0o600); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(ap, tc.aBytes, 0o600); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, os.WriteFile(vp, tc.vBytes, 0o600))
+			testutil.NoError(t, os.WriteFile(ap, tc.aBytes, 0o600))
 			_, err := MuxDASHFilesContext(context.Background(), vp, ap, out)
 			assertSchemaChangedMP4Err(t, err, tc.wantSubs...)
 			if _, statErr := os.Stat(out); !os.IsNotExist(statErr) {
@@ -486,23 +479,15 @@ func TestSingleStreamDefragmentFMP4TrackLengthsDisagreeStillRejected(t *testing.
 	init := mp4.CreateEmptyInit()
 	init.Moov.Mvhd.Timescale = 30000
 	vTrak := init.AddEmptyTrack(30000, "video", "und")
-	if err := vTrak.SetAVCDescriptor("avc1", [][]byte{sps}, [][]byte{pps}, true); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, vTrak.SetAVCDescriptor("avc1", [][]byte{sps}, [][]byte{pps}, true))
 	aTrak := init.AddEmptyTrack(48000, "audio", "und")
-	if err := aTrak.SetAACDescriptor(aac.AAClc, 48000); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, aTrak.SetAACDescriptor(aac.AAClc, 48000))
 
 	var buf bytes.Buffer
-	if err := init.Encode(&buf); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, init.Encode(&buf))
 	syncFlags := mp4.SampleFlags{SampleDependsOn: 2}.Encode()
 	vFrag, err := mp4.CreateFragment(1, 1)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	for i := 0; i < 300; i++ { // 10.0 s @ 30fps
 		vFrag.AddFullSample(mp4.FullSample{
 			Sample:     mp4.Sample{Flags: syncFlags, Dur: 1000, Size: uint32(len(vSample))},
@@ -510,13 +495,9 @@ func TestSingleStreamDefragmentFMP4TrackLengthsDisagreeStillRejected(t *testing.
 			Data:       vSample,
 		})
 	}
-	if err := vFrag.Encode(&buf); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, vFrag.Encode(&buf))
 	aFrag, err := mp4.CreateFragment(2, 2)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	for i := 0; i < 188; i++ { // 4.01 s @ 48kHz
 		aFrag.AddFullSample(mp4.FullSample{
 			Sample:     mp4.Sample{Flags: syncFlags, Dur: 1024, Size: uint32(len(aacSilent))},
@@ -524,9 +505,7 @@ func TestSingleStreamDefragmentFMP4TrackLengthsDisagreeStillRejected(t *testing.
 			Data:       aacSilent,
 		})
 	}
-	if err := aFrag.Encode(&buf); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, aFrag.Encode(&buf))
 
 	outPath := filepath.Join(t.TempDir(), "single-disagree.mp4")
 	_, err = DefragmentFMP4Bytes(buf.Bytes(), outPath)
@@ -734,16 +713,12 @@ func buildMultiSegmentSidxVideoM4S(t *testing.T, segFrames []int, fps int, daisy
 	init := mp4.CreateEmptyInit()
 	init.Moov.Mvhd.Timescale = trackTS
 	vTrak := init.AddEmptyTrack(trackTS, "video", "und")
-	if err := vTrak.SetAVCDescriptor("avc1", [][]byte{sps}, [][]byte{pps}, true); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, vTrak.SetAVCDescriptor("avc1", [][]byte{sps}, [][]byte{pps}, true))
 	vTrak.Tkhd.Width = mp4.Fixed32(640 << 16)
 	vTrak.Tkhd.Height = mp4.Fixed32(360 << 16)
 
 	var buf bytes.Buffer
-	if err := init.Encode(&buf); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, init.Encode(&buf))
 	syncFlags := mp4.SampleFlags{SampleDependsOn: 2}.Encode()
 	var totalRemaining uint32
 	for _, n := range segFrames {
@@ -770,13 +745,9 @@ func buildMultiSegmentSidxVideoM4S(t *testing.T, segFrames []int, fps int, daisy
 			Timescale:   trackTS,
 			SidxRefs:    refs,
 		}
-		if err := sidx.Encode(&buf); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, sidx.Encode(&buf))
 		frag, err := mp4.CreateFragment(uint32(idx+1), 1)
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		for i := 0; i < n; i++ {
 			frag.AddFullSample(mp4.FullSample{
 				Sample:     mp4.Sample{Flags: syncFlags, Dur: sampleDur, Size: uint32(len(sampleData))},
@@ -785,9 +756,7 @@ func buildMultiSegmentSidxVideoM4S(t *testing.T, segFrames []int, fps int, daisy
 			})
 			dts += uint64(sampleDur)
 		}
-		if err := frag.Encode(&buf); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, frag.Encode(&buf))
 	}
 	return buf.Bytes()
 }
@@ -801,14 +770,10 @@ func buildMultiSegmentSidxAudioM4S(t *testing.T, segFrames []int, daisyChain boo
 	init := mp4.CreateEmptyInit()
 	init.Moov.Mvhd.Timescale = trackTS
 	aTrak := init.AddEmptyTrack(trackTS, "audio", "und")
-	if err := aTrak.SetAACDescriptor(aac.AAClc, int(trackTS)); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, aTrak.SetAACDescriptor(aac.AAClc, int(trackTS)))
 
 	var buf bytes.Buffer
-	if err := init.Encode(&buf); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, init.Encode(&buf))
 	syncFlags := mp4.SampleFlags{SampleDependsOn: 2}.Encode()
 	var totalRemaining uint32
 	for _, n := range segFrames {
@@ -835,13 +800,9 @@ func buildMultiSegmentSidxAudioM4S(t *testing.T, segFrames []int, daisyChain boo
 			Timescale:   trackTS,
 			SidxRefs:    refs,
 		}
-		if err := sidx.Encode(&buf); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, sidx.Encode(&buf))
 		frag, err := mp4.CreateFragment(uint32(idx+1), 1)
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		for i := 0; i < n; i++ {
 			frag.AddFullSample(mp4.FullSample{
 				Sample:     mp4.Sample{Flags: syncFlags, Dur: sampleDur, Size: uint32(len(aacSilentFrame))},
@@ -850,9 +811,7 @@ func buildMultiSegmentSidxAudioM4S(t *testing.T, segFrames []int, daisyChain boo
 			})
 			dts += uint64(sampleDur)
 		}
-		if err := frag.Encode(&buf); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, frag.Encode(&buf))
 	}
 	return buf.Bytes()
 }
@@ -887,12 +846,8 @@ func TestMuxDASHMultiSegmentSidxWithoutStypAndDaisyChainSidx(t *testing.T) {
 		vp := filepath.Join(dir, "v.m4s")
 		ap := filepath.Join(dir, "a.m4s")
 		out := filepath.Join(dir, "out.mp4")
-		if err := os.WriteFile(vp, vBytes, 0o600); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(ap, aBytes, 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.WriteFile(vp, vBytes, 0o600))
+		testutil.NoError(t, os.WriteFile(ap, aBytes, 0o600))
 		summary, err := MuxDASHFilesContext(context.Background(), vp, ap, out)
 		if err != nil {
 			t.Fatalf("MuxDASHFilesContext rejected intact multi-segment sidx DASH: %v", err)
@@ -934,12 +889,8 @@ func TestMuxDASHMultiSegmentSidxWithoutStypAndDaisyChainSidx(t *testing.T) {
 		vp := filepath.Join(dir, "v.m4s")
 		ap := filepath.Join(dir, "a.m4s")
 		out := filepath.Join(dir, "out.mp4")
-		if err := os.WriteFile(vp, vBytes, 0o600); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(ap, aBytes, 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.WriteFile(vp, vBytes, 0o600))
+		testutil.NoError(t, os.WriteFile(ap, aBytes, 0o600))
 		summary, err := MuxDASHFilesContext(context.Background(), vp, ap, out)
 		if err != nil {
 			t.Fatalf("MuxDASHFilesContext rejected intact daisy-chain sidx DASH: %v", err)
@@ -955,9 +906,7 @@ func TestMuxDASHMultiSegmentSidxWithoutStypAndDaisyChainSidx(t *testing.T) {
 		truncAudio := buildMultiSegmentSidxAudioM4S(t, []int{94}, true, 6.0)
 		apTrunc := filepath.Join(dir, "a-trunc.m4s")
 		outTrunc := filepath.Join(dir, "out-trunc.mp4")
-		if err := os.WriteFile(apTrunc, truncAudio, 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.WriteFile(apTrunc, truncAudio, 0o600))
 		_, err = MuxDASHFilesContext(context.Background(), vp, apTrunc, outTrunc)
 		assertSchemaChangedMP4Err(t, err, "音频源流疑似截断", "sidx", "8.0", "2.0")
 	})
@@ -994,9 +943,7 @@ func TestMuxDASHRejectsZeroTimescaleOrMissingMvhdWithoutPanic(t *testing.T) {
 	vBytes := buildSynthVideoM4SWithHeaders(t, 60, 30, synthDeclaredDurOpts{mvhdSec: 2.0})
 	// Decode and strip mvhd from moov to simulate malformed input.
 	parsed, err := mp4.DecodeFile(bytes.NewReader(vBytes))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	parsed.Init.Moov.Mvhd = nil
 	var filtered []mp4.Box
 	for _, ch := range parsed.Init.Moov.Children {
@@ -1006,15 +953,11 @@ func TestMuxDASHRejectsZeroTimescaleOrMissingMvhdWithoutPanic(t *testing.T) {
 	}
 	parsed.Init.Moov.Children = filtered
 	var malformed bytes.Buffer
-	if err := parsed.Encode(&malformed); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, parsed.Encode(&malformed))
 	dir := t.TempDir()
 	vp := filepath.Join(dir, "v-no-mvhd.m4s")
 	out := filepath.Join(dir, "out.mp4")
-	if err := os.WriteFile(vp, malformed.Bytes(), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(vp, malformed.Bytes(), 0o600))
 	_, err = MuxDASHFilesContext(context.Background(), vp, "", out)
 	assertSchemaChangedMP4Err(t, err, "初始化轨道不完整")
 }

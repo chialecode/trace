@@ -16,6 +16,7 @@ import (
 	"trace.invalid/trace/internal/library"
 	"trace.invalid/trace/internal/settings"
 	"trace.invalid/trace/internal/site"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func TestLiveDirCoordCommitLockSerializationRefcountsAndIdleCleanup(t *testing.T) {
@@ -498,17 +499,11 @@ func TestLiveDirCoordActiveSessionAndOrphanRecoveryCoordination(t *testing.T) {
 	now := time.Now().UTC()
 	const roomID int64 = 98801
 	itemDir := filepath.Join(lib.CacheDir(), "bilibili", "98801", "lives", fmt.Sprintf("%d-%d", roomID, now.Unix()))
-	if err := os.MkdirAll(itemDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(itemDir, 0o700))
 	orphanPart := filepath.Join(itemDir, "part-001.mp4.part")
-	if err := os.WriteFile(orphanPart, partPayload, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(orphanPart, partPayload, 0o600))
 	staleTemp := filepath.Join(itemDir, ".trace-live-stale-coord.part")
-	if err := os.WriteFile(staleTemp, []byte("stale-temp"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(staleTemp, []byte("stale-temp"), 0o600))
 
 	saved, err := lib.SaveLiveItem(itemDir, library.ItemMetadata{
 		Version:      1,

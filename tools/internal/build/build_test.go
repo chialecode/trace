@@ -9,7 +9,8 @@ import (
 	"runtime"
 	"strings"
 	"testing"
-	"time"
+
+	"trace.invalid/trace/internal/testutil"
 )
 
 func TestNextStableVersion(t *testing.T) {
@@ -42,11 +43,9 @@ func TestNextStableVersion(t *testing.T) {
 	}
 }
 
-func TestDevVersionUsesUTCMinute(t *testing.T) {
-	shanghai := time.FixedZone("CST", 8*3600)
-	at := time.Date(2026, 11, 9, 23, 30, 59, 0, shanghai) // 15:30 UTC
-	if got := DevVersion("0.1.1", at); got != "0.1.1-dev.202611091530" {
-		t.Fatalf("DevVersion = %s", got)
+func TestRetiredBuildIdentity(t *testing.T) {
+	if _, err := ChannelConfig(repoMygoJSON(t), "dev", "0.1.4", "dist/x", nil); err == nil {
+		t.Fatal("retired identity accepted")
 	}
 }
 
@@ -65,10 +64,10 @@ func TestTagsAndReleasesMustAgree(t *testing.T) {
 }
 
 func TestLDFlagsCarryBuildInfo(t *testing.T) {
-	info := Info{Version: "0.1.1-dev.202611091530", Channel: ChannelDev, Commit: "1a2b3c4d5e6f", BuildTime: "2026-11-09T15:30:00Z"}
+	info := Info{Version: "0.1.1-test.202611091530", Channel: ChannelTest, Commit: "1a2b3c4d5e6f", BuildTime: "2026-11-09T15:30:00Z"}
 	flags := LDFlags(info, "", "")
 	for _, want := range []string{
-		"internal/appdirs.channel=dev", "internal/appdirs.version=0.1.1-dev.202611091530",
+		"internal/appdirs.channel=test", "internal/appdirs.version=0.1.1-test.202611091530",
 		"internal/appdirs.commit=1a2b3c4d5e6f", "internal/appdirs.buildTime=2026-11-09T15:30:00Z",
 	} {
 		if !strings.Contains(flags, want) {
@@ -76,7 +75,7 @@ func TestLDFlagsCarryBuildInfo(t *testing.T) {
 		}
 	}
 	if strings.Contains(flags, "internal/update") {
-		t.Fatal("development build carries an update feed")
+		t.Fatal("test build carries an update feed")
 	}
 	stable := LDFlags(Info{Version: "0.1.1", Channel: ChannelStable}, "https://github.com/release-owner/trace/releases/latest/download/update-windows-amd64.json", "KEY=")
 	if !strings.Contains(stable, "appdirs.channel=release") || !strings.Contains(stable, "update.feedURL=https://github.com/") || !strings.Contains(stable, "update.publicKey=KEY=") {
@@ -87,9 +86,7 @@ func TestLDFlagsCarryBuildInfo(t *testing.T) {
 func repoMygoJSON(t *testing.T) []byte {
 	t.Helper()
 	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "mygo.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	return raw
 }
 
@@ -100,6 +97,7 @@ func TestChannelConfigs(t *testing.T) {
 		t.Fatalf("repository mygo.json updates: %+v %v", up, err)
 	}
 	type cfg struct {
+		Name       string
 		Slug       string   `json:"slug"`
 		Identifier string   `json:"identifier"`
 		Version    string   `json:"version"`
@@ -119,31 +117,25 @@ func TestChannelConfigs(t *testing.T) {
 	}
 	parse := func(raw []byte) cfg {
 		var c cfg
-		if err := json.Unmarshal(raw, &c); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, json.Unmarshal(raw, &c))
 		return c
 	}
-	devRaw, err := ChannelConfig(base, ChannelDev, "0.1.1-dev.202611091530", "dist/x", nil)
-	if err != nil {
-		t.Fatal(err)
+	testRaw, err := ChannelConfig(base, ChannelTest, "0.1.1-test.202611091530", "dist/x", nil)
+	testutil.NoError(t, err)
+	isolated := parse(testRaw)
+	if isolated.Slug != "trace-test" || isolated.Identifier != "app.desktop.trace-test" || isolated.Windows.DisplayName != "TRACE Test" || isolated.Windows.InstallDirName != "trace-test" {
+		t.Fatalf("test identity: %+v", isolated)
 	}
-	dev := parse(devRaw)
-	if dev.Slug != "trace-dev" || dev.Identifier != "app.desktop.trace-dev" || dev.Windows.DisplayName != "TRACE Dev" || dev.Windows.InstallDirName != "trace-dev" {
-		t.Fatalf("dev identity: %+v", dev)
-	}
-	if dev.Updates != nil {
-		t.Fatal("development config must not have updates")
+	if isolated.Updates != nil {
+		t.Fatal("test config must not have updates")
 	}
 	stableRaw, err := ChannelConfig(base, ChannelStable, "0.1.1", "dist/x", up)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	stable := parse(stableRaw)
-	if stable.Slug != "trace" || stable.Windows.DisplayName != "TRACE" || stable.Updates == nil || stable.Updates.PublicKey != up.PublicKey {
+	if stable.Name != "TRACE" || stable.Windows.InstallDirName != "TRACE" || stable.Slug != "trace" || stable.Windows.DisplayName != "TRACE" || stable.Updates == nil || stable.Updates.PublicKey != up.PublicKey {
 		t.Fatalf("stable config: %+v", stable)
 	}
-	for _, c := range []cfg{dev, stable} {
+	for _, c := range []cfg{isolated, stable} {
 		if c.Publisher != "TRACE" || c.Copyright != "© 2026 TRACE" || c.License != "MIT" || c.I18n.Source != "zh-Hans" || c.I18n.Dir != "internal/locales" {
 			t.Fatalf("publisher, copyright, license and Chinese catalogs: %+v", c)
 		}
@@ -151,29 +143,25 @@ func TestChannelConfigs(t *testing.T) {
 			t.Fatalf("resources = %v, want [LICENSE]", c.Resources)
 		}
 	}
-	withExtraRaw, err := ChannelConfigWithResources(base, ChannelDev, "0.1.1-dev.202611091530", "dist/x", nil, []string{"LICENSE", "dist/.staging/THIRD-PARTY-NOTICES.txt"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	withExtraRaw, err := ChannelConfigWithResources(base, ChannelTest, "0.1.1-test.202611091530", "dist/x", nil, []string{"LICENSE", "dist/.staging/THIRD-PARTY-NOTICES.txt"})
+	testutil.NoError(t, err)
 	withExtra := parse(withExtraRaw)
 	if strings.Join(withExtra.Resources, ",") != "LICENSE,dist/.staging/THIRD-PARTY-NOTICES.txt" {
 		t.Fatalf("merged resources = %v", withExtra.Resources)
 	}
-	if dev.Icon == stable.Icon {
+	if isolated.Icon == stable.Icon {
 		t.Fatal("the two channels share an icon")
 	}
-	if SetupName(ChannelDev, "0.1.1-dev.1") != "trace-dev-setup-0.1.1-dev.1-amd64.exe" || SetupName(ChannelStable, "0.1.1") != "trace-setup-0.1.1-amd64.exe" {
+	if SetupName(ChannelTest, "0.1.1-test.1") != "trace-test-setup-0.1.1-test.1-amd64.exe" || SetupName(ChannelStable, "0.1.1") != "trace-setup-0.1.1-amd64.exe" {
 		t.Fatal("installer names")
 	}
-	for channel, raw := range map[string][]byte{ChannelDev: devRaw, ChannelStable: stableRaw} {
+	for channel, raw := range map[string][]byte{ChannelTest: testRaw, ChannelStable: stableRaw} {
 		var c struct {
 			Windows struct {
 				InstallerInclude string `json:"installerInclude"`
 			} `json:"windows"`
 		}
-		if err := json.Unmarshal(raw, &c); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, json.Unmarshal(raw, &c))
 		if c.Windows.InstallerInclude != IdentityOf(channel).InstallerInclude {
 			t.Fatalf("%s installerInclude %q", channel, c.Windows.InstallerInclude)
 		}
@@ -181,16 +169,13 @@ func TestChannelConfigs(t *testing.T) {
 }
 
 // Each channel's installer include names the channel's shortcuts and
-// brings in the shared shortcut rules; only dev makes the desktop shortcut
-// again on a silent over-install. The files are UTF-8 with a BOM, which
+// brings in the same shortcut rules. The files are UTF-8 with a BOM, which
 // makensis needs to read the Chinese text.
 func TestInstallerIncludes(t *testing.T) {
 	root := filepath.Join("..", "..", "..")
 	read := func(rel string) string {
 		raw, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(rel)))
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		if !bytes.HasPrefix(raw, []byte{0xEF, 0xBB, 0xBF}) {
 			t.Fatalf("%s has no UTF-8 BOM", rel)
 		}
@@ -202,13 +187,13 @@ func TestInstallerIncludes(t *testing.T) {
 		"!macro customStartMenuShortcut",
 		"!macro customInstall",
 		`${If} ${FileExists} "$INSTDIR\Uninstall.exe"`,
-		`CreateShortCut "$SMPROGRAMS\${TRACE_SHORTCUT}.lnk" "$INSTDIR\trace.exe"`,
-		"!ifdef TRACE_DESKTOP_ON_UPDATE",
+		`CreateShortCut "$SMPROGRAMS\${TRACE_SHORTCUT}.lnk" "$INSTDIR\TRACE.exe"`,
+		"!macro tracePrepareFiles",
 		"Call CreateDesktopShortcut",
 		`${GetOptions} $R0 "/NODESKTOP" $R1`,
 		// Silent installs restart TRACE on /RELAUNCH, like the author's other desktop apps.
 		`${GetOptions} $R0 "/RELAUNCH" $R1`,
-		`Exec '"$INSTDIR\trace.exe"'`,
+		`Exec '"$INSTDIR\TRACE.exe"'`,
 	} {
 		if !strings.Contains(common, rule) {
 			t.Fatalf("shortcuts.nsh lacks %q", rule)
@@ -220,14 +205,14 @@ func TestInstallerIncludes(t *testing.T) {
 			t.Fatal("customInstall must not delete Start Menu shortcut under silent over-install")
 		}
 	}
-	for _, channel := range []string{ChannelStable, ChannelDev, ChannelTest} {
+	for _, channel := range []string{ChannelStable, ChannelTest} {
 		id := IdentityOf(channel)
 		text := read(id.InstallerInclude)
 		if !strings.Contains(text, `!define TRACE_SHORTCUT "`+id.DisplayName+`"`) || !strings.Contains(text, `!include "${__FILEDIR__}\shortcuts.nsh"`) {
 			t.Fatalf("%s: %s", id.InstallerInclude, text)
 		}
-		if strings.Contains(text, "!define TRACE_DESKTOP_ON_UPDATE") != (channel == ChannelDev) {
-			t.Fatalf("%s: only dev makes the desktop shortcut again", id.InstallerInclude)
+		if strings.Contains(text, "!define TRACE_DESKTOP_ON_UPDATE") {
+			t.Fatalf("%s: unexpected shortcut recreation", id.InstallerInclude)
 		}
 	}
 }
@@ -237,15 +222,11 @@ func TestInstallerIncludes(t *testing.T) {
 func TestIconsAndChineseCatalog(t *testing.T) {
 	root := filepath.Join("..", "..", "..")
 	var images [][]byte
-	for _, ch := range []string{ChannelStable, ChannelDev} {
+	for _, ch := range []string{ChannelStable, ChannelTest} {
 		raw, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(IdentityOf(ch).Icon)))
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		img, err := png.Decode(bytes.NewReader(raw))
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		if b := img.Bounds(); b.Dx() != 1024 || b.Dy() != 1024 {
 			t.Fatalf("%s icon is %v", ch, b)
 		}
@@ -255,13 +236,9 @@ func TestIconsAndChineseCatalog(t *testing.T) {
 		t.Fatal("identical channel icons")
 	}
 	raw, err := os.ReadFile(filepath.Join(root, "internal", "locales", "zh-Hans.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	var catalog map[string]string
-	if err := json.Unmarshal(raw, &catalog); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, json.Unmarshal(raw, &catalog))
 	if catalog["@@locale"] != "zh-Hans" || catalog["mygo.appName"] != "TRACE" || catalog["mygo.desktopShortcut"] != "创建桌面快捷方式" || !strings.Contains(catalog["mygo.appDescription"], "哔哩哔哩") || !strings.Contains(catalog["mygo.appDescription"], "抖音") {
 		t.Fatalf("catalog: %v", catalog)
 	}
@@ -277,9 +254,7 @@ func TestVersionFileRoundTrip(t *testing.T) {
 
 func TestWithConfigRestoresOnFailure(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "mygo.json")
-	if err := os.WriteFile(path, []byte("original"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(path, []byte("original"), 0o644))
 	err := WithConfig(path, []byte("channel"), func() error {
 		raw, _ := os.ReadFile(path)
 		if string(raw) != "channel" {
@@ -298,9 +273,7 @@ func TestWithConfigRestoresOnFailure(t *testing.T) {
 
 func TestWithConfigRestoresOnSignal(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "mygo.json")
-	if err := os.WriteFile(path, []byte("original"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(path, []byte("original"), 0o644))
 	origExit := signalExit
 	t.Cleanup(func() { signalExit = origExit })
 
@@ -356,36 +329,24 @@ func TestCopiedFileModeAndCopyFile(t *testing.T) {
 	dir := t.TempDir()
 	dataSrc := filepath.Join(dir, "SHA256SUMS")
 	dataDst := filepath.Join(dir, "SHA256SUMS.copy")
-	if err := os.WriteFile(dataSrc, []byte("abc"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := CopyFile(dataSrc, dataDst); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(dataSrc, []byte("abc"), 0o644))
+	testutil.NoError(t, CopyFile(dataSrc, dataDst))
 	raw, err := os.ReadFile(dataDst)
 	if err != nil || string(raw) != "abc" {
 		t.Fatalf("CopyFile content = %q err=%v", raw, err)
 	}
 	if runtime.GOOS != "windows" {
 		st, err := os.Stat(dataDst)
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		if st.Mode().Perm()&0o111 != 0 {
 			t.Fatalf("non-executable file gained +x: %#o", st.Mode().Perm())
 		}
 		binSrc := filepath.Join(dir, "bin")
 		binDst := filepath.Join(dir, "bin.copy")
-		if err := os.WriteFile(binSrc, []byte("elf"), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := CopyFile(binSrc, binDst); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.WriteFile(binSrc, []byte("elf"), 0o755))
+		testutil.NoError(t, CopyFile(binSrc, binDst))
 		st, err = os.Stat(binDst)
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		if st.Mode().Perm()&0o100 == 0 {
 			t.Fatalf("executable file lost +x: %#o", st.Mode().Perm())
 		}
@@ -394,16 +355,10 @@ func TestCopiedFileModeAndCopyFile(t *testing.T) {
 
 func TestVerifySumsRejectsMalformedAndPathTraversal(t *testing.T) {
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "ok.txt"), []byte("hello"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(filepath.Join(dir, "ok.txt"), []byte("hello"), 0o644))
 	sum, err := SHA256File(filepath.Join(dir, "ok.txt"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "SHA256SUMS.txt"), []byte(sum+"  ok.txt\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
+	testutil.NoError(t, os.WriteFile(filepath.Join(dir, "SHA256SUMS.txt"), []byte(sum+"  ok.txt\n"), 0o644))
 	names, err := VerifySums(dir, "SHA256SUMS.txt")
 	if err != nil || len(names) != 1 || names[0] != "ok.txt" {
 		t.Fatalf("valid sums failed: names=%v err=%v", names, err)
@@ -417,9 +372,7 @@ func TestVerifySumsRejectsMalformedAndPathTraversal(t *testing.T) {
 		"mismatch":       strings.Repeat("0", 64) + "  ok.txt\n",
 	} {
 		t.Run(name, func(t *testing.T) {
-			if err := os.WriteFile(filepath.Join(dir, "SHA256SUMS.txt"), []byte(content), 0o644); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, os.WriteFile(filepath.Join(dir, "SHA256SUMS.txt"), []byte(content), 0o644))
 			if _, err := VerifySums(dir, "SHA256SUMS.txt"); err == nil {
 				t.Fatalf("VerifySums accepted %s", name)
 			}

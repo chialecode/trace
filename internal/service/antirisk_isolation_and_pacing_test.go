@@ -22,6 +22,7 @@ import (
 	"trace.invalid/trace/internal/site/weibo"
 	"trace.invalid/trace/internal/site/x"
 	"trace.invalid/trace/internal/subscription"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func TestAudit1DouyinSiteBackfillRiskIsolatedFromSiteAndLiveBackoff(t *testing.T) {
@@ -53,18 +54,14 @@ func TestAudit1DouyinSiteBackfillRiskIsolatedFromSiteAndLiveBackoff(t *testing.T
 			},
 		},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer b.Close()
 	b.subs.SetNowFunc(func() time.Time { return clk.Now() })
 	seedDouyinLogin(t, b)
 
 	// Seed a legacy Douyin work requiring fallback_detail site_backfill.
 	itemDir := filepath.Join(b.GetSettings().CacheDir, "douyin", "MS4wLjABAAAA_audit1_bf", "works", "7600000000000001001")
-	if err := os.MkdirAll(itemDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(itemDir, 0o700))
 	if _, err := b.lib.SaveItem(itemDir, library.ItemMetadata{
 		Site:                 "douyin",
 		Kind:                 "dynamic",
@@ -194,9 +191,7 @@ func TestAudit1WeiboBackfillRiskIsolatedAndTwoStrikeSelfPause(t *testing.T) {
 			},
 		},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer b.Close()
 	b.subs.SetNowFunc(func() time.Time { return clk.Now() })
 	seedWeiboCookieCred(t, b)
@@ -268,9 +263,7 @@ func TestAudit4BilibiliLiveRequestsExemptFromHourlyQuota(t *testing.T) {
 			},
 		},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer b.Close()
 	b.subs.SetNowFunc(func() time.Time { return now })
 	seedBiliLogin(t, b)
@@ -327,9 +320,7 @@ func TestAudit5CacheQueuePagerNetworkTransientRetryAndReset(t *testing.T) {
 			CacheQueueClock:  clk,
 			CacheQueueRand:   func(int) int { return 0 },
 		})
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		defer b.Close()
 		b.subs.SetNowFunc(func() time.Time { return clk.Now() })
 		seedBiliLogin(t, b)
@@ -428,9 +419,7 @@ func TestAudit5CacheQueuePagerNetworkTransientRetryAndReset(t *testing.T) {
 			CacheQueueClock:  clk,
 			CacheQueueRand:   func(int) int { return 0 },
 		})
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		defer b.Close()
 		b.subs.SetNowFunc(func() time.Time { return clk.Now() })
 		seedBiliLogin(t, b)
@@ -481,9 +470,7 @@ func TestAudit5CacheQueuePagerNetworkTransientRetryAndReset(t *testing.T) {
 			CacheQueueClock:  clk,
 			CacheQueueRand:   func(int) int { return 0 },
 		})
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		defer b.Close()
 		b.subs.SetNowFunc(func() time.Time { return clk.Now() })
 		seedBiliLogin(t, b)
@@ -639,9 +626,7 @@ func TestAudit6XLocalRateLimitWakeAfterBlockedUntilAndBiliQuotaBatchRecovery(t *
 			CacheQueueClock:  clk,
 			CacheQueueRand:   func(int) int { return 0 },
 		})
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		defer b.Close()
 		b.subs.SetNowFunc(func() time.Time { return clk.Now() })
 		seedBiliLogin(t, b)

@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"trace.invalid/trace/internal/library"
+	"trace.invalid/trace/internal/testutil"
 )
 
 // DEC-057: 录制异常 "删除记录" deletes a finished session's incidents and
@@ -12,9 +13,7 @@ import (
 func TestClearLiveIncidentsKeepsTheRecording(t *testing.T) {
 	t.Parallel()
 	b, err := NewBackend(Options{Locations: testLocations(t), Desktop: NewMockDesktop(), DisableBgWorkers: true})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer b.Close()
 	lib := b.LibraryStore()
 	save := func(id, status string) library.ItemMetadata {
@@ -24,15 +23,11 @@ func TestClearLiveIncidentsKeepsTheRecording(t *testing.T) {
 			Live: &library.LiveRecordingInfo{RoomID: 9, Incidents: []library.LiveIncident{
 				{Kind: library.LiveIncidentReconnect, At: "2026-11-16T10:00:00Z", DurationSec: 3, Count: 1},
 			}}})
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		return item
 	}
 	done := save("9-1700000000", "complete")
-	if err := b.ClearLiveIncidents(done.ItemKey, "bilibili", "9", "42"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, b.ClearLiveIncidents(done.ItemKey, "bilibili", "9", "42"))
 	got, ok, err := lib.GetItem(done.ItemKey)
 	if err != nil || !ok || got.Live == nil || len(got.Live.Incidents) != 0 || got.Live.RoomID != 9 {
 		t.Fatalf("after clearing: %+v ok=%v err=%v", got.Live, ok, err)

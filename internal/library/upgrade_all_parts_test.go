@@ -10,35 +10,26 @@ import (
 
 	"trace.invalid/trace/internal/site"
 	"trace.invalid/trace/internal/storage"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func TestCheckUpgradeKeysProbesAllPartsAndRespectsTargetQn(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	db, _, _, err := storage.OpenSQLite(filepath.Join(dir, "library.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer db.Close()
 
 	cacheDir := filepath.Join(dir, "cache")
 	store, err := OpenWithDataDir(db, cacheDir, dir)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	itemDir := filepath.Join(store.CacheDir(), "bilibili", "1001", "videos", "BV1upAllParts")
-	if err := os.MkdirAll(itemDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(itemDir, 0o700))
 	p1Path := filepath.Join(itemDir, "P01.mp4")
 	p2Path := filepath.Join(itemDir, "P02.mp4")
-	if err := os.WriteFile(p1Path, []byte("synthetic-p1"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(p2Path, []byte("synthetic-p2"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(p1Path, []byte("synthetic-p1"), 0o600))
+	testutil.NoError(t, os.WriteFile(p2Path, []byte("synthetic-p2"), 0o600))
 	saved, err := store.SaveItem(itemDir, ItemMetadata{
 		Version: 1, ID: "video:BV1upAllParts", Site: "bilibili", Kind: "video", Status: "complete",
 		Title: "多P升级探测", URL: "https://www.bilibili.com/video/BV1upAllParts",
@@ -52,9 +43,7 @@ func TestCheckUpgradeKeysProbesAllPartsAndRespectsTargetQn(t *testing.T) {
 			{CID: 7002, Page: 2, Title: "P2", File: "P02.mp4", Video: PartVideoInfo{Quality: 80, QualityName: "1080P 高清"}, Audio: PartAudioInfo{Quality: 30280, Name: "192K 高音质"}},
 		},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	var probedCIDs []int64
 	offered := []site.SelectedVideoStream{
@@ -113,12 +102,8 @@ func TestCheckUpgradeKeysProbesAllPartsAndRespectsTargetQn(t *testing.T) {
 	// Now verify non-forced CheckUpgradeKeys (UpgradeCheckOnOpen) skips parts already
 	// at stream ceiling with 0 PlayURL calls once older than 14 days.
 	ceilingDir := filepath.Join(store.CacheDir(), "bilibili", "1001", "videos", "BV1upCeiling1")
-	if err := os.MkdirAll(ceilingDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(ceilingDir, "P01.mp4"), []byte("synthetic-ceil"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(ceilingDir, 0o700))
+	testutil.NoError(t, os.WriteFile(filepath.Join(ceilingDir, "P01.mp4"), []byte("synthetic-ceil"), 0o600))
 	ceilItem, err := store.SaveItem(ceilingDir, ItemMetadata{
 		Version: 1, ID: "video:BV1upCeiling1", Site: "bilibili", Kind: "video", Status: "complete",
 		Title: "已达上限视频", URL: "https://www.bilibili.com/video/BV1upCeiling1",
@@ -140,9 +125,7 @@ func TestCheckUpgradeKeysProbesAllPartsAndRespectsTargetQn(t *testing.T) {
 			},
 		},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	probedBefore := len(probedCIDs)
 	ceilUp, err := store.CheckUpgradeKeys(context.Background(), client, []string{ceilItem.ItemKey}, false, site.PlaySelectionOptions{
 		TargetQn: site.BilibiliTargetQnForSetting("best"),
@@ -216,16 +199,12 @@ func TestCheckUpgradeKeysRequiresPost72hProbedAtForCeiling(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	db, _, _, err := storage.OpenSQLite(filepath.Join(dir, "library.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer db.Close()
 
 	cacheDir := filepath.Join(dir, "cache")
 	store, err := OpenWithDataDir(db, cacheDir, dir)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	now := time.Now().UTC()
 	pubDay15 := now.Add(-15 * 24 * time.Hour)
@@ -234,12 +213,8 @@ func TestCheckUpgradeKeysRequiresPost72hProbedAtForCeiling(t *testing.T) {
 	saveVid := func(bvid string, cid int64, pubAt time.Time, probedAt string, qn int) ItemMetadata {
 		t.Helper()
 		itemDir := filepath.Join(store.CacheDir(), "bilibili", "1002", "videos", bvid)
-		if err := os.MkdirAll(itemDir, 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(itemDir, "P01.mp4"), []byte("synthetic-mp4"), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.MkdirAll(itemDir, 0o700))
+		testutil.NoError(t, os.WriteFile(filepath.Join(itemDir, "P01.mp4"), []byte("synthetic-mp4"), 0o600))
 		saved, sErr := store.SaveItem(itemDir, ItemMetadata{
 			Version: 1, ID: "video:" + bvid, Site: "bilibili", Kind: "video", Status: "complete",
 			Title: "探测窗口测试 " + bvid, URL: "https://www.bilibili.com/video/" + bvid,

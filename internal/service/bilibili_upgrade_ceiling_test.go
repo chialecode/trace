@@ -17,6 +17,7 @@ import (
 	"trace.invalid/trace/internal/library"
 	"trace.invalid/trace/internal/settings"
 	"trace.invalid/trace/internal/site/bilibili"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func TestBilibiliDurlDowngradeNeverTreatedAsCeilingAndReprobesToUpgrade(t *testing.T) {
@@ -25,13 +26,9 @@ func TestBilibiliDurlDowngradeNeverTreatedAsCeilingAndReprobesToUpgrade(t *testi
 	clock := newFakeQueueClock(nowStart)
 
 	videoM4S, err := download.BuildSyntheticVideoM4S(30, 30)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	aacM4S, err := download.BuildSyntheticAudioM4S(47)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	var (
 		mu        sync.Mutex
@@ -128,17 +125,13 @@ func TestBilibiliDurlDowngradeNeverTreatedAsCeilingAndReprobesToUpgrade(t *testi
 			AllowLocalhost: true,
 		},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer func() {
 		cancel()
 		_ = b.Close()
 	}()
-	if err := b.dl.Start(ctx); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, b.dl.Start(ctx))
 	if _, err := b.ImportCookie(ctx, "SESSDATA=synth_durl; bili_jct=csrf_durl; DedeUserID=6101", ""); err != nil {
 		t.Fatal(err)
 	}
@@ -210,9 +203,7 @@ func TestBilibiliDurlDowngradeNeverTreatedAsCeilingAndReprobesToUpgrade(t *testi
 		Media:                []library.MediaFile{p1mf},
 		Parts:                []library.VideoPartRecord{partFromDurl},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	// Gate B MUST NOT skip the durl-degraded item -> inspectBilibiliCachedVideo must schedule paced probe!
 	dec := b.inspectBilibiliCachedVideo(bilibili.UserVideoItem{
@@ -253,27 +244,19 @@ func TestBilibiliProbeAudioToggleAndMultiPartPartialDowngradeE2E(t *testing.T) {
 	clock := newFakeQueueClock(nowStart)
 
 	videoM4S, err := download.BuildSyntheticVideoM4S(30, 30)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	aacM4S, err := download.BuildSyntheticAudioM4S(47)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	// Create a clean progressive sidecar .m4a for audio-toggle E2E tests.
 	tmpDir := t.TempDir()
 	rawAudioPath := filepath.Join(tmpDir, "raw.m4s")
 	progSidecarPath := filepath.Join(tmpDir, "prog.m4a")
-	if err := os.WriteFile(rawAudioPath, aacM4S, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(rawAudioPath, aacM4S, 0o600))
 	if _, err := download.DefragmentAudioM4SContext(context.Background(), rawAudioPath, progSidecarPath); err != nil {
 		t.Fatal(err)
 	}
 	progSidecarBytes, err := os.ReadFile(progSidecarPath)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	var (
 		mu            sync.Mutex
@@ -411,17 +394,13 @@ func TestBilibiliProbeAudioToggleAndMultiPartPartialDowngradeE2E(t *testing.T) {
 			AllowLocalhost: true,
 		},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer func() {
 		cancel()
 		_ = b.Close()
 	}()
-	if err := b.dl.Start(ctx); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, b.dl.Start(ctx))
 	if _, err := b.ImportCookie(ctx, "SESSDATA=synth_bl2; bili_jct=csrf_bl2; DedeUserID=6102", ""); err != nil {
 		t.Fatal(err)
 	}
@@ -466,9 +445,7 @@ func TestBilibiliProbeAudioToggleAndMultiPartPartialDowngradeE2E(t *testing.T) {
 			Audio: library.PartAudioInfo{Quality: 30251, Name: "Hi-Res 无损", SavedAs: "P01.audio-30251.m4a"},
 		}},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	enqRefused, err := b.probeBilibiliCachedVideo(ctx, bilibili.UserVideoItem{
 		BVID: "BV1atogE2E001", Title: "音频偏好切换升级测试", Description: "简介", DurationSec: 1,
 	}, savedA, QueueOriginFullCache, 6102)
@@ -547,9 +524,7 @@ func TestBilibiliProbeAudioToggleAndMultiPartPartialDowngradeE2E(t *testing.T) {
 			},
 		},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	enqMP, err := b.probeBilibiliCachedVideo(ctx, bilibili.UserVideoItem{
 		BVID: "BV1mp2p000001", Title: "2P 部分降级升级测试", Description: "简介", DurationSec: 2,
 	}, savedC, QueueOriginFullCache, 6102)
@@ -588,9 +563,7 @@ func TestBilibiliProbeStandardVersionStampGuardsBL3(t *testing.T) {
 	clock := newFakeQueueClock(nowStart)
 
 	fragAudio, err := download.BuildSyntheticAudioM4S(47)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	var srvURL string
 	biliSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -683,17 +656,13 @@ func TestBilibiliProbeStandardVersionStampGuardsBL3(t *testing.T) {
 			AllowLocalhost: true,
 		},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer func() {
 		cancel()
 		_ = b.Close()
 	}()
-	if err := b.dl.Start(ctx); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, b.dl.Start(ctx))
 	if _, err := b.ImportCookie(ctx, "SESSDATA=synth_bl3; bili_jct=csrf_bl3; DedeUserID=6103", ""); err != nil {
 		t.Fatal(err)
 	}
@@ -743,9 +712,7 @@ func TestBilibiliProbeStandardVersionStampGuardsBL3(t *testing.T) {
 			Audio: library.PartAudioInfo{Quality: 30280},
 		}},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if _, err := b.probeBilibiliCachedVideo(ctx, bilibili.UserVideoItem{BVID: "BV1bl3s000001", Title: "BL-3 盖章守卫测试", Description: "简介", DurationSec: 60}, saved1, QueueOriginFullCache, 6103); err != nil {
 		t.Fatalf("probe Case 1: %v", err)
 	}
@@ -778,9 +745,7 @@ func TestBilibiliProbeStandardVersionStampGuardsBL3(t *testing.T) {
 			Audio: library.PartAudioInfo{Quality: 30251, SavedAs: "P01.audio-30251.m4a"},
 		}},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if _, err := b.probeBilibiliCachedVideo(ctx, bilibili.UserVideoItem{BVID: "BV1bl3s000002", Title: "BL-3 盖章守卫测试", Description: "简介", DurationSec: 60}, saved2, QueueOriginFullCache, 6103); err != nil {
 		t.Fatalf("probe Case 2: %v", err)
 	}
@@ -811,9 +776,7 @@ func TestBilibiliProbeStandardVersionStampGuardsBL3(t *testing.T) {
 			Available: library.PartAvailableInfo{BestVideo: 80, BestAudio: 30251, HasFlac: true, ProbedAt: nowStart.Add(-24 * time.Hour).Format(time.RFC3339)},
 		}},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if _, err := b.probeBilibiliCachedVideo(ctx, bilibili.UserVideoItem{BVID: "BV1bl3s000003", Title: "BL-3 盖章守卫测试", Description: "简介", DurationSec: 60}, saved3, QueueOriginFullCache, 6103); err != nil {
 		t.Fatalf("probe Case 3: %v", err)
 	}
@@ -841,9 +804,7 @@ func TestBilibiliProbeStandardVersionStampGuardsBL3(t *testing.T) {
 			Audio: library.PartAudioInfo{Quality: 30280},
 		}},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if _, err := b.probeBilibiliCachedVideo(ctx, bilibili.UserVideoItem{BVID: "BV1bl3s000004", Title: "BL-3 盖章守卫测试", Description: "简介", DurationSec: 60}, saved4, QueueOriginFullCache, 6103); err != nil {
 		t.Fatalf("probe Case 4: %v", err)
 	}

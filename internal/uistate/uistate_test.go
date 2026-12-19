@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"trace.invalid/trace/internal/storage"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func TestUIStateCorruptRecoveryAndNormalize(t *testing.T) {
@@ -60,16 +61,12 @@ func TestUIStateCorruptRecoveryAndNormalize(t *testing.T) {
 
 func TestUIStateSeenMapsNeverAliasCommittedState(t *testing.T) {
 	store, _, _, err := Open(filepath.Join(t.TempDir(), "ui-state.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	st := store.Get()
 	st.HomeSeen = map[string]int64{"mid:123": 100}
 	st.Update.Restart = &UpdateRestart{Reason: "update", FromVersion: "1.2.3"}
 	updated, err := store.Update(st)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	st.HomeSeen["mid:123"] = 200
 	updated.HomeSeen["mid:123"] = 300
 	st.Update.Restart.FromVersion = "mutated-input"
@@ -95,9 +92,7 @@ func TestUIStateV1ToV2MigrationIdempotencyAndPreRenameFault(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "ui-state.json")
 	v1Raw := `{"version":1,"lastRoute":"/library","feedFilter":{"kind":"video","site":"bilibili"}}`
-	if err := os.WriteFile(path, []byte(v1Raw), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(path, []byte(v1Raw), 0o600))
 
 	// Fault before JSON rename leaves original v1 file untouched.
 	restore := storage.SetBeforeMigrationRenameHookForTest(func(targetPath, tmpPath string) error {
@@ -136,9 +131,7 @@ func TestUIStateV1ToV2MigrationIdempotencyAndPreRenameFault(t *testing.T) {
 			t.Fatal(err)
 		}
 		reopened, _, _, err := Open(path)
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		if got := reopened.Get().FeedFilter.Site; got != chosen {
 			t.Fatalf("reopen overwrote user choice of %q: got %q", chosen, got)
 		}
@@ -147,22 +140,16 @@ func TestUIStateV1ToV2MigrationIdempotencyAndPreRenameFault(t *testing.T) {
 
 	// Empty site in v4 defaults to "all".
 	v4EmptySite := `{"version":4,"feedFilter":{"kind":"all","site":""}}`
-	if err := os.WriteFile(path, []byte(v4EmptySite), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(path, []byte(v4EmptySite), 0o600))
 	reopened4, _, _, err := Open(path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if got := reopened4.Get().FeedFilter.Site; got != "all" {
 		t.Fatalf("empty site in v4 should default to all, got %q", got)
 	}
 
 	// Newer version (>4) is rejected without writing.
 	v5Raw := `{"version":5,"feedFilter":{"kind":"all","site":"x"}}`
-	if err := os.WriteFile(path, []byte(v5Raw), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(path, []byte(v5Raw), 0o600))
 	if _, _, _, err := Open(path); !storage.IsNewerData(err) {
 		t.Fatalf("expected NewerDataError on v5 ui-state, got %v", err)
 	}
@@ -197,9 +184,7 @@ func TestUIStateSubDetailTabNormalization(t *testing.T) {
 	path := filepath.Join(dir, "ui-state.json")
 
 	// Legacy subDetailTab="live" in v4 ui-state.json maps to "accounts".
-	if err := os.WriteFile(path, []byte(`{"version":4,"lastRoute":"/subscriptions","subDetailTab":"live"}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(path, []byte(`{"version":4,"lastRoute":"/subscriptions","subDetailTab":"live"}`), 0o600))
 	store, recovered, _, err := Open(path)
 	if err != nil || recovered {
 		t.Fatalf("Open legacy subDetailTab=live: recovered=%v err=%v", recovered, err)
@@ -209,25 +194,17 @@ func TestUIStateSubDetailTabNormalization(t *testing.T) {
 	}
 
 	// Route query param ?tab=live also maps to "accounts" when subDetailTab is omitted.
-	if err := os.WriteFile(path, []byte(`{"version":4,"lastRoute":"/subscriptions/sub-1?tab=live"}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(path, []byte(`{"version":4,"lastRoute":"/subscriptions/sub-1?tab=live"}`), 0o600))
 	storeRoute, _, _, err := Open(path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if got := storeRoute.Get().SubDetailTab; got != "accounts" {
 		t.Fatalf("expected LastRoute ?tab=live to normalize SubDetailTab=accounts, got %q", got)
 	}
 
 	// Omitted or unknown subDetailTab defaults to "content".
-	if err := os.WriteFile(path, []byte(`{"version":4,"lastRoute":"/subscriptions","subDetailTab":"legacy-updates"}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(path, []byte(`{"version":4,"lastRoute":"/subscriptions","subDetailTab":"legacy-updates"}`), 0o600))
 	storeDefault, _, _, err := Open(path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if got := storeDefault.Get().SubDetailTab; got != "content" {
 		t.Fatalf("expected unknown SubDetailTab to default to content, got %q", got)
 	}
@@ -238,9 +215,7 @@ func TestUIStateSubDetailTabNormalization(t *testing.T) {
 func TestHomePositionsAreOptionalAndPerSiteFilter(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "ui-state.json")
-	if err := os.WriteFile(path, []byte(`{"version":4,"lastRoute":"/home","anchor":{"order":"newest","key":"k1","pubTs":10}}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(path, []byte(`{"version":4,"lastRoute":"/home","anchor":{"order":"newest","key":"k1","pubTs":10}}`), 0o600))
 	store, recovered, _, err := Open(path)
 	if err != nil || recovered {
 		t.Fatalf("Open without homePositions: recovered=%v err=%v", recovered, err)
@@ -258,9 +233,7 @@ func TestHomePositionsAreOptionalAndPerSiteFilter(t *testing.T) {
 			"unknownsite": {Key: "u", PubTs: 1},
 		}
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if len(next.HomePositions) != 4 ||
 		next.HomePositions["all"].OffsetPx != 12 ||
 		next.HomePositions["bilibili"].OffsetPx != 0 ||
@@ -269,9 +242,7 @@ func TestHomePositionsAreOptionalAndPerSiteFilter(t *testing.T) {
 		t.Fatalf("unexpected normalized positions: %+v", next.HomePositions)
 	}
 	reopened, _, _, err := Open(path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	got := reopened.Get()
 	if got.Version != 4 ||
 		got.HomePositions["all"] != (HomePosition{Key: "a", PubTs: 5, OffsetPx: 12}) ||
@@ -289,12 +260,8 @@ func TestUIStateV2ToV3MigrationBackupIdempotencyAndWeiboPersistence(t *testing.T
 	dir := t.TempDir()
 	path := filepath.Join(dir, "ui-state.json")
 	v2Raw := `{"version":2,"lastRoute":"/home","feedFilter":{"kind":"dynamic","site":"bilibili"},"homePositions":{"all":{"key":"k1","pubTs":100,"offsetPx":10},"bilibili":{"key":"k2","pubTs":90,"offsetPx":5}}}`
-	if err := os.WriteFile(path, []byte(v2Raw), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(path+".premigrate-1", []byte(`{"version":1}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(path, []byte(v2Raw), 0o600))
+	testutil.NoError(t, os.WriteFile(path+".premigrate-1", []byte(`{"version":1}`), 0o600))
 
 	// Pre-rename fault preserves original v2 file on disk.
 	restore := storage.SetBeforeMigrationRenameHookForTest(func(targetPath, tmpPath string) error {
@@ -343,9 +310,7 @@ func TestUIStateV2ToV3MigrationBackupIdempotencyAndWeiboPersistence(t *testing.T
 		t.Fatal(err)
 	}
 	reopened, _, _, err := Open(path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	got := reopened.Get()
 	if got.Version != CurrentSchemaVersion || got.FeedFilter.Site != "weibo" || got.HomePositions["weibo"].Key != "weibo:dynamic:5000000000000001" || got.HomePositions["weibo"].OffsetPx != 36 {
 		t.Fatalf("weibo state not persisted across reopen: %+v", got)
@@ -359,12 +324,8 @@ func TestUIStateV2ToV3MigrationBackupIdempotencyAndWeiboPersistence(t *testing.T
 	// Directory blocking .premigrate-2 must fail closed without mutating the v2 file.
 	blockedDir := t.TempDir()
 	blockedPath := filepath.Join(blockedDir, "ui-state.json")
-	if err := os.WriteFile(blockedPath, []byte(v2Raw), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Mkdir(blockedPath+".premigrate-2", 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(blockedPath, []byte(v2Raw), 0o600))
+	testutil.NoError(t, os.Mkdir(blockedPath+".premigrate-2", 0o700))
 	if _, _, _, err := Open(blockedPath); err == nil {
 		t.Fatal("expected migration to fail closed when .premigrate-2 is a directory")
 	}
@@ -378,12 +339,8 @@ func TestUIStateV3ToV4MigrationBackupIdempotencyDowngradeAndXPersistence(t *test
 	dir := t.TempDir()
 	path := filepath.Join(dir, "ui-state.json")
 	v3Raw := `{"version":3,"lastRoute":"/home","feedFilter":{"kind":"dynamic","site":"weibo"},"homePositions":{"all":{"key":"k1","pubTs":100,"offsetPx":10},"weibo":{"key":"weibo:dynamic:5000000000000001","pubTs":1730000000,"offsetPx":16}}}`
-	if err := os.WriteFile(path, []byte(v3Raw), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(path+".premigrate-2", []byte(`{"version":2}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(path, []byte(v3Raw), 0o600))
+	testutil.NoError(t, os.WriteFile(path+".premigrate-2", []byte(`{"version":2}`), 0o600))
 
 	// Simulated mid-migration pre-rename failure keeps BOTH original v3 file and .premigrate-3 backup intact.
 	restore := storage.SetBeforeMigrationRenameHookForTest(func(targetPath, tmpPath string) error {
@@ -432,9 +389,7 @@ func TestUIStateV3ToV4MigrationBackupIdempotencyDowngradeAndXPersistence(t *test
 		t.Fatal(err)
 	}
 	reopened, _, _, err := Open(path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	got := reopened.Get()
 	if got.Version != 4 || got.FeedFilter.Site != "x" || got.HomePositions["x"].Key != "x:dynamic:1000000000000000009" || got.HomePositions["x"].OffsetPx != 42 {
 		t.Fatalf("x state not persisted across reopen: %+v", got)
@@ -446,9 +401,7 @@ func TestUIStateV3ToV4MigrationBackupIdempotencyDowngradeAndXPersistence(t *test
 
 	// Downgrade guard: simulated old v3 version constant refuses to open or write v4 ui-state.json with site="x".
 	v4DiskBefore, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if _, _, _, err := openWithSchemaVersion(path, 3); !storage.IsNewerData(err) {
 		t.Fatalf("expected old v3 opener to reject v4 ui-state.json with NewerDataError, got %v", err)
 	}
@@ -463,12 +416,8 @@ func TestUIStateV3ToV4MigrationBackupIdempotencyDowngradeAndXPersistence(t *test
 	// Directory blocking .premigrate-3 fails closed without mutating v3 file.
 	blockedDir := t.TempDir()
 	blockedPath := filepath.Join(blockedDir, "ui-state.json")
-	if err := os.WriteFile(blockedPath, []byte(v3Raw), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Mkdir(blockedPath+".premigrate-3", 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(blockedPath, []byte(v3Raw), 0o600))
+	testutil.NoError(t, os.Mkdir(blockedPath+".premigrate-3", 0o700))
 	if _, _, _, err := Open(blockedPath); err == nil {
 		t.Fatal("expected migration to fail closed when .premigrate-3 is a directory")
 	}
@@ -520,9 +469,7 @@ func TestUIStateSubSortOptionalAndPersistence(t *testing.T) {
 	path := filepath.Join(dir, "ui-state.json")
 
 	// Existing v4 ui-state.json without subSort loads cleanly as default and keeps version 4.
-	if err := os.WriteFile(path, []byte(`{"version":4,"lastRoute":"/subscriptions"}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(path, []byte(`{"version":4,"lastRoute":"/subscriptions"}`), 0o600))
 	store, recovered, _, err := Open(path)
 	if err != nil || recovered {
 		t.Fatalf("Open v4 without subSort: recovered=%v err=%v", recovered, err)
@@ -544,9 +491,7 @@ func TestUIStateSubSortOptionalAndPersistence(t *testing.T) {
 	}
 
 	// Unknown value in v4 file normalizes safely to default.
-	if err := os.WriteFile(path, []byte(`{"version":4,"lastRoute":"/subscriptions","subSort":"bogus"}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(path, []byte(`{"version":4,"lastRoute":"/subscriptions","subSort":"bogus"}`), 0o600))
 	storeUnknown, recovered, _, err := Open(path)
 	if err != nil || recovered {
 		t.Fatalf("Open unknown subSort: recovered=%v err=%v", recovered, err)
@@ -561,9 +506,7 @@ func TestAuthVerifiedAtOptionalNormalizeCloneAndPersistence(t *testing.T) {
 	path := filepath.Join(dir, "ui-state.json")
 
 	// Existing v4 ui-state.json without authVerifiedAt loads cleanly without bumping schema version.
-	if err := os.WriteFile(path, []byte(`{"version":4,"lastRoute":"/home"}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(path, []byte(`{"version":4,"lastRoute":"/home"}`), 0o600))
 	store, recovered, _, err := Open(path)
 	if err != nil || recovered {
 		t.Fatalf("Open v4 without authVerifiedAt: recovered=%v err=%v", recovered, err)
@@ -605,18 +548,14 @@ func TestAuthVerifiedAtOptionalNormalizeCloneAndPersistence(t *testing.T) {
 			"douyin": "2026-11-28T06:15:00Z",
 		}
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	updated.AuthVerifiedAt["douyin"] = "mutated"
 	if got := store.Get().AuthVerifiedAt["douyin"]; got != "2026-11-28T06:15:00Z" {
 		t.Fatalf("caller mutation leaked into committed AuthVerifiedAt: %q", got)
 	}
 
 	reopened, _, _, err := Open(path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	got := reopened.Get()
 	if got.Version != 4 || got.AuthVerifiedAt["douyin"] != "2026-11-28T06:15:00Z" {
 		t.Fatalf("AuthVerifiedAt did not survive reopen at v4: %+v", got)
@@ -628,9 +567,7 @@ func TestUIStateLastActiveAtOptionalAndNormalized(t *testing.T) {
 	path := filepath.Join(dir, "ui-state.json")
 
 	// Existing v4 file without lastActiveAt loads cleanly without bumping schema version.
-	if err := os.WriteFile(path, []byte(`{"version":4,"lastRoute":"/home"}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(path, []byte(`{"version":4,"lastRoute":"/home"}`), 0o600))
 	store, recovered, _, err := Open(path)
 	if err != nil || recovered {
 		t.Fatalf("Open without lastActiveAt: recovered=%v err=%v", recovered, err)
@@ -643,16 +580,12 @@ func TestUIStateLastActiveAtOptionalAndNormalized(t *testing.T) {
 	updated, err := store.Mutate(func(st *State) {
 		st.LastActiveAt = "2026-11-28T10:30:00+08:00"
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if updated.Version != 4 || updated.LastActiveAt != "2026-11-28T02:30:00Z" {
 		t.Fatalf("normalized LastActiveAt = %q (version=%d), want 2026-11-28T02:30:00Z", updated.LastActiveAt, updated.Version)
 	}
 	reopened, _, _, err := Open(path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if got := reopened.Get(); got.Version != 4 || got.LastActiveAt != "2026-11-28T02:30:00Z" {
 		t.Fatalf("reopened LastActiveAt = %q (version=%d)", got.LastActiveAt, got.Version)
 	}
@@ -661,9 +594,7 @@ func TestUIStateLastActiveAtOptionalAndNormalized(t *testing.T) {
 	cleared, err := reopened.Mutate(func(st *State) {
 		st.LastActiveAt = "not-a-timestamp"
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if cleared.LastActiveAt != "" {
 		t.Fatalf("malformed LastActiveAt not cleared: %q", cleared.LastActiveAt)
 	}
@@ -674,9 +605,7 @@ func TestUIStatePlayerSpeedAndLoopModeOptionalAndNormalized(t *testing.T) {
 	path := filepath.Join(dir, "ui-state.json")
 
 	// Existing v4 ui-state.json without playbackRate / loopMode loads cleanly at schema v4.
-	if err := os.WriteFile(path, []byte(`{"version":4,"lastRoute":"/library","player":{"volume":0.7,"danmakuVisible":true}}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(path, []byte(`{"version":4,"lastRoute":"/library","player":{"volume":0.7,"danmakuVisible":true}}`), 0o600))
 	store, recovered, _, err := Open(path)
 	if err != nil || recovered {
 		t.Fatalf("Open without playbackRate/loopMode: recovered=%v err=%v", recovered, err)
@@ -691,16 +620,12 @@ func TestUIStatePlayerSpeedAndLoopModeOptionalAndNormalized(t *testing.T) {
 		s.Player.PlaybackRate = 1.5
 		s.Player.LoopMode = PlayerLoopAutoNext
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if updated.Version != 4 || updated.Player.PlaybackRate != 1.5 || updated.Player.LoopMode != PlayerLoopAutoNext {
 		t.Fatalf("unexpected updated player state: %+v", updated.Player)
 	}
 	reopened, _, _, err := Open(path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	got := reopened.Get()
 	if got.Version != 4 || got.Player.PlaybackRate != 1.5 || got.Player.LoopMode != PlayerLoopAutoNext {
 		t.Fatalf("reopened player state lost speed/loop: %+v", got.Player)
@@ -711,9 +636,7 @@ func TestUIStatePlayerSpeedAndLoopModeOptionalAndNormalized(t *testing.T) {
 		s.Player.PlaybackRate = 99
 		s.Player.LoopMode = "bogus"
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if norm.Player.PlaybackRate != 3.0 || norm.Player.LoopMode != PlayerLoopOff {
 		t.Fatalf("out-of-range speed/loop did not normalize: rate=%v loop=%q", norm.Player.PlaybackRate, norm.Player.LoopMode)
 	}

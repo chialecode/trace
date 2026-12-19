@@ -17,6 +17,7 @@ import (
 	"trace.invalid/trace/internal/download"
 	"trace.invalid/trace/internal/library"
 	"trace.invalid/trace/internal/site"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func buildBiliPlayInfoResp(roomID, uid int64, srvURL, basePath string) map[string]any {
@@ -466,20 +467,14 @@ func TestAsyncStartupRecoveryNonBlockingAndNumericSegmentSort(t *testing.T) {
 	}))
 
 	dir := filepath.Join(lib.CacheDir(), "bilibili", "7105", "lives", "71005-1796005000")
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(dir, 0o700))
 	rawPart := append(append([]byte(nil), initBytes...), fragBytes...)
 	part1Path := filepath.Join(dir, "part-001.mp4.part")
-	if err := os.WriteFile(part1Path, rawPart, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(part1Path, rawPart, 0o600))
 	// Seed part-002.mp4 already finalized so recovery of part-001 tests out-of-order numeric sorting.
 	part2Path := filepath.Join(dir, "part-002.mp4")
 	part2Tmp := filepath.Join(dir, "part-002.mp4.part")
-	if err := os.WriteFile(part2Tmp, rawPart, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(part2Tmp, rawPart, 0o600))
 	part2Sum, err := finalizeLivePart(context.Background(), part2Tmp, part2Path)
 	if err != nil {
 		t.Fatalf("finalize seed part-002: %v", err)
@@ -1099,13 +1094,9 @@ func TestAsyncRecoveryCommitSerializesWithConcurrentStartRecording(t *testing.T)
 		mgr.mu.Unlock()
 
 		dir := filepath.Join(lib.CacheDir(), "bilibili", fmt.Sprint(uid), "lives", fmt.Sprintf("%d-%d", roomID, liveSince))
-		if err := os.MkdirAll(dir, 0o700); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.MkdirAll(dir, 0o700))
 		rawPart := append(append([]byte(nil), initBytes...), fragBytes...)
-		if err := os.WriteFile(filepath.Join(dir, "part-001.mp4.part"), rawPart, 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.WriteFile(filepath.Join(dir, "part-001.mp4.part"), rawPart, 0o600))
 		_, err := lib.SaveLiveItem(dir, library.ItemMetadata{
 			Site:         "bilibili",
 			Kind:         "live",
@@ -1684,26 +1675,18 @@ func TestRecoveryDiscardsStrandedInitOnlyPartAndPreservesCorruptPart(t *testing.
 	})
 
 	dir := filepath.Join(lib.CacheDir(), "bilibili", "7122", "lives", "71022-1796022000")
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(dir, 0o700))
 	rawPart := append(append([]byte(nil), initBytes...), fragBytes...)
 	part1Tmp := filepath.Join(dir, "part-001.mp4.part")
 	part1Path := filepath.Join(dir, "part-001.mp4")
-	if err := os.WriteFile(part1Tmp, rawPart, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(part1Tmp, rawPart, 0o600))
 	sum1, err := finalizeLivePart(context.Background(), part1Tmp, part1Path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	_ = os.Remove(part1Tmp)
 
 	// Seed stranded init-only 2-track part-002.mp4.part (0 samples).
 	emptyPartPath := filepath.Join(dir, "part-002.mp4.part")
-	if err := os.WriteFile(emptyPartPath, buildSyntheticTwoTrackInitBytes(t), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(emptyPartPath, buildSyntheticTwoTrackInitBytes(t), 0o600))
 	_, err = lib.SaveLiveItem(dir, library.ItemMetadata{
 		Site:         "bilibili",
 		Kind:         "live",
@@ -1735,19 +1718,13 @@ func TestRecoveryDiscardsStrandedInitOnlyPartAndPreservesCorruptPart(t *testing.
 			},
 		},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	// Also seed a second item with a genuinely corrupt non-MP4 .part that must NOT be discarded.
 	corruptDir := filepath.Join(lib.CacheDir(), "bilibili", "7123", "lives", "71023-1796023000")
-	if err := os.MkdirAll(corruptDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(corruptDir, 0o700))
 	corruptPartPath := filepath.Join(corruptDir, "part-001.mp4.part")
-	if err := os.WriteFile(corruptPartPath, []byte("not-mp4-corrupt-payload"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(corruptPartPath, []byte("not-mp4-corrupt-payload"), 0o600))
 	_, err = lib.SaveLiveItem(corruptDir, library.ItemMetadata{
 		Site:         "bilibili",
 		Kind:         "live",
@@ -1761,9 +1738,7 @@ func TestRecoveryDiscardsStrandedInitOnlyPartAndPreservesCorruptPart(t *testing.
 			StopReason: "ended",
 		},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	mgr.RecoverOrphanParts()
 

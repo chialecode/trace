@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"trace.invalid/trace/internal/storage"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func TestWeiboCacheStandardVersionAndOfflineHelpers(t *testing.T) {
@@ -252,17 +253,13 @@ func TestListItemsMetaOnlyBySiteNo200Cap(t *testing.T) {
 	defer db.Close()
 	cacheDir := filepath.Join(tmp, "cache")
 	st, err := OpenWithDataDir(db, cacheDir, tmp)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	const weiboCount = 215
 	for i := 1; i <= weiboCount; i++ {
 		mid := fmt.Sprintf("509000000000%04d", i)
 		dir := filepath.Join(cacheDir, "weibo", "100001", "posts", mid)
-		if err := os.MkdirAll(dir, 0o700); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.MkdirAll(dir, 0o700))
 		if _, err := st.SaveItem(dir, ItemMetadata{
 			Site:   "weibo",
 			Kind:   "dynamic",
@@ -280,9 +277,7 @@ func TestListItemsMetaOnlyBySiteNo200Cap(t *testing.T) {
 	for i := 1; i <= 3; i++ {
 		bvid := fmt.Sprintf("BV1meta00000%d", i)
 		dir := filepath.Join(cacheDir, "bilibili", "20001", "videos", bvid)
-		if err := os.MkdirAll(dir, 0o700); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.MkdirAll(dir, 0o700))
 		if _, err := st.SaveItem(dir, ItemMetadata{
 			Site:   "bilibili",
 			Kind:   "video",
@@ -321,15 +316,11 @@ func TestHasCachedBilibiliDynamicsAndBatchUIDs(t *testing.T) {
 	defer db.Close()
 	cacheDir := filepath.Join(tmp, "cache")
 	st, err := OpenWithDataDir(db, cacheDir, tmp)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	save := func(subPath string, meta ItemMetadata) {
 		dir := filepath.Join(cacheDir, filepath.FromSlash(subPath))
-		if err := os.MkdirAll(dir, 0o700); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.MkdirAll(dir, 0o700))
 		if _, err := st.SaveItem(dir, meta); err != nil {
 			t.Fatal(err)
 		}

@@ -11,6 +11,8 @@ import (
 	"time"
 
 	_ "modernc.org/sqlite"
+
+	"trace.invalid/trace/internal/testutil"
 )
 
 func openTestLibraryStore(t *testing.T) (*Store, string) {
@@ -18,18 +20,12 @@ func openTestLibraryStore(t *testing.T) (*Store, string) {
 	tmp := t.TempDir()
 	dbPath := filepath.Join(tmp, "library.db")
 	cacheDir := filepath.Join(tmp, "cache")
-	if err := os.MkdirAll(cacheDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(cacheDir, 0o700))
 	db, err := sql.Open("sqlite", dbPath)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	t.Cleanup(func() { _ = db.Close() })
 	store, err := OpenWithDataDir(db, cacheDir, tmp)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	return store, cacheDir
 }
 
@@ -242,17 +238,11 @@ func TestSaveItemMetadataOnlyMultiFileAndZeroMediaAndUpgradeCandidatesSkip(t *te
 
 	// 1. Multi-file Weibo item: 2 valid local images + 1 expired page accepted via SaveItemMetadataOnly.
 	multiDir := filepath.Join(cacheDir, "weibo", "100001", "posts", "5900000000000010")
-	if err := os.MkdirAll(filepath.Join(multiDir, "images"), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(filepath.Join(multiDir, "images"), 0o700))
 	img1Bytes := []byte("synthetic-jpeg-1-payload")
 	img2Bytes := []byte("synthetic-jpeg-2-payload-longer")
-	if err := os.WriteFile(filepath.Join(multiDir, "images", "01.jpg"), img1Bytes, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(multiDir, "images", "02.jpg"), img2Bytes, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(filepath.Join(multiDir, "images", "01.jpg"), img1Bytes, 0o600))
+	testutil.NoError(t, os.WriteFile(filepath.Join(multiDir, "images", "02.jpg"), img2Bytes, 0o600))
 	initialMulti := ItemMetadata{
 		Version:  1,
 		ID:       "dynamic:5900000000000010",
@@ -301,9 +291,7 @@ func TestSaveItemMetadataOnlyMultiFileAndZeroMediaAndUpgradeCandidatesSkip(t *te
 
 	// 2. Zero-media text-only post (sole image expired on source; only item.json exists on disk).
 	zeroDir := filepath.Join(cacheDir, "weibo", "100001", "posts", "5900000000000011")
-	if err := os.MkdirAll(zeroDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(zeroDir, 0o700))
 	initialZero := ItemMetadata{
 		Version:  1,
 		ID:       "dynamic:5900000000000011",
@@ -343,9 +331,7 @@ func TestSaveItemMetadataOnlyMultiFileAndZeroMediaAndUpgradeCandidatesSkip(t *te
 
 	// 3. Zero-media standalone video item whose video expired and user accepted partial: must NOT demote to missing_files.
 	zeroVidDir := filepath.Join(cacheDir, "weibo", "100001", "posts", "1034_5900000000000012")
-	if err := os.MkdirAll(zeroVidDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(zeroVidDir, 0o700))
 	savedZeroVid, err := store.SaveItem(zeroVidDir, ItemMetadata{
 		Version:  1,
 		ID:       "video:1034_5900000000000012",
@@ -375,9 +361,7 @@ func TestSaveItemMetadataOnlyMultiFileAndZeroMediaAndUpgradeCandidatesSkip(t *te
 
 	// 3b. Zero-media standalone video accepted with empty Missing & empty IgnoredMissing (SkipAutoRecheck=true) must NOT demote to missing_files.
 	zeroVidEmptyDir := filepath.Join(cacheDir, "weibo", "100001", "posts", "1034_5900000000000013")
-	if err := os.MkdirAll(zeroVidEmptyDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(zeroVidEmptyDir, 0o700))
 	savedZeroVidEmpty, err := store.SaveItem(zeroVidEmptyDir, ItemMetadata{
 		Version:  1,
 		ID:       "video:1034_5900000000000013",
@@ -406,13 +390,9 @@ func TestSaveItemMetadataOnlyMultiFileAndZeroMediaAndUpgradeCandidatesSkip(t *te
 	// while releasing legacy (version=0) and older-version pauses for one recheck.
 	saveBiliVid := func(bvid string, skip bool, skipVer int) ItemMetadata {
 		dir := filepath.Join(cacheDir, "bilibili", "20001", "videos", bvid)
-		if err := os.MkdirAll(dir, 0o700); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.MkdirAll(dir, 0o700))
 		mp4 := []byte("synthetic-mp4-data")
-		if err := os.WriteFile(filepath.Join(dir, "P01.mp4"), mp4, 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.WriteFile(filepath.Join(dir, "P01.mp4"), mp4, 0o600))
 		m, err := store.SaveItem(dir, ItemMetadata{
 			Version:                1,
 			ID:                     "video:" + bvid,
@@ -503,18 +483,12 @@ func TestVersionedSkipAutoRecheckHelpersAndPausedFeedFilter(t *testing.T) {
 	saveOne := func(subDir string, m ItemMetadata) ItemMetadata {
 		t.Helper()
 		dir := filepath.Join(cacheDir, filepath.FromSlash(subDir))
-		if err := os.MkdirAll(dir, 0o700); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.MkdirAll(dir, 0o700))
 		if len(m.Media) > 0 {
 			for _, f := range m.Media {
 				full := filepath.Join(dir, filepath.FromSlash(f.Path))
-				if err := os.MkdirAll(filepath.Dir(full), 0o700); err != nil {
-					t.Fatal(err)
-				}
-				if err := os.WriteFile(full, []byte("synth"), 0o600); err != nil {
-					t.Fatal(err)
-				}
+				testutil.NoError(t, os.MkdirAll(filepath.Dir(full), 0o700))
+				testutil.NoError(t, os.WriteFile(full, []byte("synth"), 0o600))
 			}
 		}
 		saved, err := store.SaveItem(dir, m)

@@ -24,6 +24,7 @@ import (
 	"trace.invalid/trace/internal/site/bilibili"
 	"trace.invalid/trace/internal/site/weibo"
 	"trace.invalid/trace/internal/subscription"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func TestWeiboStandaloneVideoPlanMirrorContractAndQualityInspection(t *testing.T) {
@@ -34,9 +35,7 @@ func TestWeiboStandaloneVideoPlanMirrorContractAndQualityInspection(t *testing.T
 		Desktop:          NewMockDesktop(),
 		DisableBgWorkers: true,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer func() { _ = b.Close() }()
 
 	// 1. buildWeiboWorkPlanFromStandaloneVideo puts ONLY selected stream URL into VideoURLs.
@@ -86,9 +85,7 @@ func TestWeiboStandaloneVideoPlanMirrorContractAndQualityInspection(t *testing.T
 			Width: 1920, Height: 1080, FPS: 30, Bitrate: 2500000,
 		},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	makeRemoteVidPost := func(w, h, shortEdge, fps int, bitrate int64) weibo.Post {
 		return weibo.Post{
 			Mid: "5099200000000002", Text: "视频升级检测",
@@ -131,9 +128,7 @@ func TestWeiboStandaloneVideoPlanMirrorContractAndQualityInspection(t *testing.T
 		Media:     []library.MediaFile{gifMF},
 		NotePages: []library.NotePageRecord{{Index: 1, Kind: "image", MediaID: "gif03", Image: "images/01.gif", GIF: false}},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	remoteGIF := weibo.Post{
 		Mid: "5099200000000003", Text: "旧动图缺标记",
 		Author: weibo.AuthorSummary{UID: "100001", ScreenName: "合成博主"},
@@ -286,14 +281,12 @@ func TestWeiboQualityBackfillSummaryAndTierC2UpgradeToV5(t *testing.T) {
 
 	tmp := t.TempDir()
 	loc, err := appdirs.ResolveWithOptions(appdirs.Options{
-		Channel:   "dev",
+		Channel:   "test",
 		ForceMode: "portable",
 		DataDir:   filepath.Join(tmp, "data"),
 		CacheDir:  filepath.Join(tmp, "cache"),
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	clock := newFakeQueueClock(time.Date(2026, 11, 29, 10, 0, 0, 0, time.UTC))
 	b, err := NewBackend(Options{
 		Locations:        loc,
@@ -324,9 +317,7 @@ func TestWeiboQualityBackfillSummaryAndTierC2UpgradeToV5(t *testing.T) {
 			AllowLocalhost: true,
 		},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer func() { _ = b.Close() }()
 	b.dl.SetMediaTransportWrap(func(_ http.RoundTripper) http.RoundTripper { return cdnRT })
 
@@ -382,9 +373,7 @@ func TestWeiboQualityBackfillSummaryAndTierC2UpgradeToV5(t *testing.T) {
 
 	// 4. Subscribed non-forward v4 text post with "查看图片" inline-pic candidate -> safe superset enriches without conflict!
 	inlDir := filepath.Join(b.lib.CacheDir(), "weibo", uidSub, "posts", midInl)
-	if err := os.MkdirAll(inlDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(inlDir, 0o700))
 	if _, err := b.lib.SaveItem(inlDir, library.ItemMetadata{
 		Version: 1, ID: "dynamic:" + midInl, RawID: midInl, Site: "weibo", Kind: "dynamic", Status: "complete",
 		Title: "纯文含行内图 查看图片", Text: "纯文含行内图 查看图片", PubTs: 1700000004, CacheStandardVersion: 4,
@@ -403,9 +392,7 @@ func TestWeiboQualityBackfillSummaryAndTierC2UpgradeToV5(t *testing.T) {
 	}
 
 	// Run Weibo backfill to completion!
-	if err := b.dl.Start(ctx); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, b.dl.Start(ctx))
 	b.queue.Start(ctx)
 	if _, err := b.StartWeiboBackfill(ctx); err != nil {
 		t.Fatalf("StartWeiboBackfill: %v", err)
@@ -503,14 +490,12 @@ func TestWeiboTierC2AbbreviatedPostAndWatermarkOffNeverFetchesOSLargeOrStampsV5(
 
 	tmp := t.TempDir()
 	loc, err := appdirs.ResolveWithOptions(appdirs.Options{
-		Channel:   "dev",
+		Channel:   "test",
 		ForceMode: "portable",
 		DataDir:   filepath.Join(tmp, "data"),
 		CacheDir:  filepath.Join(tmp, "cache"),
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	clock := newFakeQueueClock(time.Date(2026, 11, 29, 11, 0, 0, 0, time.UTC))
 	b, err := NewBackend(Options{
 		Locations:        loc,
@@ -541,9 +526,7 @@ func TestWeiboTierC2AbbreviatedPostAndWatermarkOffNeverFetchesOSLargeOrStampsV5(
 			AllowLocalhost: true,
 		},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer func() { _ = b.Close() }()
 	b.dl.SetMediaTransportWrap(func(_ http.RoundTripper) http.RoundTripper { return cdnRT })
 
@@ -577,9 +560,7 @@ func TestWeiboTierC2AbbreviatedPostAndWatermarkOffNeverFetchesOSLargeOrStampsV5(
 		t.Fatal(err)
 	}
 
-	if err := b.dl.Start(ctx); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, b.dl.Start(ctx))
 	b.queue.Start(ctx)
 	if _, err := b.StartWeiboBackfill(ctx); err != nil {
 		t.Fatalf("StartWeiboBackfill: %v", err)
@@ -618,9 +599,7 @@ func TestWeiboDimensionlessComponentVideoInspectConvergesToSkipNoOp(t *testing.T
 		Desktop:          NewMockDesktop(),
 		DisableBgWorkers: true,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer func() { _ = b.Close() }()
 
 	// 1. Single-video: local 1280x720 vs dimensionless /tv/api/component "高清 1080P"
@@ -656,9 +635,7 @@ func TestWeiboDimensionlessComponentVideoInspectConvergesToSkipNoOp(t *testing.T
 		},
 		Media: []library.MediaFile{mf1},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if dec := b.inspectWeiboCachedPostDeferred(post1080, local720, QueueOriginFullCache); dec.action != inspectEnqueue {
 		t.Fatalf("local 1280x720 vs dimensionless 1080P: got %v, want inspectEnqueue", dec.action)
 	}
@@ -713,9 +690,7 @@ func TestWeiboDimensionlessComponentVideoInspectConvergesToSkipNoOp(t *testing.T
 		},
 		Media: []library.MediaFile{mf2},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if dec := b.inspectWeiboCachedPostDeferred(post2K60, local2K30, QueueOriginFullCache); dec.action != inspectEnqueue {
 		t.Fatalf("local 2560x1440@30fps vs dimensionless 2K60: got %v, want inspectEnqueue", dec.action)
 	}
@@ -778,9 +753,7 @@ func TestWeiboDimensionlessComponentVideoInspectConvergesToSkipNoOp(t *testing.T
 		},
 		Media: []library.MediaFile{mf3},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if dec := b.inspectWeiboCachedPostDeferred(postMixed, localMixed720, QueueOriginFullCache); dec.action != inspectEnqueue {
 		t.Fatalf("mixed-post 1280x720 vs dimensionless 1080P: got %v, want inspectEnqueue", dec.action)
 	}
@@ -860,19 +833,13 @@ func makeServiceSyntheticMP4(t *testing.T, frames, fps int) []byte {
 	vPath := filepath.Join(dir, "v.m4s")
 	aPath := filepath.Join(dir, "a.m4s")
 	outPath := filepath.Join(dir, "out.mp4")
-	if err := os.WriteFile(vPath, vBytes, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(aPath, aBytes, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(vPath, vBytes, 0o600))
+	testutil.NoError(t, os.WriteFile(aPath, aBytes, 0o600))
 	if _, err := download.MuxDASHFiles(vPath, aPath, outPath); err != nil {
 		t.Fatalf("MuxDASHFiles: %v", err)
 	}
 	raw, err := os.ReadFile(outPath)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	return raw
 }
 
@@ -884,9 +851,7 @@ func TestWeiboV6PlaceholderGuardCoverUpgradeLegacyFallbackAndVideoMetrics(t *tes
 		Desktop:          NewMockDesktop(),
 		DisableBgWorkers: true,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer func() { _ = b.Close() }()
 
 	portraitPH := makeServiceGrayPlaceholderGIF(t, 360, 480, 1)
@@ -910,9 +875,7 @@ func TestWeiboV6PlaceholderGuardCoverUpgradeLegacyFallbackAndVideoMetrics(t *tes
 			{Index: 3, Kind: "image", MediaID: "anim3", Image: "images/03.gif", GIF: false, Width: 360, Height: 480},
 		},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	repaired := phItem
 	if !repairWeiboGIFFlagsInMeta(&repaired) {
 		t.Fatal("expected repairWeiboGIFFlagsInMeta to repair genuine multi-frame slot 3")
@@ -947,9 +910,7 @@ func TestWeiboV6PlaceholderGuardCoverUpgradeLegacyFallbackAndVideoMetrics(t *tes
 			Width: 160, Height: 120, FPS: 30, Bitrate: 100000,
 		},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	effVid, _, probed := download.ProbeWeiboLocalVideoInfo(vidCovDir, *localVidCov.DouyinVideo)
 	if !probed || effVid.Bitrate <= 0 || effVid.FPS != 30 {
 		t.Fatalf("ProbeWeiboLocalVideoInfo failed on 3s synthetic MP4: eff=%+v probed=%v", effVid, probed)
@@ -1051,9 +1012,7 @@ func TestWeiboV6PlaceholderGuardCoverUpgradeLegacyFallbackAndVideoMetrics(t *tes
 		Media:     []library.MediaFile{liedMF},
 		NotePages: []library.NotePageRecord{{Index: 1, Kind: "image", MediaID: "lied01", Image: "images/01.jpg", Width: 2048, Height: 3640}},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if !weiboNeedsQualityBackfill(liedItem, true) {
 		t.Fatal("disk 720x1280 under lied 2048x3640 manifest must trigger weiboNeedsQualityBackfill")
 	}
@@ -1076,9 +1035,7 @@ func TestWeiboV6PlaceholderGuardCoverUpgradeLegacyFallbackAndVideoMetrics(t *tes
 		Media:     []library.MediaFile{fullMF, nowmMF},
 		NotePages: []library.NotePageRecord{{Index: 1, Kind: "image", MediaID: "nowm01", Image: "images/01.jpg", NoWatermark: "images/01_nowm.jpg", Width: 1200, Height: 1600}},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if weiboNeedsQualityBackfill(cleanNoWMItem, true) {
 		t.Fatal("DEC-078 690px image_nowm companion alongside 1200x1600 primary image MUST NOT be flagged as low-res defect")
 	}
@@ -1225,9 +1182,7 @@ func TestWeiboV6E2EBackfillRepairsDefectsAndConvergesWithoutLoop(t *testing.T) {
 			AllowLocalhost: true,
 		},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer func() { _ = b.Close() }()
 	ctx := context.Background()
 	if _, err := b.LoginWithCookie(ctx, "weibo", "SUB=SYNTH_E2E_V6; SUBP=SYNTH_SUBP_V6", ""); err != nil {
@@ -1285,9 +1240,7 @@ func TestWeiboV6E2EBackfillRepairsDefectsAndConvergesWithoutLoop(t *testing.T) {
 	}
 
 	// Run StartWeiboBackfill to completion!
-	if err := b.dl.Start(ctx); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, b.dl.Start(ctx))
 	b.queue.Start(ctx)
 	if _, err := b.StartWeiboBackfill(ctx); err != nil {
 		t.Fatalf("StartWeiboBackfill: %v", err)
@@ -1509,9 +1462,7 @@ func TestWeiboNoWMDecoupledRemoveWMFalseQualityBackfillThenToggleTrueFastCDN(t *
 			AllowLocalhost: true,
 		},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer func() { _ = b.Close() }()
 	ctx := context.Background()
 	if _, err := b.LoginWithCookie(ctx, "weibo", "SUB=SYNTH_DEC252; SUBP=SYNTH_SUBP252", ""); err != nil {
@@ -1576,9 +1527,7 @@ func TestWeiboNoWMDecoupledRemoveWMFalseQualityBackfillThenToggleTrueFastCDN(t *
 		Media:          []library.MediaFile{mfLeg},
 		NotePages:      []library.NotePageRecord{{Index: 1, Kind: "image", MediaID: "legacy_v5_404_pic", Image: "images/01.jpg", Width: 1200, Height: 1600}},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	// Item 4: v2 static-image post with legacy inline URL only (Tier A offline cleanup, clean 1200x1600 image).
 	dirTierA := filepath.Join(b.lib.CacheDir(), "weibo", uid, "posts", midTierA)
@@ -1603,9 +1552,7 @@ func TestWeiboNoWMDecoupledRemoveWMFalseQualityBackfillThenToggleTrueFastCDN(t *
 		t.Fatalf("removeWM=false BackfillSummary mismatch: got %+v, want Quality=2 LegacyLinks=1 NoWM=0 Total=3", sumOffBefore)
 	}
 
-	if err := b.dl.Start(ctx); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, b.dl.Start(ctx))
 	b.queue.Start(ctx)
 	runBackfillToCompletion := func(label string) {
 		t.Helper()
@@ -1850,9 +1797,7 @@ func TestWeiboQualityScanBoundedDirChecksAndBackfillSummaryMemoization(t *testin
 		DisableBgWorkers: true,
 		CacheQueueClock:  clock,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer func() { _ = b.Close() }()
 
 	cfg := b.GetSettings()
@@ -1924,9 +1869,7 @@ func TestWeiboQualityScanBoundedDirChecksAndBackfillSummaryMemoization(t *testin
 		Media:     []library.MediaFile{fastMF},
 		NotePages: []library.NotePageRecord{{Index: 1, Kind: "image", MediaID: "fast_720", Image: "images/01.jpg", Width: 720, Height: 1280}},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	// Seed 1 v6 portrait 360x480 placeholder GIF item (must still be caught even at v6!).
 	phMid := "5099860000000103"

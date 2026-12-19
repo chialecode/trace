@@ -57,18 +57,13 @@ func EncodeQRCode(p companionapi.PairPayload) (string, error) {
 	return companionapi.EncodePairPayload(p)
 }
 
-// NormalizeChannel normalizes channel names ("stable", "dev") or returns "".
+// NormalizeChannel normalizes the release channel or returns "".
 func NormalizeChannel(ch string) string {
 	norm, ok := companionapi.NormalizeChannel(ch)
 	if !ok {
 		return ""
 	}
 	return norm
-}
-
-// DefaultPortForChannel returns 47382 for dev and 47381 for stable.
-func DefaultPortForChannel(channel string) int {
-	return companionapi.DefaultPortForChannel(channel)
 }
 
 // NormalizeEndpoint parses "ip", "ip:port", "[ipv6]:port", or "https://ip[:port]"

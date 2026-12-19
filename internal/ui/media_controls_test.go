@@ -11,6 +11,7 @@ import (
 	"trace.invalid/trace/internal/player"
 	"trace.invalid/trace/internal/service"
 	"trace.invalid/trace/internal/site/bilibili"
+	"trace.invalid/trace/internal/testutil"
 	"trace.invalid/trace/internal/uistate"
 	"github.com/egoist/mygo/ui"
 )
@@ -210,19 +211,13 @@ func TestPlayerVolumeAndDensityInputsChangePlaybackAndPersist(t *testing.T) {
 	t.Parallel()
 	app, _, cleanup := newTestUIApp(t)
 	defer cleanup()
-	if err := app.player.LoadDecoder("explicit media fixture", player.NewSynthDecoder(16, 16, time.Second, 30)); err != nil {
-		t.Fatal(err)
-	}
-	if err := app.player.LoadDanmakuXML([]byte(`<i><d p="0.2,1,25,16777215,1710000000,0,u1,1">合成弹幕</d></i>`)); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, app.player.LoadDecoder("explicit media fixture", player.NewSynthDecoder(16, 16, time.Second, 30)))
+	testutil.NoError(t, app.player.LoadDanmakuXML([]byte(`<i><d p="0.2,1,25,16777215,1710000000,0,u1,1">合成弹幕</d></i>`)))
 	app.player.SetSubtitles([]player.SubtitleTrack{{Lang: "zh-CN", Cues: []player.SubtitleCue{{StartSec: 0, EndSec: 1, Text: "合成字幕"}}}})
 	app.PlayerOverlay.SubtitleOptions = []string{"关闭", "zh-CN"}
 	app.PlayerOverlay.Open = true
 	tester := newTestTester(app.View, 720, 560)
-	if err := tester.Click("播放器音量"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tester.Click("播放器音量"))
 	slider, ok := tester.Find("播放器音量调节")
 	if !ok {
 		t.Fatal("missing volume slider")
@@ -232,57 +227,37 @@ func TestPlayerVolumeAndDensityInputsChangePlaybackAndPersist(t *testing.T) {
 	if volume < 0.2 || volume > 0.4 || app.backend.GetUIState().Player.Volume != volume {
 		t.Fatalf("volume input did not adjust and persist playback: %v", volume)
 	}
-	if err := tester.Click("播放器静音"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tester.Click("播放器静音"))
 	if !app.player.Snapshot(1, 1).Muted || !app.backend.GetUIState().Player.Muted {
 		t.Fatal("mute input was not applied and persisted")
 	}
-	if err := tester.Click("播放器更多菜单"); err != nil {
-		t.Fatal(err)
-	}
-	if err := tester.Click("弹幕密度选择"); err != nil {
-		t.Fatal(err)
-	}
-	if err := tester.Click("高"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tester.Click("播放器更多菜单"))
+	testutil.NoError(t, tester.Click("弹幕密度选择"))
+	testutil.NoError(t, tester.Click("高"))
 	if app.player.Snapshot(1, 1).DanmakuDensity != "high" || app.backend.GetUIState().Player.DanmakuDensity != "high" {
 		t.Fatal("density selection did not change and persist playback")
 	}
 	// The area menu shows Chinese choices, never the stored machine values.
-	if err := tester.Click("弹幕显示区域"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tester.Click("弹幕显示区域"))
 	for _, raw := range []string{"quarter", "half", "full"} {
 		if _, ok := tester.Find(raw); ok {
 			t.Fatalf("danmaku area menu exposes the machine value %q", raw)
 		}
 	}
-	if err := tester.Click("全屏"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tester.Click("全屏"))
 	if app.player.Snapshot(1, 1).DanmakuArea != 1 || app.backend.GetUIState().Player.DanmakuArea != 1 || app.PlayerOverlay.DanmakuArea != "full" {
 		t.Fatal("area selection did not change and persist playback")
 	}
 	if app.PlayerOverlay.SubtitleLang != "关闭" {
 		t.Fatal("default subtitle selection is blank instead of clearly off")
 	}
-	if err := tester.Click("字幕语言选择"); err != nil {
-		t.Fatal(err)
-	}
-	if err := tester.Click("zh-CN"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tester.Click("字幕语言选择"))
+	testutil.NoError(t, tester.Click("zh-CN"))
 	if app.player.Snapshot(1, 1).SubtitleLang != "zh-CN" || app.backend.GetUIState().Player.SubtitleLang != "zh-CN" {
 		t.Fatal("subtitle language selection was not applied and persisted")
 	}
-	if err := tester.Click("字幕语言选择"); err != nil {
-		t.Fatal(err)
-	}
-	if err := tester.Click("关闭"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tester.Click("字幕语言选择"))
+	testutil.NoError(t, tester.Click("关闭"))
 	if app.player.Snapshot(1, 1).SubtitleLang != "" || app.backend.GetUIState().Player.SubtitleLang != "" {
 		t.Fatal("turning subtitles off did not persist the empty language identifier")
 	}
@@ -300,24 +275,18 @@ func TestPlayerMissingSidecarsExplainAndDisableTheirControls(t *testing.T) {
 	app.PlayerOverlay.Open = true
 	app.PlayerOverlay.SubtitleOptions = []string{"关闭"}
 	tester := newTestTester(app.View, 720, 560)
-	if err := tester.Click("播放器更多菜单"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tester.Click("播放器更多菜单"))
 	for _, label := range []string{"弹幕不可用说明", "字幕不可用说明"} {
 		if _, ok := tester.Find(label); !ok {
 			t.Fatalf("missing sidecar was not explained: %s", label)
 		}
 	}
 	before := app.PlayerOverlay.DanmakuEnabled
-	if err := tester.Click("弹幕开关"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tester.Click("弹幕开关"))
 	if app.PlayerOverlay.DanmakuEnabled != before {
 		t.Fatal("an unavailable danmaku control still changed playback preferences")
 	}
-	if err := tester.Click("弹幕密度选择"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tester.Click("弹幕密度选择"))
 	if _, ok := tester.Find("高"); ok {
 		t.Fatal("an unavailable density control opened its choices")
 	}

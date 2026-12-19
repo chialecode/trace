@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"trace.invalid/trace/internal/testutil"
 )
 
 // Every error a site adapter builds must name its site: Error() no longer
@@ -52,9 +54,7 @@ func TestAdapterSiteErrorsAlwaysCarrySite(t *testing.T) {
 		})
 		return nil
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if checked == 0 {
 		t.Fatal("found no adapter site errors to check")
 	}

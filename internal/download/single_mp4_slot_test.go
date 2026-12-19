@@ -13,6 +13,7 @@ import (
 
 	"trace.invalid/trace/internal/library"
 	"trace.invalid/trace/internal/site"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func buildSyntheticProgressiveAudioMP4(t *testing.T) []byte {
@@ -199,9 +200,7 @@ func TestCacheSingleMP4SlotSiteParityAndHooks(t *testing.T) {
 
 		// Inside a .trace-stage-* dir, SkipClaimInSwapStage creates nested subdirs without claimTaskFile.
 		stageDir := filepath.Join(itemDir, library.SwapStageDirPrefix+"xslot01")
-		if err := os.MkdirAll(stageDir, 0o700); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.MkdirAll(stageDir, 0o700))
 		stageTask := &Task{Site: string(site.X), Kind: "dynamic", ItemDir: stageDir}
 		stagedMF, _, err := mgr.cacheXSingleMP4Core(
 			ctx, stageTask, stageDir, library.ItemMetadata{}, false,

@@ -11,6 +11,7 @@ import (
 
 	"trace.invalid/trace/internal/service"
 	"trace.invalid/trace/internal/subscription"
+	"trace.invalid/trace/internal/testutil"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -75,14 +76,10 @@ func seedFiveSubscriptionsForTagBatch(t *testing.T, app *App) [5]subscription.Su
 			[]subscription.AccountRef{{Site: "bilibili", UID: sp.uid, Name: sp.acctName}},
 			subscription.EmptySubRules(),
 		)
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		if len(sp.tags) > 0 {
 			created, err = app.backend.SetSubscriptionTags(created.ID, sp.tags)
-			if err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, err)
 		}
 		subs[i] = created
 	}
@@ -125,9 +122,7 @@ func TestCapabilityTagBatchManageSubscriptions(t *testing.T) {
 		t.Fatalf("expected 2 subscriptions with cache_video initially, got %d", app.tagUseCount(subscription.TagCacheVideo))
 	}
 
-	if err := tt.Click("管理标签订阅：" + subscription.TagCacheVideo); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("管理标签订阅："+subscription.TagCacheVideo))
 	tt.Frame()
 	if !app.RuleBatch.Open || !tt.HasText("管理「自动缓存视频」的订阅") {
 		t.Fatalf("per-tag batch dialog did not open with expected title; texts=%v", tt.Texts())
@@ -149,9 +144,7 @@ func TestCapabilityTagBatchManageSubscriptions(t *testing.T) {
 
 	// Search box: IME preedit must not prematurely filter out Chinese rows,
 	// while committed queries filter by note and account nickname.
-	if err := tt.Click("规则订阅搜索框"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("规则订阅搜索框"))
 	tt.Compose("gehui", 5)
 	tt.Frame()
 	if !tt.HasText("阿尔法") || !tt.HasText("艾普西隆") {
@@ -163,29 +156,21 @@ func TestCapabilityTagBatchManageSubscriptions(t *testing.T) {
 	if !tt.HasText("德尔塔") || tt.HasText("阿尔法") {
 		t.Fatalf("expected note search to filter to 德尔塔, texts=%v", tt.Texts())
 	}
-	if err := tt.Click("清空规则订阅搜索"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("清空规则订阅搜索"))
 	tt.Frame()
 
-	if err := tt.Click("规则订阅搜索框"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("规则订阅搜索框"))
 	tt.Type("AlphaOfficial")
 	tt.Frame()
 	if !tt.HasText("阿尔法") || tt.HasText("贝塔") {
 		t.Fatalf("expected account nickname search to filter to 阿尔法, texts=%v", tt.Texts())
 	}
-	if err := tt.Click("清空规则订阅搜索"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("清空规则订阅搜索"))
 	tt.Frame()
 
 	// Clear all, then select 阿尔法 (had []), 贝塔 (had [sched, video]), 德尔塔 (had [sched, record]).
 	// 伽马 (had [sched, video]) loses ONLY cache_video while keeping scheduled_check!
-	if err := tt.Click("全不选"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("全不选"))
 	tt.Frame()
 	if !tt.HasText("应用到 0 个订阅") {
 		t.Fatalf("expected 0 selected after 全不选, texts=%v", tt.Texts())
@@ -202,15 +187,11 @@ func TestCapabilityTagBatchManageSubscriptions(t *testing.T) {
 
 	subsPath := filepath.Join(app.backend.Locations().DataDir, "subscriptions.json")
 	rawBefore, err := os.ReadFile(subsPath)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	spy.perTagCalls = 0
 	ruleUpdatedEvents = 0
 
-	if err := tt.Click("应用到 3 个订阅"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("应用到 3 个订阅"))
 	tt.Frame()
 
 	if app.RuleBatch.Open {
@@ -247,16 +228,12 @@ func TestCapabilityTagBatchManageSubscriptions(t *testing.T) {
 	// Verify Subscription Detail reflects synced capability tags as active chips.
 	app.Navigate(RouteSubscriptions)
 	tt.Frame()
-	if err := tt.Click("选择订阅 " + subs[0].ID); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("选择订阅 "+subs[0].ID))
 	tt.Frame()
 	if _, ok := tt.Find("订阅缓存标签：自动缓存视频"); !ok {
 		t.Fatalf("subscription detail for 阿尔法 did not sync active tag chip, texts=%v", tt.Texts())
 	}
-	if err := tt.Click("订阅侧栏：" + subs[3].ID); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("订阅侧栏："+subs[3].ID))
 	tt.Frame()
 	for _, label := range []string{"订阅缓存标签：定时检查", "订阅缓存标签：自动缓存视频", "订阅缓存标签：开播录制"} {
 		if _, ok := tt.Find(label); !ok {
@@ -288,35 +265,25 @@ func TestCapabilityTagMultiBatchAddRemoveReplaceFromSettingsAndSubscriptionsMenu
 	tt := newTestTester(app.View, 1280, 860)
 	tt.Frame()
 
-	if err := tt.Click("打开批量设置订阅标签"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("打开批量设置订阅标签"))
 	tt.Frame()
 	if !app.MultiTagBatch.Open || !tt.HasText("批量设置缓存标签") {
 		t.Fatalf("expected multi-tag batch dialog to open, texts=%v", tt.Texts())
 	}
 
-	if err := tt.Click("批量选择标签：自动缓存图文"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("批量选择标签：自动缓存图文"))
 	tt.Frame()
-	if err := tt.Click("批量选择标签：全部缓存"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("批量选择标签：全部缓存"))
 	tt.Frame()
 	for _, name := range []string{"阿尔法", "贝塔"} {
-		if err := tt.Click("勾选批量订阅：" + name); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, tt.Click("勾选批量订阅："+name))
 		tt.Frame()
 	}
 	if !tt.HasText("为 2 个订阅添加标签") {
 		t.Fatalf("expected add button summary for 2 subs, texts=%v", tt.Texts())
 	}
 	spy.multiCalls = 0
-	if err := tt.Click("确认批量设置标签"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("确认批量设置标签"))
 	tt.Frame()
 	if app.MultiTagBatch.Open || spy.multiCalls != 1 || spy.lastMultiMode != subscription.TagBatchAdd {
 		t.Fatalf("unexpected multi-batch add result: open=%v calls=%d mode=%q", app.MultiTagBatch.Open, spy.multiCalls, spy.lastMultiMode)
@@ -325,51 +292,33 @@ func TestCapabilityTagMultiBatchAddRemoveReplaceFromSettingsAndSubscriptionsMenu
 	// 2. Open from Subscriptions › ⋯ ("订阅更多菜单" -> "批量设置缓存标签…") and batch-remove [自动缓存图文], then batch-replace to clear 阿尔法.
 	app.Navigate(RouteSubscriptions)
 	tt.Frame()
-	if err := tt.Click("订阅更多菜单"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("订阅更多菜单"))
 	tt.Frame()
-	if err := tt.ChooseMenuItem("批量设置缓存标签…"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.ChooseMenuItem("批量设置缓存标签…"))
 	tt.Frame()
 	if !app.MultiTagBatch.Open {
 		t.Fatal("expected 订阅更多菜单 item to open multi-tag batch dialog")
 	}
-	if err := tt.Click("批量模式：remove"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("批量模式：remove"))
 	tt.Frame()
-	if err := tt.Click("批量选择标签：自动缓存图文"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("批量选择标签：自动缓存图文"))
 	tt.Frame()
-	if err := tt.Click("勾选批量订阅：贝塔"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("勾选批量订阅：贝塔"))
 	tt.Frame()
-	if err := tt.Click("确认批量设置标签"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("确认批量设置标签"))
 	tt.Frame()
 
 	// Reopen and use replace with 0 tags selected to clear all tags on 阿尔法 while leaving 贝塔 untouched.
 	app.openMultiTagBatchDialog()
 	tt.Frame()
-	if err := tt.Click("批量模式：replace"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("批量模式：replace"))
 	tt.Frame()
-	if err := tt.Click("勾选批量订阅：阿尔法"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("勾选批量订阅：阿尔法"))
 	tt.Frame()
 	if !tt.HasText("清空 1 个订阅的标签") {
 		t.Fatalf("expected replace-empty button text 清空 1 个订阅的标签, texts=%v", tt.Texts())
 	}
-	if err := tt.Click("确认批量设置标签"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("确认批量设置标签"))
 	tt.Frame()
 
 	gotTags := make(map[string][]string, 5)
@@ -400,22 +349,16 @@ func TestCapabilityTagBatchDialogsErrorRetentionAndDismissShortcuts(t *testing.T
 	tt := newTestTester(app.View, 1280, 860)
 	tt.Frame()
 
-	if err := tt.Click("管理标签订阅：" + subscription.TagCacheVideo); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("管理标签订阅："+subscription.TagCacheVideo))
 	tt.Frame()
-	if err := tt.Click("全选"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("全选"))
 	tt.Frame()
 	if !tt.HasText("应用到 5 个订阅") {
 		t.Fatalf("expected 全选 to select all 5 subscriptions, texts=%v", tt.Texts())
 	}
 
 	spy.forceErr = errors.New("模拟写入失败：磁盘空间不足")
-	if err := tt.Click("应用到 5 个订阅"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("应用到 5 个订阅"))
 	tt.Frame()
 	if !app.RuleBatch.Open || !tt.HasText("模拟写入失败：磁盘空间不足") || !tt.HasText("应用到 5 个订阅") {
 		t.Fatalf("expected dialog to stay open, show error, and keep 5 selected; open=%v texts=%v", app.RuleBatch.Open, tt.Texts())
@@ -433,9 +376,7 @@ func TestCapabilityTagBatchDialogsErrorRetentionAndDismissShortcuts(t *testing.T
 	}
 
 	// Backdrop click outside the centered multi-tag dialog closes it cleanly.
-	if err := tt.Click("打开批量设置订阅标签"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("打开批量设置订阅标签"))
 	tt.Frame()
 	if !app.MultiTagBatch.Open {
 		t.Fatal("expected multi-tag batch dialog to open")
@@ -585,9 +526,7 @@ func TestTagBatchDialogsShowSubscriptionNamesWithoutTagSummaryAcrossWidths(t *te
 		},
 		subscription.EmptySubRules(),
 	)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if _, err := app.backend.SetSubscriptionTags(fullSub.ID, allSevenTags); err != nil {
 		t.Fatal(err)
 	}
@@ -597,9 +536,7 @@ func TestTagBatchDialogsShowSubscriptionNamesWithoutTagSummaryAcrossWidths(t *te
 		[]subscription.AccountRef{{Site: "bilibili", UID: "6003", Name: "无标签订阅示例"}},
 		subscription.EmptySubRules(),
 	)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	app.RefreshData()
 
 	// Tooltip helper keeps note & distinct account names discoverable without cluttering rows.
@@ -677,29 +614,21 @@ func TestTagBatchDialogsShowSubscriptionNamesWithoutTagSummaryAcrossWidths(t *te
 
 		// Search by note & linked account nickname still works in MultiTagBatch even when note isn't shown inline.
 		if width == 1280 {
-			if err := tt.Click("批量订阅搜索框"); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, tt.Click("批量订阅搜索框"))
 			tt.Type("备注多标签防挤占")
 			tt.Frame()
 			if !tt.HasText("全标签创作者_长名称验证") || tt.HasText("无标签订阅示例") {
 				t.Fatalf("expected note search in MultiTagBatch to match fullSub, texts=%v", tt.Texts())
 			}
-			if err := tt.Click("清空批量订阅搜索"); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, tt.Click("清空批量订阅搜索"))
 			tt.Frame()
-			if err := tt.Click("批量订阅搜索框"); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, tt.Click("批量订阅搜索框"))
 			tt.Type("FullTagX")
 			tt.Frame()
 			if !tt.HasText("全标签创作者_长名称验证") || tt.HasText("无标签订阅示例") {
 				t.Fatalf("expected account nickname search in MultiTagBatch to match fullSub, texts=%v", tt.Texts())
 			}
-			if err := tt.Click("清空批量订阅搜索"); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, tt.Click("清空批量订阅搜索"))
 			tt.Frame()
 		}
 

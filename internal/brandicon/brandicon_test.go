@@ -18,26 +18,26 @@ func absInt(v int) int {
 	return v
 }
 
-func TestDrawDEVDInnerCounterSinglePass(t *testing.T) {
+func TestDrawTestBadgeCurveSinglePass(t *testing.T) {
 	img := Draw(Design, Options{Badge: true})
-	if got := img.RGBAAt(666, 882); got != amber {
-		t.Fatalf("D counter interior (666,882) = %+v, want amber %+v", got, amber)
+	if got := img.RGBAAt(794, 864); got != amber {
+		t.Fatalf("S interior (794,864) = %+v, want amber %+v", got, amber)
 	}
-	if got := img.RGBAAt(645, 882); got != darkText {
-		t.Fatalf("D stem (645,882) = %+v, want darkText %+v", got, darkText)
+	if got := img.RGBAAt(644, 882); got != darkText {
+		t.Fatalf("T stem (644,882) = %+v, want darkText %+v", got, darkText)
 	}
-	if got := img.RGBAAt(701, 882); got != darkText {
-		t.Fatalf("D right arc (701,882) = %+v, want darkText %+v", got, darkText)
+	if got := img.RGBAAt(800, 882); got != darkText {
+		t.Fatalf("S center (800,882) = %+v, want darkText %+v", got, darkText)
 	}
 
-	// Every pixel around the D inner counter must be a single-pass linear blend
+	// Every pixel around the S curve must be a single-pass linear blend
 	// between amber (#f3a115) and darkText (#202124), with no double-AA seam.
 	dr := float64(int(amber.R) - int(darkText.R))
 	dg := float64(int(amber.G) - int(darkText.G))
 	db := float64(int(amber.B) - int(darkText.B))
 	sawEdge := false
 	for y := 855; y <= 909; y++ {
-		for x := 652; x <= 694; x++ {
+		for x := 754; x <= 832; x++ {
 			px := img.RGBAAt(x, y)
 			if px.A != 0xff {
 				t.Fatalf("pixel (%d,%d) alpha = %d, want 255", x, y, px.A)
@@ -57,22 +57,22 @@ func TestDrawDEVDInnerCounterSinglePass(t *testing.T) {
 		}
 	}
 	if !sawEdge {
-		t.Fatal("expected anti-aliased transition pixels along D counter boundary")
+		t.Fatal("expected anti-aliased transition pixels along S curve boundary")
 	}
 }
 
 func TestDownsampleAlphaBoxPreservesBorderColorAndTraySizes(t *testing.T) {
-	// Synthetic 4x4 block: 8 pixels opaque darkGray, 8 pixels fully transparent.
-	// Alpha-weighted box average must preserve straight RGB = darkGray and A = 128.
+	// Synthetic 4x4 block: 8 pixels opaque mint, 8 pixels fully transparent.
+	// Alpha-weighted box average must preserve straight RGB = mint and A = 128.
 	master := image.NewRGBA(image.Rect(0, 0, 4, 4))
 	for y := 0; y < 2; y++ {
 		for x := 0; x < 4; x++ {
-			master.SetRGBA(x, y, darkGray)
+			master.SetRGBA(x, y, mint)
 		}
 	}
 	down := downsampleAlphaBox(master, 1)
 	got := down.NRGBAAt(0, 0)
-	want := color.NRGBA{R: darkGray.R, G: darkGray.G, B: darkGray.B, A: 128}
+	want := color.NRGBA{R: mint.R, G: mint.G, B: mint.B, A: 128}
 	if got != want {
 		t.Fatalf("synthetic half-transparent box average = %+v, want %+v", got, want)
 	}
@@ -93,30 +93,38 @@ func TestDownsampleAlphaBoxPreservesBorderColorAndTraySizes(t *testing.T) {
 			t.Fatalf("PNG(%d) outer corner (0,0) alpha = %d, want 0", size, a)
 		}
 
-		// Check semi-transparent top-left border pixels (upper-left quadrant,
-		// far from T, DEV badge, and activity dot) keep straight darkGray RGB.
+		// A border pixel can span the white face and its rim. Compare the straight
+		// RGB result with the premultiplied sums of its original sample area.
+		src := masterFor(Options{Badge: true})
 		checkedSemi := 0
-		for y := 0; y < size/3; y++ {
-			for x := 0; x < size/3; x++ {
-				nrgba := color.NRGBAModel.Convert(decoded.At(x, y)).(color.NRGBA)
-				if nrgba.A > 0 && nrgba.A < 255 {
-					checkedSemi++
-					tol := 1
-					if nrgba.A < 16 {
-						// Very low-alpha grazing pixels quantize in the 8-bit RGBA master,
-						// but still stay near darkGray (~60) rather than darkening toward 0.
-						tol = 8
+		for y := range size {
+			for x := range size {
+				c := color.NRGBAModel.Convert(decoded.At(x, y)).(color.NRGBA)
+				if c.A == 0 || c.A == 255 {
+					continue
+				}
+				checkedSemi++
+				var red, green, blue, alpha int
+				for yy := y * Design / size; yy < (y+1)*Design/size; yy++ {
+					for xx := x * Design / size; xx < (x+1)*Design/size; xx++ {
+						px := src.RGBAAt(xx, yy)
+						red += int(px.R)
+						green += int(px.G)
+						blue += int(px.B)
+						alpha += int(px.A)
 					}
-					if absInt(int(nrgba.R)-int(darkGray.R)) > tol ||
-						absInt(int(nrgba.G)-int(darkGray.G)) > tol ||
-						absInt(int(nrgba.B)-int(darkGray.B)) > tol {
-						t.Fatalf("PNG(%d) border pixel (%d,%d) darkened to %+v, want straight RGB near %+v", size, x, y, nrgba, darkGray)
-					}
+				}
+				if alpha == 0 {
+					t.Fatalf("unexpected opacity at %d,%d", x, y)
+				}
+				straight := func(sum int) int { return (sum*255 + alpha/2) / alpha }
+				if absInt(int(c.R)-straight(red)) > 1 || absInt(int(c.G)-straight(green)) > 1 || absInt(int(c.B)-straight(blue)) > 1 {
+					t.Fatalf("PNG(%d) border pixel (%d,%d) has wrong straight RGB: %+v", size, x, y, c)
 				}
 			}
 		}
 		if checkedSemi == 0 {
-			t.Fatalf("PNG(%d): expected semi-transparent anti-aliased border pixels in top-left quadrant", size)
+			t.Fatalf("PNG(%d): expected semi-transparent anti-aliased border pixels", size)
 		}
 	}
 
@@ -136,7 +144,7 @@ func TestCommittedAssetIconsMatchMaster(t *testing.T) {
 		badge bool
 	}{
 		{file: filepath.Join("..", "..", "assets", "icon.png"), badge: false},
-		{file: filepath.Join("..", "..", "assets", "icon-dev.png"), badge: true},
+		{file: filepath.Join("..", "..", "assets", "icon-test.png"), badge: true},
 	}
 	for _, tc := range cases {
 		onDisk, err := os.ReadFile(tc.file)

@@ -11,6 +11,7 @@ import (
 	"trace.invalid/trace/internal/appdirs"
 	"trace.invalid/trace/internal/settings"
 	"trace.invalid/trace/internal/site"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func installedChannelLocations(t *testing.T, channel string) appdirs.Locations {
@@ -36,11 +37,11 @@ func installedChannelLocations(t *testing.T, channel string) appdirs.Locations {
 
 func TestBuildAutostartCommandValidation(t *testing.T) {
 	t.Parallel()
-	got, err := BuildAutostartCommand(`C:\Users\demo user\AppData\Local\Programs\trace-dev\trace.exe`, "windows")
+	got, err := BuildAutostartCommand(`C:\Users\demo user\AppData\Local\Programs\TRACE\TRACE.exe`, "windows")
 	if err != nil {
 		t.Fatalf("BuildAutostartCommand valid path: %v", err)
 	}
-	want := `"C:\Users\demo user\AppData\Local\Programs\trace-dev\trace.exe" --background`
+	want := `"C:\Users\demo user\AppData\Local\Programs\TRACE\TRACE.exe" --background`
 	if got != want {
 		t.Fatalf("BuildAutostartCommand = %q, want %q", got, want)
 	}
@@ -63,20 +64,16 @@ func TestBuildAutostartCommandValidation(t *testing.T) {
 func TestAutostartChannelIsolationAndToggle(t *testing.T) {
 	t.Parallel()
 	reg := NewMemoryAutostartRegistry()
+	legacyVal := appdirs.LegacyIdentifier
 	stableVal := appdirs.AutostartValueNameForChannel("stable")
-	devVal := appdirs.AutostartValueNameForChannel("dev")
 	testVal := appdirs.AutostartValueNameForChannel("test")
 
-	// Pre-populate sibling channels to prove dev never touches stable or test.
-	if err := reg.Set(stableVal, `"C:\Apps\trace\trace.exe" --background`); err != nil {
-		t.Fatal(err)
-	}
-	if err := reg.Set(testVal, `"C:\Apps\trace-test\trace.exe" --background`); err != nil {
-		t.Fatal(err)
-	}
+	// Pre-populate sibling channels to prove stable never touches legacy or test.
+	testutil.NoError(t, reg.Set(legacyVal, `"C:\Apps\trace-dev\trace.exe" --background`))
+	testutil.NoError(t, reg.Set(testVal, `"C:\Apps\trace-test\trace.exe" --background`))
 
-	loc := installedChannelLocations(t, "dev")
-	exePath := `C:\Users\demo\AppData\Local\Programs\trace-dev\trace.exe`
+	loc := installedChannelLocations(t, "stable")
+	exePath := `C:\Users\demo\AppData\Local\Programs\TRACE\TRACE.exe`
 	b, err := NewBackend(Options{
 		Locations:         loc,
 		Desktop:           NewMockDesktop(),
@@ -86,20 +83,18 @@ func TestAutostartChannelIsolationAndToggle(t *testing.T) {
 		AutostartVersion:  "0.1.3-dev.202611280100",
 		AutostartGOOS:     "windows",
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer b.Close()
 
 	st := b.AutostartStatus()
 	if !st.Supported || st.Enabled || st.Registered {
 		t.Fatalf("initial status = %+v", st)
 	}
-	if st.ValueName != devVal {
-		t.Fatalf("ValueName = %q, want %q", st.ValueName, devVal)
+	if st.ValueName != stableVal {
+		t.Fatalf("ValueName = %q, want %q", st.ValueName, stableVal)
 	}
 
-	// Toggle ON: writes only dev channel value and keeps settings schema v1.
+	// Toggle ON: writes only stable channel value and keeps settings schema v1.
 	next := b.GetSettings()
 	next.Window.AutoStart = true
 	saved, err := b.UpdateSettings(next)
@@ -111,12 +106,12 @@ func TestAutostartChannelIsolationAndToggle(t *testing.T) {
 	}
 
 	snap := reg.Snapshot()
-	wantDevCmd := `"` + exePath + `" --background`
-	if snap[devVal] != wantDevCmd {
-		t.Fatalf("dev Run entry = %q, want %q", snap[devVal], wantDevCmd)
+	wantCommand := `"` + exePath + `" --background`
+	if snap[stableVal] != wantCommand {
+		t.Fatalf("stable Run entry = %q, want %q", snap[stableVal], wantCommand)
 	}
-	if snap[stableVal] != `"C:\Apps\trace\trace.exe" --background` {
-		t.Fatalf("stable Run entry clobbered: %q", snap[stableVal])
+	if snap[legacyVal] != `"C:\Apps\trace-dev\trace.exe" --background` {
+		t.Fatalf("legacy Run entry clobbered: %q", snap[legacyVal])
 	}
 	if snap[testVal] != `"C:\Apps\trace-test\trace.exe" --background` {
 		t.Fatalf("test Run entry clobbered: %q", snap[testVal])
@@ -128,18 +123,14 @@ func TestAutostartChannelIsolationAndToggle(t *testing.T) {
 	}
 
 	raw, err := os.ReadFile(filepath.Join(loc.DataDir, "settings.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	var doc map[string]any
-	if err := json.Unmarshal(raw, &doc); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, json.Unmarshal(raw, &doc))
 	if v, ok := doc["version"].(float64); !ok || int(v) != 1 {
 		t.Fatalf("settings.json version = %v, want 1", doc["version"])
 	}
 
-	// Toggle OFF: removes only dev channel value; siblings remain intact.
+	// Toggle OFF: removes only stable channel value; siblings remain intact.
 	next = b.GetSettings()
 	next.Window.AutoStart = false
 	saved, err = b.UpdateSettings(next)
@@ -151,14 +142,14 @@ func TestAutostartChannelIsolationAndToggle(t *testing.T) {
 	}
 
 	snap = reg.Snapshot()
-	if _, exists := snap[devVal]; exists {
-		t.Fatalf("dev Run entry still exists after disable: %+v", snap)
+	if _, exists := snap[stableVal]; exists {
+		t.Fatalf("stable Run entry still exists after disable: %+v", snap)
 	}
-	if snap[stableVal] != `"C:\Apps\trace\trace.exe" --background` {
-		t.Fatalf("stable Run entry removed when disabling dev: %+v", snap)
+	if snap[legacyVal] != `"C:\Apps\trace-dev\trace.exe" --background` {
+		t.Fatalf("legacy Run entry removed when disabling stable: %+v", snap)
 	}
 	if snap[testVal] != `"C:\Apps\trace-test\trace.exe" --background` {
-		t.Fatalf("test Run entry removed when disabling dev: %+v", snap)
+		t.Fatalf("test Run entry removed when disabling stable: %+v", snap)
 	}
 }
 
@@ -197,7 +188,7 @@ func TestAutostartUnsupportedEnvironments(t *testing.T) {
 			name: "unversioned_source_build",
 			opts: func(o *Options, reg *MemoryAutostartRegistry) {
 				o.AutostartRegistry = reg
-				o.AutostartExePath = `C:\Users\demo\AppData\Local\Programs\trace-dev\trace.exe`
+				o.AutostartExePath = `C:\Users\demo\AppData\Local\Programs\TRACE\TRACE.exe`
 				o.AutostartVersion = appdirs.UnversionedBuild
 				o.AutostartGOOS = "windows"
 			},
@@ -240,9 +231,7 @@ func TestAutostartUnsupportedEnvironments(t *testing.T) {
 			}
 			tc.opts(&opts, reg)
 			b, err := NewBackend(opts)
-			if err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, err)
 			defer b.Close()
 
 			st := b.AutostartStatus()
@@ -291,18 +280,12 @@ func TestAutostartUnsupportedEnvironments(t *testing.T) {
 	t.Run("disable_preexisting_true_when_unsupported", func(t *testing.T) {
 		loc := installedChannelLocations(t, "stable")
 		loc.Mode = "portable"
-		if err := appdirs.EnsureDirectories(loc); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, appdirs.EnsureDirectories(loc))
 		pre := settings.Default(loc.DefaultCacheDir)
 		pre.Window.AutoStart = true
 		rawPre, err := json.MarshalIndent(pre, "", "  ")
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(loc.DataDir, "settings.json"), rawPre, 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
+		testutil.NoError(t, os.WriteFile(filepath.Join(loc.DataDir, "settings.json"), rawPre, 0o600))
 
 		b, err := NewBackend(Options{
 			Locations:        loc,
@@ -310,9 +293,7 @@ func TestAutostartUnsupportedEnvironments(t *testing.T) {
 			DisableBgWorkers: true,
 			AutostartGOOS:    "linux",
 		})
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		defer b.Close()
 
 		if !b.GetSettings().Window.AutoStart {
@@ -343,26 +324,18 @@ func TestAutostartUnsupportedEnvironments(t *testing.T) {
 	} {
 		t.Run(sub.name, func(t *testing.T) {
 			reg := NewMemoryAutostartRegistry()
-			stableVal := appdirs.AutostartValueNameForChannel("stable")
+			legacyVal := appdirs.LegacyIdentifier
 			const stableCmd = `"C:\Users\demo\AppData\Local\Programs\trace\trace.exe" --background`
-			if err := reg.Set(stableVal, stableCmd); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, reg.Set(legacyVal, stableCmd))
 
 			loc := installedChannelLocations(t, "stable")
 			loc.Mode = sub.mode
-			if err := appdirs.EnsureDirectories(loc); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, appdirs.EnsureDirectories(loc))
 			pre := settings.Default(loc.DefaultCacheDir)
 			pre.Window.AutoStart = true
 			rawPre, err := json.MarshalIndent(pre, "", "  ")
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(filepath.Join(loc.DataDir, "settings.json"), rawPre, 0o600); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, err)
+			testutil.NoError(t, os.WriteFile(filepath.Join(loc.DataDir, "settings.json"), rawPre, 0o600))
 
 			b, err := NewBackend(Options{
 				Locations:         loc,
@@ -373,9 +346,7 @@ func TestAutostartUnsupportedEnvironments(t *testing.T) {
 				AutostartVersion:  sub.version,
 				AutostartGOOS:     "windows",
 			})
-			if err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, err)
 			defer b.Close()
 
 			next := b.GetSettings()
@@ -387,7 +358,7 @@ func TestAutostartUnsupportedEnvironments(t *testing.T) {
 			if saved.Window.AutoStart {
 				t.Fatal("expected AutoStart=false persisted")
 			}
-			if got, ok, _ := reg.Get(stableVal); !ok || got != stableCmd {
+			if got, ok, _ := reg.Get(legacyVal); !ok || got != stableCmd {
 				t.Fatalf("unsupported %s mode clobbered host stable Run entry: ok=%v got=%q", sub.name, ok, got)
 			}
 		})
@@ -408,9 +379,7 @@ func TestAutostartRegistryFailureAndRollback(t *testing.T) {
 		AutostartVersion:  "0.1.3",
 		AutostartGOOS:     "windows",
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer b.Close()
 
 	// 1. Registry Set failure aborts UpdateSettings without mutating settings.json.
@@ -442,12 +411,8 @@ func TestAutostartRegistryFailureAndRollback(t *testing.T) {
 
 	// 3. Settings persistence failure rolls back registry deletion.
 	settingsPath := filepath.Join(loc.DataDir, "settings.json")
-	if err := os.Remove(settingsPath); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(filepath.Join(settingsPath, "blocker"), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.Remove(settingsPath))
+	testutil.NoError(t, os.MkdirAll(filepath.Join(settingsPath, "blocker"), 0o700))
 	if _, err := b.UpdateSettings(next); err == nil {
 		t.Fatal("expected UpdateSettings error when settings.json path is blocked by a directory")
 	}
@@ -473,9 +438,7 @@ func TestAutostartDisableHandlesRegistryGetError(t *testing.T) {
 		AutostartVersion:  "0.1.3",
 		AutostartGOOS:     "windows",
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer b.Close()
 
 	// Enable cleanly first.
@@ -519,18 +482,14 @@ func TestAutostartDisableHandlesRegistryGetError(t *testing.T) {
 func TestReconcileAutostartUpdatesMovedPath(t *testing.T) {
 	t.Parallel()
 	reg := NewMemoryAutostartRegistry()
-	loc := installedChannelLocations(t, "dev")
-	devVal := appdirs.AutostartValueNameForChannel("dev")
+	loc := installedChannelLocations(t, "stable")
 	stableVal := appdirs.AutostartValueNameForChannel("stable")
-	oldExe := `C:\OldDir\trace-dev\trace.exe`
-	newExe := `C:\NewDir\trace-dev\trace.exe`
+	legacyVal := appdirs.LegacyIdentifier
+	oldExe := `C:\OldDir\TRACE\TRACE.exe`
+	newExe := `C:\NewDir\TRACE\TRACE.exe`
 
-	if err := reg.Set(stableVal, `"C:\Apps\trace\trace.exe" --background`); err != nil {
-		t.Fatal(err)
-	}
-	if err := reg.Set(devVal, `"`+oldExe+`" --background`); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, reg.Set(legacyVal, `"C:\Apps\trace-dev\trace.exe" --background`))
+	testutil.NoError(t, reg.Set(stableVal, `"`+oldExe+`" --background`))
 
 	b, err := NewBackend(Options{
 		Locations:         loc,
@@ -541,9 +500,7 @@ func TestReconcileAutostartUpdatesMovedPath(t *testing.T) {
 		AutostartVersion:  "0.1.3-dev.202611280200",
 		AutostartGOOS:     "windows",
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer b.Close()
 
 	// Disabled in settings: ReconcileAutostart is a no-op and does not overwrite.
@@ -558,19 +515,17 @@ func TestReconcileAutostartUpdatesMovedPath(t *testing.T) {
 	if _, err := b.UpdateSettings(next); err != nil {
 		t.Fatal(err)
 	}
-	if err := reg.Set(devVal, `"`+oldExe+`" --background`); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, reg.Set(stableVal, `"`+oldExe+`" --background`))
 
 	wrote, err := b.ReconcileAutostart()
 	if err != nil || !wrote {
 		t.Fatalf("ReconcileAutostart after move = (%v, %v), want (true, nil)", wrote, err)
 	}
 	wantCmd := `"` + newExe + `" --background`
-	if got, ok, _ := reg.Get(devVal); !ok || got != wantCmd {
-		t.Fatalf("reconciled dev command = %q (ok=%v), want %q", got, ok, wantCmd)
+	if got, ok, _ := reg.Get(stableVal); !ok || got != wantCmd {
+		t.Fatalf("reconciled stable command = %q (ok=%v), want %q", got, ok, wantCmd)
 	}
-	if got, ok, _ := reg.Get(stableVal); !ok || got != `"C:\Apps\trace\trace.exe" --background` {
+	if got, ok, _ := reg.Get(legacyVal); !ok || got != `"C:\Apps\trace-dev\trace.exe" --background` {
 		t.Fatalf("reconcile touched stable value: ok=%v got=%q", ok, got)
 	}
 

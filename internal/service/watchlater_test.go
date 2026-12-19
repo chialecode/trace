@@ -27,6 +27,7 @@ import (
 	"trace.invalid/trace/internal/site/x"
 	"trace.invalid/trace/internal/storage"
 	"trace.invalid/trace/internal/subscription"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func wlTestSHA256(b []byte) string {
@@ -62,12 +63,8 @@ func seedCachedWatchLaterVideo(
 		t.Fatal("watchlater runtime is nil")
 	}
 	wlItemDir := filepath.Join(b.wl.libStore.CacheDir(), "bilibili", authorUID, "videos", bvid)
-	if err := os.MkdirAll(wlItemDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(wlItemDir, "P01.mp4"), payload, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(wlItemDir, 0o700))
+	testutil.NoError(t, os.WriteFile(filepath.Join(wlItemDir, "P01.mp4"), payload, 0o600))
 	meta, err := b.wl.libStore.SaveItem(wlItemDir, library.ItemMetadata{
 		Version:  1,
 		Site:     "bilibili",
@@ -122,21 +119,15 @@ func seedCachedWatchLaterVideo(
 func TestWatchLaterSchemaGuardRefusesNewerVersion(t *testing.T) {
 	t.Parallel()
 	loc := testLocations(t)
-	if err := appdirs.EnsureDirectories(loc); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, appdirs.EnsureDirectories(loc))
 	wlDBPath := filepath.Join(loc.DataDir, watchLaterDBFileName)
 	db, _, _, err := storage.OpenSQLite(wlDBPath)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if _, err := db.Exec(`PRAGMA user_version = 99`); err != nil {
 		_ = db.Close()
 		t.Fatal(err)
 	}
-	if err := db.Close(); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, db.Close())
 
 	b, err := NewBackend(Options{
 		Locations:        loc,
@@ -184,9 +175,7 @@ func TestWatchLaterIsolationAndAvatarRetention(t *testing.T) {
 		Desktop:          NewMockDesktop(),
 		DisableBgWorkers: true,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer b.Close()
 	seedBiliLogin(t, b)
 
@@ -209,23 +198,17 @@ func TestWatchLaterIsolationAndAvatarRetention(t *testing.T) {
 		t.Fatalf("RebuildLibraryIndex: %v", err)
 	}
 	libItems, err := b.ListLibraryItems(library.FeedFilter{})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if len(libItems) != 0 {
 		t.Fatalf("main ListLibraryItems leaked Watch-Later items: %+v", libItems)
 	}
 	feedRes, err := b.QueryFeed(library.FeedFilter{Limit: 50})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if len(feedRes) != 0 {
 		t.Fatalf("main QueryFeed leaked Watch-Later items: %+v", feedRes)
 	}
 	stats, err := b.LibraryStatistics()
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if stats.Items != 0 {
 		t.Fatalf("main LibraryStatistics.Items = %d, want 0", stats.Items)
 	}
@@ -236,17 +219,11 @@ func TestWatchLaterIsolationAndAvatarRetention(t *testing.T) {
 	// Avatar retention: place an avatar file for the unsubscribed Watch-Later author
 	// and verify pruneAccountAvatars preserves it (while pruning an unrelated stale avatar).
 	avatarDir := filepath.Join(b.loc.DataDir, "avatars")
-	if err := os.MkdirAll(avatarDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(avatarDir, 0o700))
 	keepAvatar := filepath.Join(avatarDir, avatarFileName("bilibili", "770011"))
 	dropAvatar := filepath.Join(avatarDir, avatarFileName("bilibili", "999888"))
-	if err := os.WriteFile(keepAvatar, []byte("png-keep"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(dropAvatar, []byte("png-drop"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(keepAvatar, []byte("png-keep"), 0o600))
+	testutil.NoError(t, os.WriteFile(dropAvatar, []byte("png-drop"), 0o600))
 	b.pruneAccountAvatars()
 	if _, err := os.Stat(keepAvatar); err != nil {
 		t.Fatalf("pruneAccountAvatars deleted Watch-Later author avatar: %v", err)
@@ -264,9 +241,7 @@ func TestWatchLaterIsolationAndAvatarRetention(t *testing.T) {
 
 	// Verify Watch-Later stats report independent usage.
 	wlStats, err := b.WatchLaterStats()
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if wlStats.TotalActive != 1 || wlStats.TotalBytes != int64(len(payload)) || wlStats.BySite["bilibili"] != 1 {
 		t.Fatalf("unexpected WatchLaterStats = %+v (item=%+v)", wlStats, wlItem)
 	}
@@ -354,9 +329,7 @@ func TestWatchLaterSyncBilibiliDefaultFolderOnlyAndTombstone(t *testing.T) {
 			AllowLocalhost: true,
 		},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer b.Close()
 	if _, err := b.LoginWithCookie(context.Background(), "bilibili", "SESSDATA=synth_wl_bili; bili_jct=csrf; DedeUserID=778899", ""); err != nil {
 		t.Fatalf("LoginWithCookie bilibili: %v", err)
@@ -413,9 +386,7 @@ func TestWatchLaterSyncBilibiliDefaultFolderOnlyAndTombstone(t *testing.T) {
 			Site: "bilibili", Kind: "video", RawID: bvid, AuthorUID: "501", Title: "已知",
 			InboxState: WatchLaterInboxUnread, CacheState: WatchLaterCacheCached, RemoteState: WatchLaterRemoteActive,
 		})
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 	}
 	multiPageMode.Store(true)
 	syncRes3, err := b.SyncWatchLaterNow(context.Background(), "bilibili", false)
@@ -470,9 +441,7 @@ func TestWatchLaterSyncDouyinCollectionOnlyNeverLikes(t *testing.T) {
 			AllowLocalhost: true,
 		},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer b.Close()
 	seedDouyinLogin(t, b)
 
@@ -542,9 +511,7 @@ func TestWatchLaterSyncWeiboFavoritesAndSuddenEmptyGuard(t *testing.T) {
 			AllowLocalhost: true,
 		},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer b.Close()
 	if _, err := b.credMgr.Weibo().SaveWeiboManual("SUB=synth_wb_sub_wl; XSRF-TOKEN=synth_wb_xsrf_wl"); err != nil {
 		t.Fatal(err)
@@ -585,9 +552,7 @@ func TestWatchLaterAutoSyncQuotaSubBudgetAndSoftLimit(t *testing.T) {
 		DisableBgWorkers: true,
 		CacheQueueClock:  clk,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer b.Close()
 	seedBiliLogin(t, b)
 
@@ -622,9 +587,7 @@ func TestWatchLaterAutoSyncQuotaSubBudgetAndSoftLimit(t *testing.T) {
 		InboxState: WatchLaterInboxUnread, CacheState: WatchLaterCacheCached, RemoteState: WatchLaterRemoteActive,
 		SizeBytes: 2 << 30, // 2 GiB >= 1 GiB soft limit
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if !b.wl.isSoftLimitReached() {
 		t.Fatal("expected isSoftLimitReached() == true when total bytes >= SoftLimitGB")
 	}
@@ -700,9 +663,7 @@ func TestWatchLaterPacedVerificationFlowPauseResumeCancelAndTransientSafety(t *t
 			AllowLocalhost: true,
 		},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer b.Close()
 	if _, err := b.LoginWithCookie(context.Background(), "bilibili", "SESSDATA=synth_wl_verify; bili_jct=csrf; DedeUserID=778899", ""); err != nil {
 		t.Fatalf("LoginWithCookie bilibili: %v", err)
@@ -796,9 +757,7 @@ func TestWatchLaterOrphanDeleteGuardAndBatchClean(t *testing.T) {
 		Desktop:          NewMockDesktop(),
 		DisableBgWorkers: true,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer b.Close()
 	seedBiliLogin(t, b)
 
@@ -874,9 +833,7 @@ func TestWatchLaterOfflinePromotionAndBidirectionalDedup(t *testing.T) {
 		Desktop:          NewMockDesktop(),
 		DisableBgWorkers: true,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer b.Close()
 	seedBiliLogin(t, b)
 
@@ -893,9 +850,7 @@ func TestWatchLaterOfflinePromotionAndBidirectionalDedup(t *testing.T) {
 		t, b, "BV1promBad02", "66001", "抢救作者", "损坏文件测试",
 		WatchLaterRemoteActive, WatchLaterInboxUnread, corruptBytes,
 	)
-	if err := os.WriteFile(filepath.Join(corruptWLMeta.ItemDir, "P01.mp4"), []byte("TAMPERED-SAME-LENGTH-BYTES-1234"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(filepath.Join(corruptWLMeta.ItemDir, "P01.mp4"), []byte("TAMPERED-SAME-LENGTH-BYTES-1234"), 0o600))
 	badRes, err := b.PromoteWatchLaterItems(context.Background(), []string{corruptItem.ItemKey}, WatchLaterPromoteOptions{})
 	if err != nil {
 		t.Fatalf("PromoteWatchLaterItems returned fatal err: %v", err)
@@ -1010,12 +965,8 @@ func TestWatchLaterOfflinePromotionAndBidirectionalDedup(t *testing.T) {
 		WatchLaterRemoteActive, WatchLaterInboxInProgress, dedupBytes,
 	)
 	mainDedupDir := filepath.Join(b.lib.CacheDir(), "bilibili", "66004", "videos", "BV1dedup0005")
-	if err := os.MkdirAll(mainDedupDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(mainDedupDir, "P01.mp4"), dedupBytes, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(mainDedupDir, 0o700))
+	testutil.NoError(t, os.WriteFile(filepath.Join(mainDedupDir, "P01.mp4"), dedupBytes, 0o600))
 	if _, err := b.lib.SaveItem(mainDedupDir, library.ItemMetadata{
 		Version: 1, Site: "bilibili", Kind: "video", ID: "BV1dedup0005", Title: "双向去重测试",
 		Status: "complete", Author: library.ItemAuthor{Site: "bilibili", UID: "66004", Name: "去重作者"},
@@ -1086,9 +1037,7 @@ func TestWatchLaterProgressAutoDoneStateMediaPathAndAddLink(t *testing.T) {
 			AllowLocalhost: true,
 		},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer b.Close()
 	seedBiliLogin(t, b)
 
@@ -1281,20 +1230,14 @@ func TestWatchLaterPromoteConflictModesVerifyStartupRecoveryAndQueryFilters(t *t
 		Desktop:          NewMockDesktop(),
 		DisableBgWorkers: true,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	seedBiliLogin(t, b)
 
 	// 1. Promote identical file into existing main library item -> already_in_library.
 	sameBytes := []byte("identical-main-and-wl-payload-bytes")
 	mainSameDir := filepath.Join(b.lib.CacheDir(), "bilibili", "7001", "videos", "BV1confSame1")
-	if err := os.MkdirAll(mainSameDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(mainSameDir, "P01.mp4"), sameBytes, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(mainSameDir, 0o700))
+	testutil.NoError(t, os.WriteFile(filepath.Join(mainSameDir, "P01.mp4"), sameBytes, 0o600))
 	if _, err := b.lib.SaveItem(mainSameDir, library.ItemMetadata{
 		Version: 1, Site: "bilibili", Kind: "video", ID: "BV1confSame1", Title: "相同文件",
 		Status: "complete", Author: library.ItemAuthor{Site: "bilibili", UID: "7001", Name: "作者"},
@@ -1312,12 +1255,8 @@ func TestWatchLaterPromoteConflictModesVerifyStartupRecoveryAndQueryFilters(t *t
 	v1Bytes := []byte("main-library-version-one-bytes")
 	v2Bytes := []byte("watchlater-version-two-better-bytes")
 	mainDiffDir := filepath.Join(b.lib.CacheDir(), "bilibili", "7001", "videos", "BV1confDiff2")
-	if err := os.MkdirAll(mainDiffDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(mainDiffDir, "P01.mp4"), v1Bytes, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(mainDiffDir, 0o700))
+	testutil.NoError(t, os.WriteFile(filepath.Join(mainDiffDir, "P01.mp4"), v1Bytes, 0o600))
 	if _, err := b.lib.SaveItem(mainDiffDir, library.ItemMetadata{
 		Version: 1, Site: "bilibili", Kind: "video", ID: "BV1confDiff2", Title: "版本冲突",
 		Status: "complete", Author: library.ItemAuthor{Site: "bilibili", UID: "7001", Name: "作者"},
@@ -1337,9 +1276,7 @@ func TestWatchLaterPromoteConflictModesVerifyStartupRecoveryAndQueryFilters(t *t
 		t.Fatalf("main active file after keep_both = %q err=%v, want V2", string(gotV2), err)
 	}
 	allMain, err := b.ListLibraryItems(library.FeedFilter{})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	foundArchivedV1 := false
 	for _, m := range allMain {
 		if m.ArchivedOf == wlDiff.ItemKey {
@@ -1362,18 +1299,14 @@ func TestWatchLaterPromoteConflictModesVerifyStartupRecoveryAndQueryFilters(t *t
 		InboxState: WatchLaterInboxUnread, CacheState: WatchLaterCacheCached, RemoteState: WatchLaterRemoteActive,
 		LastError: "download failed https://cdn.secret.example.com/a.mp4?sig=TOPSECRET",
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	_, _, err = b.wl.store.UpsertDiscovered(WatchLaterItemDTO{
 		Site: "bilibili", Kind: "video", RawID: "BV1filtLong2", AuthorUID: "8002", AuthorName: "长片作者",
 		Title: "两小时深度纪录片", CanonicalURL: "https://www.bilibili.com/video/BV1filtLong2?spm_id_from=leak",
 		MediaKind: "video", DurationSec: 7200, SizeBytes: 9000, BookmarkedAt: 1710001000,
 		InboxState: WatchLaterInboxUnread, CacheState: WatchLaterCacheCached, RemoteState: WatchLaterRemoteUpstreamDeleted,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	shrt, ok, _ := b.GetWatchLaterItem("bilibili:video:BV1filtShrt1")
 	if !ok || shrt.CanonicalURL != "" || strings.Contains(shrt.LastError, "TOPSECRET") || strings.Contains(shrt.LastError, "https://") {
 		t.Fatalf("sanitization failed: CanonicalURL=%q LastError=%q", shrt.CanonicalURL, shrt.LastError)
@@ -1404,12 +1337,8 @@ func TestWatchLaterPromoteConflictModesVerifyStartupRecoveryAndQueryFilters(t *t
 	}}); err != nil {
 		t.Fatal(err)
 	}
-	if err := b.wl.store.UpdateVerifyItem("wlv-crash-test", "bilibili:video:BV1filtShrt1", WatchLaterVerifyItemChecking, "", ""); err != nil {
-		t.Fatal(err)
-	}
-	if err := b.Close(); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, b.wl.store.UpdateVerifyItem("wlv-crash-test", "bilibili:video:BV1filtShrt1", WatchLaterVerifyItemChecking, "", ""))
+	testutil.NoError(t, b.Close())
 
 	b2, err := NewBackend(Options{
 		Locations:        loc,
@@ -1471,9 +1400,7 @@ func TestWatchLaterInlineTombstonesDouyinWeiboAndX(t *testing.T) {
 				AllowLocalhost: true,
 			},
 		})
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		defer b.Close()
 		seedDouyinLogin(t, b)
 
@@ -1538,9 +1465,7 @@ func TestWatchLaterInlineTombstonesDouyinWeiboAndX(t *testing.T) {
 				AllowLocalhost: true,
 			},
 		})
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		defer b.Close()
 		if _, err := b.credMgr.Weibo().SaveWeiboManual("SUB=synth_wb_tomb; XSRF-TOKEN=synth_wb_xsrf"); err != nil {
 			t.Fatal(err)
@@ -1651,9 +1576,7 @@ func TestWatchLaterAutoDownloadYieldsAndEnforcesSubBudgetAndReserve(t *testing.T
 		DisableBgWorkers: true,
 		CacheQueueClock:  clk,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer b.Close()
 	seedBiliLogin(t, b)
 
@@ -1728,9 +1651,7 @@ func TestWatchLaterDBCorruptionRebuildRestoresDiskOrphansAndPromotes(t *testing.
 		Desktop:          NewMockDesktop(),
 		DisableBgWorkers: true,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	seedBiliLogin(t, b)
 
 	payload := []byte("synthetic-corrupt-db-rescued-orphan-payload-bytes")
@@ -1738,15 +1659,11 @@ func TestWatchLaterDBCorruptionRebuildRestoresDiskOrphansAndPromotes(t *testing.
 		t, b, "BV1wlRec0001", "88101", "重建测试UP", "数据库损坏后恢复孤本",
 		WatchLaterRemoteUpstreamDeleted, WatchLaterInboxUnread, payload,
 	)
-	if err := b.Close(); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, b.Close())
 
 	// Corrupt watchlater.db with invalid SQLite bytes while leaving wl-item.json + P01.mp4 intact on disk!
 	wlDBPath := filepath.Join(loc.DataDir, watchLaterDBFileName)
-	if err := os.WriteFile(wlDBPath, []byte("NOT_A_VALID_SQLITE_DATABASE_HEADER_CORRUPT"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(wlDBPath, []byte("NOT_A_VALID_SQLITE_DATABASE_HEADER_CORRUPT"), 0o600))
 
 	b2, err := NewBackend(Options{
 		Locations:        loc,
@@ -1792,9 +1709,7 @@ func TestWatchLaterPromoteRejectsForeignTargetAndRollsBackOverwriteFailure(t *te
 		Desktop:          NewMockDesktop(),
 		DisableBgWorkers: true,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer b.Close()
 	seedBiliLogin(t, b)
 
@@ -1804,17 +1719,11 @@ func TestWatchLaterPromoteRejectsForeignTargetAndRollsBackOverwriteFailure(t *te
 		WatchLaterRemoteActive, WatchLaterInboxUnread, []byte("wl-new-bytes-should-not-overwrite"),
 	)
 	targetDir := filepath.Join(b.lib.CacheDir(), "bilibili", "91001", "videos", "BV1wlFor0001")
-	if err := os.MkdirAll(targetDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(targetDir, 0o700))
 	foreignMedia := []byte("foreign-precious-bytes")
-	if err := os.WriteFile(filepath.Join(targetDir, "P01.mp4"), foreignMedia, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(filepath.Join(targetDir, "P01.mp4"), foreignMedia, 0o600))
 	foreignManifest := `{"version":1,"site":"bilibili","kind":"video","id":"BV1other99999","itemKey":"bilibili:video:BV1other99999"}`
-	if err := os.WriteFile(filepath.Join(targetDir, library.DefaultManifestFileName), []byte(foreignManifest), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(filepath.Join(targetDir, library.DefaultManifestFileName), []byte(foreignManifest), 0o600))
 
 	resA, err := b.PromoteWatchLaterItems(context.Background(), []string{wlForeign.ItemKey}, WatchLaterPromoteOptions{})
 	if err != nil || resA.Failed != 1 || resA.Promoted != 0 {
@@ -1833,12 +1742,8 @@ func TestWatchLaterPromoteRejectsForeignTargetAndRollsBackOverwriteFailure(t *te
 	v1Bytes := []byte("main-library-v1-sacred-bytes-0001")
 	v2Bytes := []byte("watchlater-v2-candidate-bytes-0002")
 	mainDir := filepath.Join(b.lib.CacheDir(), "bilibili", "91002", "videos", "BV1wlRoll002")
-	if err := os.MkdirAll(mainDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(mainDir, "P01.mp4"), v1Bytes, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(mainDir, 0o700))
+	testutil.NoError(t, os.WriteFile(filepath.Join(mainDir, "P01.mp4"), v1Bytes, 0o600))
 	if _, err := b.lib.SaveItem(mainDir, library.ItemMetadata{
 		Version: 1, Site: "bilibili", Kind: "video", ID: "BV1wlRoll002", Title: "主库原版V1",
 		Status: "complete", Author: library.ItemAuthor{Site: "bilibili", UID: "91002", Name: "作者B"},
@@ -1929,9 +1834,7 @@ func TestWatchLaterDouyinUnderReviewAndOtherPrivateProbeSafety(t *testing.T) {
 			AllowLocalhost: true,
 		},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer b.Close()
 	if _, err := b.LoginWithCookie(context.Background(), "douyin", "sessionid=synth_dy_prb; ttwid=synth_ttwid; UIFID=synth_uifid", ""); err != nil {
 		t.Fatalf("LoginWithCookie douyin: %v", err)
@@ -2003,9 +1906,7 @@ func TestWatchLaterDismissedLocalOnlyRestoredOnRemoteSyncAndErrorSanitization(t 
 			AllowLocalhost: true,
 		},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer b.Close()
 	if _, err := b.LoginWithCookie(context.Background(), "bilibili", "SESSDATA=synth_loc2rem; bili_jct=csrf; DedeUserID=778899", ""); err != nil {
 		t.Fatal(err)
@@ -2016,9 +1917,7 @@ func TestWatchLaterDismissedLocalOnlyRestoredOnRemoteSyncAndErrorSanitization(t 
 		Site: "bilibili", Kind: "video", RawID: "BV1loc2rem01", Title: "手动项",
 		InboxState: WatchLaterInboxUnread, CacheState: WatchLaterCacheQueued, RemoteState: WatchLaterRemoteLocalOnly,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if _, err := b.DeleteWatchLaterItems([]string{"bilibili:video:BV1loc2rem01"}, false); err != nil {
 		t.Fatal(err)
 	}
@@ -2114,9 +2013,7 @@ func TestWatchLaterTasksTelemetryMergeAndDetail(t *testing.T) {
 		Desktop:          NewMockDesktop(),
 		DisableBgWorkers: true,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer b.Close()
 
 	// Seed wl_items across states: downloading, queued (with task), queued (item-only), paused, failed, partial orphan, dismissed.
@@ -2296,9 +2193,7 @@ func TestWatchLaterTaskControlsPauseResumeCancelAndRetryAllFailed(t *testing.T) 
 		Desktop:          NewMockDesktop(),
 		DisableBgWorkers: true,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer b.Close()
 	seedBiliLogin(t, b)
 
@@ -2362,9 +2257,7 @@ func TestWatchLaterTaskControlsPauseResumeCancelAndRetryAllFailed(t *testing.T) 
 		t.Fatalf("CancelWatchLaterTask: %v", err)
 	}
 	snap, err := b.ListWatchLaterTasks(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if len(snap.Active) != 0 {
 		t.Fatalf("after cancel: Active = %+v, want empty", snap.Active)
 	}
@@ -2400,9 +2293,7 @@ func TestWatchLaterTaskControlsPauseResumeCancelAndRetryAllFailed(t *testing.T) 
 		t.Fatalf("RetryAllFailedWatchLater(bilibili) retried = %d, want 2", retried)
 	}
 	snap2, err := b.ListWatchLaterTasks(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if len(snap2.Active) != 2 || len(snap2.Failed) != 1 || snap2.Failed[0].Site != "weibo" {
 		t.Fatalf("after site-filtered RetryAllFailedWatchLater(bilibili): active=%d failed=%+v, want 2 active + 1 weibo failed", len(snap2.Active), snap2.Failed)
 	}
@@ -2417,9 +2308,7 @@ func TestWatchLaterSchedulerHintAndThrottledProgressEvents(t *testing.T) {
 		DisableBgWorkers: true,
 		CacheQueueClock:  clk,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer b.Close()
 	seedBiliLogin(t, b)
 
@@ -2427,9 +2316,7 @@ func TestWatchLaterSchedulerHintAndThrottledProgressEvents(t *testing.T) {
 		ItemKey: "bilibili:video:BV1wlHint001", Site: "bilibili", Kind: "video", RawID: "BV1wlHint001",
 		Title: "让步提示测试", InboxState: WatchLaterInboxUnread, CacheState: WatchLaterCacheQueued, RemoteState: WatchLaterRemoteActive,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	insertWLTestDownloadTask(t, b, download.Task{
 		TaskID: "dl-hint-1", Site: "bilibili", Kind: "video", Source: "auto",
 		TargetID: "BV1wlHint001", ItemKey: "bilibili:video:BV1wlHint001",
@@ -2438,9 +2325,7 @@ func TestWatchLaterSchedulerHintAndThrottledProgressEvents(t *testing.T) {
 
 	// Idle state -> SchedulerHint must be empty (never misleading!).
 	snap, err := b.ListWatchLaterTasks(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if snap.SchedulerHint != "" {
 		t.Fatalf("expected empty SchedulerHint when nothing is yielding, got %q", snap.SchedulerHint)
 	}
@@ -2452,9 +2337,7 @@ func TestWatchLaterSchedulerHintAndThrottledProgressEvents(t *testing.T) {
 		b.wl.recordAutoQuotaToken(site.Bilibili)
 	}
 	snap, err = b.ListWatchLaterTasks(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if !strings.Contains(snap.SchedulerHint, "20%") {
 		t.Fatalf("expected 20%% sub-budget SchedulerHint, got %q", snap.SchedulerHint)
 	}
@@ -2462,9 +2345,7 @@ func TestWatchLaterSchedulerHintAndThrottledProgressEvents(t *testing.T) {
 	// Recover quota window -> hint clears again.
 	clk.Advance(61 * time.Minute)
 	snap, err = b.ListWatchLaterTasks(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if snap.SchedulerHint != "" {
 		t.Fatalf("expected SchedulerHint cleared after rolling hour, got %q", snap.SchedulerHint)
 	}
@@ -2480,13 +2361,9 @@ func TestWatchLaterSchedulerHintAndThrottledProgressEvents(t *testing.T) {
 		Title: "大缓存", InboxState: WatchLaterInboxUnread, CacheState: WatchLaterCacheCached, RemoteState: WatchLaterRemoteActive,
 		SizeBytes: 2 << 30,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	snap, err = b.ListWatchLaterTasks(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if !strings.Contains(snap.SchedulerHint, "软上限") {
 		t.Fatalf("expected soft-limit SchedulerHint, got %q", snap.SchedulerHint)
 	}
@@ -2562,9 +2439,7 @@ func TestWatchLaterYieldsOnlyForSameSitePrimaryWorkAndForceContinue(t *testing.T
 		Desktop:          NewMockDesktop(),
 		DisableBgWorkers: true,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer b.Close()
 	if b.wl == nil {
 		t.Fatal("watch-later runtime not initialized")
@@ -2597,9 +2472,7 @@ func TestWatchLaterYieldsOnlyForSameSitePrimaryWorkAndForceContinue(t *testing.T
 		t.Fatalf("scheduler hint = %q, want per-site live wording", hint)
 	}
 
-	if err := b.SetWatchLaterForceContinue(true); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, b.SetWatchLaterForceContinue(true))
 	if yield("douyin") || yield("bilibili") {
 		t.Fatal("force-continue must lift same-site live/main-queue yielding")
 	}
@@ -2610,9 +2483,7 @@ func TestWatchLaterYieldsOnlyForSameSitePrimaryWorkAndForceContinue(t *testing.T
 	if hint := b.wl.computeSchedulerHint([]WatchLaterTaskEntry{{Status: "queued", Site: "douyin", Source: "auto"}}); strings.Contains(hint, "正在录制直播") {
 		t.Fatalf("scheduler hint under force-continue = %q, must not claim live yielding", hint)
 	}
-	if err := b.SetWatchLaterForceContinue(false); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, b.SetWatchLaterForceContinue(false))
 	if !yield("douyin") {
 		t.Fatal("turning force-continue off must restore same-site yielding")
 	}
@@ -2625,9 +2496,7 @@ func TestResumeAllPausedWatchLaterResumesEveryPausedTaskInScope(t *testing.T) {
 		Desktop:          NewMockDesktop(),
 		DisableBgWorkers: true,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer b.Close()
 	seedBiliLogin(t, b)
 

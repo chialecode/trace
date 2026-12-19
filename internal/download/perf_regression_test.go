@@ -10,6 +10,7 @@ import (
 
 	"trace.invalid/trace/internal/library"
 	"trace.invalid/trace/internal/site"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func TestDownloadTaskIndexSummaryNonTerminalAndBatchCoalescing(t *testing.T) {
@@ -27,12 +28,8 @@ func TestDownloadTaskIndexSummaryNonTerminalAndBatchCoalescing(t *testing.T) {
 
 	// Seed a partial library item so fillPartialReason backfills via GetItemMetaOnly.
 	partialDir := filepath.Join(libStore.CacheDir(), "x", "9001", "posts", "1800000000000000900")
-	if err := os.MkdirAll(partialDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(partialDir, "01.jpg"), []byte("img"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(partialDir, 0o700))
+	testutil.NoError(t, os.WriteFile(filepath.Join(partialDir, "01.jpg"), []byte("img"), 0o600))
 	partialMeta, err := libStore.SaveItem(partialDir, library.ItemMetadata{
 		Version: 1,
 		Site:    "x",

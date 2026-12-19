@@ -46,30 +46,31 @@ func BuildInfo() Build {
 	}
 }
 
-// CompiledChannel returns the channel the build was made for, ignoring the
-// TRACE_CHANNEL override that tests and tools use: "stable", "dev" or
-// "test". Builds without an injected channel follow ChannelName, as
-// EffectiveChannel does.
+// Display, filesystem and technical names have different consumers.
+const (
+	DisplayName      = "TRACE"
+	BrandDir         = "TRACE"
+	Executable       = "TRACE.exe"
+	Slug             = "trace"
+	Identifier       = "app.desktop.trace"
+	LegacyIdentifier = "app.desktop.trace-dev"
+)
+
+// CompiledChannel ignores the optional runtime override for isolated tests.
 func CompiledChannel() string {
-	ch := strings.ToLower(strings.TrimSpace(channel))
+	ch := strings.TrimSpace(channel)
 	if ch == "" {
-		ch = strings.ToLower(strings.TrimSpace(ChannelName))
+		ch = ChannelName
 	}
-	switch ch {
-	case "dev", "development", "source":
-		return "dev"
-	case "test":
+	if strings.EqualFold(strings.TrimSpace(ch), "test") {
 		return "test"
-	default:
-		return "stable"
 	}
+	return "stable"
 }
 
 // ChannelLabel is the user-facing name of a channel.
 func ChannelLabel(channel string) string {
 	switch EffectiveChannel(channel) {
-	case "dev":
-		return "开发版"
 	case "test":
 		return "测试身份"
 	default:
@@ -82,18 +83,20 @@ var ErrAlreadyLocked = errors.New("appdirs: data directory is already locked by 
 
 // Locations describes resolved runtime directories and identifiers.
 type Locations struct {
-	Mode            string `json:"mode"`
-	Channel         string `json:"channel"`
-	AppName         string `json:"appName"`
-	DisplayName     string `json:"displayName"`
-	Identifier      string `json:"identifier"`
-	InstallDir      string `json:"installDir"`
-	DataDir         string `json:"dataDir"`
-	DefaultCacheDir string `json:"defaultCacheDir"`
-	CredentialsDir  string `json:"credentialsDir"`
-	LogsDir         string `json:"logsDir"`
-	TempDir         string `json:"tempDir"`
-	LockFile        string `json:"lockFile"`
+	defaultDataRoot  bool
+	defaultCacheRoot bool
+	Mode             string `json:"mode"`
+	Channel          string `json:"channel"`
+	AppName          string `json:"appName"`
+	DisplayName      string `json:"displayName"`
+	Identifier       string `json:"identifier"`
+	InstallDir       string `json:"installDir"`
+	DataDir          string `json:"dataDir"`
+	DefaultCacheDir  string `json:"defaultCacheDir"`
+	CredentialsDir   string `json:"credentialsDir"`
+	LogsDir          string `json:"logsDir"`
+	TempDir          string `json:"tempDir"`
+	LockFile         string `json:"lockFile"`
 }
 
 // Options allows overriding environment/executable detection in tests and tools.
@@ -107,67 +110,48 @@ type Options struct {
 	DocumentsDir string
 }
 
-// EffectiveChannel returns the normalized channel ("stable", "dev", or "test").
+// EffectiveChannel can isolate an ordinary build for a smoke test. A rehearsal
+// build always stays isolated, even if it inherits an unrelated override.
 func EffectiveChannel(override string) string {
-	ch := strings.ToLower(strings.TrimSpace(override))
-	if ch == "" {
-		ch = strings.ToLower(strings.TrimSpace(os.Getenv("TRACE_CHANNEL")))
+	if strings.TrimSpace(override) == "" {
+		override = os.Getenv("TRACE_CHANNEL")
 	}
-	if ch == "" {
-		ch = strings.ToLower(strings.TrimSpace(channel))
-	}
-	if ch == "" {
-		ch = strings.ToLower(strings.TrimSpace(ChannelName))
-	}
-	switch ch {
-	case "dev", "development", "source":
-		return "dev"
-	case "test":
+	if strings.EqualFold(strings.TrimSpace(override), "test") {
 		return "test"
-	default:
-		return "stable"
 	}
+	return CompiledChannel()
 }
 
-// AppNameForChannel returns the strictly lowercase application name for a given channel.
+// AppNameForChannel is the lowercase single-instance key.
 func AppNameForChannel(channel string) string {
-	switch EffectiveChannel(channel) {
-	case "dev":
-		return "trace-dev"
-	case "test":
+	if EffectiveChannel(channel) == "test" {
 		return "trace-test"
-	default:
-		return "trace"
 	}
+	return Slug
 }
 
-// DisplayNameForChannel returns the human-facing display name for a given channel.
+func BrandDirForChannel(channel string) string {
+	if EffectiveChannel(channel) == "test" {
+		return "trace-test"
+	}
+	return BrandDir
+}
+
 func DisplayNameForChannel(channel string) string {
-	switch EffectiveChannel(channel) {
-	case "dev":
-		return "TRACE Dev"
-	case "test":
+	if EffectiveChannel(channel) == "test" {
 		return "TRACE Test"
-	default:
-		return "TRACE"
 	}
+	return DisplayName
 }
 
-// IdentifierForChannel returns the lowercase application identifier for a given channel.
 func IdentifierForChannel(channel string) string {
-	switch EffectiveChannel(channel) {
-	case "dev":
-		return "app.desktop.trace-dev"
-	case "test":
+	if EffectiveChannel(channel) == "test" {
 		return "app.desktop.trace-test"
-	default:
-		return "app.desktop.trace"
 	}
+	return Identifier
 }
 
-// AutostartValueNameForChannel returns the strictly lowercase, channel-isolated
-// Windows Run registry value name (HKCU\Software\Microsoft\Windows\CurrentVersion\Run)
-// for a given channel so stable, dev, and test never interfere with each other.
+// AutostartValueNameForChannel is the per-identity HKCU Run value name.
 func AutostartValueNameForChannel(channel string) string {
 	return IdentifierForChannel(channel)
 }
@@ -181,6 +165,7 @@ func Resolve() (Locations, error) {
 func ResolveWithOptions(opts Options) (Locations, error) {
 	ch := EffectiveChannel(opts.Channel)
 	appName := AppNameForChannel(ch)
+	brandDir := BrandDirForChannel(ch)
 	displayName := DisplayNameForChannel(ch)
 	identifier := IdentifierForChannel(ch)
 
@@ -211,6 +196,7 @@ func ResolveWithOptions(opts Options) (Locations, error) {
 	if dataDir == "" {
 		dataDir = strings.TrimSpace(os.Getenv("TRACE_DATA_DIR"))
 	}
+	defaultDataRoot := dataDir == "" && mode == "installed" && ch == "stable"
 	if dataDir == "" {
 		if mode == "portable" {
 			dataDir = filepath.Join(installDir, "trace-data")
@@ -226,7 +212,7 @@ func ResolveWithOptions(opts Options) (Locations, error) {
 				}
 				localAppData = filepath.Join(home, "AppData", "Local")
 			}
-			dataDir = filepath.Join(localAppData, appName)
+			dataDir = filepath.Join(localAppData, brandDir)
 		}
 	}
 	dataDir = filepath.Clean(dataDir)
@@ -235,6 +221,7 @@ func ResolveWithOptions(opts Options) (Locations, error) {
 	if defaultCacheDir == "" {
 		defaultCacheDir = strings.TrimSpace(os.Getenv("TRACE_CACHE_DIR"))
 	}
+	defaultCacheRoot := false
 	if defaultCacheDir == "" {
 		if mode == "portable" {
 			defaultCacheDir = filepath.Join(dataDir, "library")
@@ -253,7 +240,8 @@ func ResolveWithOptions(opts Options) (Locations, error) {
 				}
 			}
 			if docsDir != "" {
-				defaultCacheDir = filepath.Join(docsDir, appName)
+				defaultCacheDir = filepath.Join(docsDir, brandDir)
+				defaultCacheRoot = ch == "stable"
 			} else {
 				defaultCacheDir = filepath.Join(dataDir, "library")
 			}
@@ -262,23 +250,35 @@ func ResolveWithOptions(opts Options) (Locations, error) {
 	defaultCacheDir = filepath.Clean(defaultCacheDir)
 
 	return Locations{
-		Mode:            mode,
-		Channel:         ch,
-		AppName:         appName,
-		DisplayName:     displayName,
-		Identifier:      identifier,
-		InstallDir:      installDir,
-		DataDir:         dataDir,
-		DefaultCacheDir: defaultCacheDir,
-		CredentialsDir:  filepath.Join(dataDir, "credentials"),
-		LogsDir:         filepath.Join(dataDir, "logs"),
-		TempDir:         filepath.Join(dataDir, "temp"),
-		LockFile:        filepath.Join(dataDir, "app.lock"),
+		Mode:             mode,
+		defaultDataRoot:  defaultDataRoot,
+		defaultCacheRoot: defaultCacheRoot,
+		Channel:          ch,
+		AppName:          appName,
+		DisplayName:      displayName,
+		Identifier:       identifier,
+		InstallDir:       installDir,
+		DataDir:          dataDir,
+		DefaultCacheDir:  defaultCacheDir,
+		CredentialsDir:   filepath.Join(dataDir, "credentials"),
+		LogsDir:          filepath.Join(dataDir, "logs"),
+		TempDir:          filepath.Join(dataDir, "temp"),
+		LockFile:         filepath.Join(dataDir, "app.lock"),
 	}, nil
 }
 
 // EnsureDirectories creates DataDir, its required subdirectories, and DefaultCacheDir.
 func EnsureDirectories(loc Locations) error {
+	if loc.defaultDataRoot {
+		if err := normalizeBrandDir(loc.DataDir, false); err != nil {
+			return err
+		}
+	}
+	if loc.defaultCacheRoot {
+		if err := normalizeBrandDir(loc.DefaultCacheDir, true); err != nil {
+			return err
+		}
+	}
 	dirs := []string{
 		loc.DataDir,
 		loc.CredentialsDir,

@@ -11,6 +11,7 @@ import (
 	"trace.invalid/trace/internal/live"
 	"trace.invalid/trace/internal/service"
 	"trace.invalid/trace/internal/subscription"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func TestTasksSectionLegacyNormalization(t *testing.T) {
@@ -208,9 +209,7 @@ func TestTasksFourSectionsCountsAttentionAggregationAndResponsiveOverflow(t *tes
 
 	// Switch to 待处理: opens directly on 失败下载（2） (no scrolling past conflicts),
 	// with pinned 3-category sub-tabs 失败下载 / 内容冲突 / 录制异常.
-	if err := tt.Click("任务侧栏：待处理"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("任务侧栏：待处理"))
 	tt.Frame()
 	if _, ok := tt.Find("检查画质升级"); ok {
 		t.Fatal("检查画质更新 header action must be hidden on 待处理")
@@ -250,22 +249,16 @@ func TestTasksFourSectionsCountsAttentionAggregationAndResponsiveOverflow(t *tes
 	}
 
 	// Click inline remove on failed task inside 待处理 › 失败下载 -> shows inline confirm.
-	if err := tt.Click("移除任务：t_fail"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("移除任务：t_fail"))
 	tt.Frame()
 	if _, ok := tt.Find("确认移除任务：t_fail"); !ok {
 		t.Fatal("expected inline remove confirm for failed task in 待处理")
 	}
-	if err := tt.Click("取消移除任务：t_fail"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("取消移除任务：t_fail"))
 	tt.Frame()
 
 	// Switch to 内容冲突 sub-tab: shows only conflicts group (hides downloads & incidents).
-	if err := tt.Click("待处理子标签：内容冲突"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("待处理子标签：内容冲突"))
 	tt.Frame()
 	if got := app.effectiveTasksAttentionTab(); got != TasksAttentionTabConflicts {
 		t.Fatalf("after clicking 内容冲突 tab, active tab = %q, want %q", got, TasksAttentionTabConflicts)
@@ -282,9 +275,7 @@ func TestTasksFourSectionsCountsAttentionAggregationAndResponsiveOverflow(t *tes
 	}
 
 	// Switch to 录制异常 sub-tab: shows recent 7-day incidents only (excludes >7d).
-	if err := tt.Click("待处理子标签：录制异常"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("待处理子标签：录制异常"))
 	tt.Frame()
 	if got := app.effectiveTasksAttentionTab(); got != TasksAttentionTabIncidents {
 		t.Fatalf("after clicking 录制异常 tab, active tab = %q, want %q", got, TasksAttentionTabIncidents)
@@ -303,25 +294,19 @@ func TestTasksFourSectionsCountsAttentionAggregationAndResponsiveOverflow(t *tes
 	}
 
 	// Clicking ended incident session header opens /library/item, and Back returns cleanly to 待处理 › 录制异常!
-	if err := tt.Click("点击打开异常录像：" + endedLive.ItemKey); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("点击打开异常录像："+endedLive.ItemKey))
 	tt.Frame()
 	if app.CurrentRoute != RouteLibraryItem {
 		t.Fatalf("expected click on ended incident session to open /library/item, got %q", app.CurrentRoute)
 	}
-	if err := tt.Click("返回"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("返回"))
 	tt.Frame()
 	if app.CurrentRoute != RouteTasks || app.effectiveTasksSection() != TasksSectionAttention || app.effectiveTasksAttentionTab() != TasksAttentionTabIncidents {
 		t.Fatalf("expected Back from /library/item to return to Tasks attention/incidents, got route=%q sec=%q tab=%q", app.CurrentRoute, app.effectiveTasksSection(), app.effectiveTasksAttentionTab())
 	}
 
 	// Clicking "查看正在录制" on active incident session jumps to "直播".
-	if err := tt.Click("查看异常正在录制：bilibili:live:9201"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("查看异常正在录制：bilibili:live:9201"))
 	tt.Frame()
 	if app.effectiveTasksSection() != TasksSectionLive {
 		t.Fatalf("expected 查看正在录制 to jump to live, got %q", app.effectiveTasksSection())
@@ -387,9 +372,7 @@ func TestSubscriptionsSidebarAndNarrowCheckPlanNavigation(t *testing.T) {
 	sub, err := app.backend.CreateSubscription("测试订阅", "", []subscription.AccountRef{
 		{Site: "bilibili", UID: "6001", Name: "检查计划测试UP"},
 	}, subscription.SubRules{ScheduledCheck: true})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	app.RefreshData()
 
 	// 1280px sidebar: 全部订阅 -> 全部账号 -> 检查计划 -> 订阅详情 (mutually exclusive).
@@ -401,9 +384,7 @@ func TestSubscriptionsSidebarAndNarrowCheckPlanNavigation(t *testing.T) {
 			t.Fatalf("missing Subscriptions sidebar item %q", lbl)
 		}
 	}
-	if err := tt.Click("订阅侧栏：检查计划"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("订阅侧栏：检查计划"))
 	tt.Frame()
 	if !app.SubChecksOpen || app.SubAccountsOpen || app.SubDetailOpen {
 		t.Fatalf("expected only SubChecksOpen=true, got checks=%v accounts=%v detail=%v", app.SubChecksOpen, app.SubAccountsOpen, app.SubDetailOpen)
@@ -416,9 +397,7 @@ func TestSubscriptionsSidebarAndNarrowCheckPlanNavigation(t *testing.T) {
 	}
 
 	// Clicking a subscription in sidebar clears SubChecksOpen and opens detail.
-	if err := tt.Click("订阅侧栏：" + sub.ID); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("订阅侧栏："+sub.ID))
 	tt.Frame()
 	if !app.SubDetailOpen || app.SubChecksOpen || app.SubAccountsOpen {
 		t.Fatalf("expected only SubDetailOpen=true, got detail=%v checks=%v accounts=%v", app.SubDetailOpen, app.SubChecksOpen, app.SubAccountsOpen)
@@ -428,9 +407,7 @@ func TestSubscriptionsSidebarAndNarrowCheckPlanNavigation(t *testing.T) {
 	app.SubDetailOpen = false
 	narrow := newTestTester(app.View, 720, 860)
 	narrow.Frame()
-	if err := narrow.Click("订阅页检查计划"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, narrow.Click("订阅页检查计划"))
 	narrow.Frame()
 	if !app.SubChecksOpen {
 		t.Fatal("narrow 订阅页检查计划 click did not open Check Plan")
@@ -444,16 +421,12 @@ func TestSubscriptionsSidebarAndNarrowCheckPlanNavigation(t *testing.T) {
 			t.Fatalf("720px Check Plan %q overflowed: %+v", lbl, r)
 		}
 	}
-	if err := narrow.Click("订阅页全部账号"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, narrow.Click("订阅页全部账号"))
 	narrow.Frame()
 	if !app.SubAccountsOpen || app.SubChecksOpen {
 		t.Fatalf("switching narrow 全部账号 failed: accounts=%v checks=%v", app.SubAccountsOpen, app.SubChecksOpen)
 	}
-	if err := narrow.Click("订阅页全部订阅"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, narrow.Click("订阅页全部订阅"))
 	narrow.Frame()
 	if app.SubAccountsOpen || app.SubChecksOpen || app.SubDetailOpen {
 		t.Fatalf("switching narrow 全部订阅 failed: detail=%v accounts=%v checks=%v", app.SubDetailOpen, app.SubAccountsOpen, app.SubChecksOpen)

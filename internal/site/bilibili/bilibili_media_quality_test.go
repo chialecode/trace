@@ -7,6 +7,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+
+	"trace.invalid/trace/internal/testutil"
 )
 
 func TestNormalizeImageURLStripsProcessingSuffixesOnlyOnImages(t *testing.T) {
@@ -174,9 +176,7 @@ func TestDynamicParsingRichTextPicsUGCSeasonAndCardCovers(t *testing.T) {
 	for _, tc := range cardCases {
 		t.Run(tc.name, func(t *testing.T) {
 			var entry rawDynamicEntry
-			if err := json.Unmarshal([]byte(tc.payload), &entry); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, json.Unmarshal([]byte(tc.payload), &entry))
 			got := parseDynamicEntry(entry)
 			if len(got.Images) != 1 || got.Images[0].URL != tc.wantURL {
 				t.Fatalf("card %s cover = %+v, want %q", tc.name, got.Images, tc.wantURL)
@@ -209,9 +209,7 @@ func TestDynamicParsingRichTextPicsUGCSeasonAndCardCovers(t *testing.T) {
 				}
 			}
 		}`
-		if err := json.Unmarshal([]byte(payload), &entry); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, json.Unmarshal([]byte(payload), &entry))
 		got := parseDynamicEntry(entry)
 		if got.Degraded {
 			t.Fatalf("DYNAMIC_TYPE_COMMON_SQUARE should parse natively (Degraded=false), got %+v", got)
@@ -256,9 +254,7 @@ func TestDynamicParsingRichTextPicsUGCSeasonAndCardCovers(t *testing.T) {
 				}
 			}
 		}`
-		if err := json.Unmarshal([]byte(payload), &entry); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, json.Unmarshal([]byte(payload), &entry))
 		got := parseDynamicEntry(entry)
 		if got.Degraded || got.TypeLabel != "卡片动态" {
 			t.Fatalf("DYNAMIC_TYPE_COMMON_VERTICAL should parse natively, got %+v", got)
@@ -275,9 +271,7 @@ func TestDynamicParsingRichTextPicsUGCSeasonAndCardCovers(t *testing.T) {
 	t.Run("common_empty_degraded", func(t *testing.T) {
 		var entry rawDynamicEntry
 		payload := `{"id_str":"c1bad","type":"DYNAMIC_TYPE_COMMON_SQUARE","modules":{"module_author":{"mid":1,"name":"u"},"module_dynamic":{"desc":{"text":"仅文字无卡片载荷"},"major":{"type":"MAJOR_TYPE_COMMON"}}}}`
-		if err := json.Unmarshal([]byte(payload), &entry); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, json.Unmarshal([]byte(payload), &entry))
 		got := parseDynamicEntry(entry)
 		if !got.Degraded || got.TypeLabel != "卡片动态" {
 			t.Fatalf("empty COMMON_SQUARE without card/cover must degrade, got %+v", got)
@@ -287,9 +281,7 @@ func TestDynamicParsingRichTextPicsUGCSeasonAndCardCovers(t *testing.T) {
 	t.Run("common_blocked_not_degraded", func(t *testing.T) {
 		var entry rawDynamicEntry
 		payload := `{"id_str":"c1blk","type":"DYNAMIC_TYPE_COMMON_SQUARE","basic":{"is_only_fans":true},"modules":{"module_author":{"mid":1,"name":"u"},"module_dynamic":{"major":{"type":"MAJOR_TYPE_BLOCKED","blocked":{"hint_message":"充电专属解锁"}}}}}`
-		if err := json.Unmarshal([]byte(payload), &entry); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, json.Unmarshal([]byte(payload), &entry))
 		got := parseDynamicEntry(entry)
 		if !got.Blocked || got.Degraded || got.TypeLabel != "卡片动态" {
 			t.Fatalf("blocked COMMON_SQUARE must set Blocked=true and Degraded=false, got %+v", got)
@@ -321,9 +313,7 @@ func TestDynamicParsingRichTextPicsUGCSeasonAndCardCovers(t *testing.T) {
 				}
 			}
 		}`
-		if err := json.Unmarshal([]byte(payload), &entry); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, json.Unmarshal([]byte(payload), &entry))
 		got := parseDynamicEntry(entry)
 		if got.Degraded {
 			t.Fatalf("DYNAMIC_TYPE_LIVE should parse natively (Degraded=false), got %+v", got)
@@ -364,9 +354,7 @@ func TestDynamicParsingRichTextPicsUGCSeasonAndCardCovers(t *testing.T) {
 				}
 			}
 		}`
-		if err := json.Unmarshal([]byte(payload), &entry); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, json.Unmarshal([]byte(payload), &entry))
 		got := parseDynamicEntry(entry)
 		if got.Degraded {
 			t.Fatalf("DYNAMIC_TYPE_LIVE_RCMD should parse natively (Degraded=false), got %+v", got)
@@ -394,9 +382,7 @@ func TestDynamicParsingRichTextPicsUGCSeasonAndCardCovers(t *testing.T) {
 	t.Run("live_rcmd_malformed_degrades_gracefully", func(t *testing.T) {
 		var entry rawDynamicEntry
 		payload := `{"id_str":"c7","type":"DYNAMIC_TYPE_LIVE_RCMD","modules":{"module_author":{"mid":3,"name":"u"},"module_dynamic":{"major":{"type":"MAJOR_TYPE_LIVE_RCMD","live_rcmd":{"content":"{bad-json"}}}}}`
-		if err := json.Unmarshal([]byte(payload), &entry); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, json.Unmarshal([]byte(payload), &entry))
 		got := parseDynamicEntry(entry)
 		if !got.Degraded || got.TypeLabel != "直播动态" || got.Live != nil {
 			t.Fatalf("expected malformed live_rcmd to degrade cleanly, got %+v", got)
@@ -459,9 +445,7 @@ func TestLiveRoomPlayInfoQnFirstAcceptQnFollowUpHDRTypeAndFallbackNames(t *testi
 			})
 		}), -1)
 		sel, err := client.LiveRoomPlayInfo(context.Background(), 9301, []string{"avc", "hevc"})
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		if gotHDRType != "0,1" {
 			t.Fatalf("expected hdr_type=0,1 in live playinfo request, got %q", gotHDRType)
 		}
@@ -511,9 +495,7 @@ func TestLiveRoomPlayInfoQnFirstAcceptQnFollowUpHDRTypeAndFallbackNames(t *testi
 			})
 		}), -1)
 		sel, err := client.LiveRoomPlayInfo(context.Background(), 9302, []string{"avc", "hevc"})
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		if calls.Load() != 2 || len(requestedQNs) != 2 || requestedQNs[0] != "10000" || requestedQNs[1] != "30000" {
 			t.Fatalf("expected exactly 2 bounded queries [10000, 30000], got calls=%d qns=%v", calls.Load(), requestedQNs)
 		}
@@ -629,9 +611,7 @@ func TestPlayURLTargetQnCapsFutureQnDowngradeFlagAndMultiTrackDolby(t *testing.T
 		PreferLosslessAudio: false,
 		PreferDolbyAudio:    true,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if planBest.Video.Quality != 130 || planBest.Available.Downgraded {
 		t.Fatalf("expected uncapped best to select future qn=130 with Downgraded=false, got %+v", planBest)
 	}
@@ -649,9 +629,7 @@ func TestPlayURLTargetQnCapsFutureQnDowngradeFlagAndMultiTrackDolby(t *testing.T
 		PreferLosslessAudio: false,
 		PreferDolbyAudio:    false,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if planCap.Video.Quality != 116 {
 		t.Fatalf("expected TargetQn=116 (1080) to include 1080P60 (116), got %d", planCap.Video.Quality)
 	}

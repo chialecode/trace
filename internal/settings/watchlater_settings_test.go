@@ -4,6 +4,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"trace.invalid/trace/internal/testutil"
 )
 
 func TestWatchLaterSettingsBackwardCompatV1AndValidation(t *testing.T) {
@@ -13,9 +15,7 @@ func TestWatchLaterSettingsBackwardCompatV1AndValidation(t *testing.T) {
 
 	// Legacy v1 settings.json without any watchLater key must load cleanly with safe defaults.
 	legacyJSON := `{"version":1,"cacheDir":"C:/trace-cache"}`
-	if err := os.WriteFile(path, []byte(legacyJSON), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(path, []byte(legacyJSON), 0o600))
 
 	st, _, _, err := Open(path, filepath.Join(dir, "default-cache"))
 	if err != nil {
@@ -71,9 +71,7 @@ func TestWatchLaterSettingsBackwardCompatV1AndValidation(t *testing.T) {
 	// Existing settings.json containing legacy autoMarkDoneAt90=true must parse cleanly
 	// without error and normalize AutoMarkDoneAt90 to false.
 	legacyAutoDoneJSON := `{"version":1,"cacheDir":"C:/trace-cache","watchLater":{"enabled":true,"autoSyncIntervalMin":60,"xAutoSyncIntervalMin":360,"softLimitGb":20,"autoMarkDoneAt90":true,"sites":{"bilibili":true,"douyin":true,"weibo":true,"x":false}}}`
-	if err := os.WriteFile(path, []byte(legacyAutoDoneJSON), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(path, []byte(legacyAutoDoneJSON), 0o600))
 	compatStore, corrupt, _, err := Open(path, filepath.Join(dir, "default-cache"))
 	if err != nil {
 		t.Fatalf("Open settings with legacy autoMarkDoneAt90=true: %v", err)

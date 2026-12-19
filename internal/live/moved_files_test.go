@@ -18,6 +18,7 @@ import (
 	"trace.invalid/trace/internal/settings"
 	"trace.invalid/trace/internal/storage"
 	"trace.invalid/trace/internal/subscription"
+	"trace.invalid/trace/internal/testutil"
 )
 
 // After the first segment is finished, its file and
@@ -27,13 +28,9 @@ import (
 func TestRecordingContinuesWhenFinishedSegmentsAreMovedAway(t *testing.T) {
 	t.Parallel()
 	vM4S, err := download.BuildSyntheticVideoM4S(30, 30)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	parsed, err := mp4.DecodeFile(bytes.NewReader(vM4S), mp4.WithDecodeFlags(mp4.DecStartOnMoof))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	var initBuf, fragBuf bytes.Buffer
 	_ = parsed.Init.Encode(&initBuf)
 	_ = parsed.Segments[0].Fragments[0].Encode(&fragBuf)
@@ -142,9 +139,7 @@ func TestRecordingContinuesWhenFinishedSegmentsAreMovedAway(t *testing.T) {
 		t.Fatalf("item.json was not written after the next segment: %v", err)
 	}
 	var meta library.ItemMetadata
-	if err := json.Unmarshal(raw, &meta); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, json.Unmarshal(raw, &meta))
 	if meta.Live == nil || len(meta.Live.Segments) != 2 {
 		t.Fatalf("item.json segments = %+v, want both finished segments", meta.Live)
 	}

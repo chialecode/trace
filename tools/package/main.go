@@ -1,26 +1,6 @@
-// Command package builds the development package of TRACE into
-// dist/trace-dev/ and, when asked, installs it on this machine:
-//
-//	go run ./tools/package                      # build desktop dev only
-//	go run ./tools/package -install             # build desktop dev, then install TRACE Dev here
-//	go run ./tools/package -install-only        # install the desktop dev package in dist/trace-dev
-//	go run ./tools/package -server              # build trace-server for Linux into dist/trace-server
-//	go run ./tools/package -mobile              # build Android mobile APK into dist/trace-mobile/dev
-//	go run ./tools/package -mobile -abi amd64   # build single-ABI Android mobile APK
-//	go run ./tools/package -mobile -stage-dev=false # build Android APK without syncing it into dev DataDir/mobile-updates/
-//
-// -mobile (dev) syncs the verified APK into the dev DataDir/mobile-updates/ by
-// default, and -install also rebuilds and syncs it when mobile sources changed
-// since the hosted APK (-mobile-auto=false to skip; failures only warn).
-//
-// The agent installs from a clean PR branch before asking the user to review
-// or test a PR, and after every merge into main, so the person never installs
-// by hand and can test the updated local dev build before approving a PR
-// (engineering.md 2.2). Packaging only for automated checks does not install.
-// A machine without TRACE Dev gets its first install the same way. The install
-// is skipped with TRACE_DEV_AUTO_INSTALL=0, on CI (CI=true) and while a TRACE
-// Dev window stays open for 10 minutes. Release packages are built by
-// tools/release.
+// Command package builds TRACE for the current user. -install also
+// imports legacy data on first use and launches the installed application.
+// tools/release separately produces signed update archives for publication.
 package main
 
 import (
@@ -29,22 +9,25 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
 	"trace.invalid/trace/internal/appdirs"
+	"trace.invalid/trace/internal/update"
 	"trace.invalid/trace/tools/internal/build"
 )
 
 func main() {
 	appdirs.LowerCurrentProcessPriority()
 	install := flag.Bool("install", false, "after building, install the package on this machine (before handing over for the person's checks)")
-	installOnly := flag.Bool("install-only", false, "install the package already in dist/trace-dev without building")
+	installOnly := flag.Bool("install-only", false, "install the package already in dist/trace-local without building")
 	server := flag.Bool("server", false, "build the trace-server packages for linux/amd64 and linux/arm64 into dist/trace-server")
-	mobile := flag.Bool("mobile", false, "build the Android mobile APK into dist/trace-mobile/dev")
+	mobile := flag.Bool("mobile", false, "build the Android mobile APK into dist/trace-mobile/stable")
 	abi := flag.String("abi", "all", "Android ABI target for -mobile: all, arm64, amd64, or arm")
-	stageDev := flag.Bool("stage-dev", true, "with -mobile (dev channel), copy the verified APK into dev DataDir/mobile-updates/ (never touches stable); -stage-dev=false to skip")
-	mobileAuto := flag.Bool("mobile-auto", true, "with -install, also rebuild and stage the dev Android APK when mobile sources changed since the hosted APK (failures only warn); -mobile-auto=false to skip")
+	stage := flag.Bool("stage", true, "with -mobile, copy the verified APK into TRACE mobile-updates/")
+	flag.BoolVar(stage, "stage-dev", true, "deprecated alias of -stage")
+	mobileAuto := flag.Bool("mobile-auto", true, "with -install, also rebuild and stage the Android APK when mobile sources changed since the hosted APK (failures only warn); -mobile-auto=false to skip")
 	flag.Parse()
 
 	started := time.Now()
@@ -53,7 +36,7 @@ func main() {
 			fmt.Fprintln(os.Stderr, "package: -mobile cannot be combined with -server, -install, or -install-only")
 			os.Exit(2)
 		}
-		if err := buildMobile(started, *abi, *stageDev); err != nil {
+		if err := buildMobile(started, *abi, *stage); err != nil {
 			fmt.Fprintf(os.Stderr, "package -mobile failed: %v\n", err)
 			os.Exit(1)
 		}
@@ -73,28 +56,25 @@ func main() {
 		return
 	}
 	if !*installOnly {
-		if err := buildDev(started); err != nil {
+		if err := buildDesktop(started); err != nil {
 			fmt.Fprintf(os.Stderr, "package failed: %v\n", err)
 			os.Exit(1)
 		}
-		fmt.Printf("package (dev) built in %s\n", time.Since(started).Round(time.Millisecond))
+		fmt.Printf("package (stable) built in %s\n", time.Since(started).Round(time.Millisecond))
 	}
 	if !*install && !*installOnly {
-		fmt.Println("==> [install-dev] not asked (-install): TRACE Dev on this machine is left as it is")
+		fmt.Println("==> [install] not asked (-install): TRACE on this machine is left as it is")
 		return
 	}
-	if err := installDev(filepath.Join("dist", "trace-dev")); err != nil {
-		fmt.Fprintf(os.Stderr, "install-dev failed: %v\n", err)
+	if err := installDesktop(filepath.Join("dist", "trace-local"), *install && *mobileAuto, *abi); err != nil {
+		fmt.Fprintf(os.Stderr, "install failed: %v\n", err)
 		os.Exit(1)
-	}
-	if *install && *mobileAuto {
-		autoStageDevMobile(started, *abi, os.Stdout)
 	}
 }
 
-// devInfo is the version of a development build made now, from mygo.json
+// packageInfo is the version of a local build made now, from mygo.json
 // and the tags this clone knows.
-func devInfo(root string, now time.Time) (build.Info, []byte, error) {
+func packageInfo(root string, now time.Time) (build.Info, []byte, error) {
 	base, err := os.ReadFile(filepath.Join(root, "mygo.json"))
 	if err != nil {
 		return build.Info{}, nil, fmt.Errorf("read mygo.json (run from the repository root): %w", err)
@@ -107,12 +87,13 @@ func devInfo(root string, now time.Time) (build.Info, []byte, error) {
 	if err != nil {
 		return build.Info{}, nil, err
 	}
-	// Development builds use the tags this clone knows; `git fetch --tags`
+	// Local builds use the tags this clone knows; `git fetch --tags`
 	// brings in new releases. Nothing here asks GitHub.
 	tags, err := build.LocalTags(root)
 	if err != nil {
 		return build.Info{}, nil, err
 	}
+	version := build.StableVersion(cfgVersion, line, tags)
 	commit, dirty, err := build.HeadInfo(root)
 	if err != nil {
 		return build.Info{}, nil, err
@@ -121,21 +102,25 @@ func devInfo(root string, now time.Time) (build.Info, []byte, error) {
 		commit += "-dirty"
 	}
 	return build.Info{
-		Version:   build.DevVersion(build.NextStable(line, tags), now),
-		Channel:   build.ChannelDev,
+		Version:   version,
+		Channel:   build.ChannelStable,
 		Commit:    commit,
 		BuildTime: now.UTC().Format(time.RFC3339),
 	}, base, nil
 }
 
-// buildDev builds the development package with its version and
-// replaces the registered files of dist/trace-dev/.
-func buildDev(now time.Time) error {
+// buildDesktop builds the stable package with its version and
+// replaces the registered files of dist/trace-local/.
+func buildDesktop(now time.Time) error {
 	root, err := os.Getwd()
 	if err != nil {
 		return err
 	}
-	info, base, err := devInfo(root, now)
+	info, base, err := packageInfo(root, now)
+	if err != nil {
+		return err
+	}
+	binding, err := build.ComputeSourceFingerprint(root)
 	if err != nil {
 		return err
 	}
@@ -160,14 +145,21 @@ func buildDev(now time.Time) error {
 	if err != nil {
 		return err
 	}
-	cfg, err := build.ChannelConfigWithResources(base, build.ChannelDev, info.Version, "dist", nil, []string{"LICENSE", filepath.ToSlash(relNotices)})
+	updates, err := build.ConfigUpdates(base)
+	if err != nil {
+		return err
+	}
+	if err := update.VerifyReleaseKeyParity(updates.PublicKey); err != nil {
+		return err
+	}
+	cfg, err := build.ChannelConfigWithResources(base, build.ChannelStable, info.Version, "dist", updates, []string{"LICENSE", filepath.ToSlash(relNotices)})
 	if err != nil {
 		return err
 	}
 
-	fmt.Printf("==> [package] building TRACE Dev %s (%s)...\n", info.Version, info.Commit)
+	fmt.Printf("==> [package] building TRACE %s (%s)...\n", info.Version, info.Commit)
 	err = build.WithConfig("mygo.json", cfg, func() error {
-		out, err := build.MygoBuild(root, stagingAbs, build.LDFlags(info, "", ""), nil)
+		out, err := build.MygoBuild(root, stagingAbs, build.LDFlags(info, updates.Feed(), updates.PublicKey), []string{"MYGO_UPDATER_PRIVATE_KEY="})
 		fmt.Print(out)
 		return err
 	})
@@ -176,27 +168,28 @@ func buildDev(now time.Time) error {
 	}
 
 	builtDir := filepath.Join(staging, "windows-amd64")
-	setup := build.SetupName(build.ChannelDev, info.Version)
-	for _, name := range []string{"trace.exe", setup, "LICENSE", "THIRD-PARTY-NOTICES.txt"} {
+	setup := build.SetupName(build.ChannelStable, info.Version)
+	for _, name := range []string{exeName, setup, "LICENSE", "THIRD-PARTY-NOTICES.txt"} {
 		st, err := os.Stat(filepath.Join(builtDir, name))
 		if err != nil || st.Size() == 0 {
 			return fmt.Errorf("missing or empty artifact %s: %v", name, err)
 		}
 	}
-	peRep, err := build.AuditPEImports(filepath.Join(builtDir, "trace.exe"))
+	peRep, err := build.AuditPEImports(filepath.Join(builtDir, exeName))
 	if err != nil {
-		return fmt.Errorf("PE import audit failed for trace.exe: %w", err)
+		return fmt.Errorf("PE import audit failed for TRACE.exe: %w", err)
 	}
-	fmt.Printf("==> [package] PE import audit passed for trace.exe (imports=%v, delayImports=%v)\n", peRep.Imports, peRep.DelayImports)
-	if err := os.WriteFile(filepath.Join(builtDir, "VERSION.txt"), []byte(build.VersionFile(info)), 0o644); err != nil {
+	fmt.Printf("==> [package] PE import audit passed for TRACE.exe (imports=%v, delayImports=%v)\n", peRep.Imports, peRep.DelayImports)
+	versionFile := build.VersionFile(info) + fmt.Sprintf("head=%s\nfingerprint=%s\ndirty=%t\n", binding.GitHeadSHA, binding.SourceFingerprint, binding.Dirty)
+	if err := os.WriteFile(filepath.Join(builtDir, "VERSION.txt"), []byte(versionFile), 0o644); err != nil {
 		return err
 	}
-	files := []string{"trace.exe", setup, "LICENSE", "THIRD-PARTY-NOTICES.txt", "VERSION.txt"}
+	files := []string{exeName, setup, "LICENSE", "THIRD-PARTY-NOTICES.txt", "VERSION.txt"}
 	sums, err := build.WriteSums(builtDir, "SHA256SUMS.txt", files)
 	if err != nil {
 		return err
 	}
-	dest := filepath.Join("dist", "trace-dev")
+	dest := filepath.Join("dist", "trace-local")
 	if err := build.PublishBundle(builtDir, dest, append(files, "SHA256SUMS.txt"), true); err != nil {
 		return err
 	}
@@ -204,16 +197,16 @@ func buildDev(now time.Time) error {
 	return nil
 }
 
-// installDev installs the package of dist/trace-dev on this machine and
-// writes artifacts/package/install-dev.json.
-func installDev(dir string) error {
+// installDesktop installs the package of dist/trace-local on this machine and
+// writes artifacts/package/install.json.
+func installDesktop(dir string, mobileAuto bool, abi string) error {
 	resultPath := filepath.FromSlash(installResultTo)
 	at := time.Now().UTC().Format(time.RFC3339)
-	binding, _ := build.ComputeSourceFingerprint(".")
+	var binding build.SourceBinding
 	skip := func(reason, guidance, version string) error {
-		fmt.Println("==> [install-dev] " + appdirs.SanitizeTerminalLine(guidance))
+		fmt.Println("==> [install] " + appdirs.SanitizeTerminalLine(guidance))
 		return writeInstallResult(resultPath, installResult{
-			Identity:          devIdentity,
+			Identity:          appIdentity,
 			Skipped:           true,
 			Reason:            nullableString(reason),
 			Guidance:          nullableString(guidance),
@@ -226,7 +219,7 @@ func installDev(dir string) error {
 	}
 	invalid := func(err error) error {
 		res := installResult{
-			Identity:          devIdentity,
+			Identity:          appIdentity,
 			Reason:            "package_invalid",
 			Error:             nullableString(err.Error()),
 			GitHeadSHA:        nullableString(binding.GitHeadSHA),
@@ -248,13 +241,19 @@ func installDev(dir string) error {
 	}
 	fields := build.ParseVersionFile(string(raw))
 	version := fields["version"]
-	if fields["channel"] != build.ChannelDev || version == "" {
-		return invalid(fmt.Errorf("%s/VERSION.txt is not a development package", dir))
+	if fields["channel"] != build.ChannelStable || version == "" {
+		return invalid(fmt.Errorf("%s/VERSION.txt is not a stable package", dir))
 	}
-	if _, err := build.VerifySums(dir, "SHA256SUMS.txt"); err != nil {
+	names, err := build.VerifySums(dir, "SHA256SUMS.txt")
+	if err != nil {
 		return invalid(fmt.Errorf("package in %s does not match SHA256SUMS.txt: %w", dir, err))
 	}
-	setup, err := filepath.Abs(filepath.Join(dir, build.SetupName(build.ChannelDev, version)))
+	setupName := build.SetupName(build.ChannelStable, version)
+	if !slices.Contains(names, setupName) || !slices.Contains(names, "VERSION.txt") || !slices.Contains(names, exeName) {
+		return invalid(errors.New("package manifest is incomplete"))
+	}
+	binding = build.SourceBinding{GitHeadSHA: fields["head"], SourceFingerprint: fields["fingerprint"], Dirty: fields["dirty"] == "true"}
+	setup, err := filepath.Abs(filepath.Join(dir, setupName))
 	if err != nil {
 		return invalid(err)
 	}
@@ -262,8 +261,9 @@ func installDev(dir string) error {
 	if err != nil {
 		return skip("unsupported_platform", err.Error()+"，跳过", version)
 	}
-	d := &devInstaller{
-		Setup: setup, Version: version, Registry: reg, Procs: procs, RunSetup: run,
+	d := &desktopInstaller{
+		LocalAppData: os.Getenv("LOCALAPPDATA"),
+		Setup:        setup, Version: version, Registry: reg, Procs: procs, RunSetup: run,
 		Now: time.Now, Sleep: time.Sleep, Timeout: quitTimeout, WindowWait: windowWait, WindowPoll: windowPoll,
 		SourceBinding: binding,
 		Logf:          func(format string, args ...any) { fmt.Printf(format+"\n", args...) },
@@ -276,7 +276,7 @@ func installDev(dir string) error {
 	case runErr != nil:
 		return runErr
 	case res.Skipped:
-		fmt.Println("==> [install-dev] " + string(res.Guidance))
+		fmt.Println("==> [install] " + string(res.Guidance))
 	default:
 		how := "已在托盘打开"
 		if res.InJob {
@@ -286,7 +286,10 @@ func installDev(dir string) error {
 		if res.FirstInstall {
 			from = "首次安装"
 		}
-		fmt.Printf("==> [install-dev] %s %s → %s，%s（%d ms）\n", devDisplayName, from, res.NewVersion, how, res.ElapsedMs)
+		fmt.Printf("==> [install] %s %s → %s，%s（%d ms）\n", displayName, from, res.NewVersion, how, res.ElapsedMs)
+		if mobileAuto {
+			autoStageMobile(time.Now(), abi, os.Stdout)
+		}
 	}
 	return nil
 }

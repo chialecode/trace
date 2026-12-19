@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+
+	"trace.invalid/trace/internal/testutil"
 )
 
 func TestSanitizeTerminalTextAndLine(t *testing.T) {
@@ -37,9 +39,7 @@ func TestSanitizeTerminalJSONEscapesDELAndC1(t *testing.T) {
 		Msg: "title \x1b[31m \x07 \x7f \u009b31m \u009d中文",
 	}
 	raw, err := json.Marshal(payload)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	safe := SanitizeTerminalJSON(raw)
 	s := string(safe)
 	for _, rawCtrl := range []string{"\x1b", "\x07", "\x7f", "\u009b", "\u009d"} {

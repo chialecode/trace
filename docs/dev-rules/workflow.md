@@ -15,7 +15,7 @@
 <a id="continuous-execution"></a>
 ### 1.1 什么时候找用户
 
-用户希望尽量少被打断。本地实现、调试、已选依赖安装、合成测试、文档同步、push、建 PR、低风险合并与开发版安装都由 Agent 连续完成，不逐项请示；进度更新只报告发现、结果和下一步，不用“是否继续”打断任务。
+用户希望尽量少被打断。本地实现、调试、已选依赖安装、合成测试、文档同步、push、建 PR、低风险合并与正式版安装都由 Agent 连续完成，不逐项请示；进度更新只报告发现、结果和下一步，不用“是否继续”打断任务。
 
 | 情况 | Agent 的处理 |
 | --- | --- |
@@ -46,15 +46,15 @@
 4. **提交**：Conventional Commits（`feat: …`、`fix(live): …`），每个提交 `git commit -s`。一个 PR 只做一件事；PR 合并时 squash 成一个提交，分支里提交几次都可以。
 5. **PR**：push 后建 PR，按模板写关联 issue、做了什么、验证（命令 / 结果 / 未运行项）、风险。PR 正文“验证”一节统一使用普通列表 `- `，不使用 `- [ ]` 任务勾选框（CI 状态由 GitHub Checks 原生跟踪，避免误留未完成任务列表；若显式创建人工待办勾选列表，合并前须通过 `gh pr edit` 将已完成项回填为 `- [x]` 或改为普通列表）。碰了高风险清单就加 `risk:high` 标签。
 6. **审查**：CI `repository-quality` 通过后，由干净上下文的审查者（新开的子代理，或交给另一个 Agent）按 [REVIEW](../../REVIEW.md) 审查完整改动；作者不能自己审自己。阻塞项修完再审。
-7. **审核前更新本机开发版与合并**：凡是需要用户审核或实测的 PR（尤其是 `risk:high` 或界面/行为改动），在请用户审核 PR **之前**先在干净的 PR 分支运行 `go run ./tools/package -install` 更新本机 `TRACE Dev` 供用户先测试，并将 `artifacts/package/install-dev.json` 回执摘要写进 PR 正文或 `Agent：` 评论。低风险且无需用户审核的 PR 由 Agent 在 CI 与独立审查通过后直接 `gh pr merge <号> --squash --match-head-commit <头提交>` 合并；`risk:high` 的 PR 保持打开，等用户测试并批准后再合并。不轮询长挂命令（如 `gh pr checks --watch`）。
-8. **合并后**：本地 `git switch main && git pull --ff-only`，运行[开发版自动安装](engineering.md#dev-install)使本机开发版与 `main` 保持同步；在 issue 或对话里报告结果与一个首选下一步。
+7. **审核前更新本机正式版与合并**：凡是需要用户审核或实测的 PR（尤其是 `risk:high` 或界面/行为改动），在请用户审核 PR **之前**先在干净的 PR 分支运行 `go run ./tools/package -install` 更新本机 `TRACE` 供用户先测试，并将 `artifacts/package/install.json` 回执摘要写进 PR 正文或 `Agent：` 评论。低风险且无需用户审核的 PR 由 Agent 在 CI 与独立审查通过后直接 `gh pr merge <号> --squash --match-head-commit <头提交>` 合并；`risk:high` 的 PR 保持打开，等用户测试并批准后再合并。不轮询长挂命令（如 `gh pr checks --watch`）。
+8. **合并后**：本地 `git switch main && git pull --ff-only`，运行[正式版自动安装](engineering.md#dev-install)使本机正式版与 `main` 保持同步；在 issue 或对话里报告结果与一个首选下一步。
 
 <a id="high-risk"></a>
 ### 2.1 高风险清单
 
 PR 只要碰到下列任一项就是高风险，加 `risk:high`，Agent 不自行合并：
 
-- 安装包、安装与卸载行为、开发版自动安装（`tools/package`、`tools/internal/build`、安装器配置、卸载项）；
+- 安装包、安装与卸载行为、正式版自动安装（`tools/package`、`tools/internal/build`、安装器配置、卸载项）；
 - 更新、签名、发布流程与密钥（应用内更新、签名校验、`tools/release`、`release.yml`、公钥）；
 - 数据文件结构与迁移、凭证存储与隔离（`internal/credential`、`subscriptions.json` 等的结构版本）；
 - 真实站点请求的额度、账本与停止条件（`internal/sitecheck`、`tools/actcheck`）；

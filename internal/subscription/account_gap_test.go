@@ -11,6 +11,7 @@ import (
 	"trace.invalid/trace/internal/settings"
 	"trace.invalid/trace/internal/site"
 	"trace.invalid/trace/internal/storage"
+	"trace.invalid/trace/internal/testutil"
 )
 
 // Accounts in one round are spaced by the configured interval (2s in
@@ -33,15 +34,11 @@ func TestCheckRoundSpacesAccountsByInterval(t *testing.T) {
 
 	tmp := t.TempDir()
 	db, _, _, err := storage.OpenSQLite(filepath.Join(tmp, "library.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer db.Close()
 	lib, _ := library.Open(db, filepath.Join(tmp, "cache"))
 	mgr, err := NewManager(db, lib, nil, client, settings.Default(filepath.Join(tmp, "cache")).Subscription, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	mgr.SetAccountInterval(gap)
 	for _, mid := range []int64{9101, 9102, 9103} {
 		if _, err := mgr.Upsert(Subscription{Mid: mid, Uname: "UP", Enabled: true, Scope: "dynamic"}); err != nil {

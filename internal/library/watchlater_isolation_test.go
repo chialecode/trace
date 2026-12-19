@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"trace.invalid/trace/internal/storage"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func TestWatchLaterTripleIsolationAndSkipDir(t *testing.T) {
@@ -15,27 +16,17 @@ func TestWatchLaterTripleIsolationAndSkipDir(t *testing.T) {
 	dataDir := filepath.Join(root, "data")
 	cacheDir := filepath.Join(root, "cache")
 	wlDir := filepath.Join(cacheDir, WatchLaterRootDirName)
-	if err := os.MkdirAll(dataDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(wlDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(dataDir, 0o700))
+	testutil.NoError(t, os.MkdirAll(wlDir, 0o700))
 
 	mainDB, _, _, err := storage.OpenSQLite(filepath.Join(dataDir, "library.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	t.Cleanup(func() { _ = mainDB.Close() })
 	mainStore, err := OpenWithDataDir(mainDB, cacheDir, dataDir)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	wlDB, _, _, err := storage.OpenSQLite(filepath.Join(dataDir, "watchlater.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	t.Cleanup(func() { _ = wlDB.Close() })
 	wlStore, err := OpenWithOptions(wlDB, wlDir, dataDir, OpenOptions{
 		ManifestFileName:       WatchLaterManifestName,
@@ -45,31 +36,23 @@ func TestWatchLaterTripleIsolationAndSkipDir(t *testing.T) {
 		SchemaVersion:          1,
 		SkipSchemaVersionStamp: true,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if err := storage.StampSQLiteSchema(wlDB, 1); err != nil {
 		t.Fatalf("StampSQLiteSchema watchlater.db: %v", err)
 	}
 
 	// Verify watchlater.db user_version stayed at 1 (not stamped to library.db's v2).
 	var ver int
-	if err := wlDB.QueryRow(`PRAGMA user_version`).Scan(&ver); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, wlDB.QueryRow(`PRAGMA user_version`).Scan(&ver))
 	if ver != 1 {
 		t.Fatalf("watchlater.db user_version = %d, want 1", ver)
 	}
 
 	// Save a real Watch-Later item: must write wl-item.json, NOT item.json.
 	wlItemDir := filepath.Join(wlDir, "bilibili", "1001", "videos", "BV1wlIso0001")
-	if err := os.MkdirAll(wlItemDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(wlItemDir, 0o700))
 	payload := []byte("synthetic-wl-video-bytes")
-	if err := os.WriteFile(filepath.Join(wlItemDir, "P01.mp4"), payload, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(filepath.Join(wlItemDir, "P01.mp4"), payload, 0o600))
 	savedWL, err := wlStore.SaveItem(wlItemDir, ItemMetadata{
 		Version: 1,
 		Site:    "bilibili",
@@ -96,12 +79,8 @@ func TestWatchLaterTripleIsolationAndSkipDir(t *testing.T) {
 
 	// Even if a rogue item.json exists inside <cacheDir>/watchlater/, mainStore MUST skip it.
 	rogueDir := filepath.Join(wlDir, "bilibili", "1001", "videos", "BV1wlRogue02")
-	if err := os.MkdirAll(rogueDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(rogueDir, "P01.mp4"), payload, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(rogueDir, 0o700))
+	testutil.NoError(t, os.WriteFile(filepath.Join(rogueDir, "P01.mp4"), payload, 0o600))
 	rawRogue, _ := json.Marshal(ItemMetadata{
 		Version: 1,
 		Site:    "bilibili",
@@ -112,18 +91,12 @@ func TestWatchLaterTripleIsolationAndSkipDir(t *testing.T) {
 		Author:  ItemAuthor{Site: "bilibili", Mid: 1001, UID: "1001", Name: "合成UP"},
 		Media:   []MediaFile{{Role: "video", Path: "P01.mp4", Bytes: int64(len(payload)), SHA256: testSHA256Hex(payload)}},
 	})
-	if err := os.WriteFile(filepath.Join(rogueDir, DefaultManifestFileName), rawRogue, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(filepath.Join(rogueDir, DefaultManifestFileName), rawRogue, 0o600))
 
 	// Save one legitimate main library item.
 	mainItemDir := filepath.Join(cacheDir, "bilibili", "2002", "videos", "BV1mainLib01")
-	if err := os.MkdirAll(mainItemDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(mainItemDir, "P01.mp4"), payload, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(mainItemDir, 0o700))
+	testutil.NoError(t, os.WriteFile(filepath.Join(mainItemDir, "P01.mp4"), payload, 0o600))
 	if _, err := mainStore.SaveItem(mainItemDir, ItemMetadata{
 		Version: 1,
 		Site:    "bilibili",
@@ -167,15 +140,9 @@ func TestWatchLaterTripleIsolationAndSkipDir(t *testing.T) {
 	// Verify dirHasAnyManifestNonLinkWithName skips <cacheDir>/watchlater/.
 	emptyCache := filepath.Join(root, "empty-cache-with-wl")
 	emptyWLItem := filepath.Join(emptyCache, WatchLaterRootDirName, "bilibili", "1001", "videos", "BV1onlyWL")
-	if err := os.MkdirAll(emptyWLItem, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(emptyWLItem, DefaultManifestFileName), rawRogue, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(emptyWLItem, WatchLaterManifestName), rawRogue, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(emptyWLItem, 0o700))
+	testutil.NoError(t, os.WriteFile(filepath.Join(emptyWLItem, DefaultManifestFileName), rawRogue, 0o600))
+	testutil.NoError(t, os.WriteFile(filepath.Join(emptyWLItem, WatchLaterManifestName), rawRogue, 0o600))
 	if hasM, err := dirHasAnyManifestNonLinkWithName(emptyCache, DefaultManifestFileName); err != nil || hasM {
 		t.Fatalf("dirHasAnyManifestNonLinkWithName = (%v, %v), want (false, nil)", hasM, err)
 	}

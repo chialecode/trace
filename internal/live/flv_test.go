@@ -21,6 +21,7 @@ import (
 	"trace.invalid/trace/internal/library"
 	"trace.invalid/trace/internal/settings"
 	"trace.invalid/trace/internal/storage"
+	"trace.invalid/trace/internal/testutil"
 )
 
 const (
@@ -766,9 +767,7 @@ func TestFLVVideoOnlyStreamWithoutUsableConfigHitsKeyframeDeadline(t *testing.T)
 	go func() { _, _ = pw.Write(fb.buf.Bytes()) }()
 
 	f, err := os.OpenFile(filepath.Join(t.TempDir(), "part-001.mp4.part"), os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0o600)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	t.Cleanup(func() { _ = f.Close() })
 	done := make(chan error, 1)
 	go func() {

@@ -19,6 +19,7 @@ import (
 
 	"trace.invalid/trace/internal/library"
 	"trace.invalid/trace/internal/site"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func TestDownloadRangeBlockedRedirectRotatesToHealthyCandidate(t *testing.T) {
@@ -58,9 +59,7 @@ func TestDownloadRangeBlockedRedirectRotatesToHealthyCandidate(t *testing.T) {
 		TargetID: "BV1redir0001",
 		ItemDir:  dir,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	n, _, err := mgr.downloadFileWithRange(
 		context.Background(),
@@ -119,9 +118,7 @@ func TestDownloadRangeAllBlockedRedirectsReturnsUnavailableAndSkipsSameHostRefre
 		TargetID: "BV1redir0002",
 		ItemDir:  dir,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	var refreshCalls atomic.Int32
 	_, _, err = mgr.downloadStreamWithRefresh(
@@ -183,9 +180,7 @@ func TestDownloadRangeZeroByteNetworkSkipsSameHostDifferentQueryRefresh(t *testi
 		TargetID: "BV1deadhost1",
 		ItemDir:  dir,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	var refreshCalls atomic.Int32
 	_, _, err = mgr.downloadStreamWithRefresh(
@@ -661,9 +656,7 @@ func TestDownloadRangeMixedRecoverableAndBlockedRedirectRefreshesAndResumes(t *t
 		mgr.SetBackoffScale(time.Millisecond)
 		dir := t.TempDir()
 		task, err := mgr.enqueueSingleTask(Task{Site: "bilibili", Kind: "video", TargetID: "BV1mix403a", ItemDir: dir})
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 
 		var refreshCalls atomic.Int32
 		n, _, err := mgr.downloadStreamWithRefresh(
@@ -709,9 +702,7 @@ func TestDownloadRangeMixedRecoverableAndBlockedRedirectRefreshesAndResumes(t *t
 		mgr.SetBackoffScale(time.Millisecond)
 		dir := t.TempDir()
 		task, err := mgr.enqueueSingleTask(Task{Site: "bilibili", Kind: "video", TargetID: "BV1mix503a", ItemDir: dir})
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 
 		var refreshCalls atomic.Int32
 		n, _, err := mgr.downloadStreamWithRefresh(
@@ -760,9 +751,7 @@ func TestDownloadRangeMixedRecoverableAndBlockedRedirectRefreshesAndResumes(t *t
 		mgr.SetBackoffScale(time.Millisecond)
 		dir := t.TempDir()
 		task, err := mgr.enqueueSingleTask(Task{Site: "bilibili", Kind: "video", TargetID: "BV1mid302a", ItemDir: dir})
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 
 		var refreshCalls atomic.Int32
 		finalPath := filepath.Join(dir, ".trace-P01.video-120-7.m4s")
@@ -803,9 +792,7 @@ func TestDownloadRangeDialTimePrivateIPBlockStopsImmediatelyWithoutRotation(t *t
 	mgr.SetBackoffScale(time.Millisecond)
 	dir := t.TempDir()
 	task, err := mgr.enqueueSingleTask(Task{Site: "bilibili", Kind: "video", TargetID: "BV1privip1", ItemDir: dir})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	spec := mgr.bilibiliRangeSpec()
 	spec.validateURL = nil

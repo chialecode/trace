@@ -17,6 +17,7 @@ import (
 	"trace.invalid/trace/internal/site"
 	"trace.invalid/trace/internal/storage"
 	"trace.invalid/trace/internal/subscription"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func seedEarlierSelfHealMarkersBeforeStory25(t *testing.T, dataDir string) {
@@ -54,18 +55,14 @@ func TestDouyinStory25BackfillPassSeedingExclusionsAndIdempotency(t *testing.T) 
 		CredentialsDir:  filepath.Join(dataDir, "credentials"),
 		LogsDir:         filepath.Join(dataDir, "logs"),
 	}
-	if err := appdirs.EnsureDirectories(loc); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, appdirs.EnsureDirectories(loc))
 	if _, _, _, err := settings.Open(filepath.Join(dataDir, "settings.json"), cacheDir); err != nil {
 		t.Fatal(err)
 	}
 	seedEarlierSelfHealMarkersBeforeStory25(t, dataDir)
 
 	db, _, _, err := storage.OpenSQLite(filepath.Join(dataDir, "library.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	libStore, err := library.OpenWithOptions(db, cacheDir, dataDir, library.OpenOptions{DeferSwapRecovery: true})
 	if err != nil {
 		db.Close()
@@ -96,9 +93,7 @@ func TestDouyinStory25BackfillPassSeedingExclusionsAndIdempotency(t *testing.T) 
 	saveDouyinItem := func(id, status string, skipAuto bool, missing []library.MissingRecord) library.ItemMetadata {
 		t.Helper()
 		dir := filepath.Join(cacheDir, "douyin", secUIDAuto, "videos", id)
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.MkdirAll(dir, 0o755))
 		skipVer := 0
 		if skipAuto {
 			skipVer = library.DouyinCacheStandardVersion
@@ -285,9 +280,7 @@ func TestDouyinStory25BackfillPassSeedingExclusionsAndIdempotency(t *testing.T) 
 
 	// Verify updates.db auto_task_id state directly.
 	uDB2, _, _, err := storage.OpenSQLite(filepath.Join(dataDir, "updates.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer uDB2.Close()
 	checkUpdateTaskID := func(uid, dynID, want string) {
 		t.Helper()
@@ -327,9 +320,7 @@ func TestDouyinStory25BackfillPassSeedingExclusionsAndIdempotency(t *testing.T) 
 
 	// 4. Second startup must NOT re-run one-time pass (even if a new failed task is added later).
 	db2, _, _, err := storage.OpenSQLite(filepath.Join(dataDir, "library.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if _, err := db2.Exec(`
 		INSERT INTO download_tasks (
 			task_id, site, kind, source, target_id, cid, page, title, part_title,
@@ -381,18 +372,14 @@ func TestDouyinStory25BackfillPassCancelSafeAndNonBlockingStartup(t *testing.T) 
 		CredentialsDir:  filepath.Join(dataDir, "credentials"),
 		LogsDir:         filepath.Join(dataDir, "logs"),
 	}
-	if err := appdirs.EnsureDirectories(loc); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, appdirs.EnsureDirectories(loc))
 	if _, _, _, err := settings.Open(filepath.Join(dataDir, "settings.json"), cacheDir); err != nil {
 		t.Fatal(err)
 	}
 	seedEarlierSelfHealMarkersBeforeStory25(t, dataDir)
 
 	db, _, _, err := storage.OpenSQLite(filepath.Join(dataDir, "library.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	libStore, err := library.OpenWithOptions(db, cacheDir, dataDir, library.OpenOptions{DeferSwapRecovery: true})
 	if err != nil {
 		db.Close()
@@ -407,9 +394,7 @@ func TestDouyinStory25BackfillPassCancelSafeAndNonBlockingStartup(t *testing.T) 
 	const partialID = "7300000000000002001"
 	const failedID = "7300000000000002002"
 	dir := filepath.Join(cacheDir, "douyin", secUID, "videos", partialID)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(dir, 0o755))
 	if _, err := libStore.SaveItemMetadataOnly(dir, library.ItemMetadata{
 		Version:  1,
 		ID:       "video:" + partialID,
@@ -485,13 +470,9 @@ func TestDouyinStory25BackfillPassCancelSafeAndNonBlockingStartup(t *testing.T) 
 
 	// Verify marker was NOT prematurely stamped on cancel.
 	rawSH, err := os.ReadFile(filepath.Join(dataDir, selfHealFileName))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	var shDoc selfHealFile
-	if err := json.Unmarshal(rawSH, &shDoc); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, json.Unmarshal(rawSH, &shDoc))
 	if _, ok := shDoc.Markers[selfHealMarkerDouyinStory25BackfillV1]; ok {
 		t.Fatalf("marker %q prematurely stamped after cancel", selfHealMarkerDouyinStory25BackfillV1)
 	}
@@ -533,18 +514,14 @@ func TestDouyinStory25BackfillPassCapsTaskRequeues(t *testing.T) {
 		CredentialsDir:  filepath.Join(dataDir, "credentials"),
 		LogsDir:         filepath.Join(dataDir, "logs"),
 	}
-	if err := appdirs.EnsureDirectories(loc); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, appdirs.EnsureDirectories(loc))
 	if _, _, _, err := settings.Open(filepath.Join(dataDir, "settings.json"), cacheDir); err != nil {
 		t.Fatal(err)
 	}
 	seedEarlierSelfHealMarkersBeforeStory25(t, dataDir)
 
 	db, _, _, err := storage.OpenSQLite(filepath.Join(dataDir, "library.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	libStore, err := library.OpenWithOptions(db, cacheDir, dataDir, library.OpenOptions{DeferSwapRecovery: true})
 	if err != nil {
 		db.Close()
@@ -582,15 +559,11 @@ func TestDouyinStory25BackfillPassCapsTaskRequeues(t *testing.T) {
 		Desktop:          NewMockDesktop(),
 		DisableBgWorkers: true,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer func() { _ = b.Close() }()
 	waitCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	if err := b.WaitBackgroundSelfHeal(waitCtx); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, b.WaitBackgroundSelfHeal(waitCtx))
 
 	rec, ok := b.selfHeal.marker(selfHealMarkerDouyinStory25BackfillV1)
 	if !ok {

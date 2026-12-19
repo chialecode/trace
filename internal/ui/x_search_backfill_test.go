@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"trace.invalid/trace/internal/service"
+	"trace.invalid/trace/internal/testutil"
 )
 
 // The X "帖子" tab "⋯" offers a purely manual search backfill: the entry opens a
@@ -39,9 +40,7 @@ func TestXUserPageManualSearchBackfillConfirmation(t *testing.T) {
 	tt.Frame()
 	tt.Frame()
 
-	if err := tt.Click("X主页更多"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("X主页更多"))
 	if err := tt.ChooseMenuItem("按日期搜索补全更早帖子…"); err != nil {
 		t.Fatalf("missing manual search backfill entry: %v", err)
 	}
@@ -60,9 +59,7 @@ func TestXUserPageManualSearchBackfillConfirmation(t *testing.T) {
 			t.Fatalf("confirmation missing %q", want)
 		}
 	}
-	if err := tt.Click("确认开始搜索补全"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("确认开始搜索补全"))
 	tt.Frame()
 	stub.mu.Lock()
 	reqs := append([]service.CacheQueueRequest(nil), stub.queuedReqs...)
@@ -78,9 +75,7 @@ func TestXUserPageManualSearchBackfillConfirmation(t *testing.T) {
 	stub.xUsers[uid].Protected = true
 	app.CurrentXUser.Protected = true
 	tt.Frame()
-	if err := tt.Click("X主页更多"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("X主页更多"))
 	if tt.HasText("按日期搜索补全更早帖子…") {
 		t.Fatal("protected account must not offer search backfill")
 	}

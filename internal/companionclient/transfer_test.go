@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"trace.invalid/trace/internal/companionapi"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func TestPinnedTLS13SessionResumptionPreservesPinning(t *testing.T) {
@@ -47,9 +48,7 @@ func TestPinnedTLS13SessionResumptionPreservesPinning(t *testing.T) {
 	defer srv2.Close()
 
 	tlsCfg, err := PinnedTLSConfig(fp1)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if tlsCfg.ClientSessionCache == nil {
 		t.Fatal("expected ClientSessionCache to be enabled")
 	}
@@ -111,7 +110,7 @@ func TestConnectStatusStaggeredRaceBeatsSlowPrimaryAddr(t *testing.T) {
 			Name:     "FastPC",
 			Version:  "0.2.0-dev",
 			Protocol: companionapi.ProtocolVersion,
-			Channel:  "dev",
+			Channel:  "stable",
 			LoggedIn: true,
 		})
 	}))
@@ -125,14 +124,12 @@ func TestConnectStatusStaggeredRaceBeatsSlowPrimaryAddr(t *testing.T) {
 	cli, err := NewClient(PairingRecord{
 		Node:     "node-race",
 		Name:     "FastPC",
-		Channel:  "dev",
+		Channel:  "stable",
 		FP:       fp,
 		Addrs:    []string{slowAddr, fastAddr},
 		LastAddr: slowAddr,
-	}, "tok-race", "0.2.0-dev", "dev")
-	if err != nil {
-		t.Fatal(err)
-	}
+	}, "tok-race", "0.2.0-dev", "stable")
+	testutil.NoError(t, err)
 	defer cli.Close()
 
 	start := time.Now()
@@ -188,14 +185,12 @@ func TestFetchBytesSingleflightCoalescingAndCancellation(t *testing.T) {
 	addr := strings.TrimPrefix(srv.URL, "https://")
 	cli, err := NewClient(PairingRecord{
 		Node:     "n1",
-		Channel:  "dev",
+		Channel:  "stable",
 		FP:       fp,
 		Addrs:    []string{addr},
 		LastAddr: addr,
-	}, "tok-sf", "0.2.0-dev", "dev")
-	if err != nil {
-		t.Fatal(err)
-	}
+	}, "tok-sf", "0.2.0-dev", "stable")
+	testutil.NoError(t, err)
 	defer cli.Close()
 
 	// 1. 6 concurrent callers for the same path -> exactly 1 upstream hit; partial cancel does not break peers.
@@ -271,10 +266,8 @@ func TestFetchBytesSingleflightCoalescingAndCancellation(t *testing.T) {
 	defer srv2.Close()
 
 	addr2 := strings.TrimPrefix(srv2.URL, "https://")
-	cli2, err := NewClient(PairingRecord{Node: "n2", Channel: "dev", FP: fp, Addrs: []string{addr2}, LastAddr: addr2}, "tok", "0.2.0-dev", "dev")
-	if err != nil {
-		t.Fatal(err)
-	}
+	cli2, err := NewClient(PairingRecord{Node: "n2", Channel: "stable", FP: fp, Addrs: []string{addr2}, LastAddr: addr2}, "tok", "0.2.0-dev", "stable")
+	testutil.NoError(t, err)
 	defer cli2.Close()
 
 	cctx, ccancel := context.WithCancel(context.Background())
@@ -357,10 +350,8 @@ func TestFetchBytesAndDoJSONRetryTransientJitterNotAuthOrPost(t *testing.T) {
 	defer srv.Close()
 
 	addr := strings.TrimPrefix(srv.URL, "https://")
-	cli, err := NewClient(PairingRecord{Node: "n1", Channel: "dev", FP: fp, Addrs: []string{addr}, LastAddr: addr}, "tok", "0.2.0-dev", "dev")
-	if err != nil {
-		t.Fatal(err)
-	}
+	cli, err := NewClient(PairingRecord{Node: "n1", Channel: "stable", FP: fp, Addrs: []string{addr}, LastAddr: addr}, "tok", "0.2.0-dev", "stable")
+	testutil.NoError(t, err)
 	defer cli.Close()
 
 	// 1. Truncated image response retries and recovers cleanly.
@@ -463,21 +454,15 @@ func TestMediaProxyMidStreamRangeResumeAndIfRangeSafety(t *testing.T) {
 	defer srv.Close()
 
 	pinned, err := PinnedHTTPClient(fp, 5*time.Second)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	proxy, err := NewMediaProxy(pinned, func() (string, string, string, string, bool) {
-		return srv.URL, wantToken, "0.2.0-dev", "dev", true
+		return srv.URL, wantToken, "0.2.0-dev", "stable", true
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer proxy.Close()
 
 	playURL, ticket, err := proxy.IssueTicket("bili:999", "P01.mp4")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer proxy.RevokeTicket(ticket)
 
 	// 1. Mid-stream drop at 128 KiB resumes transparently and delivers exact 512 KiB.
@@ -561,14 +546,12 @@ func TestDoJSONHeadWithPositiveContentLengthSucceedsWithoutRetry(t *testing.T) {
 	addr := strings.TrimPrefix(srv.URL, "https://")
 	cli, err := NewClient(PairingRecord{
 		Node:     "n-head",
-		Channel:  "dev",
+		Channel:  "stable",
 		FP:       fp,
 		Addrs:    []string{addr},
 		LastAddr: addr,
-	}, "tok-head", "0.2.0-dev", "dev")
-	if err != nil {
-		t.Fatal(err)
-	}
+	}, "tok-head", "0.2.0-dev", "stable")
+	testutil.NoError(t, err)
 	defer cli.Close()
 
 	if err := cli.DoJSON(context.Background(), http.MethodHead, "/api/v1/status", nil, nil); err != nil {
@@ -595,7 +578,7 @@ func BenchmarkMediaProxyStream4MiB(b *testing.B) {
 		b.Fatal(err)
 	}
 	proxy, err := NewMediaProxy(pinned, func() (string, string, string, string, bool) {
-		return srv.URL, "bench-token", "0.2.0-dev", "dev", true
+		return srv.URL, "bench-token", "0.2.0-dev", "stable", true
 	})
 	if err != nil {
 		b.Fatal(err)
@@ -637,11 +620,11 @@ func BenchmarkClientPooledConcurrentThumbFetch(b *testing.B) {
 	addr := strings.TrimPrefix(srv.URL, "https://")
 	c, err := NewClient(PairingRecord{
 		Node:     "bench-node",
-		Channel:  "dev",
+		Channel:  "stable",
 		FP:       fp,
 		Addrs:    []string{addr},
 		LastAddr: addr,
-	}, "bench-token", "0.2.0-dev", "dev")
+	}, "bench-token", "0.2.0-dev", "stable")
 	if err != nil {
 		b.Fatal(err)
 	}

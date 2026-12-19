@@ -9,36 +9,27 @@ import (
 
 	"trace.invalid/trace/internal/site"
 	"trace.invalid/trace/internal/storage"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func regressionStore(t *testing.T) *Store {
 	t.Helper()
 	dir := t.TempDir()
 	db, _, _, err := storage.OpenSQLite(filepath.Join(dir, "library.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	t.Cleanup(func() { _ = db.Close() })
 	store, err := OpenWithDataDir(db, filepath.Join(dir, "cache"), dir)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	return store
 }
 
 func regressionItem(t *testing.T, store *Store, id string) ItemMetadata {
 	t.Helper()
 	dir := filepath.Join(store.CacheDir(), id)
-	if err := os.MkdirAll(dir, 0700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "P01.mp4"), []byte("synthetic media"), 0600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(dir, 0700))
+	testutil.NoError(t, os.WriteFile(filepath.Join(dir, "P01.mp4"), []byte("synthetic media"), 0600))
 	item, err := store.SaveItem(dir, ItemMetadata{Site: "bilibili", Kind: "video", ID: id, Media: []MediaFile{{Role: "video", Path: "P01.mp4", Bytes: int64(len("synthetic media"))}}})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	return item
 }
 
@@ -47,9 +38,7 @@ func TestRebuildFailurePreservesRowsAwaitingStaleCleanup(t *testing.T) {
 	store := regressionStore(t)
 	regressionItem(t, store, "BV1xx411c7mD")
 	stale := regressionItem(t, store, "BV17x411w7KC")
-	if err := os.Remove(filepath.Join(stale.ItemDir, "item.json")); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.Remove(filepath.Join(stale.ItemDir, "item.json")))
 	if _, err := store.db.Exec(`CREATE TEMP TRIGGER fail_reindex BEFORE UPDATE ON library_items BEGIN SELECT RAISE(ABORT, 'synthetic index failure'); END`); err != nil {
 		t.Fatal(err)
 	}
@@ -67,9 +56,7 @@ func TestUnreadableDeletionLedgerStopsMutation(t *testing.T) {
 	store := regressionStore(t)
 	item := regressionItem(t, store, "BV1xx411c7mD")
 	broken := []byte("{corrupt pending deletion")
-	if err := os.WriteFile(store.pendingDeletesPath, broken, 0600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(store.pendingDeletesPath, broken, 0600))
 	if _, err := store.Delete(item.ItemKey); err == nil {
 		t.Fatal("delete replaced corrupt ledger")
 	}
@@ -109,9 +96,7 @@ func TestMigrationPersistsSettingsBeforeRemovingOriginals(t *testing.T) {
 	store := regressionStore(t)
 	item := regressionItem(t, store, "BV1xx411c7mD")
 	oldRoot, dest := store.CacheDir(), filepath.Join(t.TempDir(), "destination")
-	if err := os.WriteFile(filepath.Join(item.ItemDir, "personal.txt"), []byte("keep"), 0600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(filepath.Join(item.ItemDir, "personal.txt"), []byte("keep"), 0600))
 	if _, err := store.MigrateCacheDirWithPersistence(dest, true, func() error { return errors.New("synthetic settings failure") }); err == nil {
 		t.Fatal("settings failure was hidden")
 	}
@@ -132,13 +117,9 @@ func TestSaveItemPreservesUnclaimedManifest(t *testing.T) {
 	t.Parallel()
 	store := regressionStore(t)
 	dir := filepath.Join(store.CacheDir(), "unclaimed")
-	if err := os.MkdirAll(dir, 0700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(dir, 0700))
 	path := filepath.Join(dir, "item.json")
-	if err := os.WriteFile(path, []byte("personal data"), 0600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(path, []byte("personal data"), 0600))
 	if _, err := store.SaveItem(dir, ItemMetadata{Site: "bilibili", Kind: "dynamic", ID: "123"}); err == nil {
 		t.Fatal("unclaimed manifest was replaced")
 	}

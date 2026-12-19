@@ -16,14 +16,13 @@ import (
 	"trace.invalid/trace/internal/library"
 	"trace.invalid/trace/internal/site/bilibili"
 	"trace.invalid/trace/internal/subscription"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func TestLegacyMultiPartFirstSettingCachesAllPartsAndOmitsFieldOnSave(t *testing.T) {
 	t.Parallel()
 	loc := testLocations(t)
-	if err := os.MkdirAll(loc.DataDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(loc.DataDir, 0o700))
 
 	// Pre-seed a legacy v1 settings.json that explicitly chose multiPart="first"
 	// both at top-level and nested under download (pre-DEC-105).
@@ -45,9 +44,7 @@ func TestLegacyMultiPartFirstSettingCachesAllPartsAndOmitsFieldOnSave(t *testing
   }
 }`
 	settingsPath := filepath.Join(loc.DataDir, "settings.json")
-	if err := os.WriteFile(settingsPath, []byte(legacySettings), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(settingsPath, []byte(legacySettings), 0o600))
 
 	vBytes, err := download.BuildSyntheticVideoM4S(60, 30)
 	if err != nil {
@@ -157,9 +154,7 @@ func TestLegacyMultiPartFirstSettingCachesAllPartsAndOmitsFieldOnSave(t *testing
 
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	if err := b.dl.Start(ctx); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, b.dl.Start(ctx))
 	seedBiliLogin(t, b)
 
 	// 1. Direct video cache with empty Pages must enqueue and cache ALL parts (P1 & P2).
@@ -237,9 +232,7 @@ func TestLegacyMultiPartFirstSettingCachesAllPartsAndOmitsFieldOnSave(t *testing
 		t.Fatalf("SubscriptionSnapshot: %v", err)
 	}
 	snapRaw, err := json.Marshal(snap)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if strings.Contains(string(snapRaw), "multiPart") {
 		t.Fatalf("SubscriptionSnapshot must not emit multiPart: %s", string(snapRaw))
 	}
@@ -259,9 +252,7 @@ func TestLegacyMultiPartFirstSettingCachesAllPartsAndOmitsFieldOnSave(t *testing
 
 	// 5. Re-saved settings.json on disk must not contain legacy multiPart key and keeps version=1.
 	savedRaw, err := os.ReadFile(settingsPath)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if strings.Contains(string(savedRaw), "multiPart") {
 		t.Fatalf("resaved settings.json still contains multiPart:\n%s", string(savedRaw))
 	}

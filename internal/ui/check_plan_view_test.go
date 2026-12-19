@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"trace.invalid/trace/internal/subscription"
+	"trace.invalid/trace/internal/testutil"
 )
 
 // 订阅 › 检查计划 lists each subscribed account with its last update check
@@ -48,16 +49,12 @@ func TestSubscriptionsCheckPlanSection(t *testing.T) {
 	}
 
 	// Verify switching away and back via the Subscriptions context sidebar item.
-	if err := tt.Click("订阅侧栏：全部账号"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("订阅侧栏：全部账号"))
 	tt.Frame()
 	if !app.SubAccountsOpen || app.SubChecksOpen {
 		t.Fatalf("expected SubAccountsOpen after clicking 全部账号, got accounts=%v checks=%v", app.SubAccountsOpen, app.SubChecksOpen)
 	}
-	if err := tt.Click("订阅侧栏：检查计划"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("订阅侧栏：检查计划"))
 	settle(tt, 2)
 	if !app.SubChecksOpen || app.SubDetailOpen || app.SubAccountsOpen {
 		t.Fatalf("expected SubChecksOpen after sidebar click, got checks=%v detail=%v accounts=%v", app.SubChecksOpen, app.SubDetailOpen, app.SubAccountsOpen)
@@ -87,9 +84,7 @@ func TestSubscriptionsCheckPlanSection(t *testing.T) {
 	if _, ok := tt.Find("检查计划：检查全部"); !ok {
 		t.Error("no 检查全部 button")
 	}
-	if err := tt.Click("检查计划：立即检查 bilibili:5002"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("检查计划：立即检查 bilibili:5002"))
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) && app.isPending("check-updates") {
 		settle(tt, 1)

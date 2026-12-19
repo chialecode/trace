@@ -7,6 +7,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"trace.invalid/trace/internal/testutil"
 	"trace.invalid/trace/internal/ui"
 	"github.com/egoist/mygo"
 )
@@ -73,9 +74,7 @@ func TestShellFileDialogQuietAndClosedGuards(t *testing.T) {
 func TestShellFileDialogInteractiveOptionsAndDefaultPaths(t *testing.T) {
 	tmpDir := t.TempDir()
 	existingFile := filepath.Join(tmpDir, "subs.json")
-	if err := os.WriteFile(existingFile, []byte("{}"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(existingFile, []byte("{}"), 0o600))
 
 	var gotOpen mygo.OpenDialogOptions
 	var gotSave mygo.SaveDialogOptions

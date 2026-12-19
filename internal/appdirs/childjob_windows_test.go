@@ -15,6 +15,8 @@ import (
 	"unsafe"
 
 	"golang.org/x/sys/windows"
+
+	"trace.invalid/trace/internal/testutil"
 )
 
 // TestChildJobHelperProcess acts as a controlled subprocess target for the
@@ -52,9 +54,7 @@ func TestBuildWindowsCommandLineRoundTrip(t *testing.T) {
 	}
 	cmdLine := buildWindowsCommandLine(argv)
 	ptr, err := windows.UTF16PtrFromString(cmdLine)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	var argc int32
 	parsedPtr, err := windows.CommandLineToArgv(ptr, &argc)
 	if err != nil {

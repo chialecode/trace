@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"slices"
 	"testing"
+
+	"trace.invalid/trace/internal/testutil"
 )
 
 func TestV2PathsAndCapabilities(t *testing.T) {
@@ -43,13 +45,9 @@ func TestV2DTORoundTrip(t *testing.T) {
 	// 1. Explicit empty tags ([]string{}) vs omitted tags (nil with preset).
 	emptyReq := UpdateSubscriptionTagsRequest{Tags: []string{}}
 	rawEmpty, err := json.Marshal(emptyReq)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	var decEmpty UpdateSubscriptionTagsRequest
-	if err := json.Unmarshal(rawEmpty, &decEmpty); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, json.Unmarshal(rawEmpty, &decEmpty))
 	if decEmpty.Tags == nil || len(decEmpty.Tags) != 0 {
 		t.Fatalf("empty tags should decode as non-nil empty slice, got %#v (raw=%s)", decEmpty.Tags, rawEmpty)
 	}
@@ -57,13 +55,9 @@ func TestV2DTORoundTrip(t *testing.T) {
 	autoRec := true
 	presetReq := UpdateSubscriptionTagsRequest{Preset: PresetFullArchive, AutoRecord: &autoRec}
 	rawPreset, err := json.Marshal(presetReq)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	var decPreset UpdateSubscriptionTagsRequest
-	if err := json.Unmarshal(rawPreset, &decPreset); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, json.Unmarshal(rawPreset, &decPreset))
 	if decPreset.Tags != nil || decPreset.Preset != PresetFullArchive || decPreset.AutoRecord == nil || !*decPreset.AutoRecord {
 		t.Fatalf("preset decode mismatch: %+v", decPreset)
 	}
@@ -84,13 +78,9 @@ func TestV2DTORoundTrip(t *testing.T) {
 		},
 	}
 	rawPart, err := json.Marshal(part)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	var decPart VideoPartDTO
-	if err := json.Unmarshal(rawPart, &decPart); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, json.Unmarshal(rawPart, &decPart))
 	if decPart.DanmakuRelPath != "P01.danmaku.xml" || len(decPart.Subtitles) != 1 || len(decPart.Chapters) != 2 {
 		t.Fatalf("VideoPartDTO round-trip mismatch: %+v", decPart)
 	}
@@ -104,13 +94,9 @@ func TestV2DTORoundTrip(t *testing.T) {
 		PartBytes:        4096,
 	}
 	rawRec, err := json.Marshal(rec)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	var decRec LiveRecordingDTO
-	if err := json.Unmarshal(rawRec, &decRec); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, json.Unmarshal(rawRec, &decRec))
 	if !decRec.PreviewAvailable || decRec.PartIndex != 2 || decRec.PartBytes != 4096 {
 		t.Fatalf("LiveRecordingDTO round-trip mismatch: %+v", decRec)
 	}

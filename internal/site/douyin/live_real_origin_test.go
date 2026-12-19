@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"trace.invalid/trace/internal/site"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func TestStripOnlyAudioParamKeepsSignedQueryVerbatim(t *testing.T) {
@@ -38,9 +39,7 @@ func TestSelectFLVOffersRealOriginFromAudioOnlyURLs(t *testing.T) {
 		"flv_pull_url": {"AO": "https://pull-flv-f11.douyincdn.com/stage/s.flv?expire=1999&sign=a&only_audio=1"}
 	}`
 	var stream rawLiveStreamURL
-	if err := json.Unmarshal([]byte(raw), &stream); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, json.Unmarshal([]byte(raw), &stream))
 	plan, err := selectFLVFromStreamURL(&stream, []string{"avc", "hevc"}, mediaSpec, false)
 	if err != nil {
 		t.Fatalf("selectFLVFromStreamURL: %v", err)
@@ -67,9 +66,7 @@ func TestSelectFLVOffersRealOriginFromAudioOnlyURLs(t *testing.T) {
 	// Without any ao URL there is no candidate, and the plan stays as before.
 	noAO := `{"flv_pull_url": {"ORIGIN": "https://pull-flv-f11.douyincdn.com/stage/s_or4.flv?sign=o"}}`
 	var stream2 rawLiveStreamURL
-	if err := json.Unmarshal([]byte(noAO), &stream2); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, json.Unmarshal([]byte(noAO), &stream2))
 	plan2, err := selectFLVFromStreamURL(&stream2, nil, mediaSpec, false)
 	if err != nil || plan2.RealOrigin != nil {
 		t.Fatalf("no-ao plan: %+v err=%v", plan2, err)
@@ -79,9 +76,7 @@ func TestSelectFLVOffersRealOriginFromAudioOnlyURLs(t *testing.T) {
 	// as served (only_audio=1 kept) in audio-only mode, never as real_origin.
 	aoOnly := `{"flv_pull_url": {"AO": "https://pull-flv-f11.douyincdn.com/stage/s.flv?only_audio=1"}}`
 	var stream3 rawLiveStreamURL
-	if err := json.Unmarshal([]byte(aoOnly), &stream3); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, json.Unmarshal([]byte(aoOnly), &stream3))
 	plan3, err := selectFLVFromStreamURL(&stream3, nil, mediaSpec, false)
 	if err != nil || !plan3.AudioOnly || plan3.RealOrigin != nil || plan3.Status != site.LiveStateAudioOnly ||
 		!slices.Equal(plan3.URLs, []string{"https://pull-flv-f11.douyincdn.com/stage/s.flv?only_audio=1"}) {

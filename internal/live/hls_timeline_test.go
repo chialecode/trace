@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"trace.invalid/trace/internal/library"
+	"trace.invalid/trace/internal/testutil"
 )
 
 // A Bilibili HLS part converts even when the EXTINF sum the recorder kept
@@ -25,9 +26,7 @@ func TestRecoveryAcceptsEXTINFDriftAndClearsConvertFailed(t *testing.T) {
 	session := regressionLiveSession(t, lib)
 	raw := append(append([]byte(nil), init...), fragment...)
 	part := filepath.Join(session.itemDir, "part-001.mp4.part")
-	if err := os.WriteFile(part, raw, 0600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(part, raw, 0600))
 	session.itemMeta.Live.PendingFile, session.itemMeta.Live.PendingBytes, session.itemMeta.Live.PendingDuration = "part-001.mp4.part", int64(len(raw)), 1.6
 	session.itemMeta.Live.Incidents = []library.LiveIncident{
 		{Kind: library.LiveIncidentConvertFailed, At: "2026-11-15T15:34:32Z", Part: "part-001.mp4.part", Count: 1, Reason: "直播录像转换失败：直播录像轨道或时长校验失败"},
@@ -84,9 +83,7 @@ func TestHLSSequenceResetIsNotLostSegments(t *testing.T) {
 				session.wroteMedia = false
 				_, err = mgr.recordHLSSegment(context.Background(), session, []string{base + "/index"}, filepath.Join(session.itemDir, "part-002.mp4.part"), true)
 			}
-			if err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, err)
 			lost := 0
 			for _, inc := range session.incidents {
 				if inc.Kind == library.LiveIncidentLostSegments {
@@ -300,9 +297,7 @@ func TestResumedHLSStartRecordingSequenceRebaseNotLostSegments(t *testing.T) {
 			// Seed an existing finalized Session #1 item.json on disk for the same broadcast.
 			sessionID := fmt.Sprintf("%d:%d", roomID, liveSince)
 			itemDir := filepath.Join(lib.CacheDir(), "bilibili", "1001", "lives", fmt.Sprintf("%d-%d", roomID, liveSince))
-			if err := os.MkdirAll(itemDir, 0o700); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, os.MkdirAll(itemDir, 0o700))
 			seedLastSeqAt := ""
 			if tc.lastSeqAt > 0 {
 				seedLastSeqAt = now.Add(-tc.lastSeqAt).Format(time.RFC3339Nano)

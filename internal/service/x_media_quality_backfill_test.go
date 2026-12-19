@@ -15,15 +15,14 @@ import (
 	"trace.invalid/trace/internal/library"
 	"trace.invalid/trace/internal/site"
 	"trace.invalid/trace/internal/site/x"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func TestXMediaQualityPlannerRTQuoteArticleThreadQuotesAndUnifiedLabels(t *testing.T) {
 	t.Parallel()
 	loc := testLocations(t)
 	b, err := NewBackend(Options{Locations: loc, Desktop: NewMockDesktop(), DisableBgWorkers: true})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer func() { _ = b.Close() }()
 
 	// 1. Quote Tweet of an X Article extracts originPost.Article while preserving quote author's commentary.
@@ -190,9 +189,7 @@ func TestXMediaQualityV4BackfillDetectionAndNoFalseConflicts(t *testing.T) {
 	t.Parallel()
 	loc := testLocations(t)
 	b, err := NewBackend(Options{Locations: loc, Desktop: NewMockDesktop(), DisableBgWorkers: true})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer func() { _ = b.Close() }()
 
 	if library.XCacheStandardVersion != 5 {
@@ -203,26 +200,20 @@ func TestXMediaQualityV4BackfillDetectionAndNoFalseConflicts(t *testing.T) {
 	dirV4 := filepath.Join(b.lib.CacheDir(), "x", "9201", "posts", "1909800000000000001")
 	dirV5 := filepath.Join(b.lib.CacheDir(), "x", "9201", "posts", "1909800000000000002")
 	for _, d := range []string{dirV4, dirV5} {
-		if err := os.MkdirAll(d, 0o700); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.MkdirAll(d, 0o700))
 	}
 	metaV4, err := b.lib.SaveItem(dirV4, library.ItemMetadata{
 		Version: 1, ID: "dynamic:1909800000000000001", Site: "x", Kind: "dynamic", Status: "complete",
 		Title: "V4 item", Text: "V4 item", CacheStandardVersion: 4,
 		Author: library.ItemAuthor{Site: "x", UID: "9201", UniqueID: "x9201", Name: "X9201"},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	_, err = b.lib.SaveItem(dirV5, library.ItemMetadata{
 		Version: 1, ID: "dynamic:1909800000000000002", Site: "x", Kind: "dynamic", Status: "complete",
 		Title: "V5 item", Text: "V5 item", CacheStandardVersion: 5,
 		Author: library.ItemAuthor{Site: "x", UID: "9201", UniqueID: "x9201", Name: "X9201"},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	cands, err := b.scanSiteBackfillCandidates(site.X, nil)
 	if err != nil || len(cands) != 1 || cands[0].ItemKey != metaV4.ItemKey {
 		t.Fatalf("scanSiteBackfillCandidates(X) = (%d, %v), want only %s", len(cands), err, metaV4.ItemKey)
@@ -446,9 +437,7 @@ func TestXArticlePlannerAndDTOSkipEmptyVideoBlocksAndPreserveCaptions(t *testing
 	t.Parallel()
 	loc := testLocations(t)
 	b, err := NewBackend(Options{Locations: loc, Desktop: NewMockDesktop(), DisableBgWorkers: true})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer func() { _ = b.Close() }()
 
 	vid1 := x.MediaItem{
@@ -545,9 +534,7 @@ func TestXInspectDeferredV5BlindSpotsAndNominalBitrateNonLoop(t *testing.T) {
 	t.Parallel()
 	loc := testLocations(t)
 	b, err := NewBackend(Options{Locations: loc, Desktop: NewMockDesktop(), DisableBgWorkers: true})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer func() { _ = b.Close() }()
 
 	smallJPG := synthJPEGBytes(t, 320, 240)
@@ -564,9 +551,7 @@ func TestXInspectDeferredV5BlindSpotsAndNominalBitrateNonLoop(t *testing.T) {
 		Media:     []library.MediaFile{photoMF},
 		NotePages: []library.NotePageRecord{{Index: 1, Kind: "image", MediaID: "3_p9301", Image: "images/01.jpg", Width: 1280, Height: 960}},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	photoRemote := x.Post{
 		ID: "1909900000000000001", Text: "Lied photo dims",
 		Author: x.AuthorSummary{RestID: "9301", ScreenName: "x9301"},
@@ -589,9 +574,7 @@ func TestXInspectDeferredV5BlindSpotsAndNominalBitrateNonLoop(t *testing.T) {
 		Media:     []library.MediaFile{photoOKMF},
 		NotePages: []library.NotePageRecord{{Index: 1, Kind: "image", MediaID: "3_p9302", Image: "images/01.jpg", Width: 0, Height: 0}},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	photoOKRemote := x.Post{
 		ID: "1909900000000000002", Text: "Stale photo dims",
 		Author: x.AuthorSummary{RestID: "9301", ScreenName: "x9301"},
@@ -628,9 +611,7 @@ func TestXInspectDeferredV5BlindSpotsAndNominalBitrateNonLoop(t *testing.T) {
 			MediaID: "7_sv9303", File: "video.mp4", Width: 1280, Height: 720, Bitrate: 2176000,
 		},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	svRemote := x.Post{
 		ID: "1909900000000000003", Text: "Single video",
 		Author: x.AuthorSummary{RestID: "9301", ScreenName: "x9301"},
@@ -674,9 +655,7 @@ func TestXInspectDeferredV5BlindSpotsAndNominalBitrateNonLoop(t *testing.T) {
 			{Index: 2, Kind: "video", MediaID: "7_v9304", Cover: "images/02.jpg", Video: "images/02.mp4", Width: 1280, Height: 720, Duration: 2, VideoInfo: nil},
 		},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	// Remote with NO covers so we specifically test legacy VideoInfo == nil!
 	mxRemoteNoCov := x.Post{
 		ID: "1909900000000000004", Text: "Mixed post nil VideoInfo",
@@ -738,9 +717,7 @@ func TestXInspectDeferredV5BlindSpotsAndNominalBitrateNonLoop(t *testing.T) {
 			},
 		},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	artRemote := x.Post{
 		ID: "1909900000000000005", Text: "Essay text",
 		Author: x.AuthorSummary{RestID: "9301", ScreenName: "x9301"},
@@ -866,9 +843,7 @@ func TestXBackfillV4ToV5EndToEndUpgradeAndConvergence(t *testing.T) {
 		Media:     []library.MediaFile{mf1},
 		NotePages: []library.NotePageRecord{{Index: 1, Kind: "image", MediaID: "3_bf1", Image: "images/01.jpg", Width: 1280, Height: 960}},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	dir2 := filepath.Join(h.backend.lib.CacheDir(), "x", synthXCreatorRestID, "posts", videoID)
 	cov2 := writeVerifiedLocalFile(t, dir2, "cover.jpg", smallJPG, "cover", 1280, 720, 0)
@@ -884,9 +859,7 @@ func TestXBackfillV4ToV5EndToEndUpgradeAndConvergence(t *testing.T) {
 			Codec: "avc", Width: 1280, Height: 720, Bitrate: 2176000,
 		},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	dir3 := filepath.Join(h.backend.lib.CacheDir(), "x", synthXCreatorRestID, "posts", tier0ID)
 	mf3 := writeVerifiedLocalFile(t, dir3, "images/01.jpg", fullJPG, "image", 0, 0, 0)
@@ -898,9 +871,7 @@ func TestXBackfillV4ToV5EndToEndUpgradeAndConvergence(t *testing.T) {
 		Media:     []library.MediaFile{mf3},
 		NotePages: []library.NotePageRecord{{Index: 1, Kind: "image", MediaID: "3_bf3", Image: "images/01.jpg", Width: 0, Height: 0}},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	// Offline scan discovers all 3 v4 items.
 	cands, err := h.backend.scanSiteBackfillCandidates(site.X, nil)
@@ -988,9 +959,7 @@ func TestBuildXWorkPlanFromPostNestedOriginMedia(t *testing.T) {
 	t.Parallel()
 	loc := testLocations(t)
 	b, err := NewBackend(Options{Locations: loc, Desktop: NewMockDesktop(), DisableBgWorkers: true})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer func() { _ = b.Close() }()
 
 	// 1. RT -> Quote with media on both middle and inner: Pages preserve FromNestedOrigin accurately.

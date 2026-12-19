@@ -9,6 +9,7 @@ import (
 	"trace.invalid/trace/internal/live"
 	"trace.invalid/trace/internal/service"
 	"trace.invalid/trace/internal/subscription"
+	"trace.invalid/trace/internal/testutil"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -60,15 +61,11 @@ func TestRailSubscriptionOmitsPassiveLiveDotAndKeepsProactiveIndicators(t *testi
 		{Site: "bilibili", UID: "7701", Name: "直播创作者B"},
 		{Site: "douyin", UID: "MS4wLjABAAAA_live_creator", Name: "直播创作者D"},
 	}, subscription.SubRules{})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	unreadSub, err := app.backend.CreateSubscription("未读创作者", "", []subscription.AccountRef{
 		{Site: "bilibili", UID: "1001", Name: "UP1"},
 	}, subscription.SubRules{})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	st := app.backend.GetUIState()
 	st.HomeSeen = map[string]int64{"sub:" + unreadSub.ID: 1}
 	_, _ = app.backend.UpdateUIState(st)

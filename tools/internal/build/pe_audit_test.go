@@ -7,6 +7,8 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"trace.invalid/trace/internal/testutil"
 )
 
 type syntheticPEOpts struct {
@@ -276,9 +278,7 @@ func TestAuditPEImportsCurrentGoBinaryOnWindows(t *testing.T) {
 		t.Skip("PE self-binary test runs on Windows")
 	}
 	exe, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	rep, err := AuditPEImports(exe)
 	if err != nil {
 		t.Fatalf("AuditPEImports(%s): %v", exe, err)

@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"trace.invalid/trace/internal/storage"
+	"trace.invalid/trace/internal/testutil"
 )
 
 // Deleting a creator's last item removes the emptied kind and author folders
@@ -15,28 +16,18 @@ func TestDeletingTheLastItemRemovesTheEmptyAuthorFolder(t *testing.T) {
 	t.Parallel()
 	tmp := t.TempDir()
 	db, _, _, err := storage.OpenSQLite(filepath.Join(tmp, "library.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer db.Close()
 	cacheDir := filepath.Join(tmp, "cache")
 	store, err := OpenWithDataDir(db, cacheDir, tmp)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	save := func(author, kind, id string, extra string) string {
 		t.Helper()
 		dir := filepath.Join(cacheDir, "bilibili", author, kind+"s", id)
-		if err := os.MkdirAll(filepath.Join(dir, "images"), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(dir, "images", "01.jpg"), []byte("jpg"), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.MkdirAll(filepath.Join(dir, "images"), 0o700))
+		testutil.NoError(t, os.WriteFile(filepath.Join(dir, "images", "01.jpg"), []byte("jpg"), 0o600))
 		if extra != "" {
-			if err := os.WriteFile(filepath.Join(dir, extra), []byte("mine"), 0o600); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, os.WriteFile(filepath.Join(dir, extra), []byte("mine"), 0o600))
 		}
 		if _, err := store.SaveItem(dir, ItemMetadata{
 			Version: 1, ID: id, Site: "bilibili", Kind: kind, Status: "complete",

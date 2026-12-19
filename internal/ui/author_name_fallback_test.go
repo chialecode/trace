@@ -10,6 +10,7 @@ import (
 	"trace.invalid/trace/internal/live"
 	"trace.invalid/trace/internal/service"
 	"trace.invalid/trace/internal/subscription"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func TestUIAuthorDisplayFallbackAcrossViews(t *testing.T) {
@@ -53,12 +54,8 @@ func TestUIAuthorDisplayFallbackAcrossViews(t *testing.T) {
 
 	// 2. Home feed card with cached library item whose Author.Name is real (unsubscribed uid 710003) prefers libPtr.
 	libDir := filepath.Join(rawBackend.LibraryStore().CacheDir(), "bilibili", "710003", "lives", "71030-1794061000")
-	if err := os.MkdirAll(libDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(libDir, "part-001.mp4"), []byte("synth"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(libDir, 0o700))
+	testutil.NoError(t, os.WriteFile(filepath.Join(libDir, "part-001.mp4"), []byte("synth"), 0o600))
 	savedLib, err := rawBackend.LibraryStore().SaveLiveItem(libDir, library.ItemMetadata{
 		Version: 1, ID: "live:71030:1794061000", Site: "bilibili", Kind: "live", Status: "complete",
 		Title: "库内已修复录像", PubTs: 1794061000,

@@ -12,6 +12,7 @@ import (
 	"trace.invalid/trace/internal/download"
 	"trace.invalid/trace/internal/library"
 	"trace.invalid/trace/internal/service"
+	"trace.invalid/trace/internal/testutil"
 )
 
 type capturedLocalVideoCacheBackend struct {
@@ -66,9 +67,7 @@ func TestCachedVideoDetailRequestsFreshMetadataAndKeepsKnownMissingPages(t *test
 	if _, found := tt.Find("选择分P 2"); !found {
 		t.Fatal("online /video detail omitted a known missing part")
 	}
-	if err := tt.Click("缓存视频"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("缓存视频"))
 	if backend.request == nil || backend.request.Detail != nil || backend.request.BVID != item.RawID || len(backend.request.Pages) != 2 {
 		t.Fatalf("cached detail supplied incomplete offline metadata or omitted missing pages: %+v", backend.request)
 	}
@@ -78,22 +77,14 @@ func seedLibraryControlItem(t *testing.T, app *App, item library.ItemMetadata) l
 	t.Helper()
 	lib := app.backend.(*service.Backend).LibraryStore()
 	dir := filepath.Join(lib.CacheDir(), item.Kind, item.ID)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(dir, 0o700))
 	for _, media := range item.Media {
 		path := filepath.Join(dir, filepath.FromSlash(media.Path))
-		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(path, []byte("synthetic media"), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
+		testutil.NoError(t, os.WriteFile(path, []byte("synthetic media"), 0o600))
 	}
 	saved, err := lib.SaveItem(dir, item)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	return saved
 }
 
@@ -264,9 +255,7 @@ func TestHistoryClearFailureKeepsConfirmationAndReportsError(t *testing.T) {
 	app.backend = historyClearFailureBackend{app.backend}
 	app.HistoryClearConfirmOpen = true
 	tt := newTestTester(app.View, 1000, 860)
-	if err := tt.Click("确认清空历史"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("确认清空历史"))
 	if app.BannerError == "" || !app.HistoryClearConfirmOpen || len(app.HistoryItems) == 0 {
 		t.Fatal("failed history clear hid the error, dismissed confirmation or lost entries")
 	}

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"trace.invalid/trace/internal/service"
+	"trace.invalid/trace/internal/testutil"
 )
 
 type runtimeLogsBackend struct {
@@ -36,9 +37,7 @@ func TestRuntimeLogsRefreshOncePerSecondAndShowReadFailures(t *testing.T) {
 	app.backend = backend
 	app.Navigate(RouteSettings)
 	tester := newTestTester(app.View, 720, 560)
-	if err := tester.Click("设置分类：日志"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tester.Click("设置分类：日志"))
 	for i := 0; i < 10; i++ {
 		tester.Frame()
 	}

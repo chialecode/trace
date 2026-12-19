@@ -11,6 +11,7 @@ import (
 
 	"trace.invalid/trace/internal/library"
 	"trace.invalid/trace/internal/site"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func TestEmptyBodyPlaceholderTitleNotCopiedToItemText(t *testing.T) {
@@ -223,12 +224,8 @@ func TestRecacheStripsLegacySyntheticPlaceholderTextAndPreservesRealText(t *test
 	// 1. Legacy cached X photo item with synthetic placeholder Text="X 帖子 <id>", Desc="".
 	const legacyID = "1000000000000009010"
 	legacyDir := filepath.Join(libStore.CacheDir(), "x", "1000000000000009099", "posts", legacyID)
-	if err := os.MkdirAll(filepath.Join(legacyDir, "images"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(legacyDir, "images", "01.jpg"), jpegPayload, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(filepath.Join(legacyDir, "images"), 0o700))
+	testutil.NoError(t, os.WriteFile(filepath.Join(legacyDir, "images", "01.jpg"), jpegPayload, 0o600))
 	legacyMeta, err := libStore.SaveItem(legacyDir, library.ItemMetadata{
 		Version:              1,
 		ID:                   "dynamic:" + legacyID,
@@ -331,9 +328,7 @@ func TestRecacheStripsLegacySyntheticPlaceholderTextAndPreservesRealText(t *test
 func TestBilibiliDynamicDuplicateLocalVideosDeduplicatedInConflictCheck(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "item.json"), []byte(`{"version":1}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(filepath.Join(dir, "item.json"), []byte(`{"version":1}`), 0o600))
 	localDyn := library.ItemMetadata{
 		Site:                 "bilibili",
 		Kind:                 "dynamic",

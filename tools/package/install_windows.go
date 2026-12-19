@@ -23,7 +23,7 @@ type winProcesses struct{}
 
 func (winProcesses) Running(exe string) (bool, error) { return build.ProcessRunning(exe) }
 
-func devInstalledDataDir() string {
+func installedDataDir(exe string) string {
 	localAppData := strings.TrimSpace(os.Getenv("LOCALAPPDATA"))
 	if localAppData == "" {
 		home, err := os.UserHomeDir()
@@ -32,15 +32,18 @@ func devInstalledDataDir() string {
 		}
 		localAppData = filepath.Join(home, "AppData", "Local")
 	}
-	return filepath.Join(localAppData, appdirs.AppNameForChannel("dev"))
+	if strings.EqualFold(filepath.Dir(exe), filepath.Join(localAppData, "Programs", "trace-dev")) {
+		return filepath.Join(localAppData, "trace-dev")
+	}
+	return filepath.Join(localAppData, appdirs.BrandDir)
 }
 
 func (winProcesses) WindowOpen(exe string) (bool, error) {
-	return build.WindowOpenForDataDir(exe, devInstalledDataDir())
+	return build.WindowOpenForDataDir(exe, installedDataDir(exe))
 }
 
 // RequestQuit starts the executable with --quit-for-update: as a second
-// instance it hands the flag to the running TRACE Dev and exits. The helper
+// instance it hands the flag to the running TRACE and exits. The helper
 // call is bounded so a hung single-instance pipe cannot block -install forever.
 func (winProcesses) RequestQuit(exe string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), quitRequestTimeout)
@@ -48,7 +51,7 @@ func (winProcesses) RequestQuit(exe string) error {
 	return build.RunQuietContext(ctx, exe, []string{flagQuitUpdate}, build.AppEnv())
 }
 
-// Launch starts TRACE Dev so that it outlives this command: inside a job
+// Launch starts TRACE so that it outlives this command: inside a job
 // object through the desktop shell first, then by breaking away when the job
 // allows it (see build.LaunchInstalledOutsideJob).
 func (winProcesses) Launch(exe string, args []string) (bool, error) {

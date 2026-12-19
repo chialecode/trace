@@ -15,6 +15,7 @@ import (
 	"trace.invalid/trace/internal/settings"
 	"trace.invalid/trace/internal/site"
 	"trace.invalid/trace/internal/storage"
+	"trace.invalid/trace/internal/testutil"
 )
 
 type syntheticDouyinFetcher struct {
@@ -54,9 +55,7 @@ func TestMultiSiteAccountPreviewLinkMoveOwnerAndWebRID(t *testing.T) {
 	t.Parallel()
 	tmp := t.TempDir()
 	db, _, _, err := storage.OpenSQLite(filepath.Join(tmp, "library.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer db.Close()
 
 	mgr, err := NewManagerWithUpdatesDB(
@@ -69,9 +68,7 @@ func TestMultiSiteAccountPreviewLinkMoveOwnerAndWebRID(t *testing.T) {
 		settings.Default(tmp).Subscription,
 		nil,
 	)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	secUID := "MS4wLjABAAAA__SyntheticCreator_01"
 	signedFace := "https://p3-pc.douyinpic.com/aweme/100x100/avatar.jpeg?x-expires=1999999999&x-signature=SYNTH_SIG"
@@ -213,28 +210,20 @@ func TestMixedSiteSubscriptionBaselinePinnedAutoCacheRiskIsolationAndUncertainEm
 
 	tmp := t.TempDir()
 	db, _, _, err := storage.OpenSQLite(filepath.Join(tmp, "library.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer db.Close()
 	updatesDB, _, _, err := storage.OpenSQLite(filepath.Join(tmp, "updates.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer updatesDB.Close()
 
 	lib, err := library.Open(db, filepath.Join(tmp, "cache"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	subCfg := settings.Default(tmp).Subscription
 	subCfg.Enabled = true
 	subCfg.IntervalMinutes = 30
 	mgr, err := NewManagerWithUpdatesDB(db, updatesDB, filepath.Join(tmp, "subscriptions.json"), lib, nil, biliClient, subCfg, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	mgr.SetAccountInterval(0)
 
 	now := time.Date(2026, 11, 13, 2, 0, 0, 0, time.UTC)
@@ -604,23 +593,17 @@ func TestPerSiteQuotaPacingRoundCapAndBackoffIsolation(t *testing.T) {
 
 	tmp := t.TempDir()
 	db, _, _, err := storage.OpenSQLite(filepath.Join(tmp, "library.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer db.Close()
 	updatesDB, _, _, err := storage.OpenSQLite(filepath.Join(tmp, "updates.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer updatesDB.Close()
 
 	subCfg := settings.Default(tmp).Subscription
 	subCfg.Enabled = true
 	subCfg.IntervalMinutes = 60
 	mgr, err := NewManagerWithUpdatesDB(db, updatesDB, filepath.Join(tmp, "subscriptions.json"), nil, nil, biliClient, subCfg, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	now := time.Date(2026, 11, 13, 3, 0, 0, 0, time.UTC)
 	mgr.SetNowFunc(func() time.Time { return now })
@@ -777,28 +760,20 @@ func TestDouyinNewPinnedGapCursorStallSharedAutoCacheCapAndMidRoundQuota(t *test
 	t.Parallel()
 	tmp := t.TempDir()
 	db, _, _, err := storage.OpenSQLite(filepath.Join(tmp, "library.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer db.Close()
 	updatesDB, _, _, err := storage.OpenSQLite(filepath.Join(tmp, "updates.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer updatesDB.Close()
 
 	lib, err := library.Open(db, filepath.Join(tmp, "cache"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	subCfg := settings.Default(tmp).Subscription
 	subCfg.Enabled = true
 	subCfg.IntervalMinutes = 30
 	mgr, err := NewManagerWithUpdatesDB(db, updatesDB, filepath.Join(tmp, "subscriptions.json"), lib, nil, nil, subCfg, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	mgr.SetAccountInterval(0)
 
 	now := time.Unix(1700010000, 0).UTC()
@@ -1035,23 +1010,17 @@ func TestParallelSiteChecksPerSiteAutoCacheCapDouyinLiveExclusionAndQuotaReserve
 	ctx := context.Background()
 	dir := t.TempDir()
 	db, _, _, err := storage.OpenSQLite(filepath.Join(dir, "library.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer db.Close()
 	updatesDB, _, _, err := storage.OpenSQLite(filepath.Join(dir, "updates.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer updatesDB.Close()
 
 	subCfg := settings.Default(dir).Subscription
 	subCfg.Enabled = true
 	subCfg.Mode = "auto"
 	mgr, err := NewManagerWithUpdatesDB(db, updatesDB, filepath.Join(dir, "subscriptions.json"), nil, nil, nil, subCfg, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	now := time.Date(2026, 11, 30, 10, 0, 0, 0, time.UTC)
 	mgr.SetNowFunc(func() time.Time { return now })
 	mgr.SetSleepFunc(func(context.Context, time.Duration) error { return nil })
@@ -1233,22 +1202,16 @@ func TestSaveSubStateDBForAccountPreservesSiblingMetadataWatermarksAndFailures(t
 	ctx := context.Background()
 	dir := t.TempDir()
 	db, _, _, err := storage.OpenSQLite(filepath.Join(dir, "library.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer db.Close()
 	updatesDB, _, _, err := storage.OpenSQLite(filepath.Join(dir, "updates.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer updatesDB.Close()
 
 	now := time.Date(2026, 6, 15, 10, 0, 0, 0, time.UTC)
 	subCfg := settings.Default(dir).Subscription
 	mgr, err := NewManagerWithUpdatesDB(db, updatesDB, filepath.Join(dir, "subscriptions.json"), nil, nil, nil, subCfg, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	mgr.SetNowFunc(func() time.Time { return now })
 	mgr.SetSleepFunc(func(context.Context, time.Duration) error { return nil })
 

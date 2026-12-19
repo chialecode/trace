@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"trace.invalid/trace/internal/library"
+	"trace.invalid/trace/internal/testutil"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -36,14 +37,10 @@ func TestBilibiliLivePhotoPlaysInTheViewer(t *testing.T) {
 	_, _ = stub.raw.ImportCookie(context.Background(), "SESSDATA=fixture; bili_jct=csrf; DedeUserID=12345", "")
 
 	rootDir := stub.raw.GetSettings().CacheDir
-	if err := os.MkdirAll(rootDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(rootDir, 0o700))
 	mp4Bytes := buildTestMP4Bytes(t, rootDir)
 	staged := filepath.Join(rootDir, "staged_clip.mp4")
-	if err := os.WriteFile(staged, mp4Bytes, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(staged, mp4Bytes, 0o600))
 	ls := &livePhotoStub{douyinStubBackend: stub, clip: staged}
 	app.backend = ls
 
@@ -59,9 +56,7 @@ func TestBilibiliLivePhotoPlaysInTheViewer(t *testing.T) {
 			}
 		})
 	}, 1280, 860)
-	if err := tt.Click("查看图片 1"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("查看图片 1"))
 	tt.Frame()
 	if !app.ImageViewer.Open || app.ImageViewer.InlineSite != "bilibili" {
 		t.Fatalf("viewer not open for a Bilibili live photo: %+v", app.ImageViewer.InlineSite)
@@ -95,9 +90,7 @@ func TestBilibiliLivePhotoPlaysInTheViewer(t *testing.T) {
 			{Role: "motion", Path: "images/01_live.mp4", Duration: 3},
 		},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	app.OpenItemImageViewer(saved.ItemKey, nil, []string{"images/01.png"}, 0)
 	tt.Frame()
 	if _, ok := tt.Find("看图播放实况"); !ok {

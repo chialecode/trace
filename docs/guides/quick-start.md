@@ -13,26 +13,25 @@ TRACE 目前处于 `0.1.x` 预发布阶段，可直接从源码运行或构建�
 ```powershell
 git clone 本地工程记录
 cd trace
-$env:TRACE_DATA_DIR='tmp/dev-data'; go tool mygo dev
+$env:TRACE_CHANNEL='test'; $env:TRACE_DATA_DIR='tmp/dev-data'; $env:TRACE_CACHE_DIR='tmp/dev-cache'; go tool mygo dev
 ```
 
-使用 `TRACE_DATA_DIR` 后，配置、数据库、加密凭证与日志全部隔离在仓库内的 `tmp/dev-data` 中，不触碰系统目录。
+在独立 PowerShell 会话运行，使用测试身份与临时数据、缓存目录。调试结束后关闭该会话。
 
-### 构建并安装本地开发通道（`trace-dev`）
+### 构建并安装 TRACE 正式版
 
 ```powershell
 go run ./tools/package -install
 ```
 
-安装包采用 NSIS 3.13 每用户安装模式，正式版（`trace`）与开发版（`trace-dev`）的安装目录、数据目录、缓存目录、卸载项与单实例锁严格分离，且绝不在 `%APPDATA%` 或用户主目录下创建杂散文件夹：
+本机打包与发布安装共用同一个 TRACE。旧版在托盘时，安装工具会先请它保存并退出。首次安装时，如果 `%LOCALAPPDATA%\TRACE` 尚未创建，程序会复制 `%LOCALAPPDATA%\trace-dev` 里的设置、登录数据、订阅、历史和索引。旧目录保留，媒体继续从原位置读取。手机端安装新版后重新扫码，旧设备登记保存在原目录。已有正式版数据时优先使用现有资料。
 
 | 通道 | 安装目录 | 数据目录（配置/凭证/数据库） | 默认媒体缓存目录 |
 | --- | --- | --- | --- |
-| 正式版 (`trace`) | `%LOCALAPPDATA%\Programs\trace` | `%LOCALAPPDATA%\trace` | `文档\trace` |
-| 开发版 (`trace-dev`) | `%LOCALAPPDATA%\Programs\trace-dev` | `%LOCALAPPDATA%\trace-dev` | `文档\trace-dev` |
+| 正式版 (`trace`) | `%LOCALAPPDATA%\Programs\TRACE` | `%LOCALAPPDATA%\TRACE` | `文档\TRACE` |
 | 便携模式 | 任意目录 | `<安装目录>/trace-data` | `<安装目录>/trace-data/library` |
 
-- **启用便携模式**：在 `trace.exe` 同级目录新建空白文件 `portable.flag`，或启动前设置环境变量 `TRACE_PORTABLE=1`。
+- **启用便携模式**：在 `TRACE.exe` 同级目录新建空白文件 `portable.flag`，或启动前设置环境变量 `TRACE_PORTABLE=1`。
 - **接入已有媒体库**：可在“设置 › 存储”中点击“添加已有的缓存文件夹”，将历史便携目录或外置磁盘中的缓存无损接入当前媒体库，文件保留原处。
 - **卸载**：通过 Windows“设置 › 应用 › 已安装的应用”卸载，仅移除程序文件、快捷方式与当前通道开机自启项，**完整保留用户数据与媒体缓存**。
 

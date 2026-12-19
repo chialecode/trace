@@ -123,7 +123,7 @@ func (e *Error) UserMessage() string {
 		if e.Message != "" {
 			return e.Message
 		}
-		return "手机端与电脑端通道不一致（正式版只能配对正式版，开发版只能配对开发版）"
+		return "手机端与电脑端通道不一致（请使用 TRACE 正式版重新配对）"
 	case KindDeviceLimit:
 		return "电脑端已配对设备已达上限（5 台），请先在电脑上移除一台"
 	case KindBadPairingCode:

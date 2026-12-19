@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"trace.invalid/trace/internal/testutil"
 )
 
 func TestHistoryStoreCapDedupAndSanitize(t *testing.T) {
@@ -178,9 +180,7 @@ func TestOpenSQLiteDoesNotRenameOnOperationalError(t *testing.T) {
 	dir := t.TempDir()
 	dbPath := filepath.Join(dir, "library.db")
 	// Directory at dbPath causes a non-corruption open error: must NOT rename or recreate.
-	if err := os.Mkdir(dbPath, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.Mkdir(dbPath, 0o700))
 	db, recovered, backupPath, err := OpenSQLite(dbPath)
 	if err == nil || db != nil || recovered || backupPath != "" {
 		t.Fatalf("OpenSQLite(dir) = (%v, %v, %q, %v), want error without recovery", db, recovered, backupPath, err)
@@ -193,18 +193,14 @@ func TestOpenSQLiteDoesNotRenameOnOperationalError(t *testing.T) {
 func TestOpenHistoryNewerVersionAndPathSecretSanitize(t *testing.T) {
 	dir := t.TempDir()
 	newerPath := filepath.Join(dir, "newer.json")
-	if err := os.WriteFile(newerPath, []byte(`{"version":9,"items":[]}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(newerPath, []byte(`{"version":9,"items":[]}`), 0o600))
 	if _, _, err := OpenHistory(newerPath); !IsNewerData(err) {
 		t.Fatalf("OpenHistory(version=9) err = %v, want NewerDataError", err)
 	}
 
 	histPath := filepath.Join(dir, "history.json")
 	store, _, err := OpenHistory(histPath)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if err := store.Record(HistoryEntry{
 		Site:         "douyin",
 		Kind:         "video",

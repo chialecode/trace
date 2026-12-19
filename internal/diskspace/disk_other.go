@@ -1,6 +1,6 @@
 //go:build !windows && !linux
 
-package live
+package diskspace
 
 import (
 	"fmt"
@@ -8,18 +8,18 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-func getFreeDiskBytes(dir string) (uint64, error) {
-	target := nearestExistingDir(dir)
+func Available(dir, caller string) (uint64, error) {
+	target := NearestExistingDir(dir)
 	var stat unix.Statfs_t
 	if err := unix.Statfs(target, &stat); err != nil {
 		return 0, err
 	}
 	if stat.Bsize <= 0 {
-		return 0, fmt.Errorf("live: invalid statfs block size for %s", target)
+		return 0, fmt.Errorf("%s: invalid statfs block size for %s", caller, target)
 	}
 	return uint64(stat.Bavail) * uint64(stat.Bsize), nil
 }
 
-func isPlatformDiskFullError(error) bool {
+func IsFull(error) bool {
 	return false
 }

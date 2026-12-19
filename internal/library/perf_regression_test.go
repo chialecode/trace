@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"trace.invalid/trace/internal/storage"
+	"trace.invalid/trace/internal/testutil"
 )
 
 // RefreshIndex must walk the filesystem without holding Store.mu (so UI reads
@@ -17,27 +18,19 @@ func TestRefreshIndexUnlockedWalkConcurrentReadsAndSkipsUnchangedWrites(t *testi
 	t.Parallel()
 	tmp := t.TempDir()
 	db, _, _, err := storage.OpenSQLite(filepath.Join(tmp, "library.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer db.Close()
 	cacheDir := filepath.Join(tmp, "cache")
 	store, err := OpenWithDataDir(db, cacheDir, tmp)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	savePost := func(site, uid, id, title string, files ...string) (string, ItemMetadata) {
 		t.Helper()
 		dir := filepath.Join(cacheDir, site, uid, "posts", id)
-		if err := os.MkdirAll(dir, 0o700); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.MkdirAll(dir, 0o700))
 		var media []MediaFile
 		for _, f := range files {
-			if err := os.WriteFile(filepath.Join(dir, f), []byte("payload-"+id+"-"+f), 0o600); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, os.WriteFile(filepath.Join(dir, f), []byte("payload-"+id+"-"+f), 0o600))
 			media = append(media, MediaFile{Role: "image", Path: f})
 		}
 		meta, err := store.SaveItem(dir, ItemMetadata{
@@ -76,9 +69,7 @@ func TestRefreshIndexUnlockedWalkConcurrentReadsAndSkipsUnchangedWrites(t *testi
 	countWrites := func() int {
 		t.Helper()
 		var n int
-		if err := db.QueryRow(`SELECT COUNT(*) FROM write_audit`).Scan(&n); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, db.QueryRow(`SELECT COUNT(*) FROM write_audit`).Scan(&n))
 		return n
 	}
 	resetWrites := func() {
@@ -159,9 +150,7 @@ func TestRefreshIndexUnlockedWalkConcurrentReadsAndSkipsUnchangedWrites(t *testi
 
 	// 2. Delete one media file on disk for meta2 only -> RefreshIndex must update ONLY meta2 (not meta1 or meta3).
 	resetWrites()
-	if err := os.Remove(filepath.Join(dir2, "01.jpg")); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.Remove(filepath.Join(dir2, "01.jpg")))
 	rep2, err := store.RefreshIndex()
 	if err != nil {
 		t.Fatalf("RefreshIndex (1 changed): %v", err)
@@ -170,9 +159,7 @@ func TestRefreshIndexUnlockedWalkConcurrentReadsAndSkipsUnchangedWrites(t *testi
 		t.Fatalf("NewlyMissing = %+v, want [%s]", rep2.NewlyMissing, meta2.ItemKey)
 	}
 	var libUpdates int
-	if err := db.QueryRow(`SELECT COUNT(*) FROM write_audit WHERE tbl = 'library_items'`).Scan(&libUpdates); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, db.QueryRow(`SELECT COUNT(*) FROM write_audit WHERE tbl = 'library_items'`).Scan(&libUpdates))
 	if libUpdates != 1 {
 		t.Fatalf("expected exactly 1 library_items write for 1 changed item, got %d", libUpdates)
 	}
@@ -230,25 +217,17 @@ func TestRefreshIndexUnlockedWalkConcurrentReadsAndSkipsUnchangedWrites(t *testi
 func TestRefreshIndexDefersManifestDiskWritesToLockedPhase(t *testing.T) {
 	tmp := t.TempDir()
 	db, _, _, err := storage.OpenSQLite(filepath.Join(tmp, "library.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer db.Close()
 	cacheDir := filepath.Join(tmp, "cache")
 	store, err := OpenWithDataDir(db, cacheDir, tmp)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	saveItem := func(id, title string) (string, ItemMetadata) {
 		t.Helper()
 		dir := filepath.Join(cacheDir, "x", "9002", "posts", id)
-		if err := os.MkdirAll(dir, 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(dir, "01.jpg"), []byte("img-"+id), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.MkdirAll(dir, 0o700))
+		testutil.NoError(t, os.WriteFile(filepath.Join(dir, "01.jpg"), []byte("img-"+id), 0o600))
 		meta, err := store.SaveItem(dir, ItemMetadata{
 			Version: 1,
 			Site:    "x",
@@ -272,9 +251,7 @@ func TestRefreshIndexDefersManifestDiskWritesToLockedPhase(t *testing.T) {
 
 	// Externally remove 01.jpg from all 4 items so the unlocked walk detects missing files on all 4.
 	for _, d := range []string{dirSave, dirIdemp, dirDel, dirMiss} {
-		if err := os.Remove(filepath.Join(d, "01.jpg")); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.Remove(filepath.Join(d, "01.jpg")))
 	}
 
 	afterWalk := make(chan struct{})
@@ -419,17 +396,13 @@ func TestRefreshIndexDefersManifestDiskWritesToLockedPhase(t *testing.T) {
 	}
 
 	// 7. Restoring itemC's media file flips both item.json and SQLite back to complete.
-	if err := os.WriteFile(filepath.Join(dirMiss, "01.jpg"), []byte("img-"+metaMiss.RawID), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(filepath.Join(dirMiss, "01.jpg"), []byte("img-"+metaMiss.RawID), 0o600))
 	rebuildAfterWalkHook = nil
 	if _, err := store.RefreshIndex(); err != nil {
 		t.Fatalf("RefreshIndex restore C: %v", err)
 	}
 	rawCRestored, err := os.ReadFile(filepath.Join(dirMiss, "item.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	diskCRestored, err := ParseItemMetadata(rawCRestored)
 	if err != nil || diskCRestored.Status != "complete" {
 		t.Fatalf("restored itemC item.json status=%q (err=%v), want complete", diskCRestored.Status, err)
@@ -445,27 +418,19 @@ func TestRefreshIndexDefersManifestDiskWritesToLockedPhase(t *testing.T) {
 func TestVerifyItemFilesChecksItemDirOnceAndGetItemMetaOnlySkipsDisk(t *testing.T) {
 	tmp := t.TempDir()
 	db, _, _, err := storage.OpenSQLite(filepath.Join(tmp, "library.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer db.Close()
 	cacheDir := filepath.Join(tmp, "cache")
 	store, err := OpenWithDataDir(db, cacheDir, tmp)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	itemDir := filepath.Join(cacheDir, "weibo", "51002", "posts", "5000000000000099")
-	if err := os.MkdirAll(filepath.Join(itemDir, "images"), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(filepath.Join(itemDir, "images"), 0o700))
 	var media []MediaFile
 	var pages []NotePageRecord
 	for i := 1; i <= 9; i++ {
 		rel := fmt.Sprintf("images/%02d.jpg", i)
-		if err := os.WriteFile(filepath.Join(itemDir, filepath.FromSlash(rel)), []byte(fmt.Sprintf("img-%02d", i)), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.WriteFile(filepath.Join(itemDir, filepath.FromSlash(rel)), []byte(fmt.Sprintf("img-%02d", i)), 0o600))
 		media = append(media, MediaFile{Role: "image", Path: rel})
 		pages = append(pages, NotePageRecord{Index: i, Kind: "image", Image: rel})
 	}
@@ -508,9 +473,7 @@ func TestVerifyItemFilesChecksItemDirOnceAndGetItemMetaOnlySkipsDisk(t *testing.
 
 	// Delete one image on disk: GetItemMetaOnly must NOT hit disk (0 dirLinkChecks, keeps indexed status),
 	// whereas GetItem verifies disk and transitions Status to missing_files.
-	if err := os.Remove(filepath.Join(itemDir, "images", "09.jpg")); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.Remove(filepath.Join(itemDir, "images", "09.jpg")))
 	beforeMeta := dirLinkCheckCount.Load()
 	metaOnly, ok, err := store.GetItemMetaOnly(saved.ItemKey)
 	metaChecks := dirLinkCheckCount.Load() - beforeMeta
@@ -539,25 +502,17 @@ func TestCountCachedWorksGroupedAllFourSitesAndViaSemantics(t *testing.T) {
 	t.Parallel()
 	tmp := t.TempDir()
 	db, _, _, err := storage.OpenSQLite(filepath.Join(tmp, "library.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer db.Close()
 	cacheDir := filepath.Join(tmp, "cache")
 	store, err := OpenWithDataDir(db, cacheDir, tmp)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	save := func(subDir string, meta ItemMetadata) {
 		t.Helper()
 		dir := filepath.Join(cacheDir, filepath.FromSlash(subDir))
-		if err := os.MkdirAll(dir, 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(dir, "media.bin"), []byte("x"), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.MkdirAll(dir, 0o700))
+		testutil.NoError(t, os.WriteFile(filepath.Join(dir, "media.bin"), []byte("x"), 0o600))
 		meta.Version = 1
 		meta.PubTs = 1700000300
 		meta.Media = []MediaFile{{Role: "image", Path: "media.bin"}}

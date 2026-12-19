@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/Eyevinn/mp4ff/mp4"
+
+	"trace.invalid/trace/internal/testutil"
 )
 
 // buildProgressiveWithoutElst builds a clean progressive MP4 (video + optional audio)
@@ -591,9 +593,7 @@ func TestSingleMP4PositiveDurationDriftAndElstPresentation(t *testing.T) {
 	t.Run("PositiveDrift3Point5sPasses", func(t *testing.T) {
 		raw := buildProgressiveWithDuration(t, 165, 30, true, 0) // 5.5s actual
 		path := filepath.Join(t.TempDir(), "positive-drift.mp4")
-		if err := os.WriteFile(path, raw, 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.WriteFile(path, raw, 0o600))
 		summary, err := EnsureSingleMP4(path, 2.0) // +3.5s positive drift within +max(5s, 10%)
 		if err != nil {
 			t.Fatalf("EnsureSingleMP4 rejected complete +3.5s MP4: %v", err)
@@ -606,9 +606,7 @@ func TestSingleMP4PositiveDurationDriftAndElstPresentation(t *testing.T) {
 	t.Run("NegativeTruncation3Point5sFails", func(t *testing.T) {
 		raw := buildProgressiveWithDuration(t, 60, 30, true, 0) // 2.0s actual
 		path := filepath.Join(t.TempDir(), "truncated.mp4")
-		if err := os.WriteFile(path, raw, 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.WriteFile(path, raw, 0o600))
 		_, err := EnsureSingleMP4(path, 5.5) // -3.5s truncation must still fail
 		if err == nil || !IsSingleMP4ValidationError(err) {
 			t.Fatalf("expected SingleMP4ValidationError for -3.5s truncation, got %v", err)
@@ -618,9 +616,7 @@ func TestSingleMP4PositiveDurationDriftAndElstPresentation(t *testing.T) {
 	t.Run("ExtremePositiveDriftRejected", func(t *testing.T) {
 		raw := buildProgressiveWithDuration(t, 240, 30, true, 0) // 8.0s actual
 		path := filepath.Join(t.TempDir(), "too-long.mp4")
-		if err := os.WriteFile(path, raw, 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.WriteFile(path, raw, 0o600))
 		_, err := EnsureSingleMP4(path, 2.0) // +6.0s exceeds +max(5s, 10%)
 		if err == nil || !IsSingleMP4ValidationError(err) {
 			t.Fatalf("expected SingleMP4ValidationError for +6.0s mismatch, got %v", err)
@@ -631,9 +627,7 @@ func TestSingleMP4PositiveDurationDriftAndElstPresentation(t *testing.T) {
 		// Raw media is 10.0s, but elst trims playback to 4.0s.
 		raw := buildProgressiveWithDuration(t, 300, 30, true, 4.0)
 		path := filepath.Join(t.TempDir(), "elst-trimmed.mp4")
-		if err := os.WriteFile(path, raw, 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.WriteFile(path, raw, 0o600))
 		summary, err := EnsureSingleMP4(path, 4.0)
 		if err != nil {
 			t.Fatalf("EnsureSingleMP4 failed for matching elst presentation duration: %v", err)
@@ -785,9 +779,7 @@ func TestSingleMP4XPreRollElstAndFallbacks(t *testing.T) {
 	t.Run("XPreRoll78sPlayable81sRaw", func(t *testing.T) {
 		raw := buildXPreRollElstMP4(t, 78.0, 3.0, 78.0)
 		p := filepath.Join(t.TempDir(), "x-78s.mp4")
-		if err := os.WriteFile(p, raw, 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.WriteFile(p, raw, 0o600))
 		sum, err := EnsureSingleMP4(p, 78.0)
 		if err != nil {
 			t.Fatalf("EnsureSingleMP4(78s): %v", err)
@@ -821,9 +813,7 @@ func TestSingleMP4XPreRollElstAndFallbacks(t *testing.T) {
 	t.Run("XPreRollShort3sPlayable6sRaw", func(t *testing.T) {
 		raw := buildXPreRollElstMP4(t, 3.065, 3.0, 3.065)
 		p := filepath.Join(t.TempDir(), "x-3s.mp4")
-		if err := os.WriteFile(p, raw, 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.WriteFile(p, raw, 0o600))
 		sum, err := EnsureSingleMP4(p, 3.0)
 		if err != nil {
 			t.Fatalf("EnsureSingleMP4(3s): %v", err)
@@ -836,9 +826,7 @@ func TestSingleMP4XPreRollElstAndFallbacks(t *testing.T) {
 	t.Run("XPreRollRounding31_533sAudioVs31sAPI", func(t *testing.T) {
 		raw := buildXPreRollElstMP4(t, 31.480, 3.0, 31.533)
 		p := filepath.Join(t.TempDir(), "x-31s.mp4")
-		if err := os.WriteFile(p, raw, 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.WriteFile(p, raw, 0o600))
 		sum, err := InspectMP4StructureContext(context.Background(), p)
 		if err != nil {
 			t.Fatalf("InspectMP4StructureContext: %v", err)
@@ -909,9 +897,7 @@ func TestSingleMP4XPreRollElstAndFallbacks(t *testing.T) {
 					t.Fatalf("Encode: %v", err)
 				}
 				p := filepath.Join(t.TempDir(), tc.name+".mp4")
-				if err := os.WriteFile(p, buf.Bytes(), 0o600); err != nil {
-					t.Fatal(err)
-				}
+				testutil.NoError(t, os.WriteFile(p, buf.Bytes(), 0o600))
 				sum, err := InspectMP4StructureContext(context.Background(), p)
 				if err != nil {
 					t.Fatalf("InspectMP4StructureContext: %v", err)

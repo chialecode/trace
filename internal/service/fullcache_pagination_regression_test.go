@@ -26,6 +26,7 @@ import (
 	"trace.invalid/trace/internal/site/weibo"
 	"trace.invalid/trace/internal/site/x"
 	"trace.invalid/trace/internal/subscription"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func TestBackendHonorsOptionsFullCacheUseFeatureOriginal(t *testing.T) {
@@ -203,9 +204,7 @@ func TestWeiboFullCacheMultiPagePeriodicManualDEC096CursorSafetyAndBottomTipsTex
 
 		// Seed an already-cached forward at CacheStandardVersion=1 so DEC-096 inspection upgrades its metadata to current standard!
 		fwdDir := filepath.Join(b.loc.DefaultCacheDir, "weibo", uid+"_"+ownerName, "forwards", cachedFwdMid)
-		if err := os.MkdirAll(fwdDir, 0o700); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.MkdirAll(fwdDir, 0o700))
 		if _, err := b.LibraryStore().SaveItem(fwdDir, library.ItemMetadata{
 			ID:                   cachedFwdMid,
 			Site:                 "weibo",
@@ -548,9 +547,7 @@ func TestCacheQueueNonEmptyPageCursorGuardsAndEmptyPageCap(t *testing.T) {
 				},
 			}}, "cur_1", true, nil
 		})
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		done1 := waitQueueTerminal(t, b, t1.ID)
 		if done1.Status != CacheQueueCompleted || callsEnq.Load() != 2 || done1.CachedCount != 2 {
 			t.Fatalf("stalled enqueued page: status=%s calls=%d cached=%d", done1.Status, callsEnq.Load(), done1.CachedCount)
@@ -571,9 +568,7 @@ func TestCacheQueueNonEmptyPageCursorGuardsAndEmptyPageCap(t *testing.T) {
 				uncacheable: true,
 			}}, "cur_skip", true, nil
 		})
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		done2 := waitQueueTerminal(t, b, t2.ID)
 		if done2.Status != CacheQueueCompleted || callsSkip.Load() != 2 {
 			t.Fatalf("stalled all-skipped page: status=%s calls=%d", done2.Status, callsSkip.Load())
@@ -601,9 +596,7 @@ func TestCacheQueueNonEmptyPageCursorGuardsAndEmptyPageCap(t *testing.T) {
 				},
 			}}, "https://evil.example/?auth_token=SECRET_REJECTED", true, nil
 		})
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		done1 := waitQueueTerminal(t, b, t1.ID)
 		if done1.Status != CacheQueueCompleted || callsEnq.Load() != 1 || done1.Cursor != "" {
 			t.Fatalf("rejected cursor enqueued page: status=%s calls=%d cursor=%q", done1.Status, callsEnq.Load(), done1.Cursor)
@@ -624,17 +617,13 @@ func TestCacheQueueNonEmptyPageCursorGuardsAndEmptyPageCap(t *testing.T) {
 				uncacheable: true,
 			}}, "https://evil.example/?auth_token=SECRET_REJECTED", true, nil
 		})
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		done2 := waitQueueTerminal(t, b, t2.ID)
 		if done2.Status != CacheQueueCompleted || callsSkip.Load() != 1 || done2.Cursor != "" {
 			t.Fatalf("rejected cursor all-skipped page: status=%s calls=%d cursor=%q", done2.Status, callsSkip.Load(), done2.Cursor)
 		}
 		raw, err := os.ReadFile(filepath.Join(b.loc.DataDir, cacheQueueFileName))
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		if bytes.Contains(raw, []byte("SECRET_REJECTED")) {
 			t.Fatalf("cache-queue.json leaked rejected cursor secret: %s", raw)
 		}
@@ -652,9 +641,7 @@ func TestCacheQueueNonEmptyPageCursorGuardsAndEmptyPageCap(t *testing.T) {
 			}
 			return nil, fmt.Sprintf("empty_cur_%d", n), true, nil
 		})
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		done := waitQueueTerminal(t, b, task.ID)
 		if done.Status != CacheQueueCompleted {
 			t.Fatalf("empty page cap status=%s stop=%s", done.Status, done.StopReason)
@@ -679,9 +666,7 @@ func TestCacheQueueNonEmptyPageCursorGuardsAndEmptyPageCap(t *testing.T) {
 			}
 			return nil, "", false, nil
 		})
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		eofDone := waitQueueTerminal(t, b, eofTask.ID)
 		if eofDone.Status != CacheQueueCompleted || eofCalls.Load() != wantCalls {
 			t.Fatalf("exact-21st-page EOF status=%s calls=%d, want completed/%d", eofDone.Status, eofCalls.Load(), wantCalls)
@@ -1191,9 +1176,7 @@ func TestCacheQueueCanAdvanceCursorDetectsMutatedXThriftCursor(t *testing.T) {
 		}
 		return nil, cur2SameAnchor, true, nil
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	done := waitQueueTerminal(t, b, task.ID)
 	if done.Status != CacheQueueCompleted || calls.Load() != 2 {
 		t.Fatalf("empty page with mutated X Thrift cursor: status=%s calls=%d, want completed/2", done.Status, calls.Load())
@@ -1247,9 +1230,7 @@ func TestCacheQueueAllSeenPagesCappedWhileAlreadyCachedHistoryContinues(t *testi
 				},
 			}}, fmt.Sprintf("seen_cur_%d", n), true, nil
 		})
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		done := waitQueueTerminal(t, b, task.ID)
 		if done.Status != CacheQueueCompleted {
 			t.Fatalf("all-seen cap status=%s stop=%s", done.Status, done.StopReason)
@@ -1289,9 +1270,7 @@ func TestCacheQueueAllSeenPagesCappedWhileAlreadyCachedHistoryContinues(t *testi
 			}
 			return nil, fmt.Sprintf("mix_cur_%d", n), true, nil
 		})
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		done := waitQueueTerminal(t, b, task.ID)
 		if done.Status != CacheQueueCompleted {
 			t.Fatalf("interleaved cap status=%s stop=%s", done.Status, done.StopReason)
@@ -1314,9 +1293,7 @@ func TestCacheQueueAllSeenPagesCappedWhileAlreadyCachedHistoryContinues(t *testi
 		for i := 1; i <= cachedPages; i++ {
 			rawID := fmt.Sprintf("543%03d", i)
 			dir := filepath.Join(b.loc.DefaultCacheDir, "bilibili", "54300_CachedUP", "dynamics", rawID)
-			if err := os.MkdirAll(dir, 0o700); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, os.MkdirAll(dir, 0o700))
 			if _, err := b.LibraryStore().SaveItem(dir, library.ItemMetadata{
 				ID:                   "dynamic:" + rawID,
 				Site:                 "bilibili",
@@ -1359,9 +1336,7 @@ func TestCacheQueueAllSeenPagesCappedWhileAlreadyCachedHistoryContinues(t *testi
 				},
 			}}, "", false, nil
 		})
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		done := waitQueueTerminal(t, b, task.ID)
 		if done.Status != CacheQueueCompleted {
 			t.Fatalf("already-cached scan status=%s stop=%s note=%s", done.Status, done.StopReason, done.Note)

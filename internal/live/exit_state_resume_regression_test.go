@@ -17,6 +17,7 @@ import (
 	"trace.invalid/trace/internal/library"
 	"trace.invalid/trace/internal/site"
 	"trace.invalid/trace/internal/subscription"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func TestStopRecordingsForExitConcurrentAppClosedAndEvictedState(t *testing.T) {
@@ -737,9 +738,7 @@ func TestStartRecordingResumeSequenceBaselineByPriorStopReason(t *testing.T) {
 
 		sessionID := fmt.Sprintf("%d:%d", roomID, liveSince)
 		itemDir := filepath.Join(lib.CacheDir(), "bilibili", fmt.Sprint(uid), "lives", fmt.Sprintf("%d-%d", roomID, liveSince))
-		if err := os.MkdirAll(itemDir, 0o700); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.MkdirAll(itemDir, 0o700))
 		if _, err := lib.SaveItem(itemDir, library.ItemMetadata{
 			Version: 1,
 			ID:      "live:" + sessionID,
@@ -816,9 +815,7 @@ func TestStartRecordingResumeSequenceBaselineByPriorStopReason(t *testing.T) {
 
 		sessionID := fmt.Sprintf("%d:%d", roomID, liveSince)
 		itemDir := filepath.Join(lib.CacheDir(), "bilibili", fmt.Sprint(uid), "lives", fmt.Sprintf("%d-%d", roomID, liveSince))
-		if err := os.MkdirAll(itemDir, 0o700); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.MkdirAll(itemDir, 0o700))
 		if _, err := lib.SaveItem(itemDir, library.ItemMetadata{
 			Version: 1,
 			ID:      "live:" + sessionID,
@@ -904,9 +901,7 @@ func TestDouyinPollPrioritizesRecentAppClosedAndStartsImmediately(t *testing.T) 
 	seedLive := func(secUID, roomID string, pubTs int64, stopReason string, endedAt time.Time) {
 		t.Helper()
 		dir := filepath.Join(lib.CacheDir(), "douyin", site.DouyinAuthorDir(secUID), "lives", roomID)
-		if err := os.MkdirAll(dir, 0o700); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.MkdirAll(dir, 0o700))
 		if _, err := lib.SaveItem(dir, library.ItemMetadata{
 			Version: 1,
 			ID:      "live:" + roomID,

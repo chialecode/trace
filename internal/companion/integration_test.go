@@ -32,6 +32,7 @@ import (
 	"trace.invalid/trace/internal/service"
 	"trace.invalid/trace/internal/site/bilibili"
 	"trace.invalid/trace/internal/subscription"
+	"trace.invalid/trace/internal/testutil"
 	"trace.invalid/trace/internal/uistate"
 )
 
@@ -48,10 +49,10 @@ func TestLoopbackIntegrationEndToEnd(t *testing.T) {
 	biliHTTP := &http.Client{Transport: synthBiliRT{}}
 	loc := appdirs.Locations{
 		Mode:            "portable",
-		Channel:         "dev",
-		AppName:         "trace-dev",
-		DisplayName:     "TRACE Dev",
-		Identifier:      "app.desktop.trace-dev",
+		Channel:         "stable",
+		AppName:         "trace",
+		DisplayName:     "TRACE",
+		Identifier:      "app.desktop.trace",
 		DataDir:         dataDir,
 		DefaultCacheDir: cacheDir,
 		CredentialsDir:  filepath.Join(dataDir, "credentials"),
@@ -135,7 +136,7 @@ func TestLoopbackIntegrationEndToEnd(t *testing.T) {
 	var logBuf bytes.Buffer
 	mgr, err := NewManager(ManagerOptions{
 		DataDir:            dataDir,
-		Channel:            companionapi.ChannelDev,
+		Channel:            companionapi.ChannelStable,
 		NodeName:           "IntegrationPC",
 		Version:            "0.1.0-dev.test",
 		Backend:            backend,
@@ -183,7 +184,7 @@ func TestLoopbackIntegrationEndToEnd(t *testing.T) {
 		DeviceName: "Pixel 9 Test",
 		Model:      "Pixel 9",
 		Platform:   "android",
-		Channel:    companionapi.ChannelDev,
+		Channel:    companionapi.ChannelStable,
 		AppVersion: "0.1.0-dev",
 		PairSecret: pairSecret,
 	}, &startResp)
@@ -211,7 +212,7 @@ func TestLoopbackIntegrationEndToEnd(t *testing.T) {
 	// 2. GET /api/v1/status
 	var statusResp companionapi.StatusResponse
 	sc, rawStatus := phone.doJSON(t, http.MethodGet, companionapi.PathStatus, token, nil, nil, &statusResp)
-	if sc != http.StatusOK || !statusResp.LoggedIn || statusResp.Channel != companionapi.ChannelDev || statusResp.Name != "IntegrationPC" {
+	if sc != http.StatusOK || !statusResp.LoggedIn || statusResp.Channel != companionapi.ChannelStable || statusResp.Name != "IntegrationPC" {
 		t.Fatalf("GET /status = %d body=%s", sc, rawStatus)
 	}
 	assertNoLeaks(t, rawStatus, sentinelCookie, token, payload.Code, pairSecret, root)
@@ -324,7 +325,7 @@ func TestLoopbackIntegrationEndToEnd(t *testing.T) {
 	var refreshResp companionapi.PairStartResponse
 	rc, rawRef := phone.doJSON(t, http.MethodPost, companionapi.PathPair, token, nil, companionapi.PairRequest{
 		Code:    rescanPayload.Code,
-		Channel: companionapi.ChannelDev,
+		Channel: companionapi.ChannelStable,
 	}, &refreshResp)
 	if rc != http.StatusOK || refreshResp.Status != companionapi.PairStatusUpdated {
 		t.Fatalf("QR rescan refresh = %d body=%s", rc, rawRef)
@@ -344,7 +345,7 @@ func TestLoopbackIntegrationEndToEnd(t *testing.T) {
 	var staleErr companionapi.ErrorBody
 	sc, rawStale := phone.doJSON(t, http.MethodPost, companionapi.PathPair, "removed-device-token-0000000000000000", nil, companionapi.PairRequest{
 		Code:       stalePayload.Code,
-		Channel:    companionapi.ChannelDev,
+		Channel:    companionapi.ChannelStable,
 		PairSecret: "0123456789abcdef0123456789abcdef",
 	}, &staleErr)
 	if sc != http.StatusUnauthorized || staleErr.Error.Code != companionapi.CodeUnauthorized {
@@ -356,7 +357,7 @@ func TestLoopbackIntegrationEndToEnd(t *testing.T) {
 	var fallbackResp companionapi.PairStartResponse
 	fc, rawFallback := phone.doJSON(t, http.MethodPost, companionapi.PathPair, "", nil, companionapi.PairRequest{
 		Code:       stalePayload.Code,
-		Channel:    companionapi.ChannelDev,
+		Channel:    companionapi.ChannelStable,
 		PairSecret: "0123456789abcdef0123456789abcdef",
 	}, &fallbackResp)
 	if fc != http.StatusOK || fallbackResp.Status != companionapi.PairStatusPending || fallbackResp.PairID == "" {
@@ -473,12 +474,10 @@ func (c *pinnedPhoneClient) doJSON(t *testing.T, method, path, token string, ext
 		body = bytes.NewReader(raw)
 	}
 	req, err := http.NewRequest(method, c.baseURL+path, body)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	req.Header.Set(companionapi.HeaderProtocol, companionapi.ProtocolVersion)
 	req.Header.Set(companionapi.HeaderVersion, "0.1.0-dev")
-	req.Header.Set(companionapi.HeaderChannel, companionapi.ChannelDev)
+	req.Header.Set(companionapi.HeaderChannel, companionapi.ChannelStable)
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
@@ -500,12 +499,10 @@ func (c *pinnedPhoneClient) doJSON(t *testing.T, method, path, token string, ext
 func (c *pinnedPhoneClient) doRaw(t *testing.T, method, path, token string, extraHeaders map[string]string) (*http.Response, []byte) {
 	t.Helper()
 	req, err := http.NewRequest(method, c.baseURL+path, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	req.Header.Set(companionapi.HeaderProtocol, companionapi.ProtocolVersion)
 	req.Header.Set(companionapi.HeaderVersion, "0.1.0-dev")
-	req.Header.Set(companionapi.HeaderChannel, companionapi.ChannelDev)
+	req.Header.Set(companionapi.HeaderChannel, companionapi.ChannelStable)
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
@@ -536,7 +533,7 @@ func (c *pinnedPhoneClient) dialWS(t *testing.T, path, token string) *wsConn {
 		path, hostPort, wsKey,
 		companionapi.HeaderProtocol, companionapi.ProtocolVersion,
 		companionapi.HeaderVersion,
-		companionapi.HeaderChannel, companionapi.ChannelDev,
+		companionapi.HeaderChannel, companionapi.ChannelStable,
 		token,
 	)
 	if _, err := conn.Write([]byte(req)); err != nil {
@@ -561,9 +558,7 @@ func pickFreeLoopbackPort(t *testing.T) int {
 	t.Helper()
 	for i := 0; i < 32; i++ {
 		ln, err := net.Listen("tcp", "127.0.0.1:0")
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		port := ln.Addr().(*net.TCPAddr).Port
 		_ = ln.Close()
 		loopbackPortsMu.Lock()

@@ -27,6 +27,7 @@ import (
 	"trace.invalid/trace/cmd/trace-mobile/internal/theme"
 	"trace.invalid/trace/internal/companionapi"
 	"trace.invalid/trace/internal/companionclient"
+	"trace.invalid/trace/internal/testutil"
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/plugins/videoplayer"
 	"github.com/egoist/mygo/ui"
@@ -130,12 +131,12 @@ func newFakeHost(t *testing.T, handler http.HandlerFunc) (*fakeHost, func()) {
 	rec := companionclient.PairingRecord{
 		Node:     "node-1",
 		Name:     "Desk-PC",
-		Channel:  "dev",
+		Channel:  "stable",
 		FP:       fp,
 		Addrs:    []string{addr},
 		LastAddr: addr,
 	}
-	cli, err := companionclient.NewClient(rec, "tok-test-secret", "0.1.0-dev", "dev")
+	cli, err := companionclient.NewClient(rec, "tok-test-secret", "0.1.0-dev", "stable")
 	if err != nil {
 		srv.Close()
 		t.Fatal(err)
@@ -329,17 +330,11 @@ func saveOptionalShot(t *testing.T, tt *ui.Tester, name string) {
 	if dir == "" {
 		return
 	}
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(dir, 0o755))
 	f, err := os.Create(filepath.Join(dir, name+".png"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer f.Close()
-	if err := png.Encode(f, tt.Image()); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, png.Encode(f, tt.Image()))
 }
 
 func TestFormatHelpersAndSafeLinks(t *testing.T) {
@@ -689,27 +684,21 @@ func TestImageViewerWeiboNoWatermarkOriginalAndLivePhoto(t *testing.T) {
 	saveOptionalShot(t, tt, "mediaview-image-weibo-412x915")
 
 	// Toggle Weibo 无水印.
-	if err := tt.Click("切换无水印"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("切换无水印"))
 	tt.Frame()
 	if got := v.ActivePath(0); !strings.HasSuffix(got, "/images/01_nowm.jpg?w=2560") {
 		t.Fatalf("expected no-watermark path, got %q", got)
 	}
 
 	// Click 查看原图 -> removes ?w=2560.
-	if err := tt.Click("查看原图"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("查看原图"))
 	tt.Frame()
 	if got := v.ActivePath(0); strings.Contains(got, "?w=") || !strings.HasSuffix(got, "/images/01_nowm.jpg") {
 		t.Fatalf("expected original full file path without ?w=, got %q", got)
 	}
 
 	// Navigate to image 2 (live photo without image_nowm): toggle hides, 实况 badge shows, clip starts!
-	if err := tt.Click("下一张"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("下一张"))
 	tt.Frame()
 	if !tt.HasText("2 / 2") || !tt.HasText("实况") {
 		t.Fatalf("expected 2 / 2 and 实况 badge; texts=%v", tt.Texts())
@@ -869,9 +858,7 @@ func TestVideoPlayerTwoLayerCodecCheckMultiPAndSequentialLive(t *testing.T) {
 	saveOptionalShot(t, ttLive, "mediaview-video-player-412x915")
 
 	// Toggle landscape fullscreen.
-	if err := ttLive.Click("横屏全屏"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, ttLive.Click("横屏全屏"))
 	ttLive.Frame()
 	if len(orientations) == 0 || orientations[len(orientations)-1] != mygo.OrientationLandscape {
 		t.Fatalf("expected OrientationLandscape set, got %v", orientations)
@@ -885,13 +872,9 @@ func TestVideoPlayerTwoLayerCodecCheckMultiPAndSequentialLive(t *testing.T) {
 	}
 
 	// Open segment picker sheet and switch back to segment 1.
-	if err := ttLive.Click("分段 (2)"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, ttLive.Click("分段 (2)"))
 	settleAnim(ttLive)
-	if err := ttLive.Click("分段 1 · 第 1 段"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, ttLive.Click("分段 1 · 第 1 段"))
 	settleAnim(ttLive)
 	if vpLive.CurrentIndex() != 0 {
 		t.Fatalf("expected switched back to segment 0 via sheet, got %d", vpLive.CurrentIndex())
@@ -1215,9 +1198,7 @@ func TestVideoPlayerExitBackPauseOverlapAndStreamCancel(t *testing.T) {
 	}
 	// Proxy ticket must be revoked (403 Forbidden).
 	resp, err := http.Get(h1.source)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusForbidden {
 		t.Fatalf("expected revoked ticket to return 403, got %d", resp.StatusCode)
@@ -1337,9 +1318,7 @@ func TestVideoPlayerExitBackPauseOverlapAndStreamCancel(t *testing.T) {
 		t.Fatalf("expected stale handle created during Close() race to be destroyed immediately")
 	}
 	respRace, err := http.Get(staleHandle.source)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	respRace.Body.Close()
 	if respRace.StatusCode != http.StatusForbidden {
 		t.Fatalf("expected stale race ticket revoked (403), got %d", respRace.StatusCode)
@@ -1457,9 +1436,7 @@ func TestVideoPlayerImmersiveControlsToggleAutoHideAndSystemBars(t *testing.T) {
 	}
 	tapVideo := func() {
 		t.Helper()
-		if err := tt.Click("显示或隐藏播放控件"); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, tt.Click("显示或隐藏播放控件"))
 		tt.Frame()
 	}
 
@@ -1512,9 +1489,7 @@ func TestVideoPlayerImmersiveControlsToggleAutoHideAndSystemBars(t *testing.T) {
 	// Interacting with a control restarts the countdown.
 	tapVideo()
 	tt.Advance(2 * time.Second)
-	if err := tt.Click("静音"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("静音"))
 	tt.Frame()
 	tt.Advance(2 * time.Second)
 	if !controlsShown() {
@@ -1522,9 +1497,7 @@ func TestVideoPlayerImmersiveControlsToggleAutoHideAndSystemBars(t *testing.T) {
 	}
 
 	// Pause: controls stay visible indefinitely.
-	if err := tt.Click("暂停"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("暂停"))
 	handle.emit(videoplayer.State{Ready: true, Playing: false, Width: 1920, Height: 1080, Duration: 120 * time.Second, Position: 9 * time.Second})
 	tt.Frame()
 	tt.Advance(10 * time.Second)
@@ -1540,9 +1513,7 @@ func TestVideoPlayerImmersiveControlsToggleAutoHideAndSystemBars(t *testing.T) {
 	}
 
 	// An open sheet pins the controls during playback too.
-	if err := tt.Click("选集 (2)"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("选集 (2)"))
 	settleAnim(tt)
 	tt.Advance(10 * time.Second)
 	if !vp.ControlsVisible() {

@@ -5,6 +5,7 @@ import (
 
 	"trace.invalid/trace/internal/library"
 	"trace.invalid/trace/internal/service"
+	"trace.invalid/trace/internal/testutil"
 )
 
 type refreshReportBackend struct {
@@ -34,9 +35,7 @@ func TestLibraryRefreshListsDeletedFiles(t *testing.T) {
 	app.Navigate(RouteLibrary)
 	tt := newTestTester(app.View, 1280, 860)
 	tt.Frame()
-	if err := tt.Click("刷新媒体库"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("刷新媒体库"))
 	tt.Frame()
 	tt.Frame()
 	if backend.calls != 1 {
@@ -47,18 +46,14 @@ func TestLibraryRefreshListsDeletedFiles(t *testing.T) {
 			t.Fatalf("dialog lacks %q", want)
 		}
 	}
-	if err := tt.Click("关闭媒体库刷新结果"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("关闭媒体库刷新结果"))
 	tt.Frame()
 	if app.LibraryRefresh.Open || app.LibraryRefresh.Running {
 		t.Fatalf("dialog state after closing: %+v", app.LibraryRefresh)
 	}
 
 	backend.report = library.RebuildReport{Scanned: 3}
-	if err := tt.Click("刷新媒体库"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("刷新媒体库"))
 	tt.Frame()
 	tt.Frame()
 	if !tt.HasText("检查了 3 个条目，没有发现被删除的文件。") {

@@ -10,6 +10,7 @@ import (
 	"trace.invalid/trace/internal/library"
 	"trace.invalid/trace/internal/site/bilibili"
 	"trace.invalid/trace/internal/site/weibo"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func TestBilibiliDynamicInspectURLKeyReconciliation(t *testing.T) {
@@ -218,13 +219,9 @@ func TestWeiboPureHelpersParityWithoutSyntheticShims(t *testing.T) {
 
 	// 2. weiboHasPlaceholderGIFOnDiskWithDir preserves lazy verifiedItemDirCache behavior.
 	dir := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(dir, "images"), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(filepath.Join(dir, "images"), 0o700))
 	phGIF := makeServiceGrayPlaceholderGIF(t, 480, 360, 1)
-	if err := os.WriteFile(filepath.Join(dir, "images", "01.gif"), phGIF, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(filepath.Join(dir, "images", "01.gif"), phGIF, 0o600))
 	nonGIFMeta := library.ItemMetadata{
 		ItemDir: dir,
 		Media:   []library.MediaFile{{Role: "image", Path: "images/02.jpg"}},

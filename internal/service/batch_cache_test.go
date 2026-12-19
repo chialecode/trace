@@ -13,6 +13,7 @@ import (
 	"trace.invalid/trace/internal/library"
 	"trace.invalid/trace/internal/site"
 	"trace.invalid/trace/internal/site/bilibili"
+	"trace.invalid/trace/internal/testutil"
 )
 
 type fakeQueueClock struct {
@@ -190,14 +191,12 @@ func newBatchTestBackend(t *testing.T, clock *fakeQueueClock) *Backend {
 	t.Cleanup(srv.Close)
 	tmp := t.TempDir()
 	loc, err := appdirs.ResolveWithOptions(appdirs.Options{
-		Channel:   "dev",
+		Channel:   "test",
 		ForceMode: "portable",
 		DataDir:   filepath.Join(tmp, "trace-data"),
 		CacheDir:  filepath.Join(tmp, "trace-cache"),
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	b, err := NewBackend(Options{
 		Locations:        loc,
 		Desktop:          NewMockDesktop(),
@@ -218,9 +217,7 @@ func newBatchTestBackend(t *testing.T, clock *fakeQueueClock) *Backend {
 			AllowLocalhost: true,
 		},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	t.Cleanup(func() { _ = b.Close() })
 	if _, err := b.ImportCookie(context.Background(), "SESSDATA=s; bili_jct=j; DedeUserID=778899", ""); err != nil {
 		t.Fatal(err)

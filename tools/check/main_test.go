@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"trace.invalid/trace/internal/testutil"
 )
 
 func TestDependencyDirectionRulesSynthetic(t *testing.T) {
@@ -1100,9 +1102,7 @@ func TestClassifyCIScopeAndOutput(t *testing.T) {
 		t.Fatalf("writeCIScopeOutput: %v", err)
 	}
 	raw, err := os.ReadFile(outFile)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if string(raw) != "docs_only=true\n" {
 		t.Fatalf("GITHUB_OUTPUT content = %q, want docs_only=true\\n", string(raw))
 	}

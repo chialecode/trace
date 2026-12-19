@@ -25,6 +25,7 @@ import (
 	"trace.invalid/trace/internal/site"
 	"trace.invalid/trace/internal/storage"
 	"trace.invalid/trace/internal/subscription"
+	"trace.invalid/trace/internal/testutil"
 )
 
 type douyinStubBackend struct {
@@ -597,29 +598,19 @@ func buildTestWAVBytes(sampleRate, channels, numFrames int) []byte {
 func buildTestMP4Bytes(t *testing.T, dir string) []byte {
 	t.Helper()
 	vBytes, err := download.BuildSyntheticVideoM4S(30, 30)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	aBytes, err := download.BuildSyntheticAudioM4S(15)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	vPath := filepath.Join(dir, "tmp_v.m4s")
 	aPath := filepath.Join(dir, "tmp_a.m4s")
 	outPath := filepath.Join(dir, "tmp_mux.mp4")
-	if err := os.WriteFile(vPath, vBytes, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(aPath, aBytes, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(vPath, vBytes, 0o600))
+	testutil.NoError(t, os.WriteFile(aPath, aBytes, 0o600))
 	if _, err := download.MuxDASHFiles(vPath, aPath, outPath); err != nil {
 		t.Fatal(err)
 	}
 	raw, err := os.ReadFile(outPath)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	_ = os.Remove(vPath)
 	_ = os.Remove(aPath)
 	_ = os.Remove(outPath)
@@ -884,9 +875,7 @@ func TestPerSiteAuthRoutingExpirySettingsAndSubscriptionImport(t *testing.T) {
 	// 2. Now log into Bilibili ONLY and paste a Douyin link -> 0 Douyin network calls!
 	_, _ = stub.LogoutSite("douyin")
 	_, err := stub.raw.ImportCookie(context.Background(), "SESSDATA=fixture; bili_jct=csrf; DedeUserID=12345", "")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	app.CompleteLogin()
 	waitUIIdle(t, app, posted)
 	stub.douyinNetCalls.Store(0)
@@ -1247,9 +1236,7 @@ func TestDouyinParseDispatchAndUserPagePaginationExpiredRetryPrivate(t *testing.
 	stub.mu.Lock()
 	stub.userPages[privUID] = map[string]douyinPageFixture{"": {page: service.DouyinUserWorksPage{Works: []service.DouyinWorkCardDTO{{ID: "7400000000000000901", Title: "关注者可见"}}}}}
 	stub.mu.Unlock()
-	if err := tt.Click("重试加载抖音作品"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tt.Click("重试加载抖音作品"))
 	nextPosted(t, posted)()
 	tt.Frame()
 	if app.CurrentDouyinUser.IsPrivate || !app.CurrentDouyinUser.PrivateVisible || len(app.CurrentDouyinWorks) != 1 {
@@ -1277,18 +1264,14 @@ func TestDouyinWorkVideoNoteBGMAndViewerInlinePlayback(t *testing.T) {
 	}
 
 	rootDir := stub.raw.GetSettings().CacheDir
-	if err := os.MkdirAll(rootDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(rootDir, 0o700))
 	mp4Bytes := buildTestMP4Bytes(t, rootDir)
 	pngBytes := buildTestPNGBytes()
 	wavBytes := buildTestWAVBytes(48000, 2, 48000*3) // 3s stereo PCM WAV
 
 	// 1. Seed a cached local Douyin video (even with UpgradeAvailable=true to verify NO upgrade banner renders for Douyin).
 	vidDir := filepath.Join(rootDir, "douyin", "creator_a", "video_731001")
-	if err := os.MkdirAll(vidDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(vidDir, 0o700))
 	_ = os.WriteFile(filepath.Join(vidDir, "video.mp4"), mp4Bytes, 0o600)
 	_ = os.WriteFile(filepath.Join(vidDir, "cover.png"), pngBytes, 0o600)
 	savedVideo, err := stub.raw.LibraryStore().SaveItem(vidDir, library.ItemMetadata{
@@ -1325,9 +1308,7 @@ func TestDouyinWorkVideoNoteBGMAndViewerInlinePlayback(t *testing.T) {
 		UpgradeAvailable: true,
 		UpgradeHint:      "不应显示升级横幅",
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	// Open offline from Library -> 0 network requests, RouteLibraryItem, cached spec shown, NO Bilibili or online controls.
 	stub.douyinNetCalls.Store(0)
@@ -1362,9 +1343,7 @@ func TestDouyinWorkVideoNoteBGMAndViewerInlinePlayback(t *testing.T) {
 
 	// 2. Seed a cached mixed Douyin note (page 1: image, page 2: live_photo motion, page 3: video, + pure-audio music.wav).
 	noteDir := filepath.Join(rootDir, "douyin", "creator_a", "note_731002")
-	if err := os.MkdirAll(noteDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(noteDir, 0o700))
 	_ = os.WriteFile(filepath.Join(noteDir, "p01.png"), pngBytes, 0o600)
 	_ = os.WriteFile(filepath.Join(noteDir, "p02.png"), pngBytes, 0o600)
 	_ = os.WriteFile(filepath.Join(noteDir, "p02_motion.mp4"), mp4Bytes, 0o600)
@@ -1410,9 +1389,7 @@ func TestDouyinWorkVideoNoteBGMAndViewerInlinePlayback(t *testing.T) {
 			File:     "music.wav",
 		},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	app.OpenLibraryItemDetail(savedNote)
 	tt.Frame()
@@ -1531,21 +1508,15 @@ func TestSiteFiltersPersistenceAndSixSiteBadges(t *testing.T) {
 		{Site: "bilibili", UID: "20001", Name: "摄影师_B站"},
 		{Site: "douyin", UID: "MS4wLjABAAAA_synth_creator_alpha", UniqueID: "dy_creator_alpha", Name: "抖音影像创作者"},
 	}, subscription.SubRules{ScheduledCheck: true})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	_, err = stub.raw.CreateSubscription("纯抖音创作者", "", []subscription.AccountRef{
 		{Site: "douyin", UID: "MS4wLjABAAAA_synth_creator_beta", UniqueID: "dy_beta", Name: "极简短片"},
 	}, subscription.SubRules{ScheduledCheck: true})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	// Seed mixed Bilibili + Douyin library items & feed entries + history entries.
 	rootDir := stub.raw.GetSettings().CacheDir
-	if err := os.MkdirAll(rootDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(rootDir, 0o700))
 	pngBytes := buildTestPNGBytes()
 	biliDir := filepath.Join(rootDir, "bili_item")
 	dyDir := filepath.Join(rootDir, "dy_item")
@@ -1560,9 +1531,7 @@ func TestSiteFiltersPersistenceAndSixSiteBadges(t *testing.T) {
 		Author: library.ItemAuthor{Site: "bilibili", UID: "20001", Mid: 20001, Name: "摄影师_B站"},
 		Media:  []library.MediaFile{{Role: "image", Path: "p1.png", Width: 120, Height: 160}},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	dyItem, err := stub.raw.LibraryStore().SaveItem(dyDir, library.ItemMetadata{
 		Version: 1, ID: "732001", RawID: "732001", Site: "douyin", Kind: "dynamic", Status: "complete",
 		Title: "抖音图文作品测试", Text: "抖音正文", PubTs: 1710006000, CachedAt: "2026-11-12T10:05:00Z",
@@ -1570,9 +1539,7 @@ func TestSiteFiltersPersistenceAndSixSiteBadges(t *testing.T) {
 		Media:     []library.MediaFile{{Role: "image", Path: "p1.png", Width: 120, Height: 160}},
 		NotePages: []library.NotePageRecord{{Index: 1, Kind: "image", Image: "p1.png", Width: 120, Height: 160}},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	_ = stub.raw.LibraryStore().UpsertFeedEntry(library.FeedEntry{
 		Site: "bilibili", Kind: "dynamic", RawID: "dyn_bili_1", AuthorUID: "20001", Mid: 20001,
 		AuthorName: "摄影师_B站", Title: "B站图文动态测试", Summary: "B站正文", PubTs: 1710005000, Cached: true, ItemKey: biliItem.ItemKey,

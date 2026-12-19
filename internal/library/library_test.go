@@ -11,6 +11,7 @@ import (
 
 	"trace.invalid/trace/internal/site"
 	"trace.invalid/trace/internal/storage"
+	"trace.invalid/trace/internal/testutil"
 )
 
 // Filename sanitization and path traversal containment.
@@ -478,14 +479,10 @@ func TestFeedAroundTimestampChoosesNearestOlderItemAcrossTies(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
 	db, _, _, err := storage.OpenSQLite(filepath.Join(root, "library.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer db.Close()
 	store, err := OpenWithDataDir(db, filepath.Join(root, "cache"), root)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	for i := 0; i < 85; i++ {
 		id := fmt.Sprintf("tie_%03d", i)
 		if _, err := store.SaveItem(filepath.Join(store.CacheDir(), "dynamic", id), ItemMetadata{Site: "bilibili", Kind: "dynamic", ID: id, PubTs: 100, Author: ItemAuthor{Mid: 123}}); err != nil {
@@ -529,9 +526,7 @@ func TestFeedAroundTimestampChoosesNearestOlderItemAcrossTies(t *testing.T) {
 		}
 		for i := 0; i < 20; i++ {
 			page, err := store.FeedPage(FeedPageRequest{Order: "newest", Direction: direction, Cursor: cursor, Limit: 7, CachedOnly: true, Authors: []int64{123}})
-			if err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, err)
 			collect(page)
 			if !page.HasMore {
 				break

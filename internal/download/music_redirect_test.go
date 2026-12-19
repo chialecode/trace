@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"trace.invalid/trace/internal/site"
+	"trace.invalid/trace/internal/testutil"
 )
 
 // A media redirect leaves the allowed domains only when the transport
@@ -24,9 +25,7 @@ func TestMediaRedirectsFollowPublicHostsOnlyWhenAllowed(t *testing.T) {
 		client := newTransportHTTPClient(spec)
 		first, _ := http.NewRequest(http.MethodGet, "https://lf9-music-east.douyinstatic.com/obj/ies-music/synthetic.mp3", nil)
 		next, err := http.NewRequest(http.MethodGet, target, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		return client.CheckRedirect(next, []*http.Request{first})
 	}
 	vod := site.DouyinVODTransport("", false)

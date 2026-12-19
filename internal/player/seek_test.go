@@ -6,6 +6,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"trace.invalid/trace/internal/testutil"
 )
 
 // seekRecorder records which of its readers were moved, and from where, as
@@ -48,13 +50,9 @@ func TestSeekMovesOnlyTheAudioReaderFromTheSink(t *testing.T) {
 	dec := &seekRecorder{slowDecoder: &slowDecoder{SynthDecoder: NewSynthDecoder(64, 36, 60*time.Second, 30)}}
 	c := NewController(Options{AudioSink: NewNullAudioSink()})
 	defer c.Close()
-	if err := c.LoadDecoder("seek.mp4", dec); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, c.LoadDecoder("seek.mp4", dec))
 	c.Play()
-	if err := c.Seek(20); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, c.Seek(20))
 	if n := dec.callerSeeks.Load(); n != 0 {
 		t.Fatalf("Seek moved both readers %d times; the video worker seeks video itself", n)
 	}
@@ -77,9 +75,7 @@ func TestDraggingTheProgressBarPreviewsThenSeeksOnce(t *testing.T) {
 	sink := NewNullAudioSink()
 	c := NewController(Options{AudioSink: sink})
 	defer c.Close()
-	if err := c.LoadDecoder("seek.mp4", dec); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, c.LoadDecoder("seek.mp4", dec))
 	c.Play()
 	for _, sec := range []float64{10, 11, 12, 13, 30} {
 		c.Preview(sec)
@@ -99,9 +95,7 @@ func TestDraggingTheProgressBarPreviewsThenSeeksOnce(t *testing.T) {
 		t.Fatalf("the audio was sought %d times while dragging", early)
 	}
 
-	if err := c.Seek(30); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, c.Seek(30))
 	waitFor(t, "audio resumed with the frame at 30s", sink.IsPlaying)
 	if c.Scrubbing() || !sink.IsPlaying() {
 		t.Fatalf("after release: scrubbing=%v, audio playing=%v; want playback resumed", c.Scrubbing(), sink.IsPlaying())
@@ -132,15 +126,11 @@ func TestSeekWhilePlayingHoldsAudioForTheFirstFrame(t *testing.T) {
 	sink := NewNullAudioSink()
 	c := NewController(Options{AudioSink: sink})
 	defer c.Close()
-	if err := c.LoadDecoder("seek.mp4", dec); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, c.LoadDecoder("seek.mp4", dec))
 	c.Play()
 	time.Sleep(150 * time.Millisecond)
 	before := dec.decodes.Load()
-	if err := c.Seek(40); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, c.Seek(40))
 	if sink.IsPlaying() {
 		t.Fatal("the audio ran on before any frame at the new position was decoded")
 	}

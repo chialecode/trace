@@ -18,6 +18,7 @@ import (
 
 	"trace.invalid/trace/internal/credential"
 	"trace.invalid/trace/internal/site"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func boolPtr(v bool) *bool { return &v }
@@ -1025,16 +1026,12 @@ func TestWebTicketFailOpenCooldownFatalStopAndCancelHandoff(t *testing.T) {
 
 		credPath := filepath.Join(t.TempDir(), "bilibili.dpapi")
 		store, _, err := credential.Open(credPath)
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		if _, err := store.SaveManual("SESSDATA=synth_disk_s; bili_jct=synth_disk_jct; DedeUserID=10001", ""); err != nil {
 			t.Fatal(err)
 		}
 		beforeBytes, err := os.ReadFile(credPath)
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		client := NewClient(ClientOptions{
 			CredStore:            store,
 			Endpoints:            Endpoints{APIBase: srv.URL},
@@ -1047,9 +1044,7 @@ func TestWebTicketFailOpenCooldownFatalStopAndCancelHandoff(t *testing.T) {
 			t.Fatalf("UserCard: %v", err)
 		}
 		afterBytes, err := os.ReadFile(credPath)
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		if string(beforeBytes) != string(afterBytes) {
 			t.Fatal("credential file on disk was modified by in-memory web ticket refresh")
 		}
@@ -1297,9 +1292,7 @@ func TestWebTicketClientAPITimeoutFailOpenCooldownAndNavFallback(t *testing.T) {
 		t.Cleanup(releaseHang)
 
 		store, _, err := credential.Open(filepath.Join(t.TempDir(), "bili.dpapi"))
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		if _, err := store.SaveManual("SESSDATA=synth_to_s; bili_jct=synth_to_jct; DedeUserID=10001", ""); err != nil {
 			t.Fatal(err)
 		}
@@ -1400,9 +1393,7 @@ func TestWebTicketClientAPITimeoutFailOpenCooldownAndNavFallback(t *testing.T) {
 		t.Cleanup(releaseNav)
 
 		store, _, err := credential.Open(filepath.Join(t.TempDir(), "bili.dpapi"))
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		if _, err := store.SaveManual("SESSDATA=synth_nt_s; bili_jct=synth_nt_jct; DedeUserID=10001", ""); err != nil {
 			t.Fatal(err)
 		}

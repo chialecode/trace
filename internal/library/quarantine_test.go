@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"trace.invalid/trace/internal/storage"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func TestQuarantineHelpersAndSafetyGuards(t *testing.T) {
@@ -19,24 +20,16 @@ func TestQuarantineHelpersAndSafetyGuards(t *testing.T) {
 	dbPath := filepath.Join(tmp, "library.db")
 	cacheDir := filepath.Join(tmp, "cache")
 	db, _, _, err := storage.OpenSQLite(dbPath)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer db.Close()
 
 	store, err := OpenWithDataDir(db, cacheDir, tmp)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	itemDir := filepath.Join(cacheDir, "bilibili", "1001", "dynamics", "990001")
-	if err := os.MkdirAll(filepath.Join(itemDir, "images"), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(filepath.Join(itemDir, "images"), 0o700))
 	liveBytes := []byte("live-v1-image-bytes")
-	if err := os.WriteFile(filepath.Join(itemDir, "images", "01.jpg"), liveBytes, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(filepath.Join(itemDir, "images", "01.jpg"), liveBytes, 0o600))
 	saved, err := store.SaveItem(itemDir, ItemMetadata{
 		Version:  1,
 		Site:     "bilibili",
@@ -51,9 +44,7 @@ func TestQuarantineHelpersAndSafetyGuards(t *testing.T) {
 			{Role: "image", Path: "images/01.jpg", Bytes: int64(len(liveBytes)), SHA256: sha256HexBytes(liveBytes)},
 		},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	// 1. Quarantine directory naming & storage.IsTempName contract.
 	now := time.Date(2026, 12, 5, 11, 22, 33, 0, time.UTC)

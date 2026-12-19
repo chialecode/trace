@@ -7,15 +7,15 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+
+	"trace.invalid/trace/internal/testutil"
 )
 
 // workflowJobs splits release.yml into its full text, top-level parts, and jobs.
 func workflowJobs(t *testing.T) (string, string, map[string]string) {
 	t.Helper()
 	raw, err := os.ReadFile(filepath.Join("..", "..", ".github", "workflows", "release.yml"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	text := strings.ReplaceAll(string(raw), "\r\n", "\n")
 	head, body, ok := strings.Cut(text, "\njobs:\n")
 	if !ok {
@@ -232,9 +232,7 @@ func TestReleaseWorkflow(t *testing.T) {
 func TestCIWorkflowHardening(t *testing.T) {
 	t.Parallel()
 	raw, err := os.ReadFile(filepath.Join("..", "..", ".github", "workflows", "ci.yml"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	text := strings.ReplaceAll(string(raw), "\r\n", "\n")
 	head, _, ok := strings.Cut(text, "\njobs:\n")
 	if !ok {
@@ -326,9 +324,7 @@ func TestCIWorkflowHardening(t *testing.T) {
 
 	// Verify .github/actions-policy.json mirror includes actions/cache@* and keeps SHA pinning enforced.
 	policyRaw, err := os.ReadFile(filepath.Join("..", "..", ".github", "actions-policy.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	var policy struct {
 		Permissions struct {
 			SHAPinningRequired bool `json:"sha_pinning_required"`
@@ -358,9 +354,7 @@ func TestCIWorkflowHardening(t *testing.T) {
 func TestPRTemplateUsesPlainBullets(t *testing.T) {
 	t.Parallel()
 	raw, err := os.ReadFile(filepath.Join("..", "..", ".github", "PULL_REQUEST_TEMPLATE.md"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	text := strings.ReplaceAll(string(raw), "\r\n", "\n")
 	if regexp.MustCompile(`(?m)^\s*[-*]\s+\[[ xX]\]`).MatchString(text) {
 		t.Fatal("PULL_REQUEST_TEMPLATE.md must not use tasklist checkboxes (- [ ] / - [x]); use plain - bullets instead")

@@ -14,10 +14,9 @@ TRACE Android 伴侣端（`cmd/trace-mobile`）是运行在局域网或自建 VP
 1. 打开 Windows 桌面端 TRACE，进入 **设置 › 移动端**。
 2. 打开 **允许手机连接** 开关。桌面端随即开始监听：
    - 正式版（`trace`）默认端口：**`47381`**
-   - 开发版（`trace-dev`）默认端口：**`47382`**
-   - 通道严格隔离：正式版手机端仅能配对正式版桌面端，开发版仅能配对开发版。
+   - 新安装统一使用正式包名。旧开发版 APK 与新版包名不同，请在手机安装新 APK，再扫码配对。
 3. 如需在手机观影期间阻止电脑进入待机睡眠，可按需开启 **手机连接时阻止电脑睡眠**（默认关闭；仅当至少 1 台已认证手机在线时抑制系统睡眠，不影响显示器熄屏）。
-4. **Windows 防火墙放行**：首次开启监听时，在 Windows 安全警报中**仅勾选“专用网络”**，不要勾选“公用网络”。如果之前误点取消，请在 Windows Defender 防火墙入站规则中放行对应通道 `trace.exe` 的专用网络 TCP 端口（`47381` 或 `47382`）。
+4. **Windows 防火墙放行**：首次开启监听时，在 Windows 安全警报中**仅勾选“专用网络”**，不要勾选“公用网络”。如果之前误点取消，请在 Windows Defender 防火墙入站规则中放行对应通道 `TRACE.exe` 的专用网络 TCP 端口。
 
 ## 3. 手机端配对流程
 
@@ -53,9 +52,10 @@ TRACE Android 伴侣端（`cmd/trace-mobile`）是运行在局域网或自建 VP
 
 如需自行编译 Android 伴侣端（`cmd/trace-mobile`），前置环境要求：
 
-- Go `1.27.5`、JDK **17**（例如 Eclipse Temurin 17；Gradle `8.14.3` + `jvmToolchain(17)` 与高版本 Android Studio JBR 不兼容，请显式设置 `JAVA_HOME`）。
+- Go `1.27.5`，MyGo `v0.11.1`（含 Gradle 9.1.0 与 Windows 启动脚本），JDK 17 或 Android Studio JBR 25。
 - Android SDK（`platforms/android-36`、`build-tools/36.0.0`）与 NDK。
-- **Windows 特别说明**：MyGo `v0.10.0` 首次生成 `.mygo/android/` 时若缺少 `gradlew.bat`，需补放对应 Gradle Wrapper 批处理脚本；处于代理网络时请通过 `GRADLE_OPTS` 转发 `-Dhttp.proxyHost`/`-Dhttps.proxyHost`（详见 [LESSONS.md](../../LESSONS.md) 与 [移动端技术设计](../design/mobile.md)）。
+
+在仓库根目录运行 `go tool mygo doctor` 检查环境，使用 `go run ./tools/package -mobile -stage=false` 将 APK 构建到 `dist/trace-mobile/stable/`。详见[移动端技术设计](../design/mobile.md)。
 
 本地无真实数据目录联调时，可使用内置合成联调工具快速起一个带模拟媒体库的移动端服务端：
 
@@ -71,5 +71,5 @@ go run ./tools/companiondev
 | --- | --- |
 | 手机提示“无法连接到电脑” | 确认电脑端 TRACE 正在运行且“允许手机连接”已打开；确认手机与电脑在同一 Wi-Fi 或同一 Tailscale/VPN 组网内；检查 Windows 防火墙专用网络放行规则。 |
 | 提示“电脑的身份变了” | 桌面端可能执行过“重置移动端身份”或重装清空了数据目录；请核实非中间人劫持后，在手机“我的电脑”解除配对并重新扫码。 |
-| 提示“通道不一致”或“协议版本不同” | 确认手机与电脑同为正式版或同为开发版，并将两端升级至兼容协议版本。 |
+| 提示“通道不一致”或“协议版本不同” | 确认手机与电脑同为正式版，并将两端升级至兼容协议版本。 |
 | 播放部分视频提示不支持该编码 | 电脑端直传原始流不转码，如手机硬件不支持特定编码（例如旧机型不支持 AV1），请回到电脑端查看或降低视频编码偏好。 |

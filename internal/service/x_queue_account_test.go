@@ -20,6 +20,7 @@ import (
 	"trace.invalid/trace/internal/site/x"
 	"trace.invalid/trace/internal/storage"
 	"trace.invalid/trace/internal/subscription"
+	"trace.invalid/trace/internal/testutil"
 )
 
 // M7-K18: cache-queue.json v2 -> v3 migration creates byte-identical .premigrate-2 backup,
@@ -27,9 +28,7 @@ import (
 // rejects newer schema (>3) with NewerDataError before creating DBs, and fails closed if backup is blocked.
 func TestXCacheQueueSchemaV3MigrationBackupAndDowngradeGuard(t *testing.T) {
 	loc := testLocations(t)
-	if err := os.MkdirAll(loc.DataDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(loc.DataDir, 0o700))
 	queuePath := filepath.Join(loc.DataDir, cacheQueueFileName)
 	v2JSON := []byte(`{
   "version": 2,
@@ -63,9 +62,7 @@ func TestXCacheQueueSchemaV3MigrationBackupAndDowngradeGuard(t *testing.T) {
   ]
 }
 `)
-	if err := os.WriteFile(queuePath, v2JSON, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(queuePath, v2JSON, 0o600))
 
 	b1, err := NewBackend(Options{Locations: loc, Desktop: NewMockDesktop(), DisableBgWorkers: true})
 	if err != nil {
@@ -169,14 +166,10 @@ func TestXCacheQueueSchemaV3MigrationBackupAndDowngradeGuard(t *testing.T) {
 
 	// Downgrade guard: v4 cache-queue.json rejected with NewerDataError before creating library.db or mutating file.
 	locNewer := testLocations(t)
-	if err := os.MkdirAll(locNewer.DataDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(locNewer.DataDir, 0o700))
 	newerPath := filepath.Join(locNewer.DataDir, cacheQueueFileName)
 	newerBytes := []byte(`{"version":4,"tasks":[]}`)
-	if err := os.WriteFile(newerPath, newerBytes, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(newerPath, newerBytes, 0o600))
 	if _, err := NewBackend(Options{Locations: locNewer, Desktop: NewMockDesktop(), DisableBgWorkers: true}); err == nil {
 		t.Fatal("NewBackend accepted cache-queue.json v4")
 	} else {
@@ -194,13 +187,9 @@ func TestXCacheQueueSchemaV3MigrationBackupAndDowngradeGuard(t *testing.T) {
 
 	// Fail closed when .premigrate-2 path is blocked by a directory.
 	locBlocked := testLocations(t)
-	if err := os.MkdirAll(filepath.Join(locBlocked.DataDir, cacheQueueFileName+".premigrate-2"), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(filepath.Join(locBlocked.DataDir, cacheQueueFileName+".premigrate-2"), 0o700))
 	blockedPath := filepath.Join(locBlocked.DataDir, cacheQueueFileName)
-	if err := os.WriteFile(blockedPath, v2JSON, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(blockedPath, v2JSON, 0o600))
 	if _, err := NewBackend(Options{Locations: locBlocked, Desktop: NewMockDesktop(), DisableBgWorkers: true}); err == nil {
 		t.Fatal("NewBackend migrated despite blocked .premigrate-2 backup path")
 	}

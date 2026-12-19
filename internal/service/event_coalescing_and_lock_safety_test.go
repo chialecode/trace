@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"trace.invalid/trace/internal/site"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func rawCacheQueueTasks(b *Backend) []CacheQueueTask {
@@ -37,9 +38,7 @@ func TestWeiboBackfillTierABatchCoalescesLibraryEvents(t *testing.T) {
 			CacheQueueClock:  clock,
 			CacheQueueRand:   func(int) int { return 0 },
 		})
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		defer func() { _ = b.Close() }()
 
 		const batchSize = 40
@@ -118,9 +117,7 @@ func TestWeiboBackfillTierABatchCoalescesLibraryEvents(t *testing.T) {
 			CacheQueueClock:  clock,
 			CacheQueueRand:   func(int) int { return 0 },
 		})
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		defer func() { _ = b.Close() }()
 
 		saved := seedWeiboStaticItemForBackfill(
@@ -191,9 +188,7 @@ func TestBackoffClearAndDownloadQueueConcurrentNoDeadlock(t *testing.T) {
 		Desktop:          NewMockDesktop(),
 		DisableBgWorkers: true,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer func() { _ = b.Close() }()
 
 	var callbackHits atomic.Int64

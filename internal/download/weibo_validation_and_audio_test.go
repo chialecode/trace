@@ -17,6 +17,7 @@ import (
 	"trace.invalid/trace/internal/settings"
 	"trace.invalid/trace/internal/site"
 	"trace.invalid/trace/internal/storage"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func buildSyntheticAudioOnlyMP4(t *testing.T, audioFrames int, mdatBeforeMoov bool) []byte {
@@ -116,9 +117,7 @@ func TestSingleMP4DurationCorroborationStrictGuards(t *testing.T) {
 
 	dir := t.TempDir()
 	pStrict := filepath.Join(dir, "strict.mp4")
-	if err := os.WriteFile(pStrict, mp4Bytes, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(pStrict, mp4Bytes, 0o600))
 
 	// 1. Default EnsureSingleMP4Context without corroboration MUST still reject 12.0s vs 15.0s.
 	if _, err := EnsureSingleMP4Context(context.Background(), pStrict, 15.0); !IsSingleMP4ValidationError(err) {
@@ -142,9 +141,7 @@ func TestSingleMP4DurationCorroborationStrictGuards(t *testing.T) {
 	relocSize := int64(len(relocBytes))
 	relocBps := int64(math.Round(float64(relocSize) * 8.0 / 12.0))
 	pReloc := filepath.Join(dir, "reloc.mp4")
-	if err := os.WriteFile(pReloc, relocBytes, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(pReloc, relocBytes, 0o600))
 	sumReloc, err := EnsureSingleMP4WithOptionsContext(context.Background(), pReloc, 15.0, SingleMP4Options{
 		ExpectedSize:       relocSize,
 		ExpectedBitrateBps: relocBps,
@@ -191,9 +188,7 @@ func TestSingleMP4DurationCorroborationStrictGuards(t *testing.T) {
 	// 5. Short stub (< 10s, e.g. 5.0s vs 9.0s: >2s diff, >=50% ratio, yet <10s) MUST be rejected even with exact size+bitrate.
 	stubBytes := buildProgressiveWithDurationAndOrder(t, 150, 30, true, false) // 5.0s
 	stubPath := filepath.Join(dir, "stub.mp4")
-	if err := os.WriteFile(stubPath, stubBytes, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(stubPath, stubBytes, 0o600))
 	stubBps := int64(math.Round(float64(len(stubBytes)) * 8.0 / 5.0))
 	if _, err := EnsureSingleMP4WithOptionsContext(context.Background(), stubPath, 9.0, SingleMP4Options{
 		ExpectedSize:       int64(len(stubBytes)),
@@ -213,12 +208,8 @@ func TestEnsureSingleAudioMP4ContextStrictValidationAndRelocation(t *testing.T) 
 
 	pFirst := filepath.Join(dir, "audio_first.m4a")
 	pReloc := filepath.Join(dir, "audio_reloc.m4a")
-	if err := os.WriteFile(pFirst, audioMoovFirst, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(pReloc, audioMdatFirst, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(pFirst, audioMoovFirst, 0o600))
+	testutil.NoError(t, os.WriteFile(pReloc, audioMdatFirst, 0o600))
 
 	// 1. Strict EnsureSingleMP4Context MUST still reject audio-only MP4 ("MP4 缺少有效视频轨").
 	if _, err := EnsureSingleMP4Context(context.Background(), pFirst, 5.0); !IsSingleMP4ValidationError(err) || !strings.Contains(err.Error(), "MP4 缺少有效视频轨") {
@@ -245,9 +236,7 @@ func TestEnsureSingleAudioMP4ContextStrictValidationAndRelocation(t *testing.T) 
 	// 3. Rejects an MP4 that contains a video track.
 	vidBytes := buildProgressiveWithoutElst(t, true, false, 0)
 	pVid := filepath.Join(dir, "has_video.mp4")
-	if err := os.WriteFile(pVid, vidBytes, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(pVid, vidBytes, 0o600))
 	if _, err := EnsureSingleAudioMP4Context(context.Background(), pVid, 2.0); !IsSingleMP4ValidationError(err) {
 		t.Fatalf("EnsureSingleAudioMP4Context must reject MP4 containing vide track, got %v", err)
 	}
@@ -259,9 +248,7 @@ func TestEnsureSingleAudioMP4ContextStrictValidationAndRelocation(t *testing.T) 
 
 	// 5. Rejects truncated audio MP4 (declared != fileSize).
 	pTrunc := filepath.Join(dir, "trunc.m4a")
-	if err := os.WriteFile(pTrunc, audioMoovFirst[:len(audioMoovFirst)-32], 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(pTrunc, audioMoovFirst[:len(audioMoovFirst)-32], 0o600))
 	if _, err := EnsureSingleAudioMP4Context(context.Background(), pTrunc, 5.0); !IsSingleMP4ValidationError(err) {
 		t.Fatalf("EnsureSingleAudioMP4Context must reject truncated audio MP4, got %v", err)
 	}
@@ -272,15 +259,11 @@ func TestWeiboDownloadFixesEndToEndManager(t *testing.T) {
 	dir := t.TempDir()
 	cacheDir := filepath.Join(dir, "cache")
 	db, _, _, err := storage.OpenSQLite(filepath.Join(dir, "library.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer db.Close()
 
 	lib, err := library.Open(db, cacheDir)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	corroboratedMP4 := buildProgressiveWithDurationAndOrder(t, 360, 30, true, false) // 12.0s real vs 15s stale
 	corroboratedSize := int64(len(corroboratedMP4))
@@ -308,14 +291,10 @@ func TestWeiboDownloadFixesEndToEndManager(t *testing.T) {
 	defer srv.Close()
 
 	mgr, err := NewManager(db, lib, nil, settings.Default(cacheDir).Download, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	planner := newFakeWeiboSitePlanner()
 	mgr.RegisterSitePlanner(planner)
-	if err := mgr.Start(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, mgr.Start(context.Background()))
 	defer mgr.Stop()
 
 	transport := site.WeiboMediaTransport("", true)
@@ -393,12 +372,8 @@ func TestWeiboDownloadFixesEndToEndManager(t *testing.T) {
 	// Case 2: Audio-only 1034: AAC MP4 upgrading a previously-partial item (with stale video.mp4 missing).
 	audioKey := "weibo:dynamic:5000000000009102"
 	audioDir, err := library.WeiboPostDir(cacheDir, "1000000002", "5000000000009102", false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(audioDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
+	testutil.NoError(t, os.MkdirAll(audioDir, 0o755))
 	if _, err := lib.SaveItemMetadataOnly(audioDir, library.ItemMetadata{
 		Version:     1,
 		ID:          "dynamic:5000000000009102",
@@ -474,15 +449,9 @@ func TestWeiboDownloadFixesEndToEndManager(t *testing.T) {
 	// Case 3: Legacy off-allowlist external video post previously partial with cover.png + blocked video.mp4.
 	extKey := "weibo:dynamic:5000000000009103"
 	extDir, err := library.WeiboPostDir(cacheDir, "1000000003", "5000000000009103", false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(extDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(extDir, "cover.png"), coverPNG, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
+	testutil.NoError(t, os.MkdirAll(extDir, 0o755))
+	testutil.NoError(t, os.WriteFile(filepath.Join(extDir, "cover.png"), coverPNG, 0o600))
 	if _, err := lib.SaveItem(extDir, library.ItemMetadata{
 		Version:     1,
 		ID:          "dynamic:5000000000009103",

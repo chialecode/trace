@@ -11,19 +11,17 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"trace.invalid/trace/internal/testutil"
 )
 
 func TestXStoreEntropyIsolationAndBackwardCompatibility(t *testing.T) {
 	credDir := filepath.Join(t.TempDir(), "credentials")
-	if err := os.MkdirAll(credDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(credDir, 0o700))
 
 	// Pre-create existing bilibili.bin, douyin.bin, and weibo.bin with their independent entropies.
 	biliInit, _, err := Open(filepath.Join(credDir, BilibiliFileName))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if _, err := biliInit.SaveVerifiedManual(map[string]string{
 		"SESSDATA": "bili_existing_sess_001",
 		"bili_jct": "bili_existing_csrf_002",
@@ -32,9 +30,7 @@ func TestXStoreEntropyIsolationAndBackwardCompatibility(t *testing.T) {
 	}
 
 	dyInit, _, err := OpenDouyin(filepath.Join(credDir, DouyinFileName))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if _, err := dyInit.SaveVerifiedDouyinManual(map[string]string{
 		"sessionid": "dy_existing_sess_003",
 		"ttwid":     "dy_existing_ttwid_004",
@@ -47,9 +43,7 @@ func TestXStoreEntropyIsolationAndBackwardCompatibility(t *testing.T) {
 	}
 
 	wbInit, _, err := OpenWeibo(filepath.Join(credDir, WeiboFileName))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if _, err := wbInit.SaveVerifiedWeiboManual(map[string]string{
 		"SUB":        "_2A25existingWeiboSub==",
 		"XSRF-TOKEN": "wb_existing_xsrf_005",
@@ -450,9 +444,7 @@ func TestXTWIDParsingAndCT0SyncAndPerSiteIsolation(t *testing.T) {
 	// 3. Per-site isolation, SyncXCT0, MergeContextCookies, UpdateXProfile, expire, clear.
 	credDir := filepath.Join(t.TempDir(), "credentials")
 	mgr, _, err := OpenManager(credDir)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	if _, err := mgr.Bilibili().SaveManual("SESSDATA=bili_iso_sess_11; bili_jct=bili_iso_csrf_12", ""); err != nil {
 		t.Fatal(err)
@@ -516,9 +508,7 @@ func TestXTWIDParsingAndCT0SyncAndPerSiteIsolation(t *testing.T) {
 		t.Fatalf("SyncXCT0 valid failed: %v", err)
 	}
 	reopenedX, _, err := OpenX(filepath.Join(credDir, XFileName))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if got := reopenedX.CT0(); got != "xIsoCt0Synced45" {
 		t.Fatalf("persisted CT0() = %q, want xIsoCt0Synced45", got)
 	}
@@ -550,9 +540,7 @@ func TestXTWIDParsingAndCT0SyncAndPerSiteIsolation(t *testing.T) {
 	}
 
 	// Clearing X deletes x.bin only; bilibili.bin, douyin.bin, and weibo.bin remain intact.
-	if err := mgr.Clear(SiteX); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, mgr.Clear(SiteX))
 	if _, err := os.Stat(filepath.Join(credDir, XFileName)); !os.IsNotExist(err) {
 		t.Fatalf("expected x.bin removed, stat err=%v", err)
 	}
@@ -569,9 +557,7 @@ func TestXTWIDParsingAndCT0SyncAndPerSiteIsolation(t *testing.T) {
 func TestManagerRedactStringCoversAllFourSitesAndXSensitiveFields(t *testing.T) {
 	credDir := filepath.Join(t.TempDir(), "credentials")
 	mgr, _, err := OpenManager(credDir)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	biliSess := "bili_four_sess_101"
 	biliCSRF := "bili_four_csrf_102"
@@ -674,9 +660,7 @@ func TestManagerRedactStringCoversAllFourSitesAndXSensitiveFields(t *testing.T) 
 	}
 
 	// Even when logged out of X, regex redaction must work across Manager and all 4 per-site Stores.
-	if err := mgr.Clear(SiteX); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, mgr.Clear(SiteX))
 	extraCases := []struct {
 		name    string
 		in      string

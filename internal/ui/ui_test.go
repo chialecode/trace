@@ -21,6 +21,7 @@ import (
 	"trace.invalid/trace/internal/player"
 	"trace.invalid/trace/internal/service"
 	"trace.invalid/trace/internal/site/bilibili"
+	"trace.invalid/trace/internal/testutil"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -63,10 +64,10 @@ func newTestUIApp(t *testing.T) (*App, *service.MockDesktop, func()) {
 	srv := httptest.NewServer(mux)
 	root := t.TempDir()
 	loc := appdirs.Locations{
-		Channel:         "dev",
-		Mode:            "dev",
-		AppName:         "trace-dev",
-		DisplayName:     "TRACE Dev",
+		Channel:         "test",
+		Mode:            "installed",
+		AppName:         "trace-test",
+		DisplayName:     "TRACE Test",
 		DataDir:         filepath.Join(root, "data"),
 		DefaultCacheDir: filepath.Join(root, "cache"),
 		CredentialsDir:  filepath.Join(root, "data", "credentials"),
@@ -120,9 +121,7 @@ func TestThreeColumnResponsiveFixedSidebarsComposeAndVirtualList(t *testing.T) {
 	defer cleanup()
 
 	_, err := app.backend.ImportCookie(context.Background(), "SESSDATA=fixture; DedeUserID=12345", "")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	app.CompleteLogin()
 	app.PopulateSyntheticFeed(5000)
 

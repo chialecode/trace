@@ -136,7 +136,7 @@ func (c *Client) Token() string {
 // AppVersion returns the phone app version.
 func (c *Client) AppVersion() string { return c.appVersion }
 
-// Channel returns the normalized phone channel ("stable" or "dev").
+// Channel returns the normalized phone channel ("stable").
 func (c *Client) Channel() string { return c.channel }
 
 // HTTPClient returns the pinned HTTP client.
@@ -667,7 +667,7 @@ func RescanUpdateAddrs(
 			return nil, "", &Error{Kind: KindUnauthorized, Code: companionapi.CodeUnauthorized, Message: "电脑端未确认本机令牌"}
 		}
 		if err == nil {
-			port := DefaultPortForChannel(req.Channel)
+			port := companionapi.DefaultStablePort
 			if _, portStr, splitErr := net.SplitHostPort(addr); splitErr == nil {
 				if p, parseErr := strconv.Atoi(portStr); parseErr == nil && p > 0 && p <= 65535 {
 					port = p

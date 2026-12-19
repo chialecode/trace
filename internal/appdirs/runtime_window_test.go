@@ -8,6 +8,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"trace.invalid/trace/internal/testutil"
 )
 
 func listRuntimeWindowTemps(t *testing.T, dir string) []string {
@@ -61,9 +63,7 @@ func TestRuntimeWindowStateLifecycle(t *testing.T) {
 	}
 
 	// Corrupt or invalid PID markers are ignored safely.
-	if err := os.WriteFile(filepath.Join(dir, RuntimeWindowFile), []byte("{bad json"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(filepath.Join(dir, RuntimeWindowFile), []byte("{bad json"), 0o600))
 	if _, ok := ReadRuntimeWindowState(dir); ok {
 		t.Fatal("corrupt marker reported ok=true")
 	}

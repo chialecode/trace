@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"trace.invalid/trace/internal/library"
+	"trace.invalid/trace/internal/testutil"
 )
 
 // After a recording ends, a status refresh rebuilds the room's state; the
@@ -34,9 +35,7 @@ func TestStatusRefreshKeepsLastSessionFolder(t *testing.T) {
 		t.Fatal(err)
 	}
 	st, err := mgr.OpenRoom(context.Background(), roomID)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	for _, got := range append(mgr.ListRooms(), st) {
 		if got.RoomID != roomID {
 			continue

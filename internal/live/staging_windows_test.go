@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"trace.invalid/trace/internal/testutil"
 )
 
 func TestProbeVolumeStorageWindowsNonAdminSmoke(t *testing.T) {
@@ -29,9 +31,7 @@ func TestProbeVolumeStorageWindowsNonAdminSmoke(t *testing.T) {
 		t.Fatal("expected temp dir to pass isSafeRealDir")
 	}
 	f := filepath.Join(dir, "sample.part")
-	if err := os.WriteFile(f, []byte("ok"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(f, []byte("ok"), 0o600))
 	if !isSafeRealRegularFile(f) {
 		t.Fatal("expected regular file to pass isSafeRealRegularFile")
 	}

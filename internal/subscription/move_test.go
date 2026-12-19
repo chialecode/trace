@@ -8,6 +8,8 @@ import (
 	"slices"
 	"testing"
 	"time"
+
+	"trace.invalid/trace/internal/testutil"
 )
 
 func seedAccountUpdateBaseline(t *testing.T, mgr *Manager, siteName, uid, dynID string, pubTs int64) {
@@ -97,9 +99,7 @@ func TestMoveAcrossAllThreeSitesMetadataAvatarSyncBaselineAndRollback(t *testing
 		t.Fatalf("expected empty dest avatar synced to moved weibo account, got %+v", movedDest.Avatar)
 	}
 	all, err := mgr.List()
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	srcAfterWB := findSubByID(t, all, subSrc.ID)
 	if len(srcAfterWB.Accounts) != 2 || srcAfterWB.Avatar != (AvatarRef{Site: "bilibili", UID: "1001"}) {
 		t.Fatalf("expected src avatar re-synced to bilibili:1001 after moving avatar account, got accounts=%+v avatar=%+v", srcAfterWB.Accounts, srcAfterWB.Avatar)
@@ -135,9 +135,7 @@ func TestMoveAcrossAllThreeSitesMetadataAvatarSyncBaselineAndRollback(t *testing
 		t.Fatalf("moved bilibili metadata/order mismatch: %+v", movedDest.Accounts)
 	}
 	all, err = mgr.List()
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	srcEmpty := findSubByID(t, all, subSrc.ID)
 	if len(srcEmpty.Accounts) != 0 || srcEmpty.Mid != 0 || srcEmpty.Avatar != (AvatarRef{}) || srcEmpty.Face != "" {
 		t.Fatalf("expected emptied source sub to clear Mid/Avatar/Face, got %+v", srcEmpty)
@@ -178,9 +176,7 @@ func TestMoveAcrossAllThreeSitesMetadataAvatarSyncBaselineAndRollback(t *testing
 
 	// 5. Disk write failure during Move rolls back SQLite and in-memory owner cache completely.
 	diskBefore, err := os.ReadFile(mgr.subsPath)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	mgr.diskWriteHook = func() error { return errors.New("synthetic disk full") }
 	if _, err := mgr.Move("weibo", wbUID, subSrc.ID); err == nil {
 		t.Fatal("expected Move to fail when disk write fails")
@@ -256,9 +252,7 @@ func TestMoveToNewAtomicAcrossAllThreeSitesAndRollback(t *testing.T) {
 		t.Fatalf("OwnerOf(bilibili:2001) = (%v, %+v), want %s", ok, owner, newBiliSub.ID)
 	}
 	all, err := mgr.List()
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	srcAfterBili := findSubByID(t, all, src.ID)
 	if srcAfterBili.SubID == "bilibili:2001" {
 		t.Fatalf("legacy sub_id was not rekeyed away from bilibili:2001")
@@ -311,9 +305,7 @@ func TestMoveToNewAtomicAcrossAllThreeSitesAndRollback(t *testing.T) {
 	}
 
 	all, err = mgr.List()
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if len(all) != 4 {
 		t.Fatalf("expected 4 subscriptions (src + 3 split), got %d", len(all))
 	}
@@ -346,9 +338,7 @@ func TestMoveToNewAtomicAcrossAllThreeSitesAndRollback(t *testing.T) {
 	// 4. Error cases must leave subscriptions, disk file, and rules completely untouched.
 	mgr.diskWriteHook = nil
 	diskSnapshot, err := os.ReadFile(mgr.subsPath)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	// (a) Invalid destination name (empty / whitespace / >64 runes).
 	if _, err := mgr.MoveToNew("weibo", wbUID, "   ", "", DefaultSubRules()); err == nil {
 		t.Fatal("expected empty name rejected")

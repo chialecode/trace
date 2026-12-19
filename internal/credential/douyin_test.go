@@ -9,13 +9,13 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"trace.invalid/trace/internal/testutil"
 )
 
 func TestV011BilibiliFixtureCompatibilityAndEntropyIsolation(t *testing.T) {
 	credDir := filepath.Join(t.TempDir(), "credentials")
-	if err := os.MkdirAll(credDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(credDir, 0o700))
 
 	// Synthetic v0.1.1 bilibili.bin payload (without "site" field, using legacy camelCase refresh keys)
 	// encrypted with the v0.1.1 Bilibili entropy ("trace:bilibili:credential:v1").
@@ -40,9 +40,7 @@ func TestV011BilibiliFixtureCompatibilityAndEntropyIsolation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("encrypt v0.1.1 synthetic fixture: %v", err)
 	}
-	if err := os.WriteFile(biliPath, biliCipher, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(biliPath, biliCipher, 0o600))
 
 	mgr, backups, err := OpenManager(credDir)
 	if err != nil {
@@ -76,9 +74,7 @@ func TestV011BilibiliFixtureCompatibilityAndEntropyIsolation(t *testing.T) {
 	}
 
 	rawDyCipher, err := os.ReadFile(dyPath)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if bytes.Contains(rawDyCipher, []byte("dy_synth_session_alpha_9988")) {
 		t.Fatal("douyin.bin leaked plaintext sessionid")
 	}
@@ -86,9 +82,7 @@ func TestV011BilibiliFixtureCompatibilityAndEntropyIsolation(t *testing.T) {
 	// Prove wrong-entropy decryption fails: opening douyin.bin with Bilibili Open (trace:bilibili:credential:v1)
 	// must fail decryption and degrade to decrypt_failed.
 	wrongCopy := filepath.Join(t.TempDir(), "wrong-entropy.bin")
-	if err := os.WriteFile(wrongCopy, rawDyCipher, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(wrongCopy, rawDyCipher, 0o600))
 	wrongStore, wrongBackup, err := Open(wrongCopy)
 	if err != nil {
 		t.Fatalf("Open with wrong entropy should degrade cleanly: %v", err)
@@ -295,9 +289,7 @@ func TestDouyinCookieCleanerRulesAndBounds(t *testing.T) {
 func TestDouyinExtendedCookieSerializationUIFIDMergeAndSentinels(t *testing.T) {
 	credDir := filepath.Join(t.TempDir(), "credentials")
 	mgr, _, err := OpenManager(credDir)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	// 1. Ordered serialization: AllowedDouyinCookieKeys first, then sorted extension keys.
 	raw := strings.Join([]string{
@@ -329,9 +321,7 @@ func TestDouyinExtendedCookieSerializationUIFIDMergeAndSentinels(t *testing.T) {
 
 	// 2. Sentinel scan: extended cookie values must never leak in ciphertext, Statuses, or RedactString.
 	cipherBytes, err := os.ReadFile(filepath.Join(credDir, DouyinFileName))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	statusesJSON, _ := json.Marshal(mgr.Statuses())
 	sampleLog := "err: " + wantHdr
 	redactedLog := mgr.RedactString(sampleLog)
@@ -436,9 +426,7 @@ func TestDouyinExtendedCookieSerializationUIFIDMergeAndSentinels(t *testing.T) {
 func TestManagerPerSiteIsolationAndMultiSiteRedaction(t *testing.T) {
 	credDir := filepath.Join(t.TempDir(), "credentials")
 	mgr, _, err := OpenManager(credDir)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	biliSess := "bili_secret_sessdata_value_111"
 	biliCSRF := "bili_secret_csrf_value_222"
@@ -492,9 +480,7 @@ func TestManagerPerSiteIsolationAndMultiSiteRedaction(t *testing.T) {
 	}
 
 	// Clearing Douyin deletes douyin.bin while bilibili.bin stays intact.
-	if err := mgr.Clear(SiteDouyin); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, mgr.Clear(SiteDouyin))
 	if _, err := os.Stat(filepath.Join(credDir, DouyinFileName)); !os.IsNotExist(err) {
 		t.Fatalf("expected douyin.bin deleted, stat err=%v", err)
 	}
@@ -508,9 +494,7 @@ func TestManagerPerSiteIsolationAndMultiSiteRedaction(t *testing.T) {
 
 func TestDouyinGuardStateBackwardCompatEncryptionSentinelsAndClear(t *testing.T) {
 	credDir := filepath.Join(t.TempDir(), "credentials")
-	if err := os.MkdirAll(credDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(credDir, 0o700))
 
 	// 1. Backward compatibility: legacy douyin.bin without "douyin_guard" opens cleanly with nil guard state.
 	legacyJSON := []byte(`{
@@ -526,12 +510,8 @@ func TestDouyinGuardStateBackwardCompatEncryptionSentinelsAndClear(t *testing.T)
 	}`)
 	dyPath := filepath.Join(credDir, DouyinFileName)
 	legacyCipher, err := protectFor(dyPath, legacyJSON, []byte(DouyinEntropy))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(dyPath, legacyCipher, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
+	testutil.NoError(t, os.WriteFile(dyPath, legacyCipher, 0o600))
 
 	mgr, backups, err := OpenManager(credDir)
 	if err != nil || len(backups) != 0 {
@@ -571,9 +551,7 @@ func TestDouyinGuardStateBackwardCompatEncryptionSentinelsAndClear(t *testing.T)
 	}
 
 	cipherBytes, err := os.ReadFile(dyPath)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	statusesJSON, _ := json.Marshal(mgr.Statuses())
 	sampleLog := strings.Join([]string{sentinelPriv, sentinelPub, sentinelTicket, sentinelTsSign, sentinelCert}, " | ")
 	redactedLog := mgr.RedactString(sampleLog)
@@ -608,9 +586,7 @@ func TestDouyinGuardStateBackwardCompatEncryptionSentinelsAndClear(t *testing.T)
 	if mgr.Douyin().DouyinGuard() == nil {
 		t.Fatal("expected SaveVerifiedDouyinManualWithGuard to persist guard state")
 	}
-	if err := mgr.Clear(SiteDouyin); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, mgr.Clear(SiteDouyin))
 	if mgr.Douyin().DouyinGuard() != nil || len(mgr.Douyin().DouyinGuardSecrets()) != 0 {
 		t.Fatal("expected Clear to remove guard state and secrets")
 	}

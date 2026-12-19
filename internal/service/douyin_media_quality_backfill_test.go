@@ -25,6 +25,7 @@ import (
 	"trace.invalid/trace/internal/library"
 	"trace.invalid/trace/internal/site"
 	"trace.invalid/trace/internal/site/douyin"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func synthJPEGBytes(t *testing.T, w, h int) []byte {
@@ -90,9 +91,7 @@ func TestDouyinPlanner4KOriginalCapAndUnifiedStreamRanking(t *testing.T) {
 		Desktop:          NewMockDesktop(),
 		DisableBgWorkers: true,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer func() { _ = b.Close() }()
 	ctx := context.Background()
 
@@ -181,9 +180,7 @@ func TestDouyinBackfillV4OfflineScanInspectAndTier0AntiLoop(t *testing.T) {
 		Desktop:          NewMockDesktop(),
 		DisableBgWorkers: true,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer func() { _ = b.Close() }()
 
 	const secUID = "MS4wLjABAAAA_SYNTH_DY_BF_V4_01"
@@ -440,17 +437,13 @@ func TestDouyinBackfillV4EndToEndWebPNoteUpgradesToJPEGAndStops(t *testing.T) {
 			MinInterval: -1, JitterMax: -1, AllowLocalhost: true,
 		},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer func() {
 		cancel()
 		_ = b.Close()
 	}()
-	if err := b.dl.Start(ctx); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, b.dl.Start(ctx))
 	if _, err := b.LoginWithCookie(ctx, "douyin", "sessionid=synth_dy_e2e; ttwid=ttwid_e2e", ""); err != nil {
 		t.Fatal(err)
 	}
@@ -511,9 +504,7 @@ func TestDouyinMixedNoteVideoSmallerCoverAtV4AntiLoopAndWidescreenCompare(t *tes
 	t.Parallel()
 	loc := testLocations(t)
 	b, err := NewBackend(Options{Locations: loc, Desktop: NewMockDesktop(), DisableBgWorkers: true})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer func() { _ = b.Close() }()
 
 	const secUID = "MS4wLjABAAAA_SYNTH_DY_MIX_COVER01"
@@ -551,9 +542,7 @@ func TestDouyinMixedNoteVideoSmallerCoverAtV4AntiLoopAndWidescreenCompare(t *tes
 			VideoInfo: &library.DouyinVideoInfo{MediaID: "vid_mix_01", File: "images/01.mp4", Width: 1080, Height: 1920, FPS: 30, Bitrate: 2500000, OriginalState: "unavailable", OriginalStateReason: library.DouyinOriginalReasonPreflightNotBetter},
 		}},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	remoteMix := douyin.WorkDetail{
 		ID:     awemeID,
 		Kind:   douyin.WorkKindNote,
@@ -607,9 +596,7 @@ func TestDouyinMixedNoteVideoSmallerCoverAtV4AntiLoopAndWidescreenCompare(t *tes
 			VideoInfo: &library.DouyinVideoInfo{MediaID: "vid_mix_01", File: "images/01.mp4", Width: 1080, Height: 1920, FPS: 30, Bitrate: 2500000, OriginalState: "unavailable", OriginalStateReason: library.DouyinOriginalReasonPreflightNotBetter},
 		}},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	remoteV3 := remoteMix
 	remoteV3.ID = "7630000000000000956"
 	remoteV3.Desc = savedV3.Desc
@@ -730,17 +717,13 @@ func TestDouyinBackfillV5LivePhotoLyingDimsUpgradeDowngradeGuardAndTier0Sync(t *
 			MinInterval: -1, JitterMax: -1, AllowLocalhost: true,
 		},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer func() {
 		cancel()
 		_ = b.Close()
 	}()
-	if err := b.dl.Start(ctx); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, b.dl.Start(ctx))
 	if _, err := b.LoginWithCookie(ctx, "douyin", "sessionid=synth_dy_e2e_v5; ttwid=ttwid_e2e_v5", ""); err != nil {
 		t.Fatal(err)
 	}
@@ -1130,17 +1113,13 @@ func TestDouyinBackfillV6LowerResOriginalUpgradesAndGenuine4KPreserved(t *testin
 			MinInterval: -1, JitterMax: -1, AllowLocalhost: true,
 		},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer func() {
 		cancel()
 		_ = b.Close()
 	}()
-	if err := b.dl.Start(ctx); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, b.dl.Start(ctx))
 	if _, err := b.LoginWithCookie(ctx, "douyin", "sessionid=synth_dy_e2e_v6; ttwid=ttwid_e2e_v6", ""); err != nil {
 		t.Fatal(err)
 	}

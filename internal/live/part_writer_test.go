@@ -16,6 +16,7 @@ import (
 
 	"trace.invalid/trace/internal/library"
 	"trace.invalid/trace/internal/site"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func waitWriterChunks(t *testing.T, counter *atomic.Int64, want int64) {
@@ -249,9 +250,7 @@ func TestAsyncPartWriterFatalErrorPropagationAndPriority(t *testing.T) {
 		mgr.SetNowFunc(clock.Now)
 
 		stagingRoot := filepath.Join(t.TempDir(), "live-staging")
-		if err := os.MkdirAll(stagingRoot, 0o700); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.MkdirAll(stagingRoot, 0o700))
 		mgr.mu.Lock()
 		mgr.stagingRoot = stagingRoot
 		mgr.minFreeBytes = 1 << 30
@@ -319,9 +318,7 @@ func TestAsyncPartWriterFatalErrorPropagationAndPriority(t *testing.T) {
 		mgr.SetNowFunc(clock.Now)
 
 		stagingRoot := filepath.Join(t.TempDir(), "live-staging")
-		if err := os.MkdirAll(stagingRoot, 0o700); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.MkdirAll(stagingRoot, 0o700))
 		var stagingFree atomic.Uint64
 		stagingFree.Store(5 << 30) // < 8 GiB rollover watermark, >= 1 GiB hard floor
 

@@ -13,6 +13,7 @@ import (
 
 	"trace.invalid/trace/internal/library"
 	"trace.invalid/trace/internal/storage"
+	"trace.invalid/trace/internal/testutil"
 	"golang.org/x/sys/windows"
 )
 
@@ -48,13 +49,9 @@ func TestPathsOverlapWindowsCaseShortPathAndJunction(t *testing.T) {
 		tmp := t.TempDir()
 		longBase := filepath.Join(tmp, "a long directory name for short path overlap")
 		longCache := filepath.Join(longBase, "cache")
-		if err := os.MkdirAll(longCache, 0o700); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.MkdirAll(longCache, 0o700))
 		in, err := windows.UTF16PtrFromString(longCache)
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		buf := make([]uint16, windows.MAX_LONG_PATH)
 		n, err := windows.GetShortPathName(in, &buf[0], uint32(len(buf)))
 		if err != nil || n == 0 {
@@ -81,14 +78,10 @@ func TestPathsOverlapWindowsCaseShortPathAndJunction(t *testing.T) {
 		}
 
 		db, _, _, err := storage.OpenSQLite(filepath.Join(tmp, "short-library.db"))
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		t.Cleanup(func() { _ = db.Close() })
 		shortLib, err := library.OpenWithDataDir(db, shortCache, tmp)
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		shortItem := localItem(t, shortLib, "bilibili/1001_UP/videos/BVshort", video("BVshort", "短路径"),
 			file{path: "P01.mp4", role: "video", data: []byte("p1")})
 		if _, err := Export(ctx, []library.ItemMetadata{shortItem}, shortLib, shortNested, nil); err == nil {

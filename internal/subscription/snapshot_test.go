@@ -15,6 +15,7 @@ import (
 	"trace.invalid/trace/internal/settings"
 	"trace.invalid/trace/internal/site"
 	"trace.invalid/trace/internal/storage"
+	"trace.invalid/trace/internal/testutil"
 )
 
 // snapshotEnv is a subscription manager on a fake dynamics feed whose
@@ -58,18 +59,12 @@ func newSnapshotEnv(t *testing.T) *snapshotEnv {
 	}
 	root := t.TempDir()
 	db, _, _, err := storage.OpenSQLite(filepath.Join(root, "library.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	t.Cleanup(func() { _ = db.Close() })
 	lib, err := library.Open(db, filepath.Join(root, "cache"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	e.mgr, err = NewManager(db, lib, nil, client, settings.Default(lib.CacheDir()).Subscription, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	e.mgr.SetAccountInterval(0)
 	return e
 }
@@ -105,9 +100,7 @@ func TestSnapshotReplaceKeepsStartPointsAndStopsRemovedAccounts(t *testing.T) {
 	e := newSnapshotEnv(t)
 	ctx := context.Background()
 	e.setPosts("1", "1-old")
-	if err := e.mgr.ReplaceFromSnapshot(syncedSnapshot("1")); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, e.mgr.ReplaceFromSnapshot(syncedSnapshot("1")))
 	sum, err := e.mgr.CheckSubscription(ctx, "s1")
 	if err != nil || sum.BaselineInitialized != 1 {
 		t.Fatalf("first check = %+v %v, want a start point", sum, err)
@@ -118,9 +111,7 @@ func TestSnapshotReplaceKeepsStartPointsAndStopsRemovedAccounts(t *testing.T) {
 
 	e.setPosts("1", "1-new", "1-old")
 	e.setPosts("2", "2-old")
-	if err := e.mgr.ReplaceFromSnapshot(syncedSnapshot("1", "2")); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, e.mgr.ReplaceFromSnapshot(syncedSnapshot("1", "2")))
 	sum, err = e.mgr.CheckSubscription(ctx, "s1")
 	if err != nil || sum.BaselineInitialized != 1 {
 		t.Fatalf("after adding account 2: %+v %v, want only account 2 to get a start point", sum, err)
@@ -134,9 +125,7 @@ func TestSnapshotReplaceKeepsStartPointsAndStopsRemovedAccounts(t *testing.T) {
 	keep := filepath.Join(t.TempDir(), "kept.mp4")
 	_ = os.WriteFile(keep, []byte("x"), 0o600)
 	before := e.askedFor("1")
-	if err := e.mgr.ReplaceFromSnapshot(syncedSnapshot("2")); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, e.mgr.ReplaceFromSnapshot(syncedSnapshot("2")))
 	if _, err := e.mgr.CheckSubscription(ctx, "s1"); err != nil {
 		t.Fatal(err)
 	}
@@ -153,9 +142,7 @@ func TestSnapshotReplaceKeepsStartPointsAndStopsRemovedAccounts(t *testing.T) {
 func TestSnapshotReplaceFailureKeepsPrevious(t *testing.T) {
 	t.Parallel()
 	e := newSnapshotEnv(t)
-	if err := e.mgr.ReplaceFromSnapshot(syncedSnapshot("1")); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, e.mgr.ReplaceFromSnapshot(syncedSnapshot("1")))
 	e.mgr.diskWriteHook = func() error { return errors.New("synthetic disk failure") }
 	if err := e.mgr.ReplaceFromSnapshot(syncedSnapshot("7", "8")); err == nil {
 		t.Fatal("the replace did not report the failure")
@@ -179,9 +166,7 @@ func TestSnapshotImportPreviewAndApply(t *testing.T) {
 	t.Parallel()
 	e := newSnapshotEnv(t)
 	local, err := e.mgr.Create("本地订阅", "", []AccountRef{{Site: "bilibili", UID: "1", Name: "UP1"}}, SubRules{ScheduledCheck: true})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	imported := Snapshot{
 		Format:  SnapshotFormat,
 		Version: SnapshotVersion,
@@ -192,9 +177,7 @@ func TestSnapshotImportPreviewAndApply(t *testing.T) {
 		},
 	}
 	pre, err := e.mgr.PreviewImport(imported)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if len(pre.New) != 3 || len(pre.Existing) != 1 || pre.Existing[0].UID != "1" || pre.Existing[0].LocalSubID != local.ID {
 		t.Fatalf("preview = %+v", pre)
 	}
@@ -239,9 +222,7 @@ func TestSnapshotImportPreviewAndApply(t *testing.T) {
 	}
 
 	snap, err := e.mgr.Snapshot()
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	raw, _ := marshalForTest(snap)
 	if strings.Contains(strings.ToLower(raw), "sessdata") || strings.Contains(raw, "fixture") {
 		t.Fatal("the snapshot holds a Cookie")

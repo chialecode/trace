@@ -12,6 +12,7 @@ import (
 	"trace.invalid/trace/internal/site/weibo"
 	"trace.invalid/trace/internal/site/x"
 	"trace.invalid/trace/internal/subscription"
+	"trace.invalid/trace/internal/testutil"
 	"trace.invalid/trace/internal/uistate"
 )
 
@@ -215,9 +216,7 @@ func TestRuntimeHeartbeatAndExitRecordLastActiveAtWithZeroSiteRequests(t *testin
 		WeiboOpts:         weibo.ClientOptions{WrapTransport: wrap},
 		XOpts:             x.ClientOptions{WrapTransport: wrap},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	// Add a live auto-record subscription locally and verify HasAutoRecordLiveSubscriptions
 	// returns true while making zero network requests.
@@ -264,9 +263,7 @@ func TestRuntimeHeartbeatAndExitRecordLastActiveAtWithZeroSiteRequests(t *testin
 		t.Fatalf("PauseForExit did not update LastActiveAt: got %q", afterExit)
 	}
 
-	if err := b.Close(); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, b.Close())
 
 	if calls := guard.calls.Load(); calls != 0 {
 		t.Fatalf("expected ZERO outbound site requests, got %d", calls)

@@ -15,6 +15,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"trace.invalid/trace/internal/testutil"
 )
 
 func TestClientDoesNotFollowRedirects(t *testing.T) {
@@ -26,9 +28,7 @@ func TestClientDoesNotFollowRedirects(t *testing.T) {
 	defer target.Close()
 
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	now := time.Now().UTC()
 	tpl := &x509.Certificate{
 		SerialNumber: big.NewInt(1),
@@ -40,9 +40,7 @@ func TestClientDoesNotFollowRedirects(t *testing.T) {
 		IPAddresses:  []net.IP{net.ParseIP("127.0.0.1")},
 	}
 	der, err := x509.CreateCertificate(rand.Reader, tpl, tpl, &key.PublicKey, key)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, target.URL+"/leaked", http.StatusFound)
 	}))
@@ -61,9 +59,7 @@ func TestClientDoesNotFollowRedirects(t *testing.T) {
 		Token:       "0123456789abcdef0123456789abcdef",
 		Fingerprint: Fingerprint(der),
 	}, "1.0.0")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer c.Close()
 
 	_, err = c.Status(context.Background())

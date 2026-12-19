@@ -10,6 +10,7 @@ import (
 
 	"trace.invalid/trace/internal/library"
 	"trace.invalid/trace/internal/site"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func buildSyntheticAVIFHeader() []byte {
@@ -126,9 +127,7 @@ func TestSaveLiveCoverSniffsRealExtBilibiliAndDouyin(t *testing.T) {
 	// 2. Bilibili saveLiveCover still protects pre-existing unowned cover.png (INV-09).
 	unownedSess := regressionLiveSession(t, lib)
 	unownedPath := filepath.Join(unownedSess.itemDir, "cover.png")
-	if err := os.WriteFile(unownedPath, []byte("USER_OWNED_PNG"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(unownedPath, []byte("USER_OWNED_PNG"), 0o600))
 	mgr.mu.Lock()
 	mgr.states[unownedSess.roomID] = RoomState{RoomID: unownedSess.roomID, Cover: srv.URL + "/bili/cover-png.jpg"}
 	mgr.mu.Unlock()
@@ -152,16 +151,12 @@ func TestSaveLiveCoverSniffsRealExtBilibiliAndDouyin(t *testing.T) {
 	}
 	for _, tc := range dyCases {
 		dir := filepath.Join(lib.CacheDir(), "douyin", "live-cover-"+tc.name)
-		if err := os.MkdirAll(dir, 0o700); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.MkdirAll(dir, 0o700))
 		meta, err := lib.SaveItem(dir, library.ItemMetadata{
 			Site: "douyin", Kind: "live", ID: "live:7500" + tc.name, Status: "recording",
 			Live: &library.LiveRecordingInfo{RoomIDStr: "7500" + tc.name},
 		})
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		sess := &recordSession{
 			siteID:   string(site.Douyin),
 			itemDir:  dir,

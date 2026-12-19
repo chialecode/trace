@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"slices"
 	"testing"
+
+	"trace.invalid/trace/internal/testutil"
 )
 
 func TestAndroidPackageForChannel(t *testing.T) {
@@ -15,9 +17,9 @@ func TestAndroidPackageForChannel(t *testing.T) {
 		{"stable", AndroidPackageStable, true},
 		{"release", AndroidPackageStable, true},
 		{"  STABLE ", AndroidPackageStable, true},
-		{"dev", AndroidPackageDev, true},
-		{"development", AndroidPackageDev, true},
-		{"source", AndroidPackageDev, true},
+		{"dev", "", false},
+		{"development", "", false},
+		{"source", "", false},
 		{"test", "", false},
 		{"", "", false},
 		{"beta", "", false},
@@ -80,8 +82,8 @@ func TestMobileUpdateConstantsAndDTORoundTrip(t *testing.T) {
 
 	orig := MobileUpdateResponse{
 		Available:      true,
-		Channel:        ChannelDev,
-		PackageName:    AndroidPackageDev,
+		Channel:        ChannelStable,
+		PackageName:    AndroidPackageStable,
 		VersionName:    "0.1.1-dev.202612171430",
 		VersionCode:    179751780,
 		MinSDK:         26,
@@ -89,20 +91,16 @@ func TestMobileUpdateConstantsAndDTORoundTrip(t *testing.T) {
 		SizeBytes:      14_500_000,
 		SHA256:         "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
 		CertSHA256:     "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210",
-		FileName:       "trace-dev-0.1.1-dev.202612171430.apk",
+		FileName:       "trace-0.1.1-dev.202612171430.apk",
 		UpdatedAt:      "2026-12-17T06:30:00Z",
 		MinProtocol:    ProtocolVersion,
 		TargetProtocol: ProtocolVersion,
 		Notes:          "Bug fixes",
 	}
 	raw, err := json.Marshal(orig)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	var got MobileUpdateResponse
-	if err := json.Unmarshal(raw, &got); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, json.Unmarshal(raw, &got))
 	if !got.Available || got.PackageName != orig.PackageName || got.VersionCode != orig.VersionCode ||
 		got.SHA256 != orig.SHA256 || got.CertSHA256 != orig.CertSHA256 || len(got.ABIs) != 2 {
 		t.Fatalf("MobileUpdateResponse round-trip mismatch: %+v", got)

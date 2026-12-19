@@ -225,7 +225,7 @@ func TestUpdateRestartPromptAndDisabledChannel(t *testing.T) {
 		t.Fatal("development build schedules checks")
 	}
 	c.CheckNow(context.Background())
-	if eng.checks != 0 || c.State().Message != MsgDevChannel {
+	if eng.checks != 0 || c.State().Message != MsgUpdatesDisabled {
 		t.Fatalf("development build checked: %d %q", eng.checks, c.State().Message)
 	}
 }

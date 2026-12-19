@@ -26,7 +26,7 @@
 | `closeAction` / `window.closeAction` | `"tray"` | 点击窗口关闭按钮行为：`"tray"`（最小化到托盘并释放界面内存）或 `"quit"`（直接退出）。 |
 | `window.autoStart` | `false` | Windows 登录时是否按通道静默自启至托盘（`--background`）。 |
 | `network.proxyMode` / `proxyUrl` | `"system"` / `""` | 代理模式：`"system"`（跟随系统与 `HTTP(S)_PROXY`）、`"none"`、`"custom"`（支持 `http://`/`https://`/`socks5://`，拒绝账号密码）。 |
-| `companion.enabled` / `port` / `preventSleep` | `false` / `0` / `false` | 桌面端移动伴侣监听开关、自定义端口（`0` 表示正式版 `47381` / 开发版 `47382`）与手机在线时防系统睡眠。 |
+| `companion.enabled` / `port` / `preventSleep` | `false` / `0` / `false` | 桌面端移动伴侣监听开关、自定义端口（`0` 表示 `47381`）与手机在线时防系统睡眠。 |
 | `updates.autoCheck` / `autoDownload` | `true` / `true` | 正式版是否自动检查与后台下载经 Ed25519 签名的更新包。 |
 | `player.danmakuOn` / `danmakuOpacity` / `danmakuDensity` / `subtitleLang` | `true` / `80` / `"medium"` / `"zh-CN"` | 播放器默认弹幕开关、透明度（`20`–`100`）、密度（`low`/`medium`/`high`/`unlimited`）与首选字幕语言。 |
 

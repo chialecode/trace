@@ -30,7 +30,7 @@ func buildServer(now time.Time) error {
 	if err != nil {
 		return err
 	}
-	info, _, err := devInfo(root, now)
+	info, _, err := packageInfo(root, now)
 	if err != nil {
 		return err
 	}

@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"trace.invalid/trace/internal/testutil"
 )
 
 func TestSettingsCorruptRecoveryAndUnknownFields(t *testing.T) {
@@ -86,9 +88,7 @@ func TestSettingsCorruptRecoveryAndUnknownFields(t *testing.T) {
 func TestSettingsCanToggleRulesAndRestoreDefaults(t *testing.T) {
 	dir := t.TempDir()
 	store, _, _, err := Open(filepath.Join(dir, "settings.json"), filepath.Join(dir, "cache"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	next := store.Get()
 	next.ScheduledCheck, next.Danmaku, next.Subtitles, next.WeiboRemoveWatermark, next.DelayedQualityRecheck = true, false, false, false, false
 	next.Companion.PreventSleep = true
@@ -106,9 +106,7 @@ func TestSettingsCanToggleRulesAndRestoreDefaults(t *testing.T) {
 	next.AudioQuality, next.CloseAction = "best", "tray"
 	next.LiveCheckIntervalMin, next.Concurrency, next.MaxRecordings = 3, 2, 2
 	after, err := store.Update(next)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if after.Subscription.Enabled || !after.Download.SaveDanmaku || !after.Download.SaveSubtitles || !after.Download.PreferLosslessAudio || !after.Download.PreferDolbyAudio || after.Window.CloseAction != "tray" || after.Live.PollIntervalSeconds != 180 || after.Download.MaxConcurrentTasks != 2 || after.Live.MaxConcurrentRecordings != 2 {
 		t.Fatalf("stale nested settings prevented user changes: %+v", after)
 	}
@@ -122,9 +120,7 @@ func TestSettingsCloneIsolatesRemoteSlicesAndPollInterval(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "settings.json")
 	store, _, _, err := Open(path, filepath.Join(dir, "cache"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	next := store.Get()
 	next.Live.PollIntervalSeconds = 45
 	next.Remote.Connections = []RemoteConnection{{ID: "r1", Name: "srv", URL: "https://example.com"}}
@@ -147,9 +143,7 @@ func TestSettingsCloneIsolatesRemoteSlicesAndPollInterval(t *testing.T) {
 	}
 
 	newerPath := filepath.Join(dir, "newer-settings.json")
-	if err := os.WriteFile(newerPath, []byte(`{"version":5}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(newerPath, []byte(`{"version":5}`), 0o600))
 	if _, _, _, err := Open(newerPath, filepath.Join(dir, "cache")); err == nil {
 		t.Fatal("Open(version=5) succeeded, want NewerDataError")
 	}
@@ -161,9 +155,7 @@ func TestSettingsIndependentAudioSwitchesPersistAcrossReload(t *testing.T) {
 	cacheDir := filepath.Join(dir, "cache")
 
 	store, _, _, err := Open(path, cacheDir)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	def := store.Get()
 	if def.AudioQuality != "best" || !def.Download.PreferLosslessAudio || !def.Download.PreferDolbyAudio {
 		t.Fatalf("unexpected default audio switches: %+v", def.Download)
@@ -218,9 +210,7 @@ func TestSettingsAutoStartOptionalAndKeepsSchemaV1(t *testing.T) {
 	cacheDir := filepath.Join(dir, "cache")
 
 	// Existing settings.json without window.autoStart loads cleanly with AutoStart=false and Version=1.
-	if err := os.WriteFile(path, []byte(`{"version":1,"window":{"closeAction":"tray"}}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(path, []byte(`{"version":1,"window":{"closeAction":"tray"}}`), 0o600))
 	store, recovered, _, err := Open(path, cacheDir)
 	if err != nil || recovered {
 		t.Fatalf("Open without autoStart: recovered=%v err=%v", recovered, err)
@@ -288,9 +278,7 @@ func TestSettingsLegacyMultiPartIgnoredAndOmittedOnSave(t *testing.T) {
 			dir := t.TempDir()
 			path := filepath.Join(dir, "settings.json")
 			cacheDir := filepath.Join(dir, "cache")
-			if err := os.WriteFile(path, []byte(tc.raw), 0o600); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, os.WriteFile(path, []byte(tc.raw), 0o600))
 
 			store, recovered, backup, err := Open(path, cacheDir)
 			if err != nil {
@@ -340,9 +328,7 @@ func TestSettingsLiveStagingModeCompatibilityAndValidation(t *testing.T) {
 
 	// Legacy v1 JSON without live.stagingMode loads cleanly as "auto" without bumping schema version.
 	legacy := `{"version":1,"live":{"pollEnabled":true,"pollIntervalSeconds":180,"maxConcurrentRecordings":2}}`
-	if err := os.WriteFile(path, []byte(legacy), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(path, []byte(legacy), 0o600))
 	store, recovered, backup, err := Open(path, cacheDir)
 	if err != nil || recovered || backup != "" {
 		t.Fatalf("Open legacy: recovered=%v backup=%q err=%v", recovered, backup, err)

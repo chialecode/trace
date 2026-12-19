@@ -50,15 +50,15 @@ func runRealHiddenWindowHelper(outPath string) error {
 	defer os.RemoveAll(root)
 
 	loc := appdirs.Locations{
-		Channel:         "dev",
-		Mode:            "dev",
-		AppName:         "trace-dev",
-		DisplayName:     "TRACE Dev",
-		DataDir:         filepath.Join(root, "trace-dev"),
+		Channel:         "test",
+		Mode:            "test",
+		AppName:         "trace-test",
+		DisplayName:     "TRACE Test",
+		DataDir:         filepath.Join(root, "trace-test"),
 		DefaultCacheDir: filepath.Join(root, "cache"),
-		CredentialsDir:  filepath.Join(root, "trace-dev", "credentials"),
-		LogsDir:         filepath.Join(root, "trace-dev", "logs"),
-		LockFile:        filepath.Join(root, "trace-dev", "app.lock"),
+		CredentialsDir:  filepath.Join(root, "trace-test", "credentials"),
+		LogsDir:         filepath.Join(root, "trace-test", "logs"),
+		LockFile:        filepath.Join(root, "trace-test", "app.lock"),
 	}
 	if err := appdirs.EnsureDirectories(loc); err != nil {
 		return err
@@ -198,16 +198,16 @@ func runRealHiddenWindowHelper(outPath string) error {
 }
 
 // TestQuietModeTrayIconCloseToTrayAndMemory verifies:
-//   - QuietMode resolution on dev/source vs release/stable (release/stable ignores TRACE_QUIET)
-//   - Tray icon PNG rendering (static per channel without passive activity dot; DEV badge on dev)
+//   - QuietMode resolution on test vs release/stable (release/stable ignores TRACE_QUIET)
+//   - Tray icon PNG rendering (static per channel without passive activity dot; TEST badge on test)
 //   - Real MyGo hidden window CloseToTray & RestoreFromTray lifecycle: real window & bitmaps destroyed,
 //     background events continue without blocking, GC + FreeOSMemory keeps working set < 60 MB,
 //     0 msedgewebview2.exe processes, GetForegroundWindow never becomes a TRACE window in quiet mode,
 //     and route is restored across 5 real window recreations.
 func TestQuietModeTrayIconCloseToTrayAndMemory(t *testing.T) {
 	t.Setenv("TRACE_QUIET", "1")
-	if got := QuietMode("dev"); got != "hidden" {
-		t.Fatalf("expected QuietMode(dev)=hidden, got %q", got)
+	if got := QuietMode("test"); got != "hidden" {
+		t.Fatalf("expected QuietMode(test)=hidden, got %q", got)
 	}
 	if got := QuietMode("release"); got != "" {
 		t.Fatalf("expected QuietMode(release)='', got %q", got)
@@ -216,22 +216,22 @@ func TestQuietModeTrayIconCloseToTrayAndMemory(t *testing.T) {
 		t.Fatalf("expected QuietMode(stable)='', got %q", got)
 	}
 	t.Setenv("TRACE_QUIET", "inactive")
-	if got := QuietMode("dev"); got != "inactive" {
-		t.Fatalf("expected QuietMode(dev)=inactive, got %q", got)
+	if got := QuietMode("test"); got != "inactive" {
+		t.Fatalf("expected QuietMode(test)=inactive, got %q", got)
 	}
 	t.Setenv("TRACE_QUIET", "1")
 
-	// Verify Tray PNG generation: static without activity dot, DEV badge on dev channel.
+	// Verify Tray PNG generation: static without activity dot, TEST badge on test channel.
 	idlePNG := RenderTrayIconPNG(false, false)
 	activePNG := RenderTrayIconPNG(false, true)
 	if !bytes.Equal(idlePNG, activePNG) {
 		t.Fatalf("expected tray icon PNG to stay static without passive activity dot")
 	}
-	devPNG := RenderTrayIconPNG(true, false)
-	if bytes.Equal(idlePNG, devPNG) {
-		t.Fatalf("expected dev tray icon PNG with DEV badge to differ from stable tray icon PNG")
+	testPNG := RenderTrayIconPNG(true, false)
+	if bytes.Equal(idlePNG, testPNG) {
+		t.Fatalf("expected test tray icon PNG with TEST badge to differ from stable tray icon PNG")
 	}
-	if img, err := png.Decode(bytes.NewReader(devPNG)); err != nil || img.Bounds().Dx() != 32 {
+	if img, err := png.Decode(bytes.NewReader(testPNG)); err != nil || img.Bounds().Dx() != 32 {
 		t.Fatalf("expected valid 32x32 tray PNG, got err=%v", err)
 	}
 

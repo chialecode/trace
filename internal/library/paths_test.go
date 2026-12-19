@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"trace.invalid/trace/internal/storage"
+	"trace.invalid/trace/internal/testutil"
 )
 
 func TestReadPathHelpersCacheAncestorsAndRejectUnsafePaths(t *testing.T) {
@@ -16,14 +17,10 @@ func TestReadPathHelpersCacheAncestorsAndRejectUnsafePaths(t *testing.T) {
 	item1 := filepath.Join(postsDir, "5000000000000101")
 	item2 := filepath.Join(postsDir, "5000000000000102")
 	for _, dir := range []string{item1, item2} {
-		if err := os.MkdirAll(filepath.Join(dir, "images"), 0o700); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.MkdirAll(filepath.Join(dir, "images"), 0o700))
 		for i := 1; i <= 9; i++ {
 			rel := filepath.Join(dir, "images", fmt.Sprintf("%02d.jpg", i))
-			if err := os.WriteFile(rel, []byte("img"), 0o600); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, os.WriteFile(rel, []byte("img"), 0o600))
 		}
 	}
 
@@ -77,9 +74,7 @@ func TestReadPathHelpersCacheAncestorsAndRejectUnsafePaths(t *testing.T) {
 
 	// 4. Traversal, absolute, backslash, colon, null-byte, and empty root paths are rejected.
 	verified1, err := ValidateItemDirRead(item1)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	badRels := []string{"", "../escape.jpg", "images/../../escape.jpg", `images\01.jpg`, "images/01:alt.jpg", "images/01\x00.jpg", "/abs.jpg"}
 	for _, bad := range badRels {
 		if _, err := ResolveItemPathRead(item1, bad); err == nil {
@@ -96,13 +91,9 @@ func TestReadPathHelpersCacheAncestorsAndRejectUnsafePaths(t *testing.T) {
 	// 5. Symlink escape inside itemDir and swapping itemDir to a symlink are rejected
 	// immediately even within the 3s ancestor cache TTL (when OS permits symlink creation).
 	outside := filepath.Join(tmp, "outside")
-	if err := os.MkdirAll(outside, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(outside, 0o700))
 	outsideFile := filepath.Join(outside, "secret.jpg")
-	if err := os.WriteFile(outsideFile, []byte("secret"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(outsideFile, []byte("secret"), 0o600))
 	linkInside := filepath.Join(item1, "images", "sym.jpg")
 	if err := os.Symlink(outsideFile, linkInside); err == nil {
 		if _, err := ResolveItemPathRead(item1, "images/sym.jpg"); err == nil {
@@ -112,15 +103,11 @@ func TestReadPathHelpersCacheAncestorsAndRejectUnsafePaths(t *testing.T) {
 			t.Fatal("ResolveVerifiedItemPathRead accepted symlink leaf inside itemDir")
 		}
 		swapDir := filepath.Join(postsDir, "swap_symlink_item")
-		if err := os.MkdirAll(swapDir, 0o700); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.MkdirAll(swapDir, 0o700))
 		if _, err := ValidateItemDirRead(swapDir); err != nil {
 			t.Fatalf("ValidateItemDirRead(real swapDir): %v", err)
 		}
-		if err := os.Remove(swapDir); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.Remove(swapDir))
 		if err := os.Symlink(outside, swapDir); err == nil {
 			if _, err := ValidateItemDirRead(swapDir); err == nil {
 				t.Fatal("ValidateItemDirRead trusted cached state after itemDir was swapped to symlink")
@@ -147,21 +134,15 @@ func TestStoreMediaPathSkipsSiblingScanAndPreservesSecurity(t *testing.T) {
 	}
 
 	itemDir := filepath.Join(cacheDir, "weibo", "100001", "posts", "5000000000000901")
-	if err := os.MkdirAll(filepath.Join(itemDir, "images"), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(filepath.Join(itemDir, "images"), 0o700))
 	media := make([]MediaFile, 0, 20)
 	for i := 1; i <= 20; i++ {
 		rel := fmt.Sprintf("images/%02d.jpg", i)
-		if err := os.WriteFile(filepath.Join(itemDir, filepath.FromSlash(rel)), []byte("img"), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.WriteFile(filepath.Join(itemDir, filepath.FromSlash(rel)), []byte("img"), 0o600))
 		media = append(media, MediaFile{Role: "image", Path: rel, Bytes: 3})
 	}
 	// Write an unregistered file on disk inside itemDir to verify whitelist enforcement.
-	if err := os.WriteFile(filepath.Join(itemDir, "images", "unregistered.jpg"), []byte("nope"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(filepath.Join(itemDir, "images", "unregistered.jpg"), []byte("nope"), 0o600))
 
 	saved, err := store.SaveItem(itemDir, ItemMetadata{
 		Version: 1,
@@ -199,9 +180,7 @@ func TestStoreMediaPathSkipsSiblingScanAndPreservesSecurity(t *testing.T) {
 
 	// 2. Removing an unrelated sibling does not affect resolving images/01.jpg,
 	// whereas requesting the missing target itself fails.
-	if err := os.Remove(filepath.Join(saved.ItemDir, "images", "20.jpg")); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.Remove(filepath.Join(saved.ItemDir, "images", "20.jpg")))
 	if _, err := store.MediaPath(saved.ItemKey, "images/01.jpg"); err != nil {
 		t.Fatalf("MediaPath(images/01.jpg) failed after sibling removal: %v", err)
 	}
@@ -230,13 +209,9 @@ func TestStoreMediaPathSkipsSiblingScanAndPreservesSecurity(t *testing.T) {
 
 	// 4. Symlink target replacement is rejected by Lstat + EvalSymlinks (when OS permits symlinks).
 	outsideFile := filepath.Join(tmp, "outside.jpg")
-	if err := os.WriteFile(outsideFile, []byte("secret"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(outsideFile, []byte("secret"), 0o600))
 	target2 := filepath.Join(saved.ItemDir, "images", "02.jpg")
-	if err := os.Remove(target2); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.Remove(target2))
 	if err := os.Symlink(outsideFile, target2); err == nil {
 		if _, err := store.MediaPath(saved.ItemKey, "images/02.jpg"); err == nil {
 			t.Fatal("MediaPath accepted registered path replaced with symlink")

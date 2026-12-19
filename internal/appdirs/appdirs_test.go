@@ -12,11 +12,11 @@ func TestResolvePortableAndInstalledPaths(t *testing.T) {
 	tmp := t.TempDir()
 	localAppData := filepath.Join(tmp, "LocalAppData")
 	docsDir := filepath.Join(tmp, "Documents")
-	exeDir := filepath.Join(tmp, "bin", "trace")
+	exeDir := filepath.Join(tmp, "bin", "TRACE")
 	if err := os.MkdirAll(exeDir, 0o700); err != nil {
 		t.Fatalf("mkdir exeDir: %v", err)
 	}
-	exePath := filepath.Join(exeDir, "trace.exe")
+	exePath := filepath.Join(exeDir, "TRACE.exe")
 
 	// 1. Installed stable
 	stableLoc, err := ResolveWithOptions(Options{
@@ -38,47 +38,22 @@ func TestResolvePortableAndInstalledPaths(t *testing.T) {
 	if stableLoc.Identifier != "app.desktop.trace" {
 		t.Fatalf("expected Identifier=app.desktop.trace, got %q", stableLoc.Identifier)
 	}
-	wantStableData := filepath.Join(localAppData, "trace")
+	wantStableData := filepath.Join(localAppData, "TRACE")
 	if stableLoc.DataDir != wantStableData {
 		t.Fatalf("DataDir = %q, want %q", stableLoc.DataDir, wantStableData)
 	}
-	wantStableCache := filepath.Join(docsDir, "trace")
+	wantStableCache := filepath.Join(docsDir, "TRACE")
 	if stableLoc.DefaultCacheDir != wantStableCache {
 		t.Fatalf("DefaultCacheDir = %q, want %q", stableLoc.DefaultCacheDir, wantStableCache)
 	}
-	assertRelativeLowercase(t, localAppData, stableLoc.DataDir)
-	assertRelativeLowercase(t, docsDir, stableLoc.DefaultCacheDir)
 
-	// 2. Installed dev
-	devLoc, err := ResolveWithOptions(Options{
-		Channel:      "dev",
-		ExePath:      filepath.Join(exeDir, "trace-dev.exe"),
-		ForceMode:    "installed",
-		LocalAppData: localAppData,
-		DocumentsDir: docsDir,
-	})
-	if err != nil {
-		t.Fatalf("ResolveWithOptions(dev): %v", err)
+	for _, path := range []string{stableLoc.CredentialsDir, stableLoc.LogsDir, stableLoc.TempDir, stableLoc.LockFile} {
+		assertRelativeLowercase(t, stableLoc.DataDir, path)
 	}
-	if devLoc.AppName != "trace-dev" {
-		t.Fatalf("expected AppName=trace-dev, got %q", devLoc.AppName)
+	isolated, err := ResolveWithOptions(Options{Channel: "test", LocalAppData: localAppData, DocumentsDir: docsDir, ExePath: exePath, ForceMode: "installed"})
+	if err != nil || isolated.DataDir != filepath.Join(localAppData, "trace-test") || isolated.DefaultCacheDir != filepath.Join(docsDir, "trace-test") || isolated.AppName != "trace-test" || isolated.DisplayName != "TRACE Test" || isolated.Identifier != "app.desktop.trace-test" || isolated.LockFile == stableLoc.LockFile {
+		t.Fatalf("test identity: %+v, %v", isolated, err)
 	}
-	if devLoc.DisplayName != "TRACE Dev" {
-		t.Fatalf("expected DisplayName=TRACE Dev, got %q", devLoc.DisplayName)
-	}
-	if devLoc.Identifier != "app.desktop.trace-dev" {
-		t.Fatalf("expected Identifier=app.desktop.trace-dev, got %q", devLoc.Identifier)
-	}
-	wantDevData := filepath.Join(localAppData, "trace-dev")
-	if devLoc.DataDir != wantDevData {
-		t.Fatalf("DataDir = %q, want %q", devLoc.DataDir, wantDevData)
-	}
-	wantDevCache := filepath.Join(docsDir, "trace-dev")
-	if devLoc.DefaultCacheDir != wantDevCache {
-		t.Fatalf("DefaultCacheDir = %q, want %q", devLoc.DefaultCacheDir, wantDevCache)
-	}
-	assertRelativeLowercase(t, localAppData, devLoc.DataDir)
-	assertRelativeLowercase(t, docsDir, devLoc.DefaultCacheDir)
 
 	// 3. Portable detected via portable.flag
 	flagPath := filepath.Join(exeDir, "portable.flag")
@@ -86,8 +61,8 @@ func TestResolvePortableAndInstalledPaths(t *testing.T) {
 		t.Fatalf("write portable.flag: %v", err)
 	}
 	portableLoc, err := ResolveWithOptions(Options{
-		Channel:      "dev",
-		ExePath:      filepath.Join(exeDir, "trace-dev.exe"),
+		Channel:      "stable",
+		ExePath:      filepath.Join(exeDir, "TRACE.exe"),
 		LocalAppData: localAppData,
 		DocumentsDir: docsDir,
 	})
@@ -140,7 +115,7 @@ func TestDocumentsKnownFolderRedirect(t *testing.T) {
 	tmp := t.TempDir()
 	redirectedDocs := filepath.Join(tmp, "OneDrive", "Documents")
 	loc, err := ResolveWithOptions(Options{
-		Channel:      "dev",
+		Channel:      "stable",
 		ForceMode:    "installed",
 		LocalAppData: filepath.Join(tmp, "LocalAppData"),
 		DocumentsDir: redirectedDocs,
@@ -148,7 +123,7 @@ func TestDocumentsKnownFolderRedirect(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ResolveWithOptions: %v", err)
 	}
-	want := filepath.Join(redirectedDocs, "trace-dev")
+	want := filepath.Join(redirectedDocs, "TRACE")
 	if loc.DefaultCacheDir != want {
 		t.Fatalf("DefaultCacheDir = %q, want %q", loc.DefaultCacheDir, want)
 	}
@@ -166,25 +141,65 @@ func assertRelativeLowercase(t *testing.T, base, target string) {
 }
 
 func TestAutostartValueNameChannelIsolation(t *testing.T) {
-	stable := AutostartValueNameForChannel("stable")
-	dev := AutostartValueNameForChannel("dev")
-	testCh := AutostartValueNameForChannel("test")
+	for ch, want := range map[string]string{"stable": "app.desktop.trace", "test": "app.desktop.trace-test", "dev": "app.desktop.trace"} {
+		if got := AutostartValueNameForChannel(ch); got != want {
+			t.Fatalf("%s Run value = %q, want %q", ch, got, want)
+		}
+	}
+}
 
-	want := map[string]string{
-		"stable": "app.desktop.trace",
-		"dev":    "app.desktop.trace-dev",
-		"test":   "app.desktop.trace-test",
-	}
-	for ch, expected := range want {
-		got := AutostartValueNameForChannel(ch)
-		if got != expected {
-			t.Fatalf("AutostartValueNameForChannel(%q) = %q, want %q", ch, got, expected)
+func TestStoredBrandSpellingAndCustomRoots(t *testing.T) {
+	root := t.TempDir()
+	opts := Options{Channel: "stable", ForceMode: "installed", LocalAppData: filepath.Join(root, "local"), DocumentsDir: filepath.Join(root, "docs")}
+	for _, parent := range []string{opts.LocalAppData, opts.DocumentsDir} {
+		old := filepath.Join(parent, "trace")
+		if err := os.MkdirAll(old, 0700); err != nil {
+			t.Fatal(err)
 		}
-		if got != strings.ToLower(got) {
-			t.Fatalf("AutostartValueNameForChannel(%q) = %q is not strictly lowercase", ch, got)
+		if err := os.WriteFile(filepath.Join(old, "keep"), []byte("existing"), 0600); err != nil {
+			t.Fatal(err)
 		}
 	}
-	if stable == dev || stable == testCh || dev == testCh {
-		t.Fatalf("autostart value names must be distinct across channels: stable=%q dev=%q test=%q", stable, dev, testCh)
+	loc, err := ResolveWithOptions(opts)
+	if err != nil {
+		t.Fatal(err)
 	}
+	_, statErr := os.Stat(loc.DefaultCacheDir)
+	caseSensitive := os.IsNotExist(statErr)
+	for range 2 {
+		if err := EnsureDirectories(loc); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(path string) {
+		t.Helper()
+		entries, err := os.ReadDir(filepath.Dir(path))
+		if err != nil || len(entries) != 1 || entries[0].Name() != filepath.Base(path) {
+			t.Fatalf("disk spelling for %s: %v, %v", path, entries, err)
+		}
+	}
+	for _, path := range []string{loc.DataDir, loc.DefaultCacheDir} {
+		if caseSensitive && path == loc.DefaultCacheDir {
+			if _, err := os.Stat(path); err != nil {
+				t.Fatal(err)
+			}
+			path = filepath.Join(opts.DocumentsDir, "trace")
+		} else {
+			check(path)
+		}
+		if data, err := os.ReadFile(filepath.Join(path, "keep")); err != nil || string(data) != "existing" {
+			t.Fatalf("lost existing data in %s", path)
+		}
+	}
+	opts.DataDir = filepath.Join(root, "custom", "trace")
+	opts.CacheDir = filepath.Join(root, "custom-media", "TrAcE")
+	custom, err := ResolveWithOptions(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := EnsureDirectories(custom); err != nil {
+		t.Fatal(err)
+	}
+	check(opts.DataDir)
+	check(opts.CacheDir)
 }
