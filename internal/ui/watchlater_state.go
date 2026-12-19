@@ -94,12 +94,13 @@ type WatchLaterUIState struct {
 	VerifyStatus          service.WatchLaterVerifyStatusDTO
 	VerifyDismissedTaskID string
 
-	SelectedKey       string
-	ItemMenuKey       string
-	HeaderMenuOpen    bool
-	ListState         *ui.ListState
-	AuthorsListState  *ui.ListState
-	ProgressListState *ui.ListState
+	SelectedKey           string
+	ItemMenuKey           string
+	HeaderMenuOpen        bool
+	ListState             *ui.ListState
+	AuthorsListState      *ui.ListState
+	PanelAuthorsListState *ui.ListState
+	ProgressListState     *ui.ListState
 
 	// Dedicated Watch-Later caching progress view ("缓存中 / 失败") state.
 	TasksSnapshot     service.WatchLaterTasksSnapshot
@@ -225,11 +226,11 @@ func (s *WatchLaterUIState) closeAllModals() {
 	s.ForceContinueConfirmOpen = false
 }
 
-func (s *WatchLaterUIState) hasOpenMenu() bool {
-	return s.HeaderMenuOpen || s.ItemMenuKey != ""
-}
-
 func (s *WatchLaterUIState) closeMenus() {
 	s.HeaderMenuOpen = false
 	s.ItemMenuKey = ""
+}
+
+func (s *WatchLaterUIState) showAuthorPanel() bool {
+	return normalizeWatchLaterViewMode(s.ViewMode) == WatchLaterViewAuthors || s.AuthorFilter != ""
 }

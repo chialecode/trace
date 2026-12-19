@@ -960,9 +960,10 @@ func executeBgRefresh(ctx context.Context, spec bgRefreshSpec) bgRefreshResult {
 		}
 		res.wlVerify = spec.backend.WatchLaterVerifyStatus()
 		if !spec.wlStatsOnly {
-			if spec.wlViewMode == WatchLaterViewAuthors {
+			if spec.wlViewMode == WatchLaterViewAuthors || spec.wlFilter.AuthorUID != "" {
 				res.wlAuthors, res.wlAuthorsErr = spec.backend.ListWatchLaterAuthors(watchLaterSiteParam(spec.wlSiteFilter))
-			} else if spec.wlFilter.Group != service.WatchLaterGroupCaching || spec.wlFilter.AuthorUID != "" {
+			}
+			if spec.wlViewMode != WatchLaterViewAuthors && (spec.wlFilter.Group != service.WatchLaterGroupCaching || spec.wlFilter.AuthorUID != "") {
 				res.wlItems, res.wlItemsErr = spec.backend.ListWatchLater(spec.wlFilter)
 			}
 		}

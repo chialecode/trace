@@ -581,7 +581,7 @@ func (a *App) renderWatchLaterFailedTaskCard(c *ui.Context, entry service.WatchL
 										Shrink(0).
 										Children(func() {
 											DrawIcon(c, "shield", 12, ColorWarnText, 1.9)
-											ui.Text(c, "源站已失效 · 本机孤本").FontSize(11).FontWeight(600).TextColor(ColorWarnText).SingleLine()
+											ui.Text(c, "源站已失效 · 仅本地可用").FontSize(11).FontWeight(600).TextColor(ColorWarnText).SingleLine()
 										})
 								}
 								renderWatchLaterPillBadge(c, statusLabel, pillBg, pillBorder, pillFg)

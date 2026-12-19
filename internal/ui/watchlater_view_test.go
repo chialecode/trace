@@ -27,6 +27,7 @@ type watchLaterTestStub struct {
 
 	items        []service.WatchLaterItemDTO
 	authors      []service.WatchLaterAuthorDTO
+	authorsErr   error
 	stats        service.WatchLaterStatsDTO
 	syncStates   []service.WatchLaterSyncSiteState
 	verifyStatus service.WatchLaterVerifyStatusDTO
@@ -374,6 +375,9 @@ func (s *watchLaterTestStub) ListWatchLater(filter service.WatchLaterListFilter)
 func (s *watchLaterTestStub) ListWatchLaterAuthors(siteID string) ([]service.WatchLaterAuthorDTO, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.authorsErr != nil {
+		return nil, s.authorsErr
+	}
 	var out []service.WatchLaterAuthorDTO
 	for _, a := range s.authors {
 		if siteID != "" && a.Site != siteID {
@@ -802,10 +806,11 @@ func TestWatchLaterRailIconZeroBadgeAndResponsive(t *testing.T) {
 	}
 	for _, lbl := range []string{
 		"稍后再看分组：待整理",
-		"稍后再看分组：已抢救孤本",
+		"稍后再看分组：仅本地可用",
 		"稍后再看分组：账号已取消收藏",
 		"稍后再看分组：缓存中 / 失败",
-		"稍后再看侧栏：按作者聚合",
+		"稍后再看切换：按作者",
+		"稍后再看切换：时间线",
 		"稍后再看占用空间",
 		"同步最新状态",
 		"拉取新收藏",
@@ -823,14 +828,14 @@ func TestWatchLaterRailIconZeroBadgeAndResponsive(t *testing.T) {
 		"账号已取消收藏操作栏",
 		"一键清理账号已取消收藏",
 		"稍后再看视图切换",
-		"稍后再看视图：按时间",
-		"稍后再看视图：按作者聚合",
+		"稍后再看窄窗：按作者聚合",
+		"稍后再看侧栏：按作者聚合",
 	} {
 		if _, ok := tt.Find(absent); ok {
 			t.Fatalf("1280px Watch-Later default view must not show %q", absent)
 		}
 	}
-	if !tt.HasText("源站已失效 · 本机孤本") || !tt.HasText("账号已取消收藏") || !tt.HasText("已在媒体库") {
+	if !tt.HasText("源站已失效 · 仅本地可用") || !tt.HasText("账号已取消收藏") || !tt.HasText("已在媒体库") {
 		t.Fatal("expected Watch-Later semantic status badges to render")
 	}
 
@@ -855,13 +860,13 @@ func TestWatchLaterRailIconZeroBadgeAndResponsive(t *testing.T) {
 	if !okC || center.X+center.W > 720.5 {
 		t.Fatalf("720px Watch-Later overflowed horizontally: %+v", center)
 	}
-	for _, lbl := range []string{"稍后再看窄窗筛选区", "稍后再看分组：已抢救孤本", "稍后再看窄窗：按作者聚合", "账号已取消收藏操作栏", "一键清理账号已取消收藏", "同步最新状态"} {
+	for _, lbl := range []string{"稍后再看窄窗筛选区", "稍后再看分组：仅本地可用", "稍后再看切换：按作者", "账号已取消收藏操作栏", "一键清理账号已取消收藏", "同步最新状态"} {
 		r, ok := narrow.Find(lbl)
 		if !ok || r.X+r.W > 720.5 {
 			t.Fatalf("720px narrow Watch-Later missing or clipped %q: ok=%v rect=%+v", lbl, ok, r)
 		}
 	}
-	for _, absent := range []string{"稍后再看分组：已看完", "清理已看完", "清理账号已取消收藏", "稍后再看视图切换", "稍后再看视图：按时间", "稍后再看视图：按作者聚合"} {
+	for _, absent := range []string{"稍后再看分组：已看完", "清理已看完", "清理账号已取消收藏", "稍后再看视图切换", "稍后再看窄窗：按作者聚合", "稍后再看侧栏：按作者聚合"} {
 		if _, ok := narrow.Find(absent); ok {
 			t.Fatalf("720px narrow Watch-Later must not show %q", absent)
 		}
@@ -877,6 +882,63 @@ func TestWatchLaterRailIconZeroBadgeAndResponsive(t *testing.T) {
 	}
 }
 
+func TestWatchLaterAuthorPanelRetryPreservesItems(t *testing.T) {
+	t.Parallel()
+	app, stub, cleanup := newWatchLaterTestApp(t)
+	defer cleanup()
+	app.Navigate(RouteWatchLater)
+	stub.authorsErr = os.ErrPermission
+	app.filterWatchLaterByAuthor("bilibili", "88001", "")
+	tt := newTestTester(app.View, 1280, 860)
+	tt.Frame()
+	if len(app.WatchLater.Items) != 1 || !strings.Contains(app.WatchLater.LoadError, "作者列表加载失败") {
+		t.Fatal("expected author error alongside loaded items")
+	}
+	stub.authorsErr = nil
+	if err := tt.Click("重试加载稍后再看"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if _, ok := tt.Find("稍后再看侧栏作者：bilibili:88001"); !ok || app.WatchLater.LoadError != "" {
+		t.Fatal("retry did not restore author list")
+	}
+}
+
+func TestWatchLaterSiteViewSwitch(t *testing.T) {
+	t.Parallel()
+	for _, width := range []int{720, 1000, 1280} {
+		app, _, cleanup := newWatchLaterTestApp(t)
+		defer cleanup()
+		app.Navigate(RouteWatchLater)
+		tt := newTestTester(app.View, width, 860)
+		tt.Frame()
+		click := func(label string) {
+			t.Helper()
+			if err := tt.Click(label); err != nil {
+				t.Fatalf("width %d: %v", width, err)
+			}
+			tt.Frame()
+		}
+		click("稍后再看站点筛选：B 站")
+		click("稍后再看切换：按作者")
+		if _, ok := tt.Find("稍后再看作者卡片：bilibili:88001"); !ok {
+			t.Fatal("missing author card")
+		}
+		if width >= 1000 {
+			click("稍后再看侧栏作者：bilibili:88001")
+			if app.WatchLater.AuthorFilter != "88001" || app.WatchLater.AuthorFilterSite != "bilibili" {
+				t.Fatal("sidebar did not filter author")
+			}
+			click("稍后再看全部作者")
+			click("稍后再看侧栏作者：bilibili:88001")
+		}
+		click("稍后再看切换：时间线")
+		if app.WatchLater.AuthorFilter != "" || app.WatchLater.SiteFilter != "bilibili" || app.WatchLater.ViewMode != WatchLaterViewTime {
+			t.Fatal("timeline should retain only the site filter")
+		}
+	}
+}
+
 func TestWatchLaterAuthorGroupedViewAndActions(t *testing.T) {
 	t.Parallel()
 	app, stub, cleanup := newWatchLaterTestApp(t)
@@ -885,11 +947,11 @@ func TestWatchLaterAuthorGroupedViewAndActions(t *testing.T) {
 
 	tt := newTestTester(app.View, 1280, 860)
 	tt.Frame()
-	if err := tt.Click("稍后再看侧栏：按作者聚合"); err != nil {
+	if err := tt.Click("稍后再看切换：按作者"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	for _, absent := range []string{"稍后再看视图切换", "稍后再看视图：按时间", "稍后再看视图：按作者聚合"} {
+	for _, absent := range []string{"稍后再看视图切换", "稍后再看窄窗：按作者聚合", "稍后再看侧栏：按作者聚合"} {
 		if _, ok := tt.Find(absent); ok {
 			t.Fatalf("author grouped view toolbar must not show %q", absent)
 		}
@@ -906,7 +968,7 @@ func TestWatchLaterAuthorGroupedViewAndActions(t *testing.T) {
 			t.Fatalf("author grouped view missing %q", lbl)
 		}
 	}
-	if !tt.HasText("含 1 条孤本") {
+	if !tt.HasText("1 条仅本地可用") {
 		t.Fatal("expected orphan count pill on author card")
 	}
 
@@ -1122,7 +1184,7 @@ func TestWatchLaterSubscribePickerAutoImportAndUserPagePill(t *testing.T) {
 	}
 }
 
-func TestWatchLaterKeyboardShortcutsAndIMESafety(t *testing.T) {
+func TestWatchLaterNoListShortcutsAndIMESafety(t *testing.T) {
 	t.Parallel()
 	app, stub, cleanup := newWatchLaterTestApp(t)
 	defer cleanup()
@@ -1131,46 +1193,14 @@ func TestWatchLaterKeyboardShortcutsAndIMESafety(t *testing.T) {
 	tt := newTestTester(app.View, 1280, 860)
 	tt.Frame()
 
-	// J selects item 0, J again moves to item 1, K moves back to item 0.
-	tt.Key(0, ui.KeyJ)
-	tt.Frame()
-	if app.WatchLater.SelectedKey != stub.items[0].ItemKey {
-		t.Fatalf("after first J SelectedKey = %q, want %q", app.WatchLater.SelectedKey, stub.items[0].ItemKey)
+	for _, key := range []ui.Key{ui.KeyJ, ui.KeyK, ui.KeyDown, ui.KeyUp, ui.KeyEnter, ui.KeyE, ui.KeyP, ui.KeyL, ui.KeyS, ui.KeyDelete} {
+		tt.Key(0, key)
+		tt.Frame()
+		if app.WatchLater.SelectedKey != "" || len(stub.statePatches) != 0 || len(stub.promoteKeys) != 0 ||
+			app.WatchLater.OrphanDelete.Open || app.SubscribePicker.Open || app.PlayerOverlay.Open || app.ImageViewer.Open {
+			t.Fatalf("key %v triggered a watch-later list action", key)
+		}
 	}
-	tt.Key(0, ui.KeyJ)
-	tt.Frame()
-	if app.WatchLater.SelectedKey != stub.items[1].ItemKey {
-		t.Fatalf("after second J SelectedKey = %q, want %q", app.WatchLater.SelectedKey, stub.items[1].ItemKey)
-	}
-	tt.Key(0, ui.KeyK)
-	tt.Frame()
-	if app.WatchLater.SelectedKey != stub.items[0].ItemKey {
-		t.Fatalf("after K SelectedKey = %q, want %q", app.WatchLater.SelectedKey, stub.items[0].ItemKey)
-	}
-
-	// E shortcut is removed (must be a no-op); P toggles pin, L promotes, Del triggers orphan protection modal.
-	tt.Key(0, ui.KeyE)
-	tt.Frame()
-	if len(stub.statePatches) != 0 {
-		t.Fatalf("removed E shortcut must be a no-op, got statePatches=%+v", stub.statePatches)
-	}
-	tt.Key(0, ui.KeyP)
-	tt.Frame()
-	if p, ok := stub.statePatches[stub.items[0].ItemKey]; !ok || p.Pinned == nil || *p.Pinned != false {
-		t.Fatalf("P shortcut did not toggle pin: %+v", stub.statePatches)
-	}
-	tt.Key(0, ui.KeyL)
-	tt.Frame()
-	if len(stub.promoteKeys) != 1 {
-		t.Fatalf("L shortcut did not promote: %v", stub.promoteKeys)
-	}
-	tt.Key(0, ui.KeyDelete)
-	tt.Frame()
-	if !app.WatchLater.OrphanDelete.Open {
-		t.Fatal("Del shortcut on rescued orphan did not open OrphanDelete protection modal")
-	}
-	app.WatchLater.OrphanDelete.Open = false
-	tt.Frame()
 
 	// IME composition / focused search input MUST suppress all single-key shortcuts!
 	prevPromote := len(stub.promoteKeys)
@@ -1825,8 +1855,8 @@ func TestWatchLaterCachingProgressViewAndActions(t *testing.T) {
 	for _, absent := range []string{
 		"稍后再看工具栏",
 		"稍后再看视图切换",
-		"稍后再看视图：按时间",
-		"稍后再看视图：按作者聚合",
+		"稍后再看窄窗：按作者聚合",
+		"稍后再看侧栏：按作者聚合",
 		"稍后再看排序",
 		"稍后再看时长筛选",
 		"稍后再看类型筛选",
@@ -1847,7 +1877,7 @@ func TestWatchLaterCachingProgressViewAndActions(t *testing.T) {
 		"4 MB/s",
 		"分片 120/616",
 		"源站返回 HTTP 412 限流，请稍后重试",
-		"源站已失效 · 本机孤本",
+		"源站已失效 · 仅本地可用",
 	} {
 		if !tt.HasText(wantText) {
 			t.Fatalf("Watch-Later caching progress view missing text %q", wantText)
@@ -2066,13 +2096,9 @@ func TestWatchLaterCachingProgressResponsiveAndMidFrameSafety(t *testing.T) {
 				t.Fatalf("width %d missing or clipped %q: ok=%v rect=%+v", w, lbl, ok, r)
 			}
 		}
-		if w < 1000 {
-			if _, ok := tt.Find("稍后再看窄窗：按作者聚合"); !ok {
-				t.Fatalf("width %d narrow bar missing 稍后再看窄窗：按作者聚合", w)
-			}
-		} else {
-			if _, ok := tt.Find("稍后再看侧栏：按作者聚合"); !ok {
-				t.Fatalf("width %d sidebar missing 稍后再看侧栏：按作者聚合", w)
+		for _, label := range []string{"稍后再看切换：按作者", "稍后再看切换：时间线"} {
+			if _, ok := tt.Find(label); !ok {
+				t.Fatalf("width %d missing %s", w, label)
 			}
 		}
 	}

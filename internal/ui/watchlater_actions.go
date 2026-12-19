@@ -165,79 +165,57 @@ func (a *App) applyWatchLaterBgRefreshResult(res bgRefreshResult) {
 	}
 	a.WatchLater.VerifyStatus = res.wlVerify
 	if !res.wlStatsOnly && a.CurrentRoute == RouteWatchLater {
-		curMode := normalizeWatchLaterViewMode(a.WatchLater.ViewMode)
-		if res.wlViewMode == curMode {
-			if curMode == WatchLaterViewAuthors {
-				if normalizeSiteFilter(a.WatchLater.SiteFilter) == normalizeSiteFilter(res.wlSiteFilter) {
-					if res.wlAuthorsErr != nil {
-						a.WatchLater.LoadError = userErrorText(res.wlAuthorsErr)
-					} else {
-						a.WatchLater.LoadError = ""
-						a.WatchLater.Authors = res.wlAuthors
-					}
-				}
-			} else if !a.isWatchLaterCachingView() {
-				curLimit := a.watchLaterInPlaceLimit()
-				curFilter := a.currentWatchLaterFilter(curLimit, 0)
-				if watchLaterListFilterEqual(curFilter, res.wlFilter) && res.wlFilter.Limit >= curLimit {
-					if res.wlItemsErr != nil {
-						a.WatchLater.LoadError = userErrorText(res.wlItemsErr)
-					} else {
-						a.WatchLater.LoadError = ""
-						a.WatchLater.Items = res.wlItems.Items
-						a.WatchLater.Total = res.wlItems.Total
-						a.WatchLater.HasMore = res.wlItems.HasMore
-						a.reconcileWatchLaterSelection()
-					}
-				}
-			}
-		}
+		a.applyWatchLaterLists(res)
 	}
 	if res.wlDirtyGen >= a.watchLaterDirtyGen {
 		a.watchLaterDirty = false
 	}
 }
 
-// refreshWatchLaterSync synchronously reloads Watch-Later data from SQLite.
-// Only called in headless tests (no dispatcher bound) or explicit sync fallback.
+func (a *App) applyWatchLaterLists(res bgRefreshResult) {
+	mode := normalizeWatchLaterViewMode(a.WatchLater.ViewMode)
+	if res.wlViewMode != mode || normalizeSiteFilter(res.wlSiteFilter) != normalizeSiteFilter(a.WatchLater.SiteFilter) || a.isWatchLaterCachingView() {
+		return
+	}
+	if mode == WatchLaterViewTime {
+		limit := a.watchLaterInPlaceLimit()
+		if res.wlFilter.Limit < limit || !watchLaterListFilterEqual(a.currentWatchLaterFilter(limit, 0), res.wlFilter) {
+			return
+		}
+	}
+	a.WatchLater.LoadError = ""
+	if a.WatchLater.showAuthorPanel() {
+		if res.wlAuthorsErr != nil {
+			a.WatchLater.LoadError = "作者列表加载失败：" + userErrorText(res.wlAuthorsErr)
+		} else {
+			a.WatchLater.Authors = res.wlAuthors
+		}
+	}
+	if mode == WatchLaterViewAuthors {
+		return
+	}
+	if res.wlItemsErr != nil {
+		a.WatchLater.LoadError = userErrorText(res.wlItemsErr)
+		return
+	}
+	a.WatchLater.Items = res.wlItems.Items
+	a.WatchLater.Total = res.wlItems.Total
+	a.WatchLater.HasMore = res.wlItems.HasMore
+	a.reconcileWatchLaterSelection()
+}
+
+// Headless tests and synchronous fallback use the same snapshot as the UI worker.
 func (a *App) refreshWatchLaterSync() {
 	if a.backend == nil {
 		return
 	}
-	a.WatchLater.Loading = false
-	if stats, err := a.backend.WatchLaterStats(); err == nil {
-		a.WatchLater.Stats = stats
+	spec := a.currentWatchLaterBgSpec(a.watchLaterDirtyGen)
+	spec.backend = a.backend
+	res := executeBgRefresh(context.Background(), spec)
+	a.applyWatchLaterBgRefreshResult(res)
+	if res.hasWatchLaterTasks {
+		a.applyWatchLaterTasksBgRefreshResult(res)
 	}
-	if states, err := a.backend.WatchLaterSyncStates(); err == nil {
-		a.WatchLater.SyncStates = states
-	}
-	a.WatchLater.VerifyStatus = a.backend.WatchLaterVerifyStatus()
-	if a.CurrentRoute == RouteWatchLater {
-		if normalizeWatchLaterViewMode(a.WatchLater.ViewMode) == WatchLaterViewAuthors {
-			authors, err := a.backend.ListWatchLaterAuthors(watchLaterSiteParam(a.WatchLater.SiteFilter))
-			if err != nil {
-				a.WatchLater.LoadError = userErrorText(err)
-			} else {
-				a.WatchLater.LoadError = ""
-				a.WatchLater.Authors = authors
-			}
-		} else if a.isWatchLaterCachingView() {
-			a.refreshWatchLaterTasksSync()
-		} else {
-			filter := a.currentWatchLaterFilter(a.watchLaterInPlaceLimit(), 0)
-			res, err := a.backend.ListWatchLater(filter)
-			if err != nil {
-				a.WatchLater.LoadError = userErrorText(err)
-			} else {
-				a.WatchLater.LoadError = ""
-				a.WatchLater.Items = res.Items
-				a.WatchLater.Total = res.Total
-				a.WatchLater.HasMore = res.HasMore
-				a.reconcileWatchLaterSelection()
-			}
-		}
-	}
-	a.watchLaterDirty = false
 }
 
 func (a *App) reconcileWatchLaterSelection() {
@@ -320,6 +298,11 @@ func (a *App) setWatchLaterSiteFilter(siteFilter string) {
 		return
 	}
 	a.WatchLater.SiteFilter = norm
+	a.WatchLater.Authors = nil
+	a.WatchLater.PanelAuthorsListState = nil
+	if a.WatchLater.showAuthorPanel() {
+		a.WatchLater.ViewMode = WatchLaterViewAuthors
+	}
 	a.WatchLater.AuthorFilter = ""
 	a.WatchLater.AuthorFilterSite = ""
 	a.WatchLater.AuthorFilterName = ""
@@ -328,11 +311,14 @@ func (a *App) setWatchLaterSiteFilter(siteFilter string) {
 
 func (a *App) setWatchLaterViewMode(mode string) {
 	norm := normalizeWatchLaterViewMode(mode)
-	if a.WatchLater.ViewMode == norm {
+	if a.WatchLater.ViewMode == norm && a.WatchLater.AuthorFilter == "" {
 		return
 	}
 	a.WatchLater.ViewMode = norm
-	if norm == WatchLaterViewAuthors {
+	if a.WatchLater.Group == service.WatchLaterGroupAll {
+		a.WatchLater.Group = service.WatchLaterGroupTodo
+	}
+	if a.WatchLater.AuthorFilter != "" {
 		a.WatchLater.AuthorFilter = ""
 		a.WatchLater.AuthorFilterSite = ""
 		a.WatchLater.AuthorFilterName = ""
@@ -373,17 +359,6 @@ func (a *App) filterWatchLaterByAuthor(siteID, authorUID, authorName string) {
 	a.WatchLater.AuthorFilterSite = normalizeSiteIDUI(siteID)
 	a.WatchLater.AuthorFilter = strings.TrimSpace(authorUID)
 	a.WatchLater.AuthorFilterName = firstNonEmptyStrUI(authorName, authorUID)
-	a.reloadWatchLaterForFilterChange()
-}
-
-func (a *App) clearWatchLaterAuthorFilter() {
-	if a.WatchLater.AuthorFilter == "" {
-		return
-	}
-	a.WatchLater.AuthorFilter = ""
-	a.WatchLater.AuthorFilterSite = ""
-	a.WatchLater.AuthorFilterName = ""
-	a.WatchLater.Group = service.WatchLaterGroupTodo
 	a.reloadWatchLaterForFilterChange()
 }
 

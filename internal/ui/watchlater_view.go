@@ -18,7 +18,7 @@ type watchLaterGroupSpec struct {
 
 var watchLaterGroups = []watchLaterGroupSpec{
 	{Key: service.WatchLaterGroupTodo, Icon: "inbox", Label: "待整理"},
-	{Key: service.WatchLaterGroupRescued, Icon: "shield", Label: "已抢救孤本"},
+	{Key: service.WatchLaterGroupRescued, Icon: "shield", Label: "仅本地可用"},
 	{Key: service.WatchLaterGroupRemoved, Icon: "alert-circle", Label: "账号已取消收藏"},
 	{Key: service.WatchLaterGroupCaching, Icon: "download", Label: "缓存中 / 失败"},
 }
@@ -80,54 +80,54 @@ func (a *App) renderWatchLaterPanel(c *ui.Context) {
 	ui.Column(c).Fill().ClipX().Children(func() {
 		panelTitle(c, "稍后再看")
 
-		ui.Scroll(c).Grow(1).FillWidth().ClipX().Children(func() {
-			ui.Column(c).FillWidth().Padding(0, 8, 8, 8).Gap(2).ClipX().Children(func() {
-				for _, g := range watchLaterGroups {
-					grp := g
-					count := watchLaterGroupCount(stats, grp.Key)
-					active := viewMode == WatchLaterViewTime && a.WatchLater.AuthorFilter == "" && activeGroup == grp.Key
-					clicked := panelItem(c, "稍后再看分组："+grp.Label, active, func() {
-						col := ColorTextMuted
-						if active {
-							col = ColorAccent
-						} else if grp.Key == service.WatchLaterGroupRescued && count > 0 {
-							col = ColorWarnText
-						}
-						DrawIcon(c, grp.Icon, 17, col, 1.65)
-						panelItemText(c, grp.Label, active)
-						if count > 0 {
-							cntBg := ColorBgSecondary
-							cntCol := ColorTextMuted
-							if active {
-								cntBg = ColorAccent.Alpha(0.14)
-								cntCol = ColorAccent
-							} else if grp.Key == service.WatchLaterGroupRescued {
-								cntBg = ColorWarnBg
-								cntCol = ColorWarnText
-							}
-							ui.Box(c).Padding(1, 7).Radius(999).Background(cntBg).Shrink(0).Children(func() {
-								ui.Text(c, strconv.Itoa(count)).FontSize(11).FontWeight(600).TextColor(cntCol).SingleLine()
-							})
-						}
-					})
-					if clicked {
-						a.setWatchLaterGroup(grp.Key)
+		ui.Column(c).FillWidth().Shrink(0).Padding(0, 8, 4, 8).Gap(2).ClipX().Children(func() {
+			for _, g := range watchLaterGroups {
+				grp := g
+				count := watchLaterGroupCount(stats, grp.Key)
+				active := viewMode == WatchLaterViewTime && a.WatchLater.AuthorFilter == "" && activeGroup == grp.Key
+				clicked := panelItem(c, "稍后再看分组："+grp.Label, active, func() {
+					col := ColorTextMuted
+					if active {
+						col = ColorAccent
+					} else if grp.Key == service.WatchLaterGroupRescued && count > 0 {
+						col = ColorWarnText
 					}
+					DrawIcon(c, grp.Icon, 17, col, 1.65)
+					panelItemText(c, grp.Label, active)
+					if count > 0 {
+						cntBg := ColorBgSecondary
+						cntCol := ColorTextMuted
+						if active {
+							cntBg = ColorAccent.Alpha(0.14)
+							cntCol = ColorAccent
+						} else if grp.Key == service.WatchLaterGroupRescued {
+							cntBg = ColorWarnBg
+							cntCol = ColorWarnText
+						}
+						ui.Box(c).Padding(1, 7).Radius(999).Background(cntBg).Shrink(0).Children(func() {
+							ui.Text(c, strconv.Itoa(count)).FontSize(11).FontWeight(600).TextColor(cntCol).SingleLine()
+						})
+					}
+				})
+				if clicked {
+					a.setWatchLaterGroup(grp.Key)
 				}
+			}
 
-				ui.Box(c).FillWidth().Height(1).Margin(6, 4).Background(ColorBorder)
+			ui.Box(c).FillWidth().Height(1).Margin(6, 4).Background(ColorBorder)
 
-				authorsActive := viewMode == WatchLaterViewAuthors
-				if panelIconItem(c, "users", "按作者聚合", "稍后再看侧栏：按作者聚合", authorsActive) {
+			a.renderWatchLaterSiteControls(c, true)
+			if a.WatchLater.AuthorFilter != "" {
+				if panelIconItem(c, "users", "全部作者", "稍后再看全部作者", false) {
 					a.setWatchLaterViewMode(WatchLaterViewAuthors)
 				}
-
-				panelSection(c, "站点筛选")
-				ui.Row(c).FillWidth().Padding(2, 2, 4, 2).Children(func() {
-					renderThreeSegmentSiteFilter(c, "稍后再看站点筛选：", a.WatchLater.SiteFilter, a.setWatchLaterSiteFilter)
-				})
-			})
+			}
 		})
+		if a.WatchLater.showAuthorPanel() && len(a.WatchLater.Authors) > 0 {
+			a.renderWatchLaterPanelAuthors(c)
+		} else {
+			ui.Box(c).Grow(1)
+		}
 
 		// Independent Watch-Later disk usage summary.
 		ui.Column(c).
@@ -230,8 +230,6 @@ func (a *App) renderWatchLaterHeaderActions(c *ui.Context) {
 // ============================================================================
 
 func (a *App) renderWatchLaterRoute(c *ui.Context, width float32) {
-	a.handleWatchLaterKeyboardShortcuts(c)
-
 	ui.Column(c).Fill().Background(ColorBgMain).ClipX().Children(func() {
 		// Narrow window fallback (< 1000px): surface buckets, author view entry, 5-site filter, and disk usage cleanly.
 		if !a.panelShown {
@@ -248,7 +246,7 @@ func (a *App) renderWatchLaterRoute(c *ui.Context, width float32) {
 		}
 
 		// Sort/filters & search bar (or compact header in author-grouped view).
-		a.renderWatchLaterToolbar(c, width)
+		a.renderWatchLaterToolbar(c)
 
 		// Contextual batch-cleanup action bar inside the "账号已取消收藏" bucket.
 		a.renderWatchLaterRemovedActionBar(c)
@@ -271,6 +269,73 @@ func (a *App) renderWatchLaterRoute(c *ui.Context, width float32) {
 	})
 }
 
+func (a *App) renderWatchLaterSiteControls(c *ui.Context, sidebar bool) {
+	mode := WatchLaterViewTime
+	if a.WatchLater.showAuthorPanel() {
+		mode = WatchLaterViewAuthors
+	}
+	toggle := func() {
+		renderSegmentedPills(c, mode, []segmentedChoice{
+			{WatchLaterViewTime, "时间线", "稍后再看切换：时间线"},
+			{WatchLaterViewAuthors, "按作者", "稍后再看切换：按作者"},
+		}, a.setWatchLaterViewMode)
+	}
+	sites := func() {
+		renderThreeSegmentSiteFilter(c, "稍后再看站点筛选：", a.WatchLater.SiteFilter, a.setWatchLaterSiteFilter)
+	}
+	if sidebar {
+		ui.Row(c).FillWidth().Padding(2, 2, 2, 10).AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
+			ui.Text(c, "站点筛选").FontSize(12).TextColor(ColorTextMuted).SingleLine()
+			toggle()
+		})
+		sites()
+		return
+	}
+	ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+		ui.Box(c).Grow(1).Basis(0).Children(sites)
+		toggle()
+	})
+}
+
+func (a *App) renderWatchLaterPanelAuthors(c *ui.Context) {
+	authors := a.WatchLater.Authors
+	if a.WatchLater.PanelAuthorsListState == nil {
+		a.WatchLater.PanelAuthorsListState = &ui.ListState{}
+	}
+	state := a.WatchLater.PanelAuthorsListState
+	state.Key = func(i int) any {
+		if i < 0 || i >= len(authors) {
+			return i
+		}
+		return watchLaterAuthorCacheKey(authors[i].Site, authors[i].AuthorUID)
+	}
+	ui.List(c, state, len(authors), func(i int) {
+		if i < 0 || i >= len(authors) {
+			return
+		}
+		author := authors[i]
+		name := firstNonEmptyStrUI(author.AuthorName, author.AuthorUniqueID, author.AuthorUID)
+		key := watchLaterAuthorCacheKey(author.Site, author.AuthorUID)
+		active := a.WatchLater.AuthorFilterSite == author.Site && a.WatchLater.AuthorFilter == author.AuthorUID
+		ui.Column(c).FillWidth().Padding(1, 8).Children(func() {
+			if panelItem(c, "稍后再看侧栏作者："+key, active, func() {
+				mid := parseBilibiliMidUI(author.Site, author.AuthorUID)
+				a.renderOfflineAccountAvatar(c, author.Site, name, author.AuthorUID, mid, 24, "", nil)
+				ui.Column(c).Grow(1).Gap(1).ClipX().Children(func() {
+					col := ColorTextMain
+					if active {
+						col = ColorAccent
+					}
+					ui.Text(c, name).FontSize(13).FontWeight(500).TextColor(col).SingleLine()
+					ui.Text(c, librarySourceUsageText(author.TotalCount, author.TotalBytes)).FontSize(11).TextColor(ColorTextMuted).SingleLine()
+				})
+			}) && !active {
+				a.filterWatchLaterByAuthor(author.Site, author.AuthorUID, name)
+			}
+		})
+	}).Label("稍后再看侧栏作者列表").Grow(1).FillWidth()
+}
+
 func (a *App) renderWatchLaterNarrowControls(c *ui.Context) {
 	stats := a.WatchLater.Stats
 	viewMode := normalizeWatchLaterViewMode(a.WatchLater.ViewMode)
@@ -287,7 +352,7 @@ func (a *App) renderWatchLaterNarrowControls(c *ui.Context) {
 		Shrink(0).
 		ClipX().
 		Children(func() {
-			renderThreeSegmentSiteFilter(c, "稍后再看站点筛选：", a.WatchLater.SiteFilter, a.setWatchLaterSiteFilter)
+			a.renderWatchLaterSiteControls(c, false)
 
 			ui.Row(c).FillWidth().Gap(6).Wrap().AlignItems(ui.Center).ClipX().Children(func() {
 				for _, g := range watchLaterGroups {
@@ -307,16 +372,6 @@ func (a *App) renderWatchLaterNarrowControls(c *ui.Context) {
 					if btn.Clicked() {
 						a.setWatchLaterGroup(grp.Key)
 					}
-				}
-				authorsActive := viewMode == WatchLaterViewAuthors
-				var authorsBtn ui.Element
-				if authorsActive {
-					authorsBtn = AccentOutlinePillButton(c, "按作者聚合", "稍后再看窄窗：按作者聚合").Padding(4, 10)
-				} else {
-					authorsBtn = OutlinePillButton(c, "按作者聚合", "稍后再看窄窗：按作者聚合").Padding(4, 10)
-				}
-				if authorsBtn.Clicked() {
-					a.setWatchLaterViewMode(WatchLaterViewAuthors)
 				}
 			})
 
@@ -454,7 +509,7 @@ func (a *App) renderWatchLaterVerifyBanner(c *ui.Context) {
 	})
 }
 
-func (a *App) renderWatchLaterToolbar(c *ui.Context, width float32) {
+func (a *App) renderWatchLaterToolbar(c *ui.Context) {
 	viewMode := normalizeWatchLaterViewMode(a.WatchLater.ViewMode)
 	if viewMode == WatchLaterViewAuthors {
 		ui.Row(c).
@@ -505,7 +560,7 @@ func (a *App) renderWatchLaterToolbar(c *ui.Context, width float32) {
 						DrawIcon(c, "close", 12, ColorAccent, 1.8)
 					})
 					if chip.Clicked() {
-						a.clearWatchLaterAuthorFilter()
+						a.setWatchLaterViewMode(WatchLaterViewAuthors)
 					}
 				}
 
@@ -525,7 +580,7 @@ func (a *App) renderWatchLaterToolbar(c *ui.Context, width float32) {
 				})
 			})
 
-			// Row 2: Search input + total count + subtle keyboard hints.
+			// Row 2: Search input + total count.
 			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).ClipX().Children(func() {
 				inp := ui.TextInput(c, &a.WatchLater.SearchInput).
 					Placeholder("搜索标题、作者或备注…").
@@ -550,10 +605,6 @@ func (a *App) renderWatchLaterToolbar(c *ui.Context, width float32) {
 				}
 				ui.Text(c, summary).FontSize(12).TextColor(ColorTextMuted).SingleLine().Shrink(0)
 			})
-			if width >= 760 {
-				ui.Text(c, "快捷键：J/K 选择 · Enter 播放/查看 · L 移入媒体库 · S 订阅作者 · P 置顶 · Del 移出").
-					FontSize(11).TextColor(ColorTextFaint).SingleLine()
-			}
 		})
 }
 
@@ -683,7 +734,7 @@ func watchLaterEmptyStateCopy(group string, filtered bool) (string, string) {
 	}
 	switch group {
 	case service.WatchLaterGroupRescued:
-		return "暂无源站已失效的本机孤本", "当已离线缓存的收藏在原平台被删除或设为私密时，TRACE 会自动抢救并归入此处重点保护。"
+		return "暂无仅本地可用的内容", "原平台已删除或设为私密、但本机仍有缓存的收藏会显示在这里。"
 	case service.WatchLaterGroupRemoved:
 		return "暂无账号已取消收藏的条目", "点击右上角「同步最新状态」进行全量对账后，在原平台取消收藏的条目会出现在这里方便批量清理。"
 	case service.WatchLaterGroupCaching:
@@ -912,7 +963,7 @@ func (a *App) renderWatchLaterItemBadges(c *ui.Context, item service.WatchLaterI
 				Shrink(0).
 				Children(func() {
 					DrawIcon(c, "shield", 12, ColorWarnText, 1.9)
-					ui.Text(c, "源站已失效 · 本机孤本").FontSize(11).FontWeight(600).TextColor(ColorWarnText).SingleLine()
+					ui.Text(c, "源站已失效 · 仅本地可用").FontSize(11).FontWeight(600).TextColor(ColorWarnText).SingleLine()
 				})
 		}
 		if item.RemoteState == service.WatchLaterRemoteRemovedFromAccount {
@@ -1037,7 +1088,7 @@ func (a *App) renderWatchLaterAuthorCard(c *ui.Context, author service.WatchLate
 									renderWatchLaterPillBadge(c, subTag, ColorAccentBg, ColorAccent.Alpha(0.25), ColorAccent)
 								}
 								if author.RescuedCount > 0 {
-									renderWatchLaterPillBadge(c, fmt.Sprintf("含 %d 条孤本", author.RescuedCount), ColorWarnBg, ColorWarnBorder, ColorWarnText)
+									renderWatchLaterPillBadge(c, fmt.Sprintf("%d 条仅本地可用", author.RescuedCount), ColorWarnBg, ColorWarnBorder, ColorWarnText)
 								}
 							})
 							meta := fmt.Sprintf("共 %d 条（已缓存 %d 条）· 占用 %s", author.TotalCount, author.CachedCount, FormatBytes(author.TotalBytes))
@@ -1125,86 +1176,4 @@ func (a *App) renderWatchLaterAuthorCard(c *ui.Context, author service.WatchLate
 				})
 			})
 	})
-}
-
-// ============================================================================
-// Keyboard Shortcuts (Strictly IME Composition & Text-Focus Safe)
-// ============================================================================
-
-func (a *App) handleWatchLaterKeyboardShortcuts(c *ui.Context) {
-	if a.CurrentRoute != RouteWatchLater ||
-		normalizeWatchLaterViewMode(a.WatchLater.ViewMode) != WatchLaterViewTime ||
-		a.isWatchLaterCachingView() ||
-		a.hasOpenModalOverlay() ||
-		a.WatchLater.hasOpenMenu() ||
-		c.FocusTakesText() ||
-		a.WatchLater.SearchComposing ||
-		a.WatchLater.AddLinkModal.Composing ||
-		a.WatchLater.NoteModal.Composing {
-		return
-	}
-	items := a.WatchLater.Items
-	if len(items) == 0 {
-		return
-	}
-	selIdx := -1
-	if a.WatchLater.SelectedKey != "" {
-		for i := range items {
-			if items[i].ItemKey == a.WatchLater.SelectedKey {
-				selIdx = i
-				break
-			}
-		}
-	}
-
-	if c.Shortcut(0, ui.KeyJ) || c.Shortcut(0, ui.KeyDown) {
-		next := selIdx + 1
-		if next < 0 {
-			next = 0
-		}
-		if next >= len(items) {
-			next = len(items) - 1
-		}
-		a.WatchLater.SelectedKey = items[next].ItemKey
-		return
-	}
-	if c.Shortcut(0, ui.KeyK) || c.Shortcut(0, ui.KeyUp) {
-		prev := selIdx - 1
-		if selIdx < 0 {
-			prev = 0
-		}
-		if prev < 0 {
-			prev = 0
-		}
-		a.WatchLater.SelectedKey = items[prev].ItemKey
-		return
-	}
-
-	// Remaining action shortcuts operate on the selected item (or first item if none selected yet).
-	if selIdx < 0 {
-		selIdx = 0
-	}
-	item := items[selIdx]
-
-	switch {
-	case c.Shortcut(0, ui.KeyEnter):
-		a.WatchLater.SelectedKey = item.ItemKey
-		a.openWatchLaterMedia(item)
-	case c.Shortcut(0, ui.KeyL):
-		a.WatchLater.SelectedKey = item.ItemKey
-		if item.CacheState == service.WatchLaterCacheCached || item.CacheState == service.WatchLaterCachePartial {
-			a.promoteWatchLaterItems([]string{item.ItemKey}, item.Title)
-		}
-	case c.Shortcut(0, ui.KeyS):
-		a.WatchLater.SelectedKey = item.ItemKey
-		if item.AuthorUID != "" {
-			a.openWatchLaterSubscribeForAuthor(item.Site, item.AuthorUID, item.AuthorUniqueID, item.AuthorName, nil)
-		}
-	case c.Shortcut(0, ui.KeyP):
-		a.WatchLater.SelectedKey = item.ItemKey
-		a.toggleWatchLaterPinned(item)
-	case c.Shortcut(0, ui.KeyDelete):
-		a.WatchLater.SelectedKey = item.ItemKey
-		a.requestDeleteWatchLaterItem(item)
-	}
 }

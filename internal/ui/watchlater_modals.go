@@ -58,7 +58,7 @@ func (a *App) renderWatchLaterOrphanDeleteModal(c *ui.Context, w, _ float32) {
 
 			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).ClipX().Children(func() {
 				DrawIcon(c, "shield", 20, ColorWarnText, 2.0)
-				ui.Text(c, "源站已失效 · 本机孤本保护").FontSize(18).FontWeight(600).TextColor(ColorTextMain).SingleLine().Grow(1)
+				ui.Text(c, "删除仅本地可用的内容").FontSize(18).FontWeight(600).TextColor(ColorTextMain).SingleLine().Grow(1)
 			})
 
 			ui.Column(c).
@@ -71,7 +71,7 @@ func (a *App) renderWatchLaterOrphanDeleteModal(c *ui.Context, w, _ float32) {
 				Gap(4).
 				ClipX().
 				Children(func() {
-					ui.Text(c, fmt.Sprintf("检测到 %d 条源站已删除或设为私密的已缓存内容，本地文件是全网仅存孤本。", max(1, len(items)))).
+					ui.Text(c, fmt.Sprintf("这 %d 条内容在原平台已不可用，删除本地缓存后可能无法恢复。", max(1, len(items)))).
 						FontSize(13).FontWeight(600).LineHeight(LineHeightCompact).TextColor(ColorWarnText).MaxLines(3)
 					ui.Text(c, "建议优先「转入媒体库永久归档」（免重新下载、100% 离线保全）；若直接删除将永久丢失且无法从源站重下。").
 						FontSize(12).LineHeight(LineHeightCompact).TextColor(ColorWarnText).MaxLines(3)
@@ -189,7 +189,7 @@ func (a *App) renderWatchLaterCleanModal(c *ui.Context, w, _ float32) {
 				ClipX().
 				Children(func() {
 					ui.Column(c).Grow(1).Shrink(1).Gap(2).ClipX().Children(func() {
-						ui.Text(c, "同时清理已抢救孤本").FontSize(13).FontWeight(600).TextColor(ColorTextMain).SingleLine()
+						ui.Text(c, "同时清理仅本地可用的内容").FontSize(13).FontWeight(600).TextColor(ColorTextMain).SingleLine()
 						ui.Text(c, "关闭时自动跳过源站已失效孤本；开启后将永久删除且无法重下。").FontSize(11).TextColor(ColorTextMuted).MaxLines(2)
 					})
 					if ui.Switch(c, &includeOrphans).Label("批量清理包含孤本开关").Changed() {

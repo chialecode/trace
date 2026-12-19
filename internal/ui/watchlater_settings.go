@@ -116,7 +116,7 @@ func (a *App) renderWatchLaterSettings(c *ui.Context) {
 			compactSiteSwitch("哔哩哔哩", "仅默认收藏夹", "稍后再看开关哔哩哔哩", &wl.Sites.Bilibili)
 			compactSiteSwitch("抖音", "仅「收藏」，不含「喜欢」", "稍后再看开关抖音", &wl.Sites.Douyin)
 			compactSiteSwitch("微博", "账号收藏列表", "稍后再看开关微博", &wl.Sites.Weibo)
-			compactSiteSwitch("X", "仅 Bookmarks 书签，默认关闭", "稍后再看开关X", &wl.Sites.X)
+			compactSiteSwitch("X", "仅同步书签，后台同步默认关闭", "稍后再看开关X", &wl.Sites.X)
 		})
 
 		// Sync intervals & playback behavior
