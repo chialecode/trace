@@ -41,6 +41,26 @@ func (rt *watchLaterRuntime) getVerifyStatus() WatchLaterVerifyStatusDTO {
 	return st
 }
 
+// Acknowledgement belongs to the persisted task, not the lifetime of a window.
+func (b *Backend) DismissWatchLaterVerify(taskID string) error {
+	rt, err := b.requireWatchLater()
+	if err != nil {
+		return err
+	}
+	rt.verifyMu.Lock()
+	defer rt.verifyMu.Unlock()
+	st := rt.verifyStatus
+	if st.TaskID != taskID || st.State != WatchLaterVerifyCompleted {
+		return nil
+	}
+	st.State = WatchLaterVerifyIdle
+	if err := rt.store.UpdateVerifyTask(st); err != nil {
+		return err
+	}
+	rt.verifyStatus = st
+	return nil
+}
+
 // StartWatchLaterVerify starts (or appends to / resumes) the dedicated paced
 // background verification task ("逐个检查是否失效") for either the specified itemKeys
 // or all missing_unconfirmed items for siteID ("", "all", or a specific site).

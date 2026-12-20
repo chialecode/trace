@@ -504,6 +504,7 @@ type hlsSegmentRecorder struct {
 	lastSeqAt               time.Time
 	staleLowerSeqPolls      int
 	seqIdentities           hlsSeqIdentities
+	lastStallProbe          time.Time
 	consecutiveInvalidPolls int
 	lastTargetDuration      float64
 }
@@ -1284,6 +1285,99 @@ func (r *hlsSegmentRecorder) handleBootstrapSegment(
 	return hlsBootstrapAdvanced, 0, nil
 }
 
+// A lagging replica can still have the missing segment after the primary
+// playlist window has advanced. Require a shared segment and the same init
+// path before mixing edges. Only use URLs supplied by the playlist.
+func (r *hlsSegmentRecorder) bridgePlaylist(primary, backup m3u8Playlist) (m3u8Playlist, bool) {
+	if !backup.valid || backup.encrypted || !backup.hasMediaSequence || len(backup.segments) == 0 {
+		return primary, false
+	}
+	next := r.polled.seq + 1
+	if r.seqIdentities.classifyStale(backup.segments, r.initURI) == hlsStaleReset {
+		return primary, false
+	}
+	var prefix []m3u8Segment
+	for _, seg := range backup.segments {
+		if seg.seq < next {
+			continue
+		}
+		if seg.seq != next || seg.discontinuity || hlsSegmentPath(seg.mapURI) != hlsSegmentPath(r.initURI) {
+			return primary, false
+		}
+		if len(primary.segments) > 0 && seg.seq == primary.segments[0].seq {
+			if len(prefix) == 0 || hlsSegmentPath(seg.uri) != hlsSegmentPath(primary.segments[0].uri) {
+				return primary, false
+			}
+			primary.segments = append(prefix, primary.segments...)
+			primary.mediaSequence = prefix[0].seq
+			return primary, true
+		}
+		seg.mapURI = r.initURI
+		prefix = append(prefix, seg)
+		next++
+	}
+	if len(primary.segments) > 0 || len(prefix) == 0 || r.seqIdentities.classifyStale(backup.segments, r.initURI) != hlsStaleReplica {
+		return primary, false
+	}
+	backup.segments = prefix
+	backup.mediaSequence = prefix[0].seq
+	backup.endList = false
+	return backup, true
+}
+
+func (r *hlsSegmentRecorder) pollPlaylist(ctx context.Context, timeout time.Duration) (m3u8Playlist, string, error) {
+	canBridge := r.siteID == site.Bilibili && r.firstSegValidated && r.polled.hasSeq && r.urlIdx+1 < len(r.urls) && !r.followedVariant
+	if canBridge {
+		timeout = min(timeout, 2500*time.Millisecond)
+	}
+	raw, effective, err := r.fetchPlaylist(ctx, r.playlistURL, timeout)
+	var primary m3u8Playlist
+	if err == nil {
+		primary = parseM3U8PlaylistDetailsTS(string(raw), effective, r.allowTS)
+	}
+	if !canBridge || ctx.Err() != nil {
+		return primary, effective, err
+	}
+	bridgeSource := primary
+	if err == nil {
+		if !primary.valid || primary.encrypted || !primary.hasMediaSequence || len(primary.segments) == 0 {
+			return primary, effective, nil
+		}
+		first := primary.segments[0]
+		last := primary.segments[len(primary.segments)-1]
+		if last.seq == r.polled.seq && !primary.endList && r.seqIdentities.classifyStale(primary.segments, r.initURI) == hlsStaleReplica {
+			// Probe once per stall, while a one-second segment is still likely
+			// to be available on the backup edge. Never poll both continuously.
+			since := r.getLastNew()
+			if !since.After(r.lastStallProbe) || r.m.now().Sub(since) < 4*time.Second {
+				return primary, effective, nil
+			}
+			r.lastStallProbe = r.m.now()
+			bridgeSource = m3u8Playlist{}
+		} else if first.seq <= r.polled.seq+1 || first.seq > r.polled.seq+4 || first.discontinuity || first.mapURI != r.initURI {
+			return primary, effective, nil
+		}
+	} else if isGlobalLiveStopErr(err) || httpStatusCodeOf(err) != 0 || (!isTransientHLSSegmentNetErr(err) && !errors.Is(err, context.DeadlineExceeded)) {
+		return primary, effective, err
+	}
+	data, edge, edgeErr := r.fetchPlaylist(ctx, r.urls[r.urlIdx+1], min(timeout, 1500*time.Millisecond))
+	if edgeErr != nil {
+		if isGlobalLiveStopErr(edgeErr) {
+			return primary, edge, edgeErr
+		}
+		return primary, effective, err
+	}
+	backup := parseM3U8PlaylistDetailsTS(string(data), edge, false)
+	if recovered, ok := r.bridgePlaylist(bridgeSource, backup); ok {
+		r.m.logEvent("INFO", "live hls backup recovered: site=%s seq=%d host=%s", r.siteID, r.polled.seq+1, liveLogHost(edge))
+		if len(bridgeSource.segments) == 0 {
+			effective = edge
+		}
+		return recovered, effective, nil
+	}
+	return primary, effective, err
+}
+
 func (r *hlsSegmentRecorder) run() (int64, error) {
 	for r.ctx.Err() == nil {
 		if wBytes, err, failed := r.checkAsyncIOErr(false); failed {
@@ -1300,7 +1394,7 @@ func (r *hlsSegmentRecorder) run() (int64, error) {
 		if r.pipe != nil {
 			pollCtx = r.pipe.ctx
 		}
-		raw, effectivePlaylistURL, err := r.fetchPlaylist(pollCtx, r.playlistURL, reqTimeout)
+		playlist, effectivePlaylistURL, err := r.pollPlaylist(pollCtx, reqTimeout)
 		if err != nil {
 			if r.ctx.Err() == nil {
 				if wBytes, ioErr, failed := r.checkAsyncIOErr(true); failed {
@@ -1315,7 +1409,7 @@ func (r *hlsSegmentRecorder) run() (int64, error) {
 		}
 		r.lastEffectivePlaylistURL = effectivePlaylistURL
 		r.m.setSessionPartSourceURL(r.sess, effectivePlaylistURL)
-		playlist := parseM3U8PlaylistDetailsTS(string(raw), effectivePlaylistURL, r.allowTS)
+
 		if handled, wBytes, mvErr := r.handleMultivariant(playlist); handled {
 			if mvErr != nil {
 				return wBytes, mvErr

@@ -5,6 +5,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"syscall"
 	"testing"
 	"time"
 
@@ -212,12 +213,26 @@ func TestGuardedMediaDialerCapsPerIPTimeoutOnMultiIPHosts(t *testing.T) {
 			{IP: net.ParseIP("192.0.2.2")},
 		}, nil
 	}
+	// Simulate a stalled socket before connect, even on machines where a local
+	// transparent proxy accepts TCP connections to documentation addresses.
+	var attempts []string
+	g.dialer.ControlContext = func(ctx context.Context, _, addr string, _ syscall.RawConn) error {
+		attempts = append(attempts, addr)
+		if len(attempts) == 1 {
+			<-ctx.Done()
+			return ctx.Err()
+		}
+		return syscall.ECONNREFUSED
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
 	defer cancel()
 	start := time.Now()
 	_, err := g.DialContext(ctx, "tcp", "multi-ip.example:443")
 	if err == nil {
 		t.Fatal("expected dial error against TEST-NET addresses")
+	}
+	if len(attempts) != 2 || attempts[0] != "192.0.2.1:443" || attempts[1] != "192.0.2.2:443" {
+		t.Fatalf("dial attempts = %v", attempts)
 	}
 	if elapsed := time.Since(start); elapsed > 2*time.Second {
 		t.Fatalf("multi-IP dial took %v, expected bounded completion under context deadline", elapsed)

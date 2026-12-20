@@ -224,6 +224,7 @@ const (
 	PathPair           = APIPrefix + "pair"
 	PathPairPollPrefix = APIPrefix + "pair/"
 
+	PathMobileLogs        = APIPrefix + "mobile/logs"
 	PathStatus            = APIPrefix + "status"
 	PathFeed              = APIPrefix + "feed"
 	PathFeedSubscriptions = APIPrefix + "feed/subscriptions"
@@ -456,4 +457,37 @@ type ErrorDetail struct {
 // ErrorBody is the JSON envelope of every error response.
 type ErrorBody struct {
 	Error ErrorDetail `json:"error"`
+}
+
+// MobileLogBatch carries structured diagnostics only. No request paths or error text.
+type MobileLogBatch struct {
+	Events       []MobileLogEvent `json:"events"`
+	Requests     int64            `json:"requests"`
+	Retries      int64            `json:"retries"`
+	MediaBytes   int64            `json:"mediaBytes"`
+	RangeResumes int64            `json:"rangeResumes"`
+}
+
+type MobileLogEvent struct {
+	Unix int64  `json:"unix"`
+	Area string `json:"area"`
+	Kind string `json:"kind"`
+}
+
+const MaxMobileLogEvents = 32
+
+func ValidMobileLogEvents(events []MobileLogEvent) bool {
+	for _, event := range events {
+		switch event.Area {
+		case "session", "api", "image", "media":
+		default:
+			return false
+		}
+		switch event.Kind {
+		case "connected", "tcp_refused", "unreachable", "phone_offline", "cert_changed", "unauthorized", "forbidden_source", "protocol_mismatch", "rate_limited", "desktop_logged_out", "channel_mismatch", "device_limit", "server_error", "other":
+		default:
+			return false
+		}
+	}
+	return true
 }

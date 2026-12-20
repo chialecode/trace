@@ -4,6 +4,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"trace.invalid/trace/internal/companionapi"
 )
 
 type transferCategory uint8
@@ -33,6 +35,8 @@ type TransferSnapshot struct {
 // TransferStats tracks transfer throughput, active concurrency, retries,
 // request coalescing, and Range resumes across a companion client or proxy.
 type TransferStats struct {
+	logMu             sync.Mutex
+	events            []companionapi.MobileLogEvent
 	totalBytes        atomic.Int64
 	apiBytes          atomic.Int64
 	imageBytes        atomic.Int64

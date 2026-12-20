@@ -129,7 +129,7 @@ func DefaultXMediaHosts() []string {
 func BilibiliMediaTransport(allowLocalhost bool) MediaTransportSpec {
 	return MediaTransportSpec{
 		Site:           Bilibili,
-		AllowedDomains: DefaultBilibiliCDNHosts(),
+		AllowedDomains: append(DefaultBilibiliCDNHosts(), "album.biliimg.com"),
 		UserAgent:      DefaultUserAgent,
 		Referer:        "https://www.bilibili.com/",
 		Origin:         "https://www.bilibili.com",

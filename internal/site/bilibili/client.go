@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"reflect"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -19,6 +20,8 @@ import (
 	"trace.invalid/trace/internal/credential"
 	"trace.invalid/trace/internal/site"
 )
+
+var videoRedirectEdge = regexp.MustCompile("^zz[0-9]+[.]yirujs[.]com$")
 
 const (
 	DefaultUserAgent       = site.DefaultUserAgent
@@ -310,6 +313,11 @@ func NewClient(opts ClientOptions) *Client {
 			req.Header.Del("Cookie")
 			req.Header.Del("Authorization")
 			req.Header.Del("X-Csrf-Token")
+			// Only official video origins may delegate a redirect to these vendor edges.
+			if len(via) > 0 && strings.HasSuffix(strings.ToLower(via[0].URL.Hostname()), ".bilivideo.com") &&
+				videoRedirectEdge.MatchString(strings.ToLower(req.URL.Hostname())) {
+				return c.ValidateLiveMediaURL(req.URL.String(), true)
+			}
 			if err := c.ValidateMediaURL(req.URL.String()); err != nil {
 				return err
 			}

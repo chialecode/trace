@@ -1018,6 +1018,7 @@ func (m *Manager) claimNextQueuedLocked() (Task, bool, bool, time.Time) {
 		m.activeProbeSite[normalizeDownloadSite(t.Site)] = t.TaskID
 	}
 	m.removeQueueOrderLocked(t.TaskID)
+	t.quotaDeferred = t.ErrorKind == site.ErrKindQuota
 	t.Status = "running"
 	t.PauseReason = ""
 	t.ErrorKind = ""

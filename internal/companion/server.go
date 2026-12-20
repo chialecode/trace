@@ -453,7 +453,15 @@ func (s *Server) handleEventsWS(w http.ResponseWriter, r *http.Request, dev Devi
 
 func (s *Server) routeAuthed(w http.ResponseWriter, r *http.Request, rel string, body []byte, dev DeviceRecord, ipStr string) {
 	switch {
-	// ---- Read-only endpoints (design §5.2) ----
+	case rel == "mobile/logs" && r.Method == http.MethodPost:
+		var batch companionapi.MobileLogBatch
+		if json.Unmarshal(body, &batch) != nil || len(batch.Events) > companionapi.MaxMobileLogEvents || !companionapi.ValidMobileLogEvents(batch.Events) {
+			writeError(w, http.StatusBadRequest, companionapi.CodeBadRequest, "移动端日志格式无效", nil)
+			return
+		}
+		s.logf("companion mobile: device=%s requests=%d retries=%d media_bytes=%d resumes=%d events=%v", dev.ID, batch.Requests, batch.Retries, batch.MediaBytes, batch.RangeResumes, batch.Events)
+		writeJSON(w, http.StatusOK, companionapi.ActionResponse{OK: true})
+		// ---- Read-only endpoints (design §5.2) ----
 	case rel == "status" && r.Method == http.MethodGet:
 		s.handleStatus(w, r)
 	case rel == "feed" && r.Method == http.MethodGet:

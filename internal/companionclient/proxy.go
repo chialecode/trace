@@ -568,7 +568,14 @@ func (p *MediaProxy) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (p *MediaProxy) doUpstreamWithRetry(ctx context.Context, makeReq func() (*http.Request, error)) (*http.Response, error) {
+func (p *MediaProxy) doUpstreamWithRetry(ctx context.Context, makeReq func() (*http.Request, error)) (response *http.Response, result error) {
+	defer func() {
+		if response != nil && response.StatusCode >= 400 {
+			p.stats.logFailure(ctx, "media", &Error{Kind: KindServerError})
+			return
+		}
+		p.stats.logFailure(ctx, "media", result)
+	}()
 	cli := p.streamClient
 	if cli == nil {
 		c := *p.client

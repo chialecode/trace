@@ -45,6 +45,25 @@ func TestMediaClientCheckRedirectReturnsStructuredBlockedError(t *testing.T) {
 		t.Fatalf("CheckRedirect(official CDN) leaked sensitive headers: %+v", okReq.Header)
 	}
 
+	testutil.NoError(t, prod.ValidateMediaURL("https://album.biliimg.com/bfs/test.jpg"))
+	for _, host := range []string{"zz10.yirujs.com", "zz12.yirujs.com", "zz13.yirujs.com", "zz123.yirujs.com"} {
+		edge, _ := http.NewRequest(http.MethodGet, "https://"+host+"/v.m4s", nil)
+		edge.Header.Set("Cookie", "secret")
+		testutil.NoError(t, mediaClient.CheckRedirect(edge, []*http.Request{okReq}))
+		if edge.Header.Get("Cookie") != "" || prod.ValidateMediaURL(edge.URL.String()) == nil || mediaClient.CheckRedirect(edge, []*http.Request{offAllowReq}) == nil {
+			t.Fatal("unexpected vendor access")
+		}
+		edge.URL.Scheme = "http"
+		if mediaClient.CheckRedirect(edge, []*http.Request{okReq}) == nil {
+			t.Fatal("accepted insecure redirect")
+		}
+	}
+	for _, host := range []string{"zz.yirujs.com", "zz13.yirujs.com.example", "other.yirujs.com", "zz13.yirujs.com:8080"} {
+		edge, _ := http.NewRequest(http.MethodGet, "https://"+host+"/v.m4s", nil)
+		if mediaClient.CheckRedirect(edge, []*http.Request{okReq}) == nil {
+			t.Fatal("unexpected redirect to " + host)
+		}
+	}
 	// Redirect hop limit (>=3) must also return structured ErrKindBlocked.
 	threeHops := []*http.Request{okReq, okReq, okReq}
 	if err := mediaClient.CheckRedirect(okReq, threeHops); !IsKind(err, ErrKindBlocked) {

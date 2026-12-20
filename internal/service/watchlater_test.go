@@ -724,6 +724,13 @@ func TestWatchLaterPacedVerificationFlowPauseResumeCancelAndTransientSafety(t *t
 		t.Fatalf("item #3 = %+v, want upstream_private_or_unavailable + RescuedOffline=true", it3Done)
 	}
 
+	testutil.NoError(t, b.DismissWatchLaterVerify(doneSt.TaskID))
+	saved, found, err := b.wl.store.LatestVerifyTask()
+	testutil.NoError(t, err)
+	if !found || saved.State != WatchLaterVerifyIdle || b.WatchLaterVerifyStatus().State != WatchLaterVerifyIdle {
+		t.Fatal("acknowledged result still visible")
+	}
+
 	// Test CancelWatchLaterVerify while blocked on a slow probe.
 	useGate.Store(true)
 	_, _, _ = b.wl.store.UpdateItem("bilibili:video:BV1goneRem01", func(it *WatchLaterItemDTO) error {
@@ -2528,5 +2535,24 @@ func TestResumeAllPausedWatchLaterResumesEveryPausedTaskInScope(t *testing.T) {
 		if err != nil || det == nil || det.Status != want {
 			t.Fatalf("%s after resume-all: det=%+v err=%v, want status %s", id, det, err, want)
 		}
+	}
+}
+
+func TestKeepWatchLaterPartialOffline(t *testing.T) {
+	b, err := NewBackend(Options{Locations: testLocations(t), Desktop: NewMockDesktop(), DisableBgWorkers: true})
+	testutil.NoError(t, err)
+	defer b.Close()
+	it, meta := seedCachedWatchLaterVideo(t, b, "BV1keep00001", "501", "作者", "测试", WatchLaterRemoteUpstreamDeleted, WatchLaterInboxUnread, []byte("media"))
+	_, _, err = b.wl.store.UpdateItem(it.ItemKey, func(row *WatchLaterItemDTO) error { row.CacheState = WatchLaterCachePartial; return nil })
+	testutil.NoError(t, err)
+	testutil.NoError(t, b.KeepWatchLaterDownload(context.Background(), it.ItemKey))
+	kept, ok, err := b.wl.store.GetItem(it.ItemKey)
+	testutil.NoError(t, err)
+	if !ok || !kept.RescuedOffline || kept.CacheState != WatchLaterCacheCached {
+		t.Fatalf("lost orphan: %+v", kept)
+	}
+	testutil.NoError(t, os.Remove(filepath.Join(meta.ItemDir, "P01.mp4")))
+	if b.KeepWatchLaterDownload(context.Background(), it.ItemKey) == nil {
+		t.Fatal("accepted missing file")
 	}
 }

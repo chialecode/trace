@@ -834,7 +834,7 @@ func (m *Manager) saveVideoExtras(ctx context.Context, t *Task, meta *library.It
 			part.DanmakuState = "missing"
 			m.setFileProgress(t, "danmaku", dmRel, "failed", 0, 0, 0)
 			addMissing(meta, dmRel, "弹幕保存失败 ("+site.KindOf(err)+")")
-			if isStopError(err) || ctx.Err() != nil {
+			if isPauseOrStopDownloadError(ctx, err) {
 				return false, err
 			}
 		} else {
@@ -896,7 +896,7 @@ func (m *Manager) saveVideoExtras(ctx context.Context, t *Task, meta *library.It
 
 	if !needsSubtitles {
 		if err != nil {
-			if isStopError(err) || ctx.Err() != nil {
+			if isPauseOrStopDownloadError(ctx, err) {
 				return false, err
 			}
 			return false, nil
@@ -948,7 +948,7 @@ func (m *Manager) saveVideoExtras(ctx context.Context, t *Task, meta *library.It
 	if err != nil {
 		addMissing(meta, prefix+".subtitles", "字幕列表或下载失败 ("+site.KindOf(err)+")")
 		part.SubtitleState = "missing"
-		if isStopError(err) || ctx.Err() != nil {
+		if isPauseOrStopDownloadError(ctx, err) {
 			return false, err
 		}
 	}

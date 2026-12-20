@@ -198,6 +198,8 @@ dm_img_list=[] dm_img_str=bm8gd2ViZ2 dm_cover_img_str=bm8gd2ViZ2 dm_img_inter={"
 <a id="playurl"></a>
 ## 14. 播放地址（已真实检查）
 
+媒体下载允许相册图床 album.biliimg.com。
+
 `GET https://api.bilibili.com/x/player/wbi/playurl`，WBI 签名，带登录 Cookie。参数：`bvid`（或 `avid`）、`cid`（来自视频详情的 `pages[].cid`）、`fnval=4048`（全部 DASH 能力）、`fnver=0`、`fourk=1`、`qn=<目标档>`。
 
 - 已知行为与 ACT-003 / ACT-004 实测：不登录最高 480P；登录普通账号 `1080P`（`qn=80`），大会员返回 `112`（1080P+）、`116`（1080P60）、`120`（4K）、`125`（HDR）等。ACT-003 实测请求 `qn=80` 时 `data.dash.video` 包含了 `id=112`（`codecid=7` AVC）等流；ACT-004 实测按默认最高档请求 `qn=127` 时返回 `accept_quality=[116,80,64,32,16]`，TRACE 选出排序表最高的 `id=116`（`1080P 60帧` AVC）视频流与 `id=30280`（`192K`）音频流。所以 `qn` 只是提示，**实际能拿到哪些档以返回的 `dash.video[].id` 为准**。
@@ -212,7 +214,7 @@ dm_img_list=[] dm_img_str=bm8gd2ViZ2 dm_cover_img_str=bm8gd2ViZ2 dm_img_inter={"
 ## 15. 媒体文件下载（已真实检查）
 
 - 视频与音频流：`platform=pc` 的地址校验 `Referer`，请求带 `Referer: https://www.bilibili.com/` 和公共 UA；支持 `Range`。主地址和备用地址可能指向不同类型的节点：`upos-*.bilivideo.com`（官方节点）、`*.mcdn.bilivideo.cn`（PCDN，常带非标准端口）以及其他区域镜像域名；额度统计与下载器按非 API 域名识别媒体流。
-- **点播 302 跳转白名单与同档跨编码回退**（2026-12-05 DEC-077 只读诊断）：部分官方镜像节点（如 `upos-sz-mirrorhw.bilivideo.com`）对特定高码率 DASH 视频流返回 HTTP `302` 并跳转到白名单外的第三方边缘域名；TRACE 保持点播严格官方 CDN 白名单（`PublicRedirects: false`）不变，将越界 302 归类为 `blocked`（不误报 `network` 退避重试）并单趟轮换当前轨道其余官方候选地址；若全部候选均被拒且刷新 `playurl` 后仍落在已失败主机，立即跳过冗余重试，并在 0 字节失败时按 `codecOrder` 自动尝试同一清晰度档位的其余 DASH 编码流（零画质降级），保留 `offset > 0` 断点不切换编码。
+- **点播 302 跳转白名单与同档跨编码回退**（2026-12-05 DEC-077 只读诊断）：部分官方镜像节点（如 `upos-sz-mirrorhw.bilivideo.com`）对特定高码率 DASH 视频流返回 HTTP `302` 并跳转到白名单外的第三方边缘域名；TRACE 对 bilivideo.com 子域发起的点播请求额外允许重定向到 zz 加纯数字编号的 yirujs.com 节点，仍限 HTTPS 默认端口并去掉凭证。其他跳转继续采用官方 CDN 白名单（`PublicRedirects: false`），将越界 302 归类为 `blocked`（不误报 `network` 退避重试）并单趟轮换当前轨道其余官方候选地址；若全部候选均被拒且刷新 `playurl` 后仍落在已失败主机，立即跳过冗余重试，并在 0 字节失败时按 `codecOrder` 自动尝试同一清晰度档位的其余 DASH 编码流（零画质降级），保留 `offset > 0` 断点不切换编码。
 - **提前断开与分段拉取**（2026-11-04 / 2026-11-05 实测）：2026-11-04 一次不带 `Range` 的整段请求在 512 KiB 处被服务器关闭，连接正常结束但长度不足。社区下载工具普遍用分段 `Range` 请求、段内重试和节点轮换应对；TRACE 的做法见[媒体与存储选型 §5](2026-11-05-media.md#download)。2026-11-05 ACT-004 实测走 TRACE 的 8 MiB 闭区间 `Range` 分段拉取（`upos-sz-mirrorhwo1.bilivideo.com` 3 段 HTTP 206 共 `17,394,145` 字节、`upos-sz-mirrorcos.bilivideo.com` 1 段 HTTP 206 `205,332` 字节、`i0.hdslb.com` 2 段 HTTP 206 共 `4,017,952` 字节），全程 0 次断连、0 次重试。
 - 图片：`*.hdslb.com`，去掉 `@...` 尺寸后缀得到原图，同样改成 `https://`（ACT-003 实测单张原图 `3,208,287` 字节下载与 SHA-256 校验通过）。
 - 请求节奏：媒体文件不走 API 的 500 毫秒间隔，由下载并发上限控制（默认 2）；传输错误按媒体选型 §5 分段续传、轮换节点；遇到 403/404/410 换下一个地址，都失败时每个分 P 最多重取一次 `playurl`；遇到 412 立即停止并暂停任务。
@@ -255,6 +257,8 @@ dm_img_list=[] dm_img_str=bm8gd2ViZ2 dm_cover_img_str=bm8gd2ViZ2 dm_img_inter={"
 
 <a id="danmaku"></a>
 ## 18. 弹幕（已真实检查）
+
+稍后再看自动缓存遇到本地请求额度用尽时，保留已下载的分 P 并重新排队，等额度恢复后自动补试一次。再次耗尽时结束自动重排，已有可用内容可保留或手动补全。弹幕分段请求与字幕请求共用站点额度。
 
 - **分段接口**（TRACE 用这个）：`GET https://api.bilibili.com/x/v2/dm/web/seg.so?type=1&oid=<cid>[&pid=<aid>]&segment_index=<从 1 开始>`，遇 `-352`（非 `v_voucher`）自动切换至 WBI 签名的 `GET https://api.bilibili.com/x/v2/dm/wbi/web/seg.so?type=1&oid=<cid>[&pid=<aid>]&segment_index=<从 1 开始>&web_location=1315873` 重试（社）；带登录 Cookie，`Referer` 为视频页。每段 6 分钟，段数 `ceil(时长 / 360 秒)`。返回体是 protobuf，不是 JSON；返回 JSON 信封时按第 3 节分类（例如 -352）。ACT-005 实测签名版对真实视频拉取第 1 段二进制 protobuf 并解出 107 条弹幕通过，夹具覆盖返回 JSON 错误信封与 `-352` WBI 回退的情况。
 - **protobuf**：`DmSegMobileReply.elems = 1`（repeated `DanmakuElem`，社）。`DanmakuElem`（社，两个来源一致）：

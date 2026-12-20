@@ -775,3 +775,41 @@ func TestMediaProxyRevokeCancelsStaticStreamAndCloseCompletesPromptly(t *testing
 		t.Fatalf("MediaProxy.Close took too long: %s", elapsed)
 	}
 }
+
+func TestSessionLogUploadOverPairedConnection(t *testing.T) {
+	cert, fp := generateTestCert(t)
+	received := make(chan []byte, 1)
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != companionapi.PathMobileLogs || r.Method != http.MethodPost || r.Header.Get("Authorization") != "Bearer synthetic-token" {
+			w.WriteHeader(401)
+			return
+		}
+		raw, _ := io.ReadAll(r.Body)
+		received <- raw
+		w.WriteHeader(200)
+	}))
+	srv.TLS = &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{cert}}
+	srv.StartTLS()
+	defer srv.Close()
+	addr := strings.TrimPrefix(srv.URL, "https://")
+	c, err := NewClient(PairingRecord{Node: "node", Name: "desktop", Channel: "stable", FP: fp, Addrs: []string{addr}, LastAddr: addr}, "synthetic-token", "0.1.0", "stable")
+	testutil.NoError(t, err)
+	defer c.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	c.stats.logFailure(ctx, "api", &Error{Kind: KindRateLimited, Message: "private-sentinel"})
+	done := make(chan struct{})
+	go func() { defer close(done); c.UploadSessionLogs(ctx, &MediaProxy{}) }()
+	select {
+	case raw := <-received:
+		var batch companionapi.MobileLogBatch
+		testutil.NoError(t, json.Unmarshal(raw, &batch))
+		if len(batch.Events) != 2 || batch.Events[1].Kind != "rate_limited" || bytes.Contains(raw, []byte("private-sentinel")) || bytes.Contains(raw, []byte("synthetic-token")) {
+			t.Fatal("unexpected session log")
+		}
+	case <-ctx.Done():
+		t.Fatal("no mobile log upload")
+	}
+	cancel()
+	<-done
+}

@@ -722,6 +722,25 @@ func (a *App) cancelWatchLaterTask(taskID string) {
 	})
 }
 
+func (a *App) dismissWatchLaterVerify(taskID string) {
+	backend := a.backend
+	requestGuarded(a, "wl-verify-ctl", nil, func(context.Context) (string, error) {
+		return taskID, backend.DismissWatchLaterVerify(taskID)
+	}, func(id string) { a.WatchLater.VerifyDismissedTaskID = id }, func(err error) { a.showError(err) })
+}
+
+func (a *App) keepWatchLaterDownload(key string) {
+	backend := a.backend
+	requestGuarded(a, "wl-keep:"+key, nil, func(ctx context.Context) (string, error) {
+		return key, backend.KeepWatchLaterDownload(ctx, key)
+	}, func(string) {
+		a.invalidateWatchLaterCache()
+		a.scheduleWatchLaterRefresh()
+		a.scheduleWatchLaterTasksRefresh()
+		a.notifyInfo("已在稍后再看中保留该条目已下载的内容")
+	}, func(err error) { a.showError(err) })
+}
+
 func (a *App) retryWatchLaterTaskEntry(entry service.WatchLaterTaskEntry) {
 	if strings.TrimSpace(entry.TaskID) != "" {
 		a.resumeWatchLaterTask(entry.TaskID)

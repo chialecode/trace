@@ -287,7 +287,7 @@ func (a *App) renderWatchLaterProgressView(c *ui.Context, width float32) {
 			} else {
 				a.renderWatchLaterActiveTaskCard(c, entries[i], compact)
 			}
-		}).Label("稍后再看缓存进度列表").Grow(1).FillWidth()
+		}).Label("稍后再看缓存进度列表").Grow(1).Basis(0).FillWidth().Padding(0, 0, 16, 0)
 	})
 }
 
@@ -485,6 +485,9 @@ func (a *App) renderWatchLaterFailedTaskCard(c *ui.Context, entry service.WatchL
 	isExpanded := taskID != "" && a.WatchLater.ExpandedTaskID == taskID
 
 	reasonText := strings.TrimSpace(entry.ErrorMessage)
+	if strings.Contains(reasonText, "(quota)") {
+		reasonText = "自动请求额度已用尽，可稍后重试补全附件，或保留已下载内容"
+	}
 	if reasonText == "" {
 		if isPartial {
 			reasonText = "部分媒体文件未完成缓存，可点击重试补全缺失附件"
@@ -573,6 +576,15 @@ func (a *App) renderWatchLaterFailedTaskCard(c *ui.Context, entry service.WatchL
 						ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Wrap().ClipX().Children(func() {
 							if AccentPillButton(c, "重试", "重试稍后再看任务："+cardKey).Padding(4, 12).Disabled(ctlBusy).Clicked() && !ctlBusy {
 								a.retryWatchLaterTaskEntry(entry)
+							}
+							if isPartial && entry.ItemKey != "" {
+								label := "保留已下载"
+								if entry.Page > 0 {
+									label = "保留整条已下载内容"
+								}
+								if OutlinePillButton(c, label, "保留稍后再看已下载："+cardKey).Padding(4, 12).Disabled(ctlBusy || a.isPending("wl-keep:"+entry.ItemKey)).Clicked() {
+									a.keepWatchLaterDownload(entry.ItemKey)
+								}
 							}
 							if taskID != "" {
 								expandLabel := "展开详情"

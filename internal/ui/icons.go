@@ -145,7 +145,7 @@ func DrawIcon(c *ui.Context, name string, size float32, col ui.Color, strokeWidt
 			}
 			gear.Close()
 			axle := (&ui.Path{}).Circle(cx, cy, s(2.8))
-			p.StrokePath(gear, strokeWidth*0.95, col)
+			p.StrokePath(gear, strokeWidth, col)
 			p.StrokePath(axle, strokeWidth, col)
 
 		case "sliders", "general":
@@ -330,7 +330,7 @@ func DrawIcon(c *ui.Context, name string, size float32, col ui.Color, strokeWidt
 			bars := (&ui.Path{}).
 				MoveTo(x(8.5), y(5)).LineTo(x(8.5), y(19)).
 				MoveTo(x(15.5), y(5)).LineTo(x(15.5), y(19))
-			p.StrokePath(bars, strokeWidth*1.2, col)
+			p.StrokePath(bars, strokeWidth, col)
 
 		case "refresh":
 			const (
@@ -375,7 +375,12 @@ func DrawIcon(c *ui.Context, name string, size float32, col ui.Color, strokeWidt
 			}
 
 		case "calendar":
-			p.Stroke(ui.Rect{X: x(2.5), Y: y(4.5), W: s(19), H: s(17)}, col, s(3.5), strokeWidth)
+			frame := (&ui.Path{}).MoveTo(x(6), y(5)).LineTo(x(18), y(5)).
+				QuadTo(x(21), y(5), x(21), y(8)).LineTo(x(21), y(18)).
+				QuadTo(x(21), y(21), x(18), y(21)).LineTo(x(6), y(21)).
+				QuadTo(x(3), y(21), x(3), y(18)).LineTo(x(3), y(8)).
+				QuadTo(x(3), y(5), x(6), y(5)).Close()
+			p.StrokePath(frame, strokeWidth, col)
 			binding := (&ui.Path{}).
 				MoveTo(x(7), y(2)).LineTo(x(7), y(7)).
 				MoveTo(x(17), y(2)).LineTo(x(17), y(7))
@@ -490,7 +495,7 @@ func DrawIcon(c *ui.Context, name string, size float32, col ui.Color, strokeWidt
 				MoveTo(x(9.2), y(14.4)).LineTo(x(14.8), y(14.4)).
 				MoveTo(x(12), y(11.2)).LineTo(x(12), y(17))
 			p.StrokePath(c1, strokeWidth, col)
-			p.StrokePath(c2, strokeWidth*0.95, col)
+			p.StrokePath(c2, strokeWidth, col)
 
 		case "star":
 			path := (&ui.Path{}).
@@ -593,7 +598,7 @@ func DrawIcon(c *ui.Context, name string, size float32, col ui.Color, strokeWidt
 				LineTo(x(10), y(12)).
 				LineTo(x(18), y(18)).
 				Close()
-			p.StrokePath(bar, strokeWidth*1.1, col)
+			p.StrokePath(bar, strokeWidth, col)
 			p.StrokePath(tri, strokeWidth, col)
 
 		case "skip-next":
@@ -604,7 +609,7 @@ func DrawIcon(c *ui.Context, name string, size float32, col ui.Color, strokeWidt
 				Close()
 			bar := (&ui.Path{}).MoveTo(x(18), y(6)).LineTo(x(18), y(18))
 			p.StrokePath(tri, strokeWidth, col)
-			p.StrokePath(bar, strokeWidth*1.1, col)
+			p.StrokePath(bar, strokeWidth, col)
 
 		case "fast-forward":
 			c1 := (&ui.Path{}).

@@ -2,6 +2,7 @@ package ui
 
 import (
 	"context"
+	"fmt"
 	"image"
 	"image/color"
 	"image/png"
@@ -2087,5 +2088,39 @@ func TestWatchLaterCachingProgressResponsiveAndMidFrameSafety(t *testing.T) {
 	}
 	if app.WatchLater.TasksSnapshot.Active[0].Progress != 0.78 || app.WatchLater.TasksSnapshot.Active[0].PhaseHint != "分片 480/616" {
 		t.Fatalf("live progress not applied: %+v", app.WatchLater.TasksSnapshot.Active[0])
+	}
+}
+
+func TestWatchLaterProgressLastActionsVisible(t *testing.T) {
+	for _, width := range []int{720, 1280} {
+		app, stub, cleanup := newWatchLaterTestApp(t)
+		defer cleanup()
+		for i := 0; i < 86; i++ {
+			row := stub.tasksSnapshot.Failed[1]
+			row.TaskID = fmt.Sprintf("partial-%d", i)
+			row.ItemKey = row.TaskID
+			stub.tasksSnapshot.Failed = append(stub.tasksSnapshot.Failed, row)
+		}
+		app.Navigate(RouteWatchLater)
+		app.WatchLater.Group = service.WatchLaterGroupCaching
+		app.WatchLater.ProgressTab = "failed"
+		app.refreshWatchLaterSync()
+		tt := newTestTester(app.View, width, 650)
+		tt.Frame()
+		list, ok := tt.Find("稍后再看缓存进度列表")
+		if !ok {
+			t.Fatal("missing list")
+		}
+		for i := 0; i < 15; i++ {
+			tt.Scroll(list.X+list.W/2, list.Y+list.H/2, 0, 3000)
+			tt.Frame()
+		}
+		if !app.WatchLater.ProgressListState.AtEnd() {
+			t.Fatal("list did not reach end")
+		}
+		last, ok := tt.Find("保留稍后再看已下载：partial-85")
+		if !ok || last.H <= 0 || last.Y+last.H > 650 || last.Y+last.H > list.Y+list.H {
+			t.Errorf("width %d list %+v last %+v found %v", width, list, last, ok)
+		}
 	}
 }

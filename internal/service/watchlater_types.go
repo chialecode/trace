@@ -439,6 +439,8 @@ type WatchLaterService interface {
 	AddLinkToWatchLater(ctx context.Context, rawInput string) (WatchLaterItemDTO, error)
 	UpdateWatchLaterProgress(key string, req WatchLaterProgressUpdate) (WatchLaterItemDTO, error)
 	SetWatchLaterState(key string, patch WatchLaterStatePatch) (WatchLaterItemDTO, error)
+	KeepWatchLaterDownload(ctx context.Context, itemKey string) error
+	DismissWatchLaterVerify(taskID string) error
 	RetryWatchLaterCache(ctx context.Context, keys []string) (int, error)
 	DeleteWatchLaterItems(keys []string, allowDeleteOrphans bool) (WatchLaterDeleteResult, error)
 	CleanWatchLaterBatch(opts WatchLaterCleanBatchOptions) (WatchLaterCleanBatchResult, error)

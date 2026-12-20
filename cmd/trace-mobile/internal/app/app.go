@@ -654,6 +654,10 @@ func (a *App) runConnectionSession(ctx context.Context, rec companionclient.Pair
 	})
 	a.CheckAppUpdate(false)
 
+	logCtx, stopLogs := context.WithCancel(ctx)
+	defer stopLogs()
+	go cli.UploadSessionLogs(logCtx, proxy)
+
 	// Read WebSocket events until disconnect, bye, heartbeat timeout, or suspend.
 	for {
 		ev, err := ec.ReadEvent(ctx)

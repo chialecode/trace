@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -796,5 +797,33 @@ func TestCompanionXNestedOriginMediaDTOs(t *testing.T) {
 	if detSingle.Origin == nil || !detSingle.Origin.VideoFromOrigin || !detSingle.Origin.VideoFromNestedOrigin ||
 		len(detSingle.Media) != 2 || !detSingle.Media[0].FromNestedOrigin || !detSingle.Media[1].FromNestedOrigin {
 		t.Fatalf("detail single Media/Origin mismatch: media=%+v origin=%+v", detSingle.Media, detSingle.Origin)
+	}
+}
+
+func TestMobileLogsPairedAndBounded(t *testing.T) {
+	store, err := OpenStore(t.TempDir(), "desktop")
+	testutil.NoError(t, err)
+	_, token, err := store.AddDevice("Phone", "Model", "android", companionapi.ChannelStable, "192.168.1.50", time.Now())
+	testutil.NoError(t, err)
+	var logs strings.Builder
+	srv := NewServer(ServerOptions{Store: store, Channel: companionapi.ChannelStable, Logf: func(format string, args ...any) { fmt.Fprintf(&logs, format, args...) }})
+	send := func(key string, events []companionapi.MobileLogEvent) int {
+		body, _ := json.Marshal(companionapi.MobileLogBatch{Events: events})
+		req := httptest.NewRequest(http.MethodPost, companionapi.PathMobileLogs, bytes.NewReader(body))
+		req.RemoteAddr = "192.168.1.50:45001"
+		req.Header.Set("Authorization", "Bearer "+key)
+		req.Header.Set(companionapi.HeaderProtocol, companionapi.ProtocolVersion)
+		req.Header.Set(companionapi.HeaderChannel, companionapi.ChannelStable)
+		rec := httptest.NewRecorder()
+		srv.ServeHTTP(rec, req)
+		return rec.Code
+	}
+	events := []companionapi.MobileLogEvent{{Area: "session", Kind: "connected"}}
+	if send("invalid", events) != 401 || send(token, events) != 200 || !strings.Contains(logs.String(), "connected") {
+		t.Fatal("paired logs not handled")
+	}
+	events[0].Kind = "SENTINEL_PRIVATE"
+	if send(token, events) != 400 || strings.Contains(logs.String(), "SENTINEL_PRIVATE") || strings.Contains(logs.String(), token) {
+		t.Fatal("unexpected mobile log content")
 	}
 }

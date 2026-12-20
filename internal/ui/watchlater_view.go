@@ -398,7 +398,7 @@ func (a *App) renderWatchLaterVerifyBanner(c *ui.Context) {
 						case isPaused:
 							headline = fmt.Sprintf("逐条核验已暂停 (%d/%d)", v.Checked, v.Total)
 						default:
-							headline = fmt.Sprintf("逐条核验已完成 (%d/%d)", v.Checked, v.Total)
+							headline = fmt.Sprintf("本次逐条核验已完成 (%d/%d)", v.Checked, v.Total)
 						}
 						ui.Text(c, headline).FontSize(13).FontWeight(600).TextColor(titleCol).SingleLine().Shrink(1)
 					})
@@ -419,7 +419,7 @@ func (a *App) renderWatchLaterVerifyBanner(c *ui.Context) {
 							}
 						} else {
 							if OutlinePillButton(c, "知道了", "关闭逐条核验完成提示").Padding(4, 12).Clicked() {
-								a.WatchLater.VerifyDismissedTaskID = v.TaskID
+								a.dismissWatchLaterVerify(v.TaskID)
 							}
 						}
 					})

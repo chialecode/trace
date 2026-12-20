@@ -60,6 +60,7 @@ type TaskDetail struct {
 
 // Task represents a persistent download/cache task stored in SQLite.
 type Task struct {
+	quotaDeferred     bool   // claimed from a queued task that already exhausted its budget once
 	TaskID            string `json:"taskId"`
 	Site              string `json:"site"`
 	Kind              string `json:"kind"`             // "video", "dynamic", "supplement", "upgrade"
@@ -2890,6 +2891,26 @@ func (m *Manager) runTask(ctx context.Context, t Task, isManualProbe bool) {
 			t.ErrorMessage = "已暂停（登录已失效）：" + err.Error()
 			m.persistTaskProgress(t)
 			m.pauseSitePeers(t.Site, t.TaskID, "auth_required", errKind, "已暂停（登录已失效）："+err.Error())
+			m.recordTaskOutcome(t.TaskID, err)
+			return
+		}
+		// Re-enter the Watch-Later dispatch gate if the rolling budget ran out mid-page.
+		if errKind == site.ErrKindQuota && site.AutomaticRequestSource(ctx) == "watchlater" && t.Kind == "video" && t.Site == string(site.Bilibili) {
+			t.Status, t.PauseReason = "queued", ""
+			t.ErrorKind, t.ErrorMessage = errKind, err.Error()
+			// A long video's segments may exceed an entire hourly budget. Never
+			// consume the next window repeatedly from segment one.
+			if t.quotaDeferred {
+				t.Status = "failed"
+				t.ErrorMessage = "自动请求额度再次用尽，请手动重试"
+				if meta, ok, _ := m.lib.GetItemMetaOnly(t.TargetID); ok && library.CanKeepLocalOnDisk(meta, t.Kind) {
+					t.Status = "partial"
+					t.ErrorMessage = "自动请求额度再次用尽，可手动补全或保留已下载内容"
+				}
+				sanitizeAndRecomputeTerminalTask(&t)
+				m.capTerminalPartialProgress(&t)
+			}
+			m.persistTaskProgress(t)
 			m.recordTaskOutcome(t.TaskID, err)
 			return
 		}

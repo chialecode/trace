@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 	"strconv"
@@ -1428,6 +1429,59 @@ func (b *Backend) SetWatchLaterState(key string, patch WatchLaterStatePatch) (Wa
 		b.events.PublishSite(EventWatchLaterUpdated, updated.Site, "state:"+updated.ItemKey)
 	}
 	return b.enrichWatchLaterItem(rt, updated), nil
+}
+
+// KeepWatchLaterDownload accepts the whole item, preserving the manifest's missing-file details.
+func (b *Backend) KeepWatchLaterDownload(ctx context.Context, itemKey string) error {
+	rt, err := b.requireWatchLater()
+	if err != nil {
+		return err
+	}
+	if rt.dl == nil || rt.libStore == nil {
+		return errWatchLaterUnavailable
+	}
+	unlock, err := rt.dl.LockItem(ctx, itemKey)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	tasks, err := rt.dl.ListNonTerminalTasks()
+	if err != nil {
+		return err
+	}
+	for _, task := range tasks {
+		if watchLaterTaskItemKey(task) == itemKey && task.Status != "failed" && task.Status != "partial" {
+			return errors.New("该条目还有下载任务，请先等待下载结束")
+		}
+	}
+	meta, ok, err := rt.libStore.GetItemMetaOnly(itemKey)
+	if err != nil {
+		return err
+	}
+	if !ok || !library.CanKeepLocalOnDisk(meta, meta.Kind) {
+		return errors.New("未找到可保留的本地内容")
+	}
+	_, found, err := rt.store.UpdateItem(itemKey, func(it *WatchLaterItemDTO) error {
+		if it.InboxState == WatchLaterInboxDismissed || it.InboxState == WatchLaterInboxPromoted ||
+			(it.CacheState != WatchLaterCachePartial && it.CacheState != WatchLaterCacheFailed && it.CacheState != WatchLaterCacheCached) {
+			return errors.New("条目状态已变化，请刷新后重试")
+		}
+		it.CacheState = WatchLaterCacheCached
+		it.LastError = ""
+		it.SizeBytes = meta.TotalBytes
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	if !found {
+		return errors.New("稍后再看条目已移出")
+	}
+	if b.events != nil {
+		b.events.Publish(EventWatchLaterUpdated, "keep:"+itemKey)
+		b.events.Publish(EventWatchLaterTasksUpdated, "keep:"+itemKey)
+	}
+	return nil
 }
 
 // RetryWatchLaterCache manually retries caching for queued/failed/partial Watch-Later items.

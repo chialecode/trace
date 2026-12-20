@@ -597,3 +597,62 @@ func waitForTaskStatus(t *testing.T, mgr *Manager, taskID string, wantStatus str
 	t.Fatalf("timed out waiting for task %s to reach %q (current=%+v)", taskID, wantStatus, task)
 	return Task{}
 }
+
+type quotaExtrasClient struct{ site.VideoDownloadClient }
+
+func (quotaExtrasClient) DanmakuXMLWithOptions(context.Context, int64, int, site.DanmakuOptions) ([]byte, error) {
+	return nil, &site.Error{Site: site.Bilibili, Kind: site.ErrKindQuota}
+}
+
+func TestWatchLaterExtrasStopAtQuota(t *testing.T) {
+	m, _, _ := setupDownloadEnv(t, http.NewServeMux(), 1)
+	m.client = quotaExtrasClient{m.client}
+	ctx := site.WithAutomaticRequests(context.Background(), "watchlater")
+	part := library.VideoPartRecord{Page: 1, CID: 1, Duration: 120}
+	cfg := settings.DownloadSettings{SaveDanmaku: true, SaveSubtitles: true}
+	_, err := m.saveVideoExtras(ctx, &Task{}, &library.ItemMetadata{RawID: "BV1test00001"}, &part, cfg, 1)
+	if !site.IsKind(err, site.ErrKindQuota) || part.SubtitleState != "" {
+		t.Fatalf("extras after quota: %+v err=%v", part, err)
+	}
+}
+
+func (quotaExtrasClient) VideoDetail(context.Context, string) (site.VideoDetail, error) {
+	return site.VideoDetail{}, &site.Error{Site: site.Bilibili, Kind: site.ErrKindQuota}
+}
+
+func TestWatchLaterRepeatedQuotaYieldsOnlyOnce(t *testing.T) {
+	m, lib, _ := setupDownloadEnv(t, http.NewServeMux(), 1)
+	m.client = quotaExtrasClient{m.client}
+	m.SetAutomaticRequestSource("watchlater")
+	const id = "BV1quota0001"
+	dir := filepath.Join(lib.CacheDir(), "bilibili", "501", "videos", id)
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	payload := []byte("media")
+	if err := os.WriteFile(filepath.Join(dir, "P01.mp4"), payload, 0600); err != nil {
+		t.Fatal(err)
+	}
+	_, err := lib.SaveItem(dir, library.ItemMetadata{Version: 1, ID: id, Site: "bilibili", Kind: "video", Status: "partial", Author: library.ItemAuthor{Mid: 501, UID: "501", Site: "bilibili"},
+		Media: []library.MediaFile{{Role: "video", Path: "P01.mp4", Bytes: int64(len(payload)), SHA256: fmt.Sprintf("%x", sha256.Sum256(payload))}}, Parts: []library.VideoPartRecord{{CID: 1, Page: 1, File: "P01.mp4"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	task, err := m.enqueueSingleTask(Task{Site: "bilibili", Kind: "video", Source: "auto", TargetID: id, CID: 1, Page: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"queued", "partial"} {
+		m.mu.Lock()
+		job, probe, ok, _ := m.claimNextQueuedLocked()
+		m.mu.Unlock()
+		if !ok {
+			t.Fatal("no queued task")
+		}
+		m.runTask(context.Background(), job, probe)
+		got, found, err := m.GetTask(task.TaskID)
+		if err != nil || !found || got.Status != want || got.ErrorKind != site.ErrKindQuota {
+			t.Fatalf("want %s, got %+v err=%v", want, got, err)
+		}
+	}
+}

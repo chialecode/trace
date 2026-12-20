@@ -507,7 +507,8 @@ func (c *Client) fetchBytesWithLimit(ctx context.Context, path string, maxBytes 
 	}
 }
 
-func (c *Client) fetchBytesWithRetry(ctx context.Context, addr, path string, maxBytes int64) ([]byte, error) {
+func (c *Client) fetchBytesWithRetry(ctx context.Context, addr, path string, maxBytes int64) (data []byte, result error) {
+	defer func() { c.stats.logFailure(ctx, "image", result) }()
 	start := c.stats.begin()
 	var finalBytes int64
 	defer func() {
@@ -818,7 +819,10 @@ func (c *Client) doOneAddr(
 	out any,
 	includeAuth bool,
 	allowRetry bool,
-) error {
+) (result error) {
+	if path != companionapi.PathMobileLogs && includeAuth {
+		defer func() { c.stats.logFailure(ctx, "api", result) }()
+	}
 	if !strings.HasPrefix(path, "/") {
 		path = "/" + path
 	}
