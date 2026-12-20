@@ -420,6 +420,9 @@ func (b *Backend) reconcileManualTaskCompletion(t download.Task) {
 	default:
 		return
 	}
+	if t.Status == "completed" && b.subs != nil && b.lib != nil {
+		b.completeTextRecache(canonicalTaskItemKey(t))
+	}
 	wasExplicitManual := b.consumeExplicitManualRecacheTask(t.TaskID)
 	isManual := isManualTaskSource(t.Source) || wasExplicitManual
 

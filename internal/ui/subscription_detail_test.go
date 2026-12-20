@@ -578,7 +578,7 @@ func TestSubscriptionDetailContentTabCrossSiteZeroRequestsAndEmptyState(t *testi
 	if dynFeedKey == "" {
 		t.Fatal("B站 dynamic missing from subscription feed")
 	}
-	if got := menuItems(t, tt, "帖子更多："+dynFeedKey); strings.Join(got, ",") != "在资源管理器中显示,-,删除" {
+	if got := menuItems(t, tt, "帖子更多："+dynFeedKey); strings.Join(got, ",") != "仅保留文字和元信息,在资源管理器中显示,-,删除" {
 		t.Fatalf("content post menu = %v", got)
 	}
 	tt.Frame()

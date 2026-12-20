@@ -460,3 +460,37 @@ func TestLibraryMultiSelectTileSyncBatchDeleteAndBatchExport(t *testing.T) {
 		t.Fatalf("offline library batch operations triggered %d network calls (want 0)", guard.netCalls.Load())
 	}
 }
+
+func TestLibraryTextModeAndGrouping(t *testing.T) {
+	app, _, cleanup := newTestUIApp(t)
+	defer cleanup()
+	seedUIFeed(t, app, 0)
+	lib := app.backend.(*service.Backend).LibraryStore()
+	item := seedLibraryBytesItem(t, lib, filepath.Join(lib.CacheDir(), "dynamic", "100000"), library.ItemMetadata{
+		Site: "bilibili", Kind: "dynamic", ID: "100000", Title: "合成多图", Text: "保留的文字", Author: library.ItemAuthor{Mid: 1001, Name: "作者"},
+		Media: []library.MediaFile{{Role: "image", Path: "1.png"}, {Role: "image", Path: "2.png"}},
+	}, map[string][]byte{"1.png": make([]byte, 2), "2.png": make([]byte, 8)})
+	app.Navigate(RouteLibrary)
+	tt := newTestTester(app.View, 720, 860)
+	tt.Frame()
+	click := func(label string) { t.Helper(); testutil.NoError(t, tt.Click(label)); tt.Frame(); tt.Frame() }
+	click("媒体库按占用大小排序")
+	if tiles := app.libraryTiles(); len(tiles) != 2 || tiles[0].file.Path != "2.png" {
+		t.Fatal("file order")
+	}
+	click("媒体库按条目合并")
+	if tiles := app.libraryTiles(); len(tiles) != 1 || tiles[0].count != 2 {
+		t.Fatal("group count")
+	}
+	chooseMenuItem(t, tt, "媒体更多："+item.ItemKey, "仅保留文字和元信息")
+	tt.Frame()
+	click("确认删除")
+	click("全部仅文字条目")
+	if !tt.HasText("保留的文字") {
+		t.Fatal("missing text", app.BannerError)
+	}
+	click("恢复订阅规则：" + item.ItemKey)
+	if !tt.HasText("保留的文字") {
+		t.Fatal("lost copy after restoring")
+	}
+}

@@ -20,11 +20,7 @@ type LibraryRefreshState struct {
 
 func (a *App) renderLibraryRefreshButton(c *ui.Context) {
 	running := a.LibraryRefresh.Running || a.isPending("library-refresh")
-	text := "刷新"
-	if running {
-		text = "正在刷新…"
-	}
-	if OutlinePillButton(c, text, "刷新媒体库").Disabled(running).Clicked() && !running {
+	if toolIcon(c, "refresh", "刷新媒体库", "刷新媒体库", running).Disabled(running).Clicked() && !running {
 		a.refreshLibraryFromDisk()
 	}
 }

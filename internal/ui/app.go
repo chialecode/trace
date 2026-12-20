@@ -166,6 +166,7 @@ type PlayerOverlayState struct {
 
 // DeleteConfirmState holds state for the library item deletion confirmation modal.
 type DeleteConfirmState struct {
+	TextOnly    bool
 	Open        bool
 	Batch       bool
 	Item        library.ItemMetadata
@@ -614,6 +615,11 @@ type App struct {
 	SubAvatarInput       string
 	SubDetailTab         string // "content" | "accounts"
 	SubAccountMenuKey    string
+	textArchive          textArchiveState
+	subFilter            subscriptionFilter
+	homeDates            publicationDates
+	libraryDates         publicationDates
+	calendar             datePicker
 	SubFeedSubID         string
 	SubFeedAccountKey    string // "" = all linked accounts, or "<site>:<uid>" for single-account view (DEC-095)
 	SubFeedRefsKey       string
@@ -701,7 +707,8 @@ type App struct {
 	LibraryCreatorMid int64
 	LibraryAuthorKey  string // "<site>:<uid>"
 	LibrarySubFilter  string
-	LibrarySort       string // "pub_ts" | "oldest"
+	libraryGrouped    bool
+	LibrarySort       string // "pub_ts" | "oldest" | "size"
 	LibrarySearch     string
 	LibraryHasMore    bool
 	LibraryError      string
@@ -1552,6 +1559,12 @@ func (a *App) View(c *ui.Context) {
 			a.renderCompanionPairingDialog(c, snap)
 		}
 	}
+	if a.calendar.open {
+		a.renderDatePicker(c)
+	}
+	if a.textArchive.open {
+		a.renderTextArchive(c, w, h)
+	}
 	if a.DeleteConfirm.Open {
 		a.renderDeleteConfirmOverlay(c, w, h)
 	}
@@ -1625,6 +1638,8 @@ func (a *App) hasOpenModalOverlay() bool {
 	return a.ConfirmLogoutOpen ||
 		a.Remote.ConfirmPushXOpen ||
 		a.Mobile.PairDialogOpen ||
+		a.calendar.open ||
+		a.textArchive.open ||
 		a.DeleteConfirm.Open ||
 		a.ForceRecacheConfirm.Open ||
 		(a.RestartConfirmOpen && a.updater != nil) ||

@@ -35,6 +35,7 @@ import (
 
 // Backend coordinates all TRACE domain packages without importing any UI framework.
 type Backend struct {
+	textModeMu                  sync.Mutex
 	loc                         appdirs.Locations
 	db                          *sql.DB
 	updatesDB                   *sql.DB
@@ -591,6 +592,7 @@ func NewBackend(opts Options) (*Backend, error) {
 		b.corruptFiles = append(b.corruptFiles, queueLoadBackup)
 	}
 	b.queue = queueMgr
+	dlMgr.SetTextCheck(subMgr.IsTextTarget)
 	dlMgr.SetNowFunc(b.currentQualityRecheckNow)
 	b.applySitePoliciesLocked(nil, curSettings.SitePolicies, true, &opts)
 	selfHealPath := filepath.Join(loc.DataDir, selfHealFileName)

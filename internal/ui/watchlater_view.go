@@ -134,35 +134,7 @@ func (a *App) renderWatchLaterPanel(c *ui.Context) {
 			ClipX().
 			Children(func() {
 				usageText := "独立缓存：" + FormatBytes(stats.TotalBytes)
-				if stats.SoftLimitGB > 0 {
-					usageText += fmt.Sprintf(" / %d GB", stats.SoftLimitGB)
-				}
-				usageColor := ColorTextMuted
-				if stats.SoftLimitReached {
-					usageColor = ColorWarnText
-				}
-				ui.Text(c, usageText).Label("稍后再看占用空间").FontSize(12).FontWeight(600).TextColor(usageColor).SingleLine()
-
-				if stats.SoftLimitGB > 0 {
-					limitBytes := float64(stats.SoftLimitGB) * float64(1<<30)
-					ratio := float32(0)
-					if limitBytes > 0 {
-						ratio = float32(min(1.0, max(0.0, float64(stats.TotalBytes)/limitBytes)))
-					}
-					barCol := ColorAccent
-					if stats.SoftLimitReached {
-						barCol = ColorDotYellow
-					}
-					ui.Box(c).FillWidth().Height(4).Radius(2).Background(ColorBorder).Clip().Draw(func(p *ui.Painter, r ui.Rect) {
-						if ratio > 0 {
-							p.Fill(ui.Rect{X: r.X, Y: r.Y, W: max(4, r.W*ratio), H: r.H}, barCol, 2)
-						}
-					})
-				}
-				if stats.SoftLimitReached {
-					ui.Text(c, "已达软上限，已暂停自动缓存（绝不自动删文件）").
-						FontSize(11).LineHeight(LineHeightCompact).TextColor(ColorWarnText).MaxLines(2)
-				}
+				ui.Text(c, usageText).Label("稍后再看占用空间").FontSize(12).FontWeight(600).TextColor(ColorTextMuted).SingleLine()
 			})
 	})
 }
@@ -360,14 +332,7 @@ func (a *App) renderWatchLaterNarrowControls(c *ui.Context) {
 
 			ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(8).Wrap().ClipX().Children(func() {
 				usageText := "独立缓存：" + FormatBytes(stats.TotalBytes)
-				if stats.SoftLimitGB > 0 {
-					usageText += fmt.Sprintf(" / %d GB", stats.SoftLimitGB)
-				}
-				col := ColorTextMuted
-				if stats.SoftLimitReached {
-					col = ColorWarnText
-				}
-				ui.Text(c, usageText).Label("稍后再看占用空间").FontSize(12).FontWeight(500).TextColor(col).SingleLine()
+				ui.Text(c, usageText).Label("稍后再看占用空间").FontSize(12).FontWeight(500).TextColor(ColorTextMuted).SingleLine()
 				ui.Row(c).Gap(6).AlignItems(ui.Center).Wrap().Children(func() {
 					if OutlinePillButton(c, "拉取新收藏", "拉取新收藏").Padding(4, 10).Disabled(a.isPending("wl-sync")).Clicked() && !a.isPending("wl-sync") {
 						a.syncWatchLaterNow(false)

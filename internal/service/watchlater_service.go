@@ -125,10 +125,6 @@ func (b *Backend) WatchLaterStats() (WatchLaterStatsDTO, error) {
 	if err != nil {
 		return WatchLaterStatsDTO{}, err
 	}
-	if b.settings != nil {
-		st.SoftLimitGB = b.settings.Get().WatchLater.SoftLimitGB
-	}
-	st.SoftLimitReached = st.SoftLimitGB > 0 && st.TotalBytes >= int64(st.SoftLimitGB)*(1<<30)
 	if rt.libStore != nil {
 		st.Dir = rt.libStore.CacheDir()
 	}
@@ -498,7 +494,7 @@ func (b *Backend) ListWatchLaterTasks(ctx context.Context) (WatchLaterTasksSnaps
 // SetWatchLaterForceContinue toggles the session-only "全部继续缓存" override.
 // While on, Watch-Later automatic caching and sync no longer yield to same-site
 // live recordings or main-queue downloads (cache-root migration, the storage
-// soft limit, site backoff and quota budgets still apply). It resets to off on
+// site backoff and quota budgets still apply). It resets to off on
 // every app start.
 func (b *Backend) SetWatchLaterForceContinue(on bool) error {
 	rt, err := b.requireWatchLater()

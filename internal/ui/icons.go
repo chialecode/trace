@@ -374,6 +374,41 @@ func DrawIcon(c *ui.Context, name string, size float32, col ui.Color, strokeWidt
 				p.StrokePath(buildArcPath(x(12), y(12), s(r), math.Pi-0.75, math.Pi+0.75), strokeWidth, col)
 			}
 
+		case "calendar":
+			p.Stroke(ui.Rect{X: x(2.5), Y: y(4.5), W: s(19), H: s(17)}, col, s(3.5), strokeWidth)
+			binding := (&ui.Path{}).
+				MoveTo(x(7), y(2)).LineTo(x(7), y(7)).
+				MoveTo(x(17), y(2)).LineTo(x(17), y(7))
+			p.StrokePath(binding, strokeWidth, col)
+			check := (&ui.Path{}).MoveTo(x(7.5), y(13.5)).LineTo(x(10.5), y(16.5)).LineTo(x(16.5), y(10.5))
+			p.StrokePath(check, strokeWidth, col)
+		case "sort":
+			path := (&ui.Path{}).MoveTo(x(6), y(4)).LineTo(x(6), y(20)).MoveTo(x(2), y(16)).LineTo(x(6), y(20)).LineTo(x(10), y(16))
+			for i := range 3 {
+				yy := y(5 + float32(i)*5)
+				path.MoveTo(x(12), yy).LineTo(x(22-float32(i)*3), yy)
+			}
+			p.StrokePath(path, strokeWidth, col)
+		case "filter":
+			path := (&ui.Path{}).MoveTo(x(3), y(4)).LineTo(x(21), y(4)).LineTo(x(21), y(6)).LineTo(x(14), y(13)).LineTo(x(14), y(19)).LineTo(x(10), y(21)).LineTo(x(10), y(13)).LineTo(x(3), y(6)).Close()
+			p.StrokePath(path, strokeWidth, col)
+		case "layers":
+			path := (&ui.Path{}).MoveTo(x(2), y(8)).LineTo(x(12), y(3)).LineTo(x(22), y(8)).LineTo(x(12), y(13)).Close()
+			for _, v := range []float32{12, 16} {
+				path.MoveTo(x(2), y(v)).LineTo(x(12), y(v+5)).LineTo(x(22), y(v))
+			}
+			p.StrokePath(path, strokeWidth, col)
+		case "text-only":
+			letter := (&ui.Path{}).
+				MoveTo(x(2), y(8)).LineTo(x(2), y(4)).LineTo(x(15), y(4)).LineTo(x(15), y(8)).
+				MoveTo(x(8.5), y(4)).LineTo(x(8.5), y(20)).
+				MoveTo(x(5), y(20)).LineTo(x(12), y(20))
+			p.StrokePath(letter, strokeWidth, col)
+			lines := (&ui.Path{}).
+				MoveTo(x(13), y(12)).LineTo(x(22), y(12)).
+				MoveTo(x(13), y(16)).LineTo(x(22), y(16)).
+				MoveTo(x(15), y(20)).LineTo(x(20), y(20))
+			p.StrokePath(lines, strokeWidth, col)
 		case "grid":
 			for _, o := range [][2]float32{{4, 4}, {13, 4}, {4, 13}, {13, 13}} {
 				p.Stroke(ui.Rect{X: x(o[0]), Y: y(o[1]), W: s(7), H: s(7)}, col, s(1.8), strokeWidth)

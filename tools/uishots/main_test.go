@@ -473,7 +473,7 @@ func TestUIShotsScenesAndStructuredAssertions(t *testing.T) {
 	if last := report.Assertions[len(report.Assertions)-1].Scene; last != "home-green-accent" {
 		t.Fatalf("last scene = %q, want %q", last, "home-green-accent")
 	}
-	if wantBlue := mygoui.Hex("#1a73e8"); ui.ColorAccent != wantBlue {
+	if wantBlue := mygoui.Hex("#146ae0"); ui.ColorAccent != wantBlue {
 		t.Fatalf("ui.ColorAccent not restored to default blue after run: got %+v, want %+v", ui.ColorAccent, wantBlue)
 	}
 	t.Logf("verified %d scenes (%d screenshots)", len(bySceneWidth), len(report.Assertions))

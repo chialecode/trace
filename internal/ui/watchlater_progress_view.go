@@ -10,21 +10,6 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-type watchLaterProgressRowKind int
-
-const (
-	wlProgressRowSectionActive watchLaterProgressRowKind = iota + 1
-	wlProgressRowActiveCard
-	wlProgressRowSectionFailed
-	wlProgressRowFailedCard
-)
-
-type watchLaterProgressRow struct {
-	kind  watchLaterProgressRowKind
-	count int
-	entry service.WatchLaterTaskEntry
-}
-
 func (a *App) filterWatchLaterTaskEntries(entries []service.WatchLaterTaskEntry) []service.WatchLaterTaskEntry {
 	siteParam := watchLaterSiteParam(a.WatchLater.SiteFilter)
 	if a.WatchLater.AuthorFilter != "" {
@@ -40,35 +25,6 @@ func (a *App) filterWatchLaterTaskEntries(entries []service.WatchLaterTaskEntry)
 		}
 	}
 	return out
-}
-
-func buildWatchLaterProgressRows(active, failed []service.WatchLaterTaskEntry) []watchLaterProgressRow {
-	rows := make([]watchLaterProgressRow, 0, len(active)+len(failed)+2)
-	if len(active) > 0 {
-		rows = append(rows, watchLaterProgressRow{
-			kind:  wlProgressRowSectionActive,
-			count: len(active),
-		})
-		for _, e := range active {
-			rows = append(rows, watchLaterProgressRow{
-				kind:  wlProgressRowActiveCard,
-				entry: e,
-			})
-		}
-	}
-	if len(failed) > 0 {
-		rows = append(rows, watchLaterProgressRow{
-			kind:  wlProgressRowSectionFailed,
-			count: len(failed),
-		})
-		for _, e := range failed {
-			rows = append(rows, watchLaterProgressRow{
-				kind:  wlProgressRowFailedCard,
-				entry: e,
-			})
-		}
-	}
-	return rows
 }
 
 func watchLaterTaskRowKey(prefix string, e service.WatchLaterTaskEntry) string {
@@ -166,6 +122,12 @@ func (a *App) renderWatchLaterProgressView(c *ui.Context, width float32) {
 		}
 	}
 	failedN := len(failed)
+	if a.WatchLater.ProgressTab == "" && len(active)+failedN > 0 {
+		a.WatchLater.ProgressTab = "active"
+		if len(active) == 0 {
+			a.WatchLater.ProgressTab = "failed"
+		}
+	}
 
 	ui.Column(c).Label("稍后再看缓存进度视图").Grow(1).FillWidth().ClipX().Children(func() {
 		// Top summary & action bar (no irrelevant time/author/duration/media/sort controls).
@@ -182,12 +144,20 @@ func (a *App) renderWatchLaterProgressView(c *ui.Context, width float32) {
 			Children(func() {
 				ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(8).Wrap().ClipX().Children(func() {
 					ui.Row(c).AlignItems(ui.Center).Gap(8).Wrap().Grow(1).Shrink(1).ClipX().Children(func() {
-						ui.Text(c, "缓存中 / 失败").FontSize(14).FontWeight(600).TextColor(ColorTextMain).SingleLine()
-						summary := fmt.Sprintf("下载中 %d · 排队中 %d · 失败/部分完成 %d", downloadingN, queuedN, failedN)
-						if pausedN > 0 {
-							summary = fmt.Sprintf("下载中 %d · 排队中 %d · 已暂停 %d · 失败/部分完成 %d", downloadingN, queuedN, pausedN, failedN)
+						renderSegmentedPills(c, a.WatchLater.ProgressTab, []segmentedChoice{
+							{Key: "active", Text: fmt.Sprintf("进行中（%d）", len(active)), Label: "稍后再看子标签：进行中"},
+							{Key: "failed", Text: fmt.Sprintf("失败下载（%d）", failedN), Label: "稍后再看子标签：失败下载"},
+						}, func(next string) {
+							a.WatchLater.ProgressTab = next
+							a.WatchLater.ProgressListState = &ui.ListState{}
+						})
+						if a.WatchLater.ProgressTab == "active" && len(active) > 0 {
+							summary := fmt.Sprintf("下载中 %d · 排队中 %d", downloadingN, queuedN)
+							if pausedN > 0 {
+								summary += fmt.Sprintf(" · 已暂停 %d", pausedN)
+							}
+							ui.Text(c, summary).FontSize(12).FontWeight(500).TextColor(ColorTextMuted).SingleLine().Shrink(1)
 						}
-						ui.Text(c, summary).FontSize(12).FontWeight(500).TextColor(ColorTextMuted).SingleLine().Shrink(1)
 						if a.WatchLater.AuthorFilter != "" {
 							a.renderWatchLaterSourceChip(c)
 						} else if siteParam != "" {
@@ -289,64 +259,33 @@ func (a *App) renderWatchLaterProgressView(c *ui.Context, width float32) {
 			return
 		}
 
-		rows := buildWatchLaterProgressRows(active, failed)
+		entries := active
+		empty := "当前没有进行中的下载"
+		showFailed := a.WatchLater.ProgressTab == "failed"
+		if showFailed {
+			entries = failed
+			empty = "当前没有失败或部分完成的下载"
+		}
+		if len(entries) == 0 {
+			ui.Column(c).Grow(1).FillWidth().Center().Children(func() {
+				ui.Text(c, empty).FontSize(14).TextColor(ColorTextMuted)
+			})
+			return
+		}
 		listState := a.WatchLater.ensureProgressListState()
+		prefix := "wl-" + a.WatchLater.ProgressTab
 		listState.Key = func(i int) any {
-			if i < 0 || i >= len(rows) {
+			if i < 0 || i >= len(entries) {
 				return i
 			}
-			r := rows[i]
-			switch r.kind {
-			case wlProgressRowSectionActive:
-				return "wl-sec-active"
-			case wlProgressRowSectionFailed:
-				return "wl-sec-failed"
-			case wlProgressRowActiveCard:
-				return watchLaterTaskRowKey("wl-active", r.entry)
-			default:
-				return watchLaterTaskRowKey("wl-failed", r.entry)
-			}
+			return watchLaterTaskRowKey(prefix, entries[i])
 		}
-
 		compact := width < 720
-		ui.List(c, listState, len(rows), func(i int) {
-			if i < 0 || i >= len(rows) {
-				return
-			}
-			row := rows[i]
-			switch row.kind {
-			case wlProgressRowSectionActive:
-				ui.Row(c).
-					Label("稍后再看正在缓存分组标题").
-					FillWidth().
-					Padding(14, 16, 4, 16).
-					AlignItems(ui.Center).
-					Gap(6).
-					ClipX().
-					Children(func() {
-						ui.Text(c, fmt.Sprintf("正在缓存 / 排队中（%d）", row.count)).
-							FontSize(13).FontWeight(600).TextColor(ColorTextMain).SingleLine()
-					})
-			case wlProgressRowSectionFailed:
-				topPad := float32(14)
-				if len(active) > 0 {
-					topPad = 18
-				}
-				ui.Row(c).
-					Label("稍后再看失败分组标题").
-					FillWidth().
-					Padding(topPad, 16, 4, 16).
-					AlignItems(ui.Center).
-					Gap(6).
-					ClipX().
-					Children(func() {
-						ui.Text(c, fmt.Sprintf("失败 / 部分完成（%d）", row.count)).
-							FontSize(13).FontWeight(600).TextColor(ColorTextMain).SingleLine()
-					})
-			case wlProgressRowActiveCard:
-				a.renderWatchLaterActiveTaskCard(c, row.entry, compact)
-			case wlProgressRowFailedCard:
-				a.renderWatchLaterFailedTaskCard(c, row.entry, compact)
+		ui.List(c, listState, len(entries), func(i int) {
+			if showFailed {
+				a.renderWatchLaterFailedTaskCard(c, entries[i], compact)
+			} else {
+				a.renderWatchLaterActiveTaskCard(c, entries[i], compact)
 			}
 		}).Label("稍后再看缓存进度列表").Grow(1).FillWidth()
 	})

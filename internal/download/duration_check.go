@@ -11,9 +11,8 @@ import (
 )
 
 // muxSourceTrackToleranceSec is the tight allowed drift between a muxed MP4
-// track's duration and its corresponding DASH source .m4s stream's summed
-// sample duration. Because DASH muxing groups samples into ~1 s chunks, a 0.5 s
-// bound accommodates frame/timescale rounding while catching any dropped chunk.
+// presentation and the source playback timeline. Decode ticks and sample
+// counts are checked separately before the final edit-list rewrite.
 const muxSourceTrackToleranceSec = 0.5
 
 // MP4ValidationError indicates a structural, layout, track, or duration
@@ -85,7 +84,14 @@ func wrapMP4ValidationErr(ctx context.Context, reason string, err error) error {
 	return &MP4ValidationError{Reason: reason, Err: err}
 }
 
+type dashSampleTable struct {
+	count     int
+	ticks     uint64
+	timescale uint32
+}
+
 type dashMuxExpectation struct {
+	tables          map[string]dashSampleTable
 	videoDurSec     float64
 	audioDurSec     float64
 	hasAudio        bool

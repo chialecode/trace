@@ -263,6 +263,7 @@ func (a *App) reloadWatchLaterForFilterChange() {
 	// handlers inside ui.List (e.g. author filter buttons) execute while
 	// mygo/ui.buildList still holds f := &s.frame for remaining rows and layout.
 	a.WatchLater.ListState = &ui.ListState{}
+	a.WatchLater.ProgressTab = ""
 	a.WatchLater.ProgressListState = &ui.ListState{}
 	a.WatchLater.SelectedKey = ""
 	a.scheduleWatchLaterRefresh()

@@ -543,7 +543,7 @@ func TestWatchLaterSyncWeiboFavoritesAndSuddenEmptyGuard(t *testing.T) {
 	}
 }
 
-func TestWatchLaterAutoSyncQuotaSubBudgetAndSoftLimit(t *testing.T) {
+func TestWatchLaterAutoSyncQuotaSubBudgetAndUnlimitedStorage(t *testing.T) {
 	t.Parallel()
 	clk := newFakeQueueClock(time.Date(2026, 12, 16, 10, 0, 0, 0, time.UTC))
 	b, err := NewBackend(Options{
@@ -576,24 +576,19 @@ func TestWatchLaterAutoSyncQuotaSubBudgetAndSoftLimit(t *testing.T) {
 		t.Fatalf("after rolling hour expires: ok=%v reason=%q, want (true, '')", ok, reason)
 	}
 
-	// Verify SoftLimitGB check without deleting any existing files.
-	cfg := b.GetSettings()
-	cfg.WatchLater.SoftLimitGB = 1
-	if _, err := b.UpdateSettings(cfg); err != nil {
-		t.Fatal(err)
-	}
+	// Large independent caches still participate in automatic downloads.
 	_, _, err = b.wl.store.UpsertDiscovered(WatchLaterItemDTO{
 		Site: "bilibili", Kind: "video", RawID: "BV1softLim01", Title: "大文件",
 		InboxState: WatchLaterInboxUnread, CacheState: WatchLaterCacheCached, RemoteState: WatchLaterRemoteActive,
-		SizeBytes: 2 << 30, // 2 GiB >= 1 GiB soft limit
+		SizeBytes: 40 << 30,
 	})
 	testutil.NoError(t, err)
-	if !b.wl.isSoftLimitReached() {
-		t.Fatal("expected isSoftLimitReached() == true when total bytes >= SoftLimitGB")
+	if yield, _ := b.wl.shouldYieldDownloadTask(download.Task{Site: "bilibili", Source: "auto"}); yield {
+		t.Fatal("large cache paused automatic download")
 	}
 	st, err := b.WatchLaterStats()
-	if err != nil || !st.SoftLimitReached {
-		t.Fatalf("WatchLaterStats = %+v err=%v, want SoftLimitReached=true", st, err)
+	if err != nil || st.TotalBytes < 40<<30 {
+		t.Fatalf("expected large cache usage: %+v err=%v", st, err)
 	}
 }
 
@@ -2350,22 +2345,17 @@ func TestWatchLaterSchedulerHintAndThrottledProgressEvents(t *testing.T) {
 		t.Fatalf("expected SchedulerHint cleared after rolling hour, got %q", snap.SchedulerHint)
 	}
 
-	// Soft disk limit reached -> SchedulerHint explains soft limit without deleting files.
-	cfg := b.GetSettings()
-	cfg.WatchLater.SoftLimitGB = 1
-	if _, err := b.UpdateSettings(cfg); err != nil {
-		t.Fatal(err)
-	}
+	// Storage usage alone does not suspend the scheduler.
 	_, _, err = b.wl.store.UpsertDiscovered(WatchLaterItemDTO{
 		ItemKey: "bilibili:video:BV1wlBig0002", Site: "bilibili", Kind: "video", RawID: "BV1wlBig0002",
 		Title: "大缓存", InboxState: WatchLaterInboxUnread, CacheState: WatchLaterCacheCached, RemoteState: WatchLaterRemoteActive,
-		SizeBytes: 2 << 30,
+		SizeBytes: 40 << 30,
 	})
 	testutil.NoError(t, err)
 	snap, err = b.ListWatchLaterTasks(context.Background())
 	testutil.NoError(t, err)
-	if !strings.Contains(snap.SchedulerHint, "软上限") {
-		t.Fatalf("expected soft-limit SchedulerHint, got %q", snap.SchedulerHint)
+	if snap.SchedulerHint != "" {
+		t.Fatalf("unexpected scheduler warning %q", snap.SchedulerHint)
 	}
 
 	// Throttled live progress broadcast without hammering SQLite on ongoing running ticks.

@@ -351,6 +351,7 @@ func (a *App) renderRouteHeaderActions(c *ui.Context) {
 		if !a.backend.HasAnyLogin() {
 			return
 		}
+		a.dateButton(c, &a.homeDates, "主页日期筛选")
 		running := a.HomeRefreshRunning || a.isPending("home-refresh")
 		btn := ui.ButtonBase(c).
 			Label("主页刷新").

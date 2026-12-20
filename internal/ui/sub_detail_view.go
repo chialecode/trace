@@ -242,6 +242,9 @@ func (a *App) ensureSubscriptionFeedLoaded(sub *subscription.Subscription) {
 		}
 	}
 	refs := subscriptionActiveFeedRefs(*sub, a.SubFeedAccountKey)
+	if a.SubFeedSubID != sub.ID {
+		a.subFilter = subscriptionFilter{}
+	}
 	refsKey := subscriptionAuthorRefsKey(refs)
 	if !a.subFeedDirty && a.SubFeedSubID == sub.ID && a.SubFeedRefsKey == refsKey {
 		return
@@ -266,6 +269,10 @@ func (a *App) loadSubscriptionFeed(sub *subscription.Subscription, refs []librar
 	page, err := a.backend.FeedPage(library.FeedPageRequest{
 		Order:      "newest",
 		CachedOnly: true,
+		Since:      a.subFilter.since,
+		Until:      a.subFilter.until,
+		WeiboType:  a.subFilter.weibo,
+		TextOnly:   a.subFilter.textOnly,
 		AuthorRefs: refs,
 		Limit:      60,
 	})
@@ -302,6 +309,10 @@ func (a *App) loadMoreSubscriptionFeed(sub *subscription.Subscription) {
 		Order:      "newest",
 		Direction:  "older",
 		CachedOnly: true,
+		Since:      a.subFilter.since,
+		Until:      a.subFilter.until,
+		WeiboType:  a.subFilter.weibo,
+		TextOnly:   a.subFilter.textOnly,
 		AuthorRefs: refs,
 		Limit:      30,
 	})
@@ -839,6 +850,7 @@ func (a *App) renderSubscriptionContentAccountBar(c *ui.Context, sub *subscripti
 
 func (a *App) renderSubscriptionContentTab(c *ui.Context, sub *subscription.Subscription) {
 	a.renderSubscriptionContentAccountBar(c, sub)
+	a.renderSubscriptionFilters(c, sub)
 
 	if a.SubFeedError != "" {
 		ui.Box(c).FillWidth().Padding(8, 16).Children(func() {
@@ -870,6 +882,10 @@ func (a *App) renderSubscriptionContentTab(c *ui.Context, sub *subscription.Subs
 			emptyTitle = fmt.Sprintf("还没有缓存「%s」的内容", accName)
 			emptyHint = "可以点击上方「打开账号主页」联网浏览并手动缓存，或切回「全部」查看该订阅其他关联账号的内容。"
 		}
+		if a.subFilter.active() {
+			emptyTitle = "没有符合筛选的内容"
+			emptyHint = "可以调整日期范围或切换筛选条件。"
+		}
 		ui.Column(c).Label("订阅内容空状态说明").Grow(1).FillWidth().Padding(48, 24).AlignItems(ui.Center).Gap(10).ClipX().Children(func() {
 			ui.Text(c, emptyTitle).FontSize(17).FontWeight(600).TextColor(ColorTextMain).SingleLine()
 			ui.Text(c, emptyHint).
@@ -883,6 +899,10 @@ func (a *App) renderSubscriptionContentTab(c *ui.Context, sub *subscription.Subs
 			return
 		}
 		entry := a.SubFeedItems[i]
+		if a.subFilter.textOnly {
+			a.renderTextEntry(c, entry)
+			return
+		}
 		post := a.feedEntryToPostCard(entry)
 		// Subscription Content tab is strictly local/zero-network: suppress remote avatar fetches
 		// while preserving InHomeFeed site-badge and dotless card layout.

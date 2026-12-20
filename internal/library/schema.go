@@ -126,6 +126,8 @@ func SiteCacheStandardVersion(site, kind string) int {
 // ItemMetadata is the canonical on-disk schema for item.json (INV-02).
 // It is backward-compatible with earlier TRACE item.json files in trace-data/library/.
 type ItemMetadata struct {
+	// GridFile identifies one media file in a file-size ordered query.
+	GridFile        string             `json:"-"`
 	Version         int                `json:"version"`
 	ID              string             `json:"id"`
 	Site            string             `json:"site"`
@@ -688,15 +690,18 @@ type FeedCursor struct {
 
 // FeedPageRequest specifies bidirectional keyset pagination parameters for the home feed (FR-FEED-001).
 type FeedPageRequest struct {
-	Cursor     *FeedCursor `json:"cursor,omitempty"`
-	Direction  string      `json:"direction"` // "older" or "newer"
-	Order      string      `json:"order"`     // "newest" or "oldest"
-	Limit      int         `json:"limit"`
-	Site       string      `json:"site,omitempty"`
-	Authors    []int64     `json:"authors,omitempty"`
-	AuthorRefs []AuthorRef `json:"authorRefs,omitempty"`
-	Kind       string      `json:"kind,omitempty"`
-	CachedOnly bool        `json:"cachedOnly,omitempty"`
+	Since, Until int64       `json:"-"`
+	WeiboType    string      `json:"-"`
+	TextOnly     bool        `json:"-"`
+	Cursor       *FeedCursor `json:"cursor,omitempty"`
+	Direction    string      `json:"direction"` // "older" or "newer"
+	Order        string      `json:"order"`     // "newest" or "oldest"
+	Limit        int         `json:"limit"`
+	Site         string      `json:"site,omitempty"`
+	Authors      []int64     `json:"authors,omitempty"`
+	AuthorRefs   []AuthorRef `json:"authorRefs,omitempty"`
+	Kind         string      `json:"kind,omitempty"`
+	CachedOnly   bool        `json:"cachedOnly,omitempty"`
 }
 
 // FeedPageResult contains a keyset-paginated slice of feed items and next/prev cursors.
@@ -744,6 +749,7 @@ type FeedFilter struct {
 	// SincePubTs restricts ListItems to rows with pub_ts >= SincePubTs when > 0,
 	// letting SQLite use idx_library_items_pub_ts for bounded time-window reads.
 	SincePubTs int64 `json:"sincePubTs,omitempty"`
+	UntilPubTs int64 `json:"untilPubTs,omitempty"`
 	// MediaOnly applies the media grid eligibility check before pagination.
 	MediaOnly bool `json:"mediaOnly,omitempty"`
 	// MetaOnly skips per-item disk os.Lstat verification (refreshItemFileState)

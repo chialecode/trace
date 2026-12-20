@@ -118,6 +118,8 @@ func (a *App) closeExportDialog() {
 // libraryExportFilter is the media library's current filter without paging.
 func (a *App) libraryExportFilter() library.FeedFilter {
 	f := library.FeedFilter{
+		SincePubTs:     a.libraryDates.since,
+		UntilPubTs:     a.libraryDates.until,
 		Site:           normalizeSiteFilter(a.LibrarySiteFilter),
 		Kind:           a.LibraryKindFilter,
 		ExcludeForward: a.LibraryKindFilter == "image" || a.LibraryKindFilter == "video",
@@ -131,7 +133,7 @@ func (a *App) libraryExportFilter() library.FeedFilter {
 // libraryFilterActive reports whether the media library shows less than everything.
 func (a *App) libraryFilterActive() bool {
 	site := normalizeSiteFilter(a.LibrarySiteFilter)
-	return (site != "" && site != "all") ||
+	return a.libraryDates.active() || (site != "" && site != "all") ||
 		(a.LibraryKindFilter != "" && a.LibraryKindFilter != "all") ||
 		a.LibraryCreatorMid != 0 ||
 		a.LibrarySubFilter != "" ||

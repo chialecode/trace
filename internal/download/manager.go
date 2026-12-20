@@ -206,6 +206,7 @@ type prunedTaskCleanup struct {
 
 // Manager coordinates queued and active download tasks with concurrency limits and circuit breaking.
 type Manager struct {
+	textCheck          func(string) (bool, error)
 	mu                 sync.Mutex
 	itemLockMu         sync.Mutex
 	itemLocks          map[string]*keyedLock
@@ -345,6 +346,17 @@ func NewManager(
 		lib.SetStageDirProtector(m.IsStageDirOwnedByTask)
 	}
 	return m, nil
+}
+
+// SetTextCheck is configured once before workers start.
+func (m *Manager) SetTextCheck(check func(string) (bool, error)) { m.textCheck = check }
+
+func (m *Manager) skipTextMedia(key string) bool {
+	if m.textCheck == nil {
+		return false
+	}
+	skip, err := m.textCheck(key)
+	return skip || err != nil
 }
 
 // SetNowFunc overrides the wall clock used for retry/backoff timestamps (e.g.
@@ -2787,6 +2799,10 @@ func (m *Manager) runTask(ctx context.Context, t Task, isManualProbe bool) {
 	if isManualProbe || t.Source == "manual" {
 		ctx = site.WithManualProbe(ctx)
 	} else if t.Source == "auto" || t.Source == "queue" {
+		if m.skipTextMedia(t.ItemKey) {
+			_, _ = m.Cancel(t.TaskID)
+			return
+		}
 		ctx = site.WithAutomaticRequests(ctx, m.autoRequestSource())
 	}
 	storedMode, _ := m.taskResolutionAndPages(t.TaskID)

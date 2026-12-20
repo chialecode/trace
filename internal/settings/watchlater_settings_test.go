@@ -3,6 +3,7 @@ package settings
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"trace.invalid/trace/internal/testutil"
@@ -34,9 +35,6 @@ func TestWatchLaterSettingsBackwardCompatV1AndValidation(t *testing.T) {
 	if cfg.WatchLater.XAutoSyncIntervalMin != 360 {
 		t.Fatalf("XAutoSyncIntervalMin = %d, want 360", cfg.WatchLater.XAutoSyncIntervalMin)
 	}
-	if cfg.WatchLater.SoftLimitGB != 20 {
-		t.Fatalf("SoftLimitGB = %d, want 20", cfg.WatchLater.SoftLimitGB)
-	}
 	if cfg.WatchLater.AutoMarkDoneAt90 {
 		t.Fatal("AutoMarkDoneAt90 default should be false (deprecated)")
 	}
@@ -49,13 +47,12 @@ func TestWatchLaterSettingsBackwardCompatV1AndValidation(t *testing.T) {
 	cfg.WatchLater.Dir = filepath.Join(dir, "wl-custom")
 	cfg.WatchLater.AutoSyncIntervalMin = 30
 	cfg.WatchLater.XAutoSyncIntervalMin = 180
-	cfg.WatchLater.SoftLimitGB = 50
 	cfg.WatchLater.Sites.X = false
 	saved, err := st.Update(cfg)
 	if err != nil {
 		t.Fatalf("Update WatchLater settings: %v", err)
 	}
-	if saved.Version != 1 || !saved.WatchLater.Enabled || saved.WatchLater.SoftLimitGB != 50 || saved.WatchLater.Sites.X {
+	if saved.Version != 1 || !saved.WatchLater.Enabled || saved.WatchLater.AutoSyncIntervalMin != 30 || saved.WatchLater.Sites.X {
 		t.Fatalf("saved WatchLater settings = %+v", saved.WatchLater)
 	}
 
@@ -64,7 +61,7 @@ func TestWatchLaterSettingsBackwardCompatV1AndValidation(t *testing.T) {
 		t.Fatalf("Reopen settings: %v", err)
 	}
 	got := reopened.Get()
-	if !got.WatchLater.Enabled || got.WatchLater.SoftLimitGB != 50 || got.WatchLater.Sites.X {
+	if !got.WatchLater.Enabled || got.WatchLater.AutoSyncIntervalMin != 30 || got.WatchLater.Sites.X {
 		t.Fatalf("reopened WatchLater settings = %+v", got.WatchLater)
 	}
 
@@ -95,9 +92,11 @@ func TestWatchLaterSettingsBackwardCompatV1AndValidation(t *testing.T) {
 	if _, err := reopened.Update(bad); err == nil {
 		t.Fatal("expected XAutoSyncIntervalMin < 60 to fail validation")
 	}
-	bad = got
-	bad.WatchLater.SoftLimitGB = -1
-	if _, err := reopened.Update(bad); err == nil {
-		t.Fatal("expected negative SoftLimitGB to fail validation")
+	if _, err := compatStore.Update(compatCfg); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil || strings.Contains(string(raw), "softLimitGb") {
+		t.Fatalf("legacy space limit persisted: %v", err)
 	}
 }

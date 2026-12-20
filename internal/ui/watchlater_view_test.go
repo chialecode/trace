@@ -202,7 +202,6 @@ func newWatchLaterTestStub(t *testing.T, base service.BackendAPI) *watchLaterTes
 			FailedCount:             0,
 			LibraryRefCount:         1,
 			TotalBytes:              368 << 20,
-			SoftLimitGB:             20,
 			Dir:                     filepath.Join(imgDir, "watchlater"),
 		},
 		authorCounts: map[string]service.WatchLaterAuthorCountDTO{
@@ -1239,12 +1238,14 @@ func TestWatchLaterSettingsEventCoalescingAndOfflineProgress(t *testing.T) {
 		"稍后再看开关微博",
 		"稍后再看开关X",
 		"选择稍后再看同步间隔",
-		"选择稍后再看软上限",
 		"稍后再看缓存目录输入框",
 	} {
 		if _, ok := tt.Find(lbl); !ok {
 			t.Fatalf("Settings › 稍后再看 missing %q", lbl)
 		}
+	}
+	if _, ok := tt.Find("选择稍后再看软上限"); ok {
+		t.Fatal("obsolete cache limit still visible")
 	}
 	if _, ok := tt.Find("开关90%自动标为已看完"); ok {
 		t.Fatal("Settings › 稍后再看 must not show removed 90% auto-done toggle")
@@ -1810,13 +1811,11 @@ func TestWatchLaterCachingProgressViewAndActions(t *testing.T) {
 		"稍后再看调度让步提示",
 		"全部重试失败的稍后再看",
 		"刷新稍后再看缓存进度",
-		"稍后再看正在缓存分组标题",
-		"稍后再看失败分组标题",
+		"稍后再看子标签：进行中",
+		"稍后再看子标签：失败下载",
 		"稍后再看活跃任务卡片：dl-wl-active-1",
 		"稍后再看活跃任务卡片：dl-wl-queued-2",
 		"稍后再看活跃任务卡片：dl-wl-paused-3",
-		"稍后再看失败任务卡片：dl-wl-failed-4",
-		"稍后再看失败任务卡片：dl-wl-partial-5",
 	} {
 		if _, ok := tt.Find(lbl); !ok {
 			t.Fatalf("Watch-Later caching progress view missing %q", lbl)
@@ -1840,14 +1839,12 @@ func TestWatchLaterCachingProgressViewAndActions(t *testing.T) {
 
 	// Verify live telemetry copy: summary counts, progress %, bytes, speed, phase hint, yield banner, error callout.
 	for _, wantText := range []string{
-		"下载中 1 · 排队中 1 · 已暂停 1 · 失败/部分完成 2",
+		"下载中 1 · 排队中 1 · 已暂停 1", "进行中（3）", "失败下载（2）",
 		"抖音正在录制直播，这些站点的稍后再看自动缓存已让步",
 		"42%",
 		"128 MB / 304 MB",
 		"4 MB/s",
 		"分片 120/616",
-		"源站返回 HTTP 412 限流，请稍后重试",
-		"源站已失效 · 仅本地可用",
 	} {
 		if !tt.HasText(wantText) {
 			t.Fatalf("Watch-Later caching progress view missing text %q", wantText)
@@ -1879,6 +1876,19 @@ func TestWatchLaterCachingProgressViewAndActions(t *testing.T) {
 	tt.Frame()
 	testutil.NoError(t, tt.Click("取消稍后再看任务：dl-wl-queued-2"))
 	tt.Frame()
+	if _, ok := tt.Find("稍后再看失败任务卡片：dl-wl-failed-4"); ok {
+		t.Fatal("failed card visible on active tab")
+	}
+	testutil.NoError(t, tt.Click("稍后再看子标签：失败下载"))
+	tt.Frame()
+	for _, label := range []string{"稍后再看失败任务卡片：dl-wl-failed-4", "稍后再看失败任务卡片：dl-wl-partial-5"} {
+		if _, ok := tt.Find(label); !ok {
+			t.Fatalf("missing %s", label)
+		}
+	}
+	if !tt.HasText("源站返回 HTTP 412 限流，请稍后重试") || !tt.HasText("源站已失效 · 仅本地可用") {
+		t.Fatal("missing failed task details")
+	}
 	testutil.NoError(t, tt.Click("重试稍后再看任务：dl-wl-failed-4"))
 	tt.Frame()
 

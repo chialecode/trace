@@ -14,6 +14,7 @@ import (
 type libraryTile struct {
 	item  library.ItemMetadata
 	file  library.MediaFile
+	count int
 	index int
 	video bool
 }
@@ -23,12 +24,15 @@ func (a *App) libraryTilesFingerprint() uint64 {
 	for i := range a.LibraryItems {
 		it := &a.LibraryItems[i]
 		fnvWriteStr(h, it.ItemKey)
+		fnvWriteStr(h, it.GridFile)
+		fnvWriteInt64(h, it.TotalBytes)
 		fnvWriteStr(h, it.Title)
 		fnvWriteStr(h, it.Author.Name)
 		fnvWriteInt64(h, int64(len(it.Media)))
 		for j := range it.Media {
 			m := &it.Media[j]
 			fnvWriteStr(h, m.Role)
+			fnvWriteInt64(h, m.Bytes)
 			fnvWriteStr(h, m.Path)
 			fnvWriteInt64(h, int64(m.Duration))
 		}
@@ -38,10 +42,11 @@ func (a *App) libraryTilesFingerprint() uint64 {
 
 func (a *App) libraryTiles() []libraryTile {
 	sig := libraryTilesSig{
-		rev:  a.cacheStateRev,
-		n:    len(a.LibraryItems),
-		kind: a.LibraryKindFilter,
-		hash: a.libraryTilesFingerprint(),
+		grouped: a.libraryGrouped,
+		rev:     a.cacheStateRev,
+		n:       len(a.LibraryItems),
+		kind:    a.LibraryKindFilter,
+		hash:    a.libraryTilesFingerprint(),
 	}
 	st := a.fs()
 	if st.libTiles != nil && st.libTilesSig == sig {
@@ -49,16 +54,22 @@ func (a *App) libraryTiles() []libraryTile {
 	}
 	tiles := make([]libraryTile, 0, len(a.LibraryItems))
 	for _, item := range a.LibraryItems {
+		first := len(tiles)
 		index := 0
 		for _, media := range item.Media {
-			if media.Role == "image" && a.LibraryKindFilter != "video" && a.LibraryKindFilter != "live" {
-				tiles = append(tiles, libraryTile{item: item, file: media, index: index})
-				index++
+			video := media.Role == "video" || media.Role == "live_segment"
+			if video && a.LibraryKindFilter == "image" {
+				continue
 			}
-			if (media.Role == "video" || media.Role == "live_segment") && a.LibraryKindFilter != "image" {
-				tiles = append(tiles, libraryTile{item: item, file: media, index: index, video: true})
-				index++
+			if !video && (media.Role != "image" || a.LibraryKindFilter == "video" || a.LibraryKindFilter == "live") {
+				continue
 			}
+			if a.libraryGrouped && index > 0 {
+				tiles[first].count++
+			} else if item.GridFile == "" || item.GridFile == media.Path {
+				tiles = append(tiles, libraryTile{item: item, file: media, index: index, video: video, count: 1})
+			}
+			index++
 		}
 	}
 	st.libTilesSig = sig
@@ -240,14 +251,9 @@ func (a *App) renderLibraryRoute(c *ui.Context) {
 	// The kinds and sources are in the context panel; a narrow window
 	// without it has them here (DEC-039).
 	if !a.panelShown {
-		UnderlineTabs(c, a.LibraryKindFilter, []TabOption{
-			{Key: "", Text: "全部", AccessLabel: "筛选类型：全部类型"},
-			{Key: "image", Text: "图片", AccessLabel: "筛选类型：图片"},
-			{Key: "video", Text: "视频", AccessLabel: "筛选类型：视频"},
-			{Key: "live", Text: "直播录像", AccessLabel: "筛选类型：直播录制"},
-			{Key: "forward", Text: "转发", AccessLabel: "筛选类型：转发"},
-		}, func(key string) { a.LibraryKindFilter = key; a.selectLibraryFilter() })
-		ui.Row(c).FillWidth().Padding(6, 16, 0, 16).Children(func() {
+		ui.Row(c).FillWidth().Padding(6, 16, 0, 16).Gap(16).AlignItems(ui.Center).Children(func() {
+			a.renderLibraryKinds(c)
+			ui.Box(c).Grow(1)
 			renderThreeSegmentSiteFilter(c, "媒体库站点筛选：", a.LibrarySiteFilter, func(next string) {
 				a.LibrarySiteFilter = normalizeSiteFilter(next)
 				a.selectLibraryFilter()
@@ -272,10 +278,7 @@ func (a *App) renderLibraryRoute(c *ui.Context) {
 				a.clearLibrarySelection()
 				a.reloadLibraryItems()
 			}
-			a.renderLibraryRefreshButton(c)
-			if !a.panelShown && OutlinePillButton(c, "来源筛选", "媒体库来源筛选").Clicked() {
-				a.LibraryAuthorMenu = !a.LibraryAuthorMenu
-			}
+			a.renderLibraryTools(c)
 		})
 		if a.LibraryAuthorMenu && !a.panelShown {
 			panelRows := a.libraryPanelRows()
@@ -483,8 +486,16 @@ func (a *App) renderLibraryTile(c *ui.Context, tile libraryTile, thumbSize float
 		}
 
 		authorLine := a.resolveDisplayAuthorName(item.Site, item.Author.UID, item.Author.Mid, item.Author.Name, nil)
+		size := tile.file.Bytes
+		if a.libraryGrouped {
+			size = item.TotalBytes
+		}
+		if tile.count > 1 {
+			authorLine = fmt.Sprintf("%d 个文件 · %s", tile.count, authorLine)
+		}
+
 		var liveSpec string
-		if item.Live != nil {
+		if item.Live != nil && tile.count <= 1 {
 			liveSpec = formatLiveRecordingSpec(item.Live, tile.file.Path)
 			if liveSpec != "" {
 				authorLine = strings.TrimSpace(authorLine + " · " + liveSpec)
@@ -510,6 +521,7 @@ func (a *App) renderLibraryTile(c *ui.Context, tile libraryTile, thumbSize float
 					}
 				}
 				ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(4).ClipX().Children(func() {
+					ui.Text(c, FormatBytes(size)).FontSize(12).TextColor(ColorTextMuted).SingleLine()
 					ui.Text(c, authorLine).FontSize(12).SingleLine().TextColor(ColorTextMuted).Shrink(1)
 					renderSiteSmallBadgeWithDot(c, item.Site, "媒体库站点："+tileKey)
 				})
@@ -520,6 +532,7 @@ func (a *App) renderLibraryTile(c *ui.Context, tile libraryTile, thumbSize float
 					if m.Item("详情").Chosen() {
 						a.OpenLibraryItemDetail(item)
 					}
+					a.textModeMenu(m, item)
 					if m.Item("在资源管理器中显示").Chosen() {
 						a.showError(a.backend.OpenItemFolder(item.ItemKey))
 					}
@@ -606,6 +619,7 @@ func (a *App) renderCachedPostMenu(c *ui.Context, postKey string, item library.I
 	menuKey := "cached-post:" + postKey
 	open := a.PostMenuKey == menuKey
 	MoreMenuButton(c, "帖子更多："+postKey, 28, &open, func(m *ui.Menu) {
+		a.textModeMenu(m, item)
 		if m.Item("在资源管理器中显示").Chosen() {
 			a.showError(a.backend.OpenItemFolder(item.ItemKey))
 		}
@@ -634,6 +648,10 @@ func deleteConfirmTitle(item library.ItemMetadata) string {
 }
 
 func (a *App) openLibraryTile(tile libraryTile) {
+	if tile.count > 1 {
+		a.OpenLibraryItemDetail(tile.item)
+		return
+	}
 	if len(tile.item.NotePages) > 0 {
 		pages := buildDouyinNoteRenderPages(nil, &tile.item)
 		selected := 0

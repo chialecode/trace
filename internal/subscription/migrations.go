@@ -390,6 +390,16 @@ CREATE TABLE IF NOT EXISTS account_baseline_pinned (
 	post_id TEXT NOT NULL,
 	PRIMARY KEY (site, uid, post_id)
 );
+CREATE TABLE IF NOT EXISTS text_items (
+ item_key TEXT PRIMARY KEY, site TEXT NOT NULL, owner_uid TEXT NOT NULL,
+ author_name TEXT NOT NULL, title TEXT NOT NULL, body TEXT NOT NULL,
+ pub_ts INTEGER NOT NULL, forward INTEGER NOT NULL, page_url TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_text_owner ON text_items(site, owner_uid, pub_ts);
+CREATE TABLE IF NOT EXISTS text_targets (
+ item_key TEXT NOT NULL, target TEXT NOT NULL, PRIMARY KEY(target,item_key)
+);
+CREATE INDEX IF NOT EXISTS idx_text_targets_item ON text_targets(item_key);
 CREATE TABLE IF NOT EXISTS cache_exclusions (
 	item_key TEXT PRIMARY KEY,
 	site TEXT NOT NULL DEFAULT '',

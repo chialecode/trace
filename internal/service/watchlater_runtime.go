@@ -56,7 +56,7 @@ type watchLaterRuntime struct {
 
 	// forceContinue is the user's session-only "全部继续缓存" override: while set,
 	// Watch-Later automatic work no longer yields to same-site live recordings or
-	// main-queue downloads. Migration, soft limit, backoff and quota guards still apply.
+	// main-queue downloads. Migration, backoff and quota guards still apply.
 	forceContinue atomic.Bool
 	// primaryWorkFn optionally overrides same-site primary-work detection (tests only).
 	primaryWorkFn func(site.ID) string
@@ -380,9 +380,6 @@ func (rt *watchLaterRuntime) shouldYieldDownloadTask(t download.Task) (bool, tim
 		if rt.isPrimaryWorkBusyForSite(site.ID(strings.ToLower(strings.TrimSpace(t.Site)))) {
 			return true, 5 * time.Second
 		}
-		if rt.isSoftLimitReached() {
-			return true, 30 * time.Second
-		}
 		if sid := site.ID(strings.ToLower(strings.TrimSpace(t.Site))); sid.Valid() {
 			if allowed, _ := rt.canUseAutoQuotaSubBudget(sid); !allowed {
 				return true, 60 * time.Second
@@ -390,21 +387,6 @@ func (rt *watchLaterRuntime) shouldYieldDownloadTask(t download.Task) (bool, tim
 		}
 	}
 	return false, 0
-}
-
-func (rt *watchLaterRuntime) isSoftLimitReached() bool {
-	if rt == nil || rt.b == nil || rt.b.settings == nil || rt.store == nil {
-		return false
-	}
-	limitGB := rt.b.settings.Get().WatchLater.SoftLimitGB
-	if limitGB <= 0 {
-		return false
-	}
-	st, err := rt.store.Stats()
-	if err != nil {
-		return false
-	}
-	return st.TotalBytes >= int64(limitGB)*(1<<30)
 }
 
 func (rt *watchLaterRuntime) pauseForSite(targetSite site.ID, reasonCode, reasonMsg string) {
@@ -815,9 +797,6 @@ func (rt *watchLaterRuntime) computeSchedulerHint(active []WatchLaterTaskEntry) 
 
 	if hasQueuedAny && rt.b.isCacheMigrationRunning() {
 		return "缓存目录迁移进行中，稍后再看下载已暂停等待"
-	}
-	if rt.isSoftLimitReached() {
-		return "稍后再看独立存储已达软上限，已暂停自动缓存（手动重试不受影响，绝不自动删文件）"
 	}
 	if !hasQueuedAuto {
 		return ""

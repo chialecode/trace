@@ -237,7 +237,7 @@ func MuxDASHFilesContext(ctx context.Context, videoPath, audioPath, outPath stri
 	defer video.source.Close()
 	tracks := []*diskTrack{video}
 	expect := &dashMuxExpectation{
-		videoDurSec: video.actualSec,
+		tables: make(map[string]dashSampleTable),
 	}
 	if audioPath != "" {
 		audio, err := readDiskTrack(ctx, audioPath, "soun", 2)
@@ -247,7 +247,6 @@ func MuxDASHFilesContext(ctx context.Context, videoPath, audioPath, outPath stri
 		defer audio.source.Close()
 		tracks = append(tracks, audio)
 		expect.hasAudio = true
-		expect.audioDurSec = audio.actualSec
 		// Audio longer than video beyond DEC-060 tolerance is never allowed.
 		if audio.actualSec > video.actualSec+durationTolerance(audio.actualSec) {
 			tol := durationTolerance(audio.actualSec)
@@ -275,6 +274,12 @@ func MuxDASHFilesContext(ctx context.Context, videoPath, audioPath, outPath stri
 	if init.Moov != nil && init.Moov.Mvhd != nil {
 		targetMovieTS = init.Moov.Mvhd.Timescale
 	}
+	// mp4ff pads forward tfdt gaps and aligns later tracks with an empty edit.
+	// Compare playback to that timeline, while retaining the source sample sums.
+	earliest := float64(video.origin) / float64(video.timescale)
+	for _, track := range tracks[1:] {
+		earliest = min(earliest, float64(track.origin)/float64(track.timescale))
+	}
 	var chunks []diskChunk
 	for i, track := range tracks {
 		trak := track.file.Init.Moov.Traks[0]
@@ -284,6 +289,14 @@ func MuxDASHFilesContext(ctx context.Context, videoPath, audioPath, outPath stri
 		// Defragment shifts the media edit by the first tfdt; preserve that origin
 		// when synthesizing a new edit list without clobbering an existing elst.
 		ensureTrackElst(init.Moov, trak, track.duration, int64(track.origin))
+		expect.tables[trak.Mdia.Hdlr.HandlerType] = dashSampleTable{count: len(track.samples), ticks: track.duration, timescale: track.timescale}
+		delay := float64(track.origin)/float64(track.timescale) - earliest
+		playback := float64(track.duration)/float64(track.timescale) + emptyEditOffsetSec(trak, targetMovieTS) + delay
+		if i == 0 {
+			expect.videoDurSec = playback
+		} else {
+			expect.audioDurSec = playback
+		}
 		if i > 0 {
 			init.Moov.AddChild(trak)
 			init.Moov.Mvex.AddChild(track.file.Init.Moov.Mvex.Trexs[0])
@@ -350,7 +363,14 @@ func MuxDASHFilesContext(ctx context.Context, videoPath, audioPath, outPath stri
 		_ = os.Remove(combinedPath)
 		return MuxTrackSummary{}, err
 	}
-	return writeProgressiveDisk(ctx, combined, combinedPath, outPath, expect)
+	summary, err := writeProgressiveDisk(ctx, combined, combinedPath, outPath, expect)
+	if err == nil {
+		summary.SourceVideoDurSec = video.actualSec
+		if expect.hasAudio {
+			summary.SourceAudioDurSec = tracks[1].actualSec
+		}
+	}
+	return summary, err
 }
 
 func readDiskTrack(ctx context.Context, path, handler string, id uint32) (*diskTrack, error) {
@@ -395,6 +415,7 @@ func readDiskTrack(ctx context.Context, path, handler string, id uint32) (*diskT
 	trex := file.Init.Moov.Mvex.Trexs[0]
 	var previousEnd uint64
 	var sampleDurSum uint64
+	var previousHeader *mp4.MfhdBox
 	for _, segment := range file.Segments {
 		for _, fragment := range segment.Fragments {
 			if fragment.Moof == nil || fragment.Mdat == nil || len(fragment.Moof.Trafs) != 1 {
@@ -405,6 +426,11 @@ func readDiskTrack(ctx context.Context, path, handler string, id uint32) (*diskT
 				return fail(&MP4ValidationError{Reason: fmt.Sprintf("DASH %s片段缺少轨道或解码时间", label)})
 			}
 			dts := traf.Tfdt.BaseMediaDecodeTime()
+			header := fragment.Moof.Mfhd
+			if dts > previousEnd && previousHeader != nil && header != nil && uint64(header.SequenceNumber) > uint64(previousHeader.SequenceNumber)+1 {
+				return fail(&MP4ValidationError{Reason: fmt.Sprintf("DASH %s源流疑似片段缺失：时间戳不连续且片段序号从 %d 跳至 %d", label, previousHeader.SequenceNumber, header.SequenceNumber)})
+			}
+			previousHeader = header
 			base := fragment.Moof.StartPos
 			if traf.Tfhd.HasBaseDataOffset() {
 				base = traf.Tfhd.BaseDataOffset
@@ -457,9 +483,13 @@ func readDiskTrack(ctx context.Context, path, handler string, id uint32) (*diskT
 		movieTS = file.Init.Moov.Mvhd.Timescale
 	}
 	emptyOffsetSec := emptyEditOffsetSec(track, movieTS)
+	sampleSumConfirmed := false
 	for _, decl := range declaredDurs {
 		tol := durationTolerance(decl.sec)
 		diff := math.Abs(decl.sec - actualSampleSec)
+		if !decl.presentation && diff <= muxSourceTrackToleranceSec {
+			sampleSumConfirmed = true
+		}
 		if decl.presentation && emptyOffsetSec > 0 {
 			if altDiff := math.Abs(decl.sec - (actualSampleSec + emptyOffsetSec)); altDiff < diff {
 				diff = altDiff
@@ -471,6 +501,11 @@ func readDiskTrack(ctx context.Context, path, handler string, id uint32) (*diskT
 					label, decl.box, decl.sec, actualSampleSec, diff, tol),
 			})
 		}
+	}
+	// Padding can hide multiple missing fragments. Require independent media
+	// duration evidence for the cumulative gap, even for small individual gaps.
+	if spanSec-actualSampleSec > muxSourceTrackToleranceSec && !sampleSumConfirmed {
+		return fail(&MP4ValidationError{Reason: fmt.Sprintf("DASH %s源流疑似片段缺失：时间戳累计间隔 %.3f 秒，缺少匹配样本总时长的媒体声明", label, spanSec-actualSampleSec)})
 	}
 	result.actualSec = actualSampleSec
 	result.hasDeclaredDuration = len(declaredDurs) > 0
@@ -521,7 +556,7 @@ func writeProgressiveDisk(ctx context.Context, source *os.File, sourcePath, outP
 	if err := out.Close(); err != nil {
 		return MuxTrackSummary{}, err
 	}
-	if err := addProgressiveEdits(ctx, out.Name()); err != nil {
+	if err := addProgressiveEdits(ctx, out.Name(), expect); err != nil {
 		return MuxTrackSummary{}, err
 	}
 	summary, err := InspectMP4FileContext(ctx, out.Name())
@@ -532,8 +567,6 @@ func writeProgressiveDisk(ctx context.Context, source *os.File, sourcePath, outP
 		return summary, err
 	}
 	if expect != nil {
-		summary.SourceVideoDurSec = expect.videoDurSec
-		summary.SourceAudioDurSec = expect.audioDurSec
 		summary.ShortAudioVerified = expect.allowShortAudio
 	}
 	if err := os.Rename(out.Name(), outPath); err != nil {
@@ -542,9 +575,30 @@ func writeProgressiveDisk(ctx context.Context, source *os.File, sourcePath, outP
 	return summary, nil
 }
 
+// Check the decoded sample table independently of edits, which can hide lost samples.
+func validateDASHSampleTables(moov *mp4.MoovBox, tables map[string]dashSampleTable) error {
+	for _, trak := range moov.Traks {
+		m := trak.Mdia
+		if m == nil || m.Hdlr == nil || m.Mdhd == nil || m.Minf == nil || m.Minf.Stbl == nil || m.Minf.Stbl.Stts == nil {
+			return &MP4ValidationError{Reason: "合并后的 MP4 缺少轨道样本时间表"}
+		}
+		want := tables[m.Hdlr.HandlerType]
+		stts := m.Minf.Stbl.Stts
+		var count, ticks uint64
+		for i, n := range stts.SampleCount {
+			count += uint64(n)
+			ticks += uint64(n) * uint64(stts.SampleTimeDelta[i])
+		}
+		if count != uint64(want.count) || ticks != want.ticks || m.Mdhd.Timescale != want.timescale {
+			return &MP4ValidationError{Reason: fmt.Sprintf("合并后的 MP4 %s 轨样本数或解码时长与源流不一致", m.Hdlr.HandlerType)}
+		}
+	}
+	return nil
+}
+
 // Keep required edit lists while moving only metadata. Use co64 for offsets so
 // growing moov can never wrap a 32-bit chunk offset near the 4 GiB boundary.
-func addProgressiveEdits(ctx context.Context, path string) error {
+func addProgressiveEdits(ctx context.Context, path string, expect *dashMuxExpectation) error {
 	source, err := os.Open(path)
 	if err != nil {
 		return err
@@ -558,6 +612,12 @@ func addProgressiveEdits(ctx context.Context, path string) error {
 	if file.Moov == nil || file.Mdat == nil {
 		_ = source.Close()
 		return &MP4ValidationError{Reason: "合并后缺少 moov 或 mdat 结构"}
+	}
+	if expect != nil {
+		if err := validateDASHSampleTables(file.Moov, expect.tables); err != nil {
+			_ = source.Close()
+			return err
+		}
 	}
 	oldSize := file.Moov.Size()
 	needsRewrite := false
@@ -935,7 +995,7 @@ func DefragmentAudioM4SContext(ctx context.Context, srcPath, outPath string) (Mu
 	if err := closeSource(); err != nil {
 		return MuxTrackSummary{}, err
 	}
-	if err := addProgressiveEdits(ctx, tmpPath); err != nil {
+	if err := addProgressiveEdits(ctx, tmpPath, nil); err != nil {
 		return MuxTrackSummary{}, err
 	}
 	summary, err := InspectMP4FileContext(ctx, tmpPath)

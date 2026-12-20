@@ -276,6 +276,8 @@ type CacheService interface {
 // FeedService defines home feed pagination and anchor persistence operations.
 type FeedService interface {
 	QueryFeed(filter library.FeedFilter) ([]library.FeedEntry, error)
+	KeepTextOnly(plan library.DeletePlan) error
+	RestoreAutoCache(key string) error
 	FeedPage(req library.FeedPageRequest) (library.FeedPageResult, error)
 	Anchor() uistate.FeedAnchor
 	SaveAnchor(anchor uistate.FeedAnchor) error

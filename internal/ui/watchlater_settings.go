@@ -24,14 +24,6 @@ var (
 		{"720", "12 小时"},
 		{"1440", "24 小时"},
 	}
-	watchLaterSoftLimitChoices = []settingChoice{
-		{"0", "不限制"},
-		{"10", "10 GB"},
-		{"20", "20 GB（推荐）"},
-		{"50", "50 GB"},
-		{"100", "100 GB"},
-		{"200", "200 GB"},
-	}
 )
 
 // renderUserWatchLaterHintPill renders a subtle, zero-network offline pill on
@@ -150,20 +142,6 @@ func (a *App) renderWatchLaterSettings(c *ui.Context) {
 		) {
 			if v, err := strconv.Atoi(xSyncMinStr); err == nil {
 				wl.XAutoSyncIntervalMin = v
-				a.saveWatchLaterSettings()
-			}
-		}
-
-		softLimitStr := strconv.Itoa(wl.SoftLimitGB)
-		if settingChoiceRow(c,
-			"独立缓存空间软上限",
-			"达到上限后仅暂停自动缓存并温和提醒，绝不静默删除任何已有缓存或孤本。",
-			"选择稍后再看软上限",
-			&softLimitStr,
-			watchLaterSoftLimitChoices,
-		) {
-			if v, err := strconv.Atoi(softLimitStr); err == nil {
-				wl.SoftLimitGB = v
 				a.saveWatchLaterSettings()
 			}
 		}

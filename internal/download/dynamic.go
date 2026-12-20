@@ -296,7 +296,7 @@ func (m *Manager) executeDynamicTask(ctx context.Context, t *Task) (result error
 	}
 
 	for _, v := range dyn.Videos {
-		if v.BVID == "" || !t.CacheLinkedVideos {
+		if v.BVID == "" || !t.CacheLinkedVideos || m.skipTextMedia(library.CanonicalItemKey("bilibili", "video", v.BVID)) {
 			continue
 		}
 		if err := ctx.Err(); err != nil {
@@ -929,7 +929,7 @@ func (m *Manager) executeBilibiliDynamicStaged(
 
 	preserveCompleteDynamic := !isConflict && !forceOverwrite && previous.Status == "complete"
 	for _, v := range dyn.Videos {
-		if v.BVID == "" || !t.CacheLinkedVideos {
+		if v.BVID == "" || !t.CacheLinkedVideos || m.skipTextMedia(library.CanonicalItemKey("bilibili", "video", v.BVID)) {
 			continue
 		}
 		if err := ctx.Err(); err != nil {

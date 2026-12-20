@@ -1013,9 +1013,6 @@ func (a *App) renderStorageSettings(c *ui.Context) {
 			// Independent Watch-Later cache directory & disk usage summary (DEC-109, docs/ui.md §3.13)
 			wlStats := a.WatchLater.Stats
 			wlUsage := fmt.Sprintf("稍后再看独立存储（%d 条 · %s", wlStats.TotalActive, FormatBytes(wlStats.TotalBytes))
-			if wlStats.SoftLimitGB > 0 {
-				wlUsage += fmt.Sprintf(" / 软上限 %d GB", wlStats.SoftLimitGB)
-			}
 			wlUsage += "）"
 			wlDirText := firstNonEmptyStrUI(wlStats.Dir, "默认：<缓存目录>/watchlater")
 			ui.Row(c).Label("存储稍后再看独立空间行").FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(8).ClipX().Children(func() {

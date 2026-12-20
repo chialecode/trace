@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"slices"
 	"sort"
@@ -749,6 +750,15 @@ func mergeDirLists(a, b []string) []string {
 }
 
 func (s *Store) deleteBatchWithPlan(itemKeys []string, deleteFiles bool) (DeletePlan, error) {
+	return s.deleteChecked(itemKeys, deleteFiles, nil, nil)
+}
+
+// DeleteAfterSnapshot rejects changes since confirmation or the text copy.
+func (s *Store) DeleteAfterSnapshot(expected DeletePlan, snapshot ItemMetadata) (DeletePlan, error) {
+	return s.deleteChecked([]string{snapshot.ItemKey}, true, &expected, &snapshot)
+}
+
+func (s *Store) deleteChecked(itemKeys []string, deleteFiles bool, expected *DeletePlan, snapshot *ItemMetadata) (DeletePlan, error) {
 	// Acquire per-itemDir locks in sorted order strictly BEFORE s.mu.Lock() so
 	// Delete never races with an in-flight saveItem writing item.json on disk.
 	var (
@@ -783,6 +793,11 @@ func (s *Store) deleteBatchWithPlan(itemKeys []string, deleteFiles bool) (Delete
 			s.mu.Unlock()
 			unlockDirs()
 			continue
+		}
+		if expected != nil && (!slices.Equal(plan.ItemKeys, expected.ItemKeys) || !slices.Equal(plan.RegisteredFiles, expected.RegisteredFiles) || !reflect.DeepEqual(itemsToDelete[0], *snapshot)) {
+			s.mu.Unlock()
+			unlockDirs()
+			return DeletePlan{}, fmt.Errorf("条目已变化，请刷新后重新确认")
 		}
 		resPlan, committed, delErr = s.executeDeleteBatchLocked(plan, itemsToDelete, deleteFiles)
 		deletedItems = itemsToDelete

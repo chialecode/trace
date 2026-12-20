@@ -222,8 +222,6 @@ type WatchLaterStatsDTO struct {
 	FailedCount             int            `json:"failedCount"`
 	LibraryRefCount         int            `json:"libraryRefCount"`
 	TotalBytes              int64          `json:"totalBytes"`
-	SoftLimitGB             int            `json:"softLimitGb"`
-	SoftLimitReached        bool           `json:"softLimitReached"`
 	Dir                     string         `json:"dir,omitempty"`
 	BySite                  map[string]int `json:"bySite,omitempty"`
 }
@@ -259,7 +257,6 @@ type WatchLaterSyncSiteResult struct {
 	DisappearedCount          int    `json:"disappearedCount,omitempty"`
 	SkippedDismissedCount     int    `json:"skippedDismissedCount,omitempty"`
 	StoppedEarly              bool   `json:"stoppedEarly,omitempty"`
-	SoftLimitPaused           bool   `json:"softLimitPaused,omitempty"`
 	Error                     string `json:"error,omitempty"`
 }
 

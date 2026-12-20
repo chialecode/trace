@@ -130,6 +130,11 @@ func (a *App) renderHomeRoute(c *ui.Context) {
 
 	if len(a.FeedItems) == 0 {
 		ui.Column(c).Grow(1).FillWidth().Padding(48, 24).AlignItems(ui.Center).Gap(12).ClipX().Children(func() {
+			if a.homeDates.active() {
+				ui.Text(c, "所选日期内没有缓存内容").FontSize(16).TextColor(ColorTextMain)
+				ui.Text(c, a.homeDates.label()).FontSize(13).TextColor(ColorTextMuted)
+				return
+			}
 			if a.HomeActorFilter != nil {
 				ui.Text(c, "该订阅下还没有本机已缓存的内容").FontSize(17).FontWeight(600).TextColor(ColorTextMain).SingleLine()
 				if OutlinePillButton(c, "返回主时间线", "空状态返回主页时间线").Clicked() {

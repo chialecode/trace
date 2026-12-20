@@ -29,7 +29,9 @@ type synthDeclaredDurOpts struct {
 	sidxSec        float64
 	addZeroLenElst bool
 	movieTimescale uint32
-	dropMiddleGap  bool
+	gaps           []float64
+	skipSequence   bool
+	startSec       float64
 }
 
 func buildSynthVideoM4SWithHeaders(t *testing.T, frameCount, fps int, opts synthDeclaredDurOpts) []byte {
@@ -102,54 +104,27 @@ func buildSynthVideoM4SWithHeaders(t *testing.T, frameCount, fps int, opts synth
 	}
 
 	syncFlags := mp4.SampleFlags{SampleDependsOn: 2}.Encode()
-	if opts.dropMiddleGap && frameCount >= 4 {
-		half := frameCount / 2
-		frag1, err := mp4.CreateFragment(1, 1)
-		if err != nil {
-			t.Fatalf("CreateFragment 1: %v", err)
+	dts := uint64(math.Round(opts.startSec * float64(trackTS)))
+	fragments := len(opts.gaps) + 1
+	for part := 0; part < fragments; part++ {
+		seq := uint32(part + 1)
+		if part > 0 {
+			dts += uint64(math.Round(opts.gaps[part-1] * float64(trackTS)))
+			if opts.skipSequence {
+				seq++
+			}
 		}
-		for i := 0; i < half; i++ {
-			frag1.AddFullSample(mp4.FullSample{
+		frag, err := mp4.CreateFragment(seq, 1)
+		testutil.NoError(t, err)
+		for i := part * frameCount / fragments; i < (part+1)*frameCount/fragments; i++ {
+			frag.AddFullSample(mp4.FullSample{
 				Sample:     mp4.Sample{Flags: syncFlags, Dur: sampleDur, Size: uint32(len(sampleData))},
-				DecodeTime: uint64(i) * uint64(sampleDur),
+				DecodeTime: dts,
 				Data:       sampleData,
 			})
+			dts += uint64(sampleDur)
 		}
-		if err := frag1.Encode(&buf); err != nil {
-			t.Fatalf("encode frag1: %v", err)
-		}
-		// Jump forward by 6 seconds to simulate dropped middle fragments.
-		gapBase := uint64(half)*uint64(sampleDur) + 6*uint64(trackTS)
-		frag2, err := mp4.CreateFragment(2, 1)
-		if err != nil {
-			t.Fatalf("CreateFragment 2: %v", err)
-		}
-		for i := 0; i < frameCount-half; i++ {
-			frag2.AddFullSample(mp4.FullSample{
-				Sample:     mp4.Sample{Flags: syncFlags, Dur: sampleDur, Size: uint32(len(sampleData))},
-				DecodeTime: gapBase + uint64(i)*uint64(sampleDur),
-				Data:       sampleData,
-			})
-		}
-		if err := frag2.Encode(&buf); err != nil {
-			t.Fatalf("encode frag2: %v", err)
-		}
-		return buf.Bytes()
-	}
-
-	frag, err := mp4.CreateFragment(1, 1)
-	if err != nil {
-		t.Fatalf("CreateFragment: %v", err)
-	}
-	for i := 0; i < frameCount; i++ {
-		frag.AddFullSample(mp4.FullSample{
-			Sample:     mp4.Sample{Flags: syncFlags, Dur: sampleDur, Size: uint32(len(sampleData))},
-			DecodeTime: uint64(i) * uint64(sampleDur),
-			Data:       sampleData,
-		})
-	}
-	if err := frag.Encode(&buf); err != nil {
-		t.Fatalf("encode video frag: %v", err)
+		testutil.NoError(t, frag.Encode(&buf))
 	}
 	return buf.Bytes()
 }
@@ -248,6 +223,32 @@ func assertSchemaChangedMP4Err(t *testing.T, err error, wantSubstrings ...string
 		if !strings.Contains(msg, sub) {
 			t.Errorf("error %q missing expected detail %q", msg, sub)
 		}
+	}
+}
+
+func TestMuxDASHFragmentTimeline(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	src := filepath.Join(dir, "video.m4s")
+	data := buildSynthVideoM4SWithHeaders(t, 90377, 50, synthDeclaredDurOpts{gaps: []float64{.82}, mvhdSec: 1808.36, sidxSec: 1807.54})
+	testutil.NoError(t, os.WriteFile(src, data, 0o600))
+	got, err := MuxDASHFiles(src, "", filepath.Join(dir, "output.mp4"))
+	testutil.NoError(t, err)
+	if math.Abs(got.SourceVideoDurSec-1807.54) > .001 || math.Abs(got.VideoDurSec-1808.36) > .001 {
+		t.Fatalf("unexpected sample or playback duration: %+v", got)
+	}
+}
+
+func TestMuxDASHDelayedVideoStart(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	video, audio := filepath.Join(dir, "v.m4s"), filepath.Join(dir, "a.m4s")
+	testutil.NoError(t, os.WriteFile(video, buildSynthVideoM4SWithHeaders(t, 300, 30, synthDeclaredDurOpts{startSec: .82}), 0o600))
+	testutil.NoError(t, os.WriteFile(audio, buildSynthAudioM4SWithHeaders(t, 507, synthDeclaredDurOpts{}), 0o600))
+	got, err := MuxDASHFiles(video, audio, filepath.Join(dir, "out.mp4"))
+	testutil.NoError(t, err)
+	if math.Abs(got.VideoDurSec-10.82) > .001 || got.SourceVideoDurSec != 10 {
+		t.Fatalf("lost alignment delay: %+v", got)
 	}
 }
 
@@ -371,8 +372,23 @@ func TestMuxDASHRejectsTruncatedHeaderMismatchLongerAudioAndHeaderlessShortAudio
 			wantSubs: []string{"音频长于视频", "4.0", "10.0", "6.0", "2.0"},
 		},
 		{
+			name:     "unconfirmed_cumulative_gaps_rejected",
+			vBytes:   buildSynthVideoM4SWithHeaders(t, 276, 30, synthDeclaredDurOpts{gaps: []float64{.4, .4}, sidxSec: 10}),
+			aBytes:   buildSynthAudioM4SWithHeaders(t, 469, synthDeclaredDurOpts{mvhdSec: audio10s}),
+			wantSubs: []string{"片段缺失", "0.800"},
+		}, {
+			name:     "missing_sequence_despite_matching_remaining_index",
+			vBytes:   buildSynthVideoM4SWithHeaders(t, 276, 30, synthDeclaredDurOpts{gaps: []float64{.8}, skipSequence: true, sidxSec: 9.2}),
+			aBytes:   buildSynthAudioM4SWithHeaders(t, 469, synthDeclaredDurOpts{mvhdSec: audio10s}),
+			wantSubs: []string{"片段缺失", "序号"},
+		}, {
+			name:     "unconfirmed_gap_rejected",
+			vBytes:   buildSynthVideoM4SWithHeaders(t, 300, 30, synthDeclaredDurOpts{gaps: []float64{.82}, sidxSec: 10.82}),
+			aBytes:   buildSynthAudioM4SWithHeaders(t, 469, synthDeclaredDurOpts{mvhdSec: audio10s}),
+			wantSubs: []string{"片段缺失", "0.820"},
+		}, {
 			name:     "video_missing_middle_fragments_gap_rejected",
-			vBytes:   buildSynthVideoM4SWithHeaders(t, 120, 30, synthDeclaredDurOpts{dropMiddleGap: true}),
+			vBytes:   buildSynthVideoM4SWithHeaders(t, 120, 30, synthDeclaredDurOpts{gaps: []float64{6}}),
 			aBytes:   buildSynthAudioM4SWithHeaders(t, 469, synthDeclaredDurOpts{mvhdSec: audio10s}),
 			wantSubs: []string{"片段缺失", "10.0", "4.0", "6.0", "2.0"},
 		},

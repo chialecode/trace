@@ -1123,6 +1123,9 @@ func (b *Backend) FeedPage(req library.FeedPageRequest) (library.FeedPageResult,
 	if err := b.requireAnyLogin(); err != nil {
 		return library.FeedPageResult{}, err
 	}
+	if req.TextOnly {
+		return b.subs.TextPage(req)
+	}
 	return b.lib.FeedPage(req)
 }
 

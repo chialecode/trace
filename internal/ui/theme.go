@@ -16,25 +16,25 @@ import (
 // TRACE_UI_ACCENT=green previews the green accent.
 var (
 	ColorBgMain       = ui.Hex("#ffffff") // content
-	ColorBgPanel      = ui.Hex("#f7f7f7") // icon rail and context panel
-	ColorBgSecondary  = ui.Hex("#f4f4f4") // placeholders, small notices and chips on white
+	ColorBgPanel      = ui.Hex("#f8f8fa") // icon rail and context panel
+	ColorBgSecondary  = ui.Hex("#f3f5f8") // placeholders, small notices and chips on white
 	ColorBgRail       = ColorBgPanel
-	ColorHover        = ui.RGBA(38, 38, 38, 0.06)
-	ColorPressed      = ui.RGBA(38, 38, 38, 0.10)
-	ColorTextMain     = ui.Hex("#262626")
-	ColorTextMuted    = ui.Hex("#6b6b6b") // 4.9:1 on the panel gray, 5.3:1 on white
-	ColorTextFaint    = ui.Hex("#a3a3a3")
-	ColorBorder       = ui.Hex("#ececec")
-	ColorBorderStrong = ui.Hex("#dcdcdc")
+	ColorHover        = ui.RGBA(44, 56, 74, 0.055)
+	ColorPressed      = ui.RGBA(44, 56, 74, 0.10)
+	ColorTextMain     = ui.Hex("#272b31")
+	ColorTextMuted    = ui.Hex("#646b75")
+	ColorTextFaint    = ui.Hex("#9098a4")
+	ColorBorder       = ui.Hex("#e9ebef")
+	ColorBorderStrong = ui.Hex("#d8dce3")
 
-	ColorAccent      = ui.Hex("#1a73e8")
-	ColorAccentHover = ui.Hex("#1765cc")
-	ColorAccentPress = ui.Hex("#1557b0")
-	ColorAccentBg    = ui.Hex("#e8f0fe")
+	ColorAccent      = ui.Hex("#146ae0")
+	ColorAccentHover = ui.Hex("#115dca")
+	ColorAccentPress = ui.Hex("#104fab")
+	ColorAccentBg    = ui.Hex("#edf4ff")
 
-	ColorInfoBlue      = ui.Hex("#1a73e8")
-	ColorInfoBlueHover = ui.Hex("#1765cc")
-	ColorInfoBlueBg    = ui.Hex("#e8f0fe")
+	ColorInfoBlue      = ui.Hex("#146ae0")
+	ColorInfoBlueHover = ui.Hex("#115dca")
+	ColorInfoBlueBg    = ui.Hex("#edf4ff")
 	ColorDotGreen      = ui.Hex("#2aae5b")
 	ColorDotYellow     = ui.Hex("#f3a115")
 	ColorDotRed        = ui.Hex("#d91f37")
@@ -88,14 +88,14 @@ func UseAccent(name string) {
 	if name == "green" {
 		ColorAccent, ColorAccentHover, ColorAccentPress, ColorAccentBg = ui.Hex("#0a8754"), ui.Hex("#08744a"), ui.Hex("#066340"), ui.Hex("#e6f4ec")
 	} else {
-		ColorAccent, ColorAccentHover, ColorAccentPress, ColorAccentBg = ui.Hex("#1a73e8"), ui.Hex("#1765cc"), ui.Hex("#1557b0"), ui.Hex("#e8f0fe")
+		ColorAccent, ColorAccentHover, ColorAccentPress, ColorAccentBg = ui.Hex("#146ae0"), ui.Hex("#115dca"), ui.Hex("#104fab"), ui.Hex("#edf4ff")
 	}
 	cachedTheme = nil
 }
 
 // AvatarPalette provides deterministic, high-contrast background colors for creator/account avatars.
 var AvatarPalette = []ui.Color{
-	ui.Hex("#1a73e8"),
+	ui.Hex("#146ae0"),
 	ui.Hex("#0d9488"),
 	ui.Hex("#4f46e5"),
 	ui.Hex("#d97706"),
@@ -134,7 +134,7 @@ func TraceTheme() *ui.Theme {
 	t.Focus = ColorAccent.Alpha(0.50)
 	t.FocusRingWidth = 2
 	t.FocusRingOffset = 1
-	t.Scrollbar = ui.RGBA(38, 38, 38, 0.24)
+	t.Scrollbar = ui.RGBA(44, 56, 74, 0.24)
 	t.Radius = 8
 	t.Spacing = 4
 	t.FontSize = 14

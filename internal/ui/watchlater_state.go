@@ -92,6 +92,7 @@ type WatchLaterUIState struct {
 	HeaderMenuOpen    bool
 	ListState         *ui.ListState
 	AuthorsListState  *ui.ListState
+	ProgressTab       string
 	ProgressListState *ui.ListState
 
 	// Dedicated Watch-Later caching progress view ("缓存中 / 失败") state.

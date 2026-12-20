@@ -159,6 +159,9 @@ func (a *App) renderDeleteConfirmOverlay(c *ui.Context, w, h float32) {
 			targetCount = 1
 		}
 		title := "删除缓存确认"
+		if a.DeleteConfirm.TextOnly {
+			title = "仅保留文字和元信息"
+		}
 		subtitle := fmt.Sprintf("%s：%s", itemKindLabel(a.DeleteConfirm.Item.Kind), deleteConfirmTitle(a.DeleteConfirm.Item))
 		if isBatch {
 			title = "批量删除缓存确认"
@@ -194,24 +197,41 @@ func (a *App) renderDeleteConfirmOverlay(c *ui.Context, w, h float32) {
 			})
 		}
 
-		ui.Row(c).
-			FillWidth().
-			Padding(10, 12).
-			Radius(10).
-			Background(ColorBgMain).
-			Border(1, ColorBorder).
-			AlignItems(ui.Center).
-			Justify(ui.SpaceBetween).
-			Children(func() {
-				ui.Text(c, "同时删除磁盘上的 TRACE 缓存文件").FontSize(13).FontWeight(600).TextColor(ColorTextMain).SingleLine()
-				ui.Switch(c, &a.DeleteConfirm.DeleteFiles).Label("同时删除磁盘文件开关")
-			})
+		if a.DeleteConfirm.TextOnly {
+			ui.Text(c, "删除本条已缓存的媒体并停止自动下载。可在订阅内容的「仅文字」中查看和恢复规则。已删除的文件无法撤销。").FontSize(13).MaxLines(4)
+		} else {
+			ui.Row(c).
+				FillWidth().
+				Padding(10, 12).
+				Radius(10).
+				Background(ColorBgMain).
+				Border(1, ColorBorder).
+				AlignItems(ui.Center).
+				Justify(ui.SpaceBetween).
+				Children(func() {
+					ui.Text(c, "同时删除磁盘上的 TRACE 缓存文件").FontSize(13).FontWeight(600).TextColor(ColorTextMain).SingleLine()
+					ui.Switch(c, &a.DeleteConfirm.DeleteFiles).Label("同时删除磁盘文件开关")
+				})
+		}
 
 		ui.Row(c).FillWidth().Justify(ui.End).Gap(8).Children(func() {
 			if OutlinePillButton(c, "取消", "取消删除").Clicked() {
 				a.DeleteConfirm.Open = false
 			}
 			if AccentPillButton(c, "确认删除", "确认删除").Clicked() {
+				if a.DeleteConfirm.TextOnly {
+					a.DeleteConfirm.Open = false
+					if err := a.backend.KeepTextOnly(a.DeleteConfirm.Plan); err != nil {
+						a.showError(err)
+					} else {
+						a.notifyInfo("已移至仅文字")
+					}
+					a.homeFilterViews = nil
+					a.FeedItems = nil
+					a.subFeedDirty = true
+					a.RefreshData()
+					return
+				}
 				if isBatch {
 					keys := append([]string(nil), a.DeleteConfirm.TargetKeys...)
 					plan, err := a.backend.DeleteLibraryItems(keys, a.DeleteConfirm.DeleteFiles)

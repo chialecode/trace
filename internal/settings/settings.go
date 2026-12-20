@@ -82,7 +82,6 @@ type WatchLaterSettings struct {
 	Dir                  string `json:"dir,omitempty"`
 	AutoSyncIntervalMin  int    `json:"autoSyncIntervalMin,omitempty"`
 	XAutoSyncIntervalMin int    `json:"xAutoSyncIntervalMin,omitempty"`
-	SoftLimitGB          int    `json:"softLimitGb,omitempty"`
 	// AutoMarkDoneAt90 is a deprecated legacy field retained as optional for
 	// settings.json v1 backward compatibility; Watch Later no longer auto-marks
 	// items as done.
@@ -279,7 +278,6 @@ func Default(defaultCacheDir string) Settings {
 			Dir:                  "",
 			AutoSyncIntervalMin:  60,
 			XAutoSyncIntervalMin: 360,
-			SoftLimitGB:          20,
 			AutoMarkDoneAt90:     false,
 			Sites: WatchLaterSiteSettings{
 				Bilibili: true,
@@ -618,9 +616,6 @@ func Normalize(s Settings, defaultCacheDir string) (Settings, error) {
 	}
 	if s.WatchLater.XAutoSyncIntervalMin < 60 || s.WatchLater.XAutoSyncIntervalMin > 1440 {
 		return s, fmt.Errorf("settings: watchLater.xAutoSyncIntervalMin must be between 60 and 1440, got %d", s.WatchLater.XAutoSyncIntervalMin)
-	}
-	if s.WatchLater.SoftLimitGB < 0 || s.WatchLater.SoftLimitGB > 10000 {
-		return s, fmt.Errorf("settings: watchLater.softLimitGb must be between 0 and 10000, got %d", s.WatchLater.SoftLimitGB)
 	}
 	// Deprecated: Watch Later no longer auto-marks items as done; clear so fresh saves omit it.
 	s.WatchLater.AutoMarkDoneAt90 = false

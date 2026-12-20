@@ -259,6 +259,10 @@ func (s *Store) ListItems(filter FeedFilter) ([]ItemMetadata, error) {
 		clauses = append(clauses, notSyntheticLocalSQL)
 		clauses = append(clauses, pausedAutoRecheckActiveSQL())
 	}
+	if filter.UntilPubTs != 0 {
+		clauses = append(clauses, "pub_ts < ?")
+		args = append(args, filter.UntilPubTs)
+	}
 	if filter.SincePubTs > 0 {
 		clauses = append(clauses, "pub_ts >= ?")
 		args = append(args, filter.SincePubTs)
@@ -271,10 +275,27 @@ func (s *Store) ListItems(filter FeedFilter) ([]ItemMetadata, error) {
 	}
 
 	query := `SELECT json_data, item_dir, status, total_bytes, upgrade_available, upgrade_hint FROM library_items`
+	if filter.Sort == "file_size" {
+		// Paginate files, retaining the full manifest for playback and item actions.
+		query = `SELECT json_data,item_dir,status,total_bytes,upgrade_available,upgrade_hint,media.value ->> '$.path'
+ FROM library_items JOIN json_each(CASE WHEN json_valid(json_data) THEN json_data END,'$.media') media`
+		roles := "'image','video','live_segment'"
+		switch filter.Kind {
+		case "image":
+			roles = "'image'"
+		case "video", "live":
+			roles = "'video','live_segment'"
+		}
+		clauses = append(clauses, "media.value ->> '$.role' IN ("+roles+")")
+	}
 	if len(clauses) > 0 {
 		query += " WHERE " + strings.Join(clauses, " AND ")
 	}
-	if strings.EqualFold(filter.Sort, "cached_at") {
+	if filter.Sort == "file_size" {
+		query += " ORDER BY CAST(media.value ->> '$.bytes' AS INTEGER) DESC, pub_ts DESC, item_key DESC, media.key"
+	} else if filter.Sort == "size" {
+		query += " ORDER BY total_bytes DESC, pub_ts DESC, item_key DESC"
+	} else if strings.EqualFold(filter.Sort, "cached_at") {
 		query += " ORDER BY cached_at DESC, item_key DESC"
 	} else if strings.EqualFold(filter.Sort, "oldest") {
 		query += " ORDER BY pub_ts ASC, item_key ASC"
@@ -294,7 +315,7 @@ func (s *Store) ListItems(filter FeedFilter) ([]ItemMetadata, error) {
 		s.mu.RUnlock()
 		return nil, err
 	}
-	rawRows, scanErr := scanRawItemRows(rows)
+	rawRows, scanErr := scanGridRows(rows, filter.Sort == "file_size")
 	_ = rows.Close()
 	s.mu.RUnlock()
 	if scanErr != nil {
@@ -314,6 +335,7 @@ func (s *Store) ListItems(filter FeedFilter) ([]ItemMetadata, error) {
 			if filter.PausedAutoRecheckOnly && (meta.IsArchivedSnapshot() || meta.IsSyntheticLocal() || !IsAutoRecheckSkipped(meta)) {
 				continue
 			}
+			meta.GridFile = rawRows[i].gridFile
 			out = append(out, meta)
 		}
 	}
@@ -659,6 +681,21 @@ func (s *Store) FeedPage(req FeedPageRequest) (FeedPageResult, error) {
 func feedPageClauses(req FeedPageRequest) ([]string, []any) {
 	clauses := []string{"NOT (f.kind = 'video' AND EXISTS (SELECT 1 FROM item_refs r WHERE r.to_key = f.feed_key))"}
 	var args []any
+	if req.Since != 0 {
+		clauses = append(clauses, "f.pub_ts >= ?")
+		args = append(args, req.Since)
+	}
+	if req.Until != 0 {
+		clauses = append(clauses, "f.pub_ts < ?")
+		args = append(args, req.Until)
+	}
+	if req.WeiboType != "" {
+		predicate := forwardContentSQL
+		if req.WeiboType == "original" {
+			predicate = "NOT " + predicate
+		}
+		clauses = append(clauses, "f.site='weibo' AND EXISTS (SELECT 1 FROM library_items WHERE item_key=f.item_key AND "+predicate+")")
+	}
 	if req.CachedOnly {
 		clauses = append(clauses, "f.cached = 1")
 	}

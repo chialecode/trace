@@ -167,7 +167,7 @@ func (a *App) stepHomeRestore(c *ui.Context, first, last int) bool {
 // row and the list as the last frame laid them out, and saves it once the
 // list stays still for homePositionSaveDelay.
 func (a *App) noteHomePosition(c *ui.Context, first int, rowTop, listTop float32, ok bool) {
-	if !ok || a.HomeActorFilter != nil || a.homeRestorePhase != homeRestoreNone || first < 0 || first >= len(a.FeedItems) {
+	if a.homeDates.active() || !ok || a.HomeActorFilter != nil || a.homeRestorePhase != homeRestoreNone || first < 0 || first >= len(a.FeedItems) {
 		return
 	}
 	entry := a.FeedItems[first]

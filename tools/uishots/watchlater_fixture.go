@@ -359,7 +359,6 @@ func buildWatchLaterShotFixture(env *fixtureEnv) watchLaterFixture {
 			FailedCount:             1,
 			LibraryRefCount:         1,
 			TotalBytes:              902 << 20,
-			SoftLimitGB:             20,
 			Dir:                     "",
 		},
 		tasksSnapshot: service.WatchLaterTasksSnapshot{
@@ -614,11 +613,10 @@ func watchLaterShotScenes(env *fixtureEnv, app *ui.App) []sceneSpec {
 				"稍后再看调度让步提示",
 				"全部重试失败的稍后再看",
 				"刷新稍后再看缓存进度",
-				"稍后再看正在缓存分组标题",
-				"稍后再看失败分组标题",
+				"稍后再看子标签：进行中",
+				"稍后再看子标签：失败下载",
 				"稍后再看活跃任务卡片：dl-wl-shot-1",
 				"稍后再看活跃任务卡片：dl-wl-shot-2",
-				"稍后再看失败任务卡片：dl-wl-shot-3",
 				"稍后再看缓存进度列表",
 			},
 			PanelRequiredLabels: []string{
@@ -645,11 +643,10 @@ func watchLaterShotScenes(env *fixtureEnv, app *ui.App) []sceneSpec {
 				"稍后再看条目列表",
 			},
 			RequiredTexts: []string{
-				"下载中 1 · 排队中 0 · 已暂停 1 · 失败/部分完成 1",
+				"下载中 1 · 排队中 0 · 已暂停 1", "进行中（2）", "失败下载（1）",
 				"抖音正在录制直播，这些站点的稍后再看自动缓存已让步",
 				"42% · 128 MB / 304 MB · 4.2 MB/s · 分片 120/616",
 				"已暂停",
-				"源站返回 HTTP 429 限流",
 				"全部重试失败 (1)",
 			},
 		},
@@ -756,12 +753,12 @@ func watchLaterShotScenes(env *fixtureEnv, app *ui.App) []sceneSpec {
 				"稍后再看开关微博",
 				"稍后再看开关X",
 				"选择稍后再看同步间隔",
-				"选择稍后再看软上限",
 				"稍后再看缓存目录输入框",
 			},
 			RequiredTexts: []string{"同步来源", "默认收藏夹", "收藏", "收藏列表", "书签"},
 			ForbiddenLabels: []string{
 				"开关90%自动标为已看完",
+				"选择稍后再看软上限",
 			},
 			ForbiddenTexts: []string{
 				"自动标为已看完",

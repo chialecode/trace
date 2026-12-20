@@ -652,7 +652,16 @@ func (a *App) currentLibraryFeedFilter(limit, offset int) library.FeedFilter {
 	if a.LibrarySort == "oldest" {
 		sortOrder = "oldest"
 	}
+	if a.LibrarySort == "size" {
+		sortOrder = "size"
+		if !a.libraryGrouped {
+			sortOrder = "file_size"
+		}
+	}
 	return library.FeedFilter{
+		SincePubTs:     a.libraryDates.since,
+		UntilPubTs:     a.libraryDates.until,
+		MediaOnly:      sortOrder == "size",
 		Site:           normalizeSiteFilter(a.LibrarySiteFilter),
 		Kind:           a.LibraryKindFilter,
 		ExcludeForward: a.LibraryKindFilter == "image" || a.LibraryKindFilter == "video",
@@ -671,7 +680,7 @@ func libraryFeedFilterCriteriaEqual(x, y library.FeedFilter) bool {
 		x.Kind == y.Kind &&
 		x.ExcludeForward == y.ExcludeForward &&
 		x.PausedAutoRecheckOnly == y.PausedAutoRecheckOnly &&
-		x.SincePubTs == y.SincePubTs &&
+		x.SincePubTs == y.SincePubTs && x.UntilPubTs == y.UntilPubTs &&
 		x.MetaOnly == y.MetaOnly &&
 		x.Mid == y.Mid &&
 		x.Keyword == y.Keyword &&

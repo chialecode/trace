@@ -104,10 +104,11 @@ type subGridItem struct {
 }
 
 type libraryTilesSig struct {
-	rev  int
-	n    int
-	kind string
-	hash uint64
+	grouped bool
+	rev     int
+	n       int
+	kind    string
+	hash    uint64
 }
 
 type subAccountRowsSig struct {

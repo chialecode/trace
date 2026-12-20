@@ -159,6 +159,7 @@ func loadParseItemRowHook() func(op string) {
 // lock and SQLite cursor can be closed immediately before running
 // ParseItemMetadata (json.Unmarshal) lock-free.
 type rawItemRow struct {
+	gridFile   string
 	jsonData   string
 	itemDir    string
 	status     string
@@ -174,10 +175,17 @@ type rawKeyedItemRow struct {
 }
 
 func scanRawItemRows(rows *sql.Rows) ([]rawItemRow, error) {
+	return scanGridRows(rows, false)
+}
+func scanGridRows(rows *sql.Rows, fileOrder bool) ([]rawItemRow, error) {
 	var rawRows []rawItemRow
 	for rows.Next() {
 		var r rawItemRow
-		if err := rows.Scan(&r.jsonData, &r.itemDir, &r.status, &r.totalBytes, &r.upAvail, &r.upHint); err != nil {
+		dest := []any{&r.jsonData, &r.itemDir, &r.status, &r.totalBytes, &r.upAvail, &r.upHint}
+		if fileOrder {
+			dest = append(dest, &r.gridFile)
+		}
+		if err := rows.Scan(dest...); err != nil {
 			return nil, err
 		}
 		rawRows = append(rawRows, r)

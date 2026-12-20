@@ -217,6 +217,21 @@ func TestSubscriptionContentAccountFilterAndDirectProfileNavigation(t *testing.T
 		t.Fatalf("expected 4 items under 全部, got %d", len(app.SubFeedItems))
 	}
 
+	chooseMenuItem(t, tt, "微博类型筛选", "微博原创")
+	tt.Frame()
+	if len(app.SubFeedItems) != 1 || app.SubFeedItems[0].ItemKey != wbItem.ItemKey {
+		t.Fatal("original filter did not reload the timeline")
+	}
+	chooseMenuItem(t, tt, "微博类型筛选", "微博转发")
+	tt.Frame()
+	if len(app.SubFeedItems) != 0 {
+		t.Fatal("forward filter included original posts")
+	}
+	testutil.NoError(t, tt.Click("重置内容筛选"))
+	tt.Frame()
+	if len(app.SubFeedItems) != 4 {
+		t.Fatal("reset did not restore the timeline")
+	}
 	// Verify filtering + "打开账号主页" + Back preservation across all 4 sites.
 	siteCases := []struct {
 		name       string

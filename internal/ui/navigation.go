@@ -157,6 +157,8 @@ func (a *App) closeAllModalsAndOverlays() {
 	a.Mobile.PairDialogOpen = false
 	a.Mobile.ConfirmResetOpen = false
 	a.Mobile.ConfirmRevokeID = ""
+	a.calendar = datePicker{}
+	a.textArchive = textArchiveState{}
 	a.DeleteConfirm.Open = false
 	a.ForceRecacheConfirm.Open = false
 	a.RestartConfirmOpen = false
@@ -693,7 +695,7 @@ func (a *App) loadInitialFeed() {
 	a.homeRestorePhase = homeRestoreNone
 	if a.HomeActorFilter == nil {
 		site := normalizeSiteFilter(a.FeedSiteFilter)
-		if !a.homePosRestored[site] {
+		if !a.homeDates.active() && !a.homePosRestored[site] {
 			if a.homePosRestored == nil {
 				a.homePosRestored = make(map[string]bool)
 			}
@@ -707,6 +709,8 @@ func (a *App) loadInitialFeed() {
 		Order:      "newest",
 		CachedOnly: true,
 		Site:       feedSiteParam(a.FeedSiteFilter),
+		Since:      a.homeDates.since,
+		Until:      a.homeDates.until,
 		Authors:    a.FeedAuthorsFilter,
 		AuthorRefs: a.FeedAuthorRefsFilter,
 		Limit:      60,

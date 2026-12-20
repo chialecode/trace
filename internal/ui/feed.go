@@ -155,6 +155,8 @@ func (a *App) loadFeedEdge(before bool) {
 		Direction:  direction,
 		Site:       feedSiteParam(a.FeedSiteFilter),
 		CachedOnly: true,
+		Since:      a.homeDates.since,
+		Until:      a.homeDates.until,
 		Limit:      30,
 	}
 	if len(authorRefs) > 0 {
@@ -198,7 +200,14 @@ func (a *App) loadFeedEdge(before bool) {
 
 // showLatestFeed reloads the main timeline from the newest post.
 func (a *App) showLatestFeed() {
-	page, err := a.backend.FeedPage(library.FeedPageRequest{Order: "newest", Site: feedSiteParam(a.FeedSiteFilter), CachedOnly: true, Limit: 60})
+	page, err := a.backend.FeedPage(library.FeedPageRequest{
+		Order:      "newest",
+		Site:       feedSiteParam(a.FeedSiteFilter),
+		CachedOnly: true,
+		Since:      a.homeDates.since,
+		Until:      a.homeDates.until,
+		Limit:      60,
+	})
 	if err != nil {
 		a.showError(err)
 		return
@@ -257,6 +266,8 @@ func (a *App) openHomeActorFeed(actor HomeUpdatedActor) bool {
 		Order:      "newest",
 		Site:       feedSiteParam(a.FeedSiteFilter),
 		CachedOnly: true,
+		Since:      a.homeDates.since,
+		Until:      a.homeDates.until,
 		Limit:      60,
 	}
 	if len(actor.AuthorRefs) > 0 {
@@ -376,6 +387,7 @@ func (a *App) refreshHomeFromDisk() {
 	authors := append([]int64(nil), a.FeedAuthorsFilter...)
 	authorRefs := append([]library.AuthorRef(nil), a.FeedAuthorRefsFilter...)
 
+	dates := a.homeDates
 	requestGuarded(a, "home-refresh", nil, func(context.Context) (homeRefreshSnapshot, error) {
 		if _, err := backend.RefreshLibrary(); err != nil {
 			return homeRefreshSnapshot{}, err
@@ -388,6 +400,8 @@ func (a *App) refreshHomeFromDisk() {
 		req := library.FeedPageRequest{
 			Order:      "newest",
 			CachedOnly: true,
+			Since:      dates.since,
+			Until:      dates.until,
 			Site:       siteFilter,
 			Limit:      60,
 		}
@@ -475,7 +489,7 @@ func (a *App) refreshHomeFromDisk() {
 					break
 				}
 			}
-			if snap.hasActor && snap.actorKey == actor.Key && snap.site == feedSiteParam(a.FeedSiteFilter) && snap.pageErr == nil {
+			if dates == a.homeDates && snap.hasActor && snap.actorKey == actor.Key && snap.site == feedSiteParam(a.FeedSiteFilter) && snap.pageErr == nil {
 				a.markSubscriptionSeen(actor)
 				actorCopy := actor
 				a.HomeActorFilter = &actorCopy
@@ -493,7 +507,7 @@ func (a *App) refreshHomeFromDisk() {
 			a.openHomeActorFeed(actor)
 			return
 		}
-		if !snap.hasActor && snap.site == feedSiteParam(a.FeedSiteFilter) {
+		if dates == a.homeDates && !snap.hasActor && snap.site == feedSiteParam(a.FeedSiteFilter) {
 			if snap.pageErr != nil {
 				a.FeedError = userErrorText(snap.pageErr)
 				a.showError(snap.pageErr)

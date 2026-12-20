@@ -141,7 +141,7 @@ func (m *Manager) IsCacheExcluded(itemKey string) (bool, error) {
 	}
 	for _, k := range keys {
 		var found string
-		err := m.updatesDB.QueryRow(`SELECT item_key FROM cache_exclusions WHERE item_key = ?`, k).Scan(&found)
+		err := m.updatesDB.QueryRow(`SELECT item_key FROM cache_exclusions WHERE item_key = ?1 UNION ALL SELECT target FROM text_targets WHERE target=?1`, k).Scan(&found)
 		if err == nil {
 			return true, nil
 		}
@@ -187,7 +187,7 @@ func (m *Manager) ListCacheExcludedKeys(itemKeys []string) (map[string]bool, err
 	for start := 0; start < len(args); start += chunkSize {
 		end := min(start+chunkSize, len(args))
 		rows, err := m.updatesDB.Query(
-			`SELECT item_key FROM cache_exclusions WHERE item_key IN (`+strings.Join(placeholders[start:end], ",")+`)`,
+			`SELECT item_key FROM (SELECT item_key FROM cache_exclusions UNION ALL SELECT target AS item_key FROM text_targets) WHERE item_key IN (`+strings.Join(placeholders[start:end], ",")+`)`,
 			args[start:end]...,
 		)
 		if err != nil {

@@ -304,11 +304,6 @@ func (rt *watchLaterRuntime) syncSite(
 		lastHasMore            bool
 	)
 
-	softLimitReached := rt.isSoftLimitReached()
-	if softLimitReached {
-		res.SoftLimitPaused = true
-	}
-
 	for {
 		if reqCtx.Err() != nil {
 			hadError = true
@@ -459,15 +454,12 @@ func (rt *watchLaterRuntime) syncSite(
 				res.NewCount++
 			}
 
-			// Auto-enqueue uncached active items into isolated wlDL (never enqueue dismissed/promoted items; respect soft limit & quota sub-budget).
+			// Auto-enqueue uncached active items into isolated wlDL (never enqueue dismissed/promoted items; respect quota sub-budget).
 			if upserted.InboxState != WatchLaterInboxDismissed &&
 				upserted.InboxState != WatchLaterInboxPromoted &&
 				upserted.CacheState == WatchLaterCacheQueued &&
 				upserted.LibraryRefKey == "" {
-				if softLimitReached || rt.isSoftLimitReached() {
-					softLimitReached = true
-					res.SoftLimitPaused = true
-				} else if allowed, _ := rt.canUseAutoQuotaSubBudget(sid); allowed {
+				if allowed, _ := rt.canUseAutoQuotaSubBudget(sid); allowed {
 					// Always use non-manual Watch-Later automatic context for auto-enqueued cache tasks
 					// so enqueue-time detail lookups and wlDL execution obey the 20% sub-budget & 25% reserve.
 					enqCtx := site.WithAutomaticRequests(ctx, "watchlater")

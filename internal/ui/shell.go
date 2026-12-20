@@ -588,28 +588,7 @@ var libraryPanelKinds = [5]struct{ key, icon, text, label string }{
 }
 
 func (a *App) renderLibrarySourceSortToggle(c *ui.Context) {
-	sortBtn := ui.ButtonBase(c).
-		Label("媒体库来源按占用空间排序").
-		Tooltip("按占用空间从高到低排序").
-		Padding(2, 8).
-		Radius(999).
-		Shrink(0)
-	if a.LibrarySourceSortBySize {
-		sortBtn.Background(ColorAccentBg).Border(1, ColorAccent)
-	} else {
-		sortBtn.Background(ColorBgMain).Border(1, ColorBorder)
-		if sortBtn.Hovered() {
-			sortBtn.Background(ColorHover)
-		}
-	}
-	sortBtn.Children(func() {
-		col := ColorTextMuted
-		if a.LibrarySourceSortBySize {
-			col = ColorAccent
-		}
-		ui.Text(c, "按占用空间").FontSize(11).FontWeight(600).TextColor(col).SingleLine()
-	})
-	if sortBtn.Clicked() {
+	if toolIcon(c, "sort", "媒体库来源按占用空间排序", "按来源占用空间排序", a.LibrarySourceSortBySize).Clicked() {
 		a.LibrarySourceSortBySize = !a.LibrarySourceSortBySize
 	}
 }
@@ -625,14 +604,7 @@ func (a *App) renderLibraryPanel(c *ui.Context) {
 	ui.Column(c).Fill().ClipX().Children(func() {
 		panelTitle(c, "媒体库")
 		ui.Column(c).FillWidth().Padding(0, 8, 4, 8).Gap(2).Shrink(0).ClipX().Children(func() {
-			for _, kind := range libraryPanelKinds {
-				k := kind
-				if panelIconItem(c, k.icon, k.text, k.label, a.LibraryKindFilter == k.key) {
-					a.LibraryKindFilter = k.key
-					a.selectLibraryFilter()
-				}
-			}
-
+			a.renderLibraryKinds(c)
 			ui.Row(c).FillWidth().Padding(14, 10, 4, 10).AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(6).ClipX().Children(func() {
 				ui.Text(c, "来源").FontSize(12).FontWeight(500).TextColor(ColorTextMuted).SingleLine()
 				a.renderLibrarySourceSortToggle(c)
