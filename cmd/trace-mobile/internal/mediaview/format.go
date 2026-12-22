@@ -1657,16 +1657,36 @@ func compactURLDisplay(rawURL string) string {
 }
 
 // MediaThumbPath builds the authenticated desktop URL path for a 480px thumbnail.
-// GIFs are requested as original files per docs/design/mobile.md §6.
 func MediaThumbPath(itemKey, relPath string) string {
+	return MediaGridPath(itemKey, relPath, 1)
+}
+
+// GridColumns keeps gallery previews and list tiles on the same cache key.
+func GridColumns(count int) int {
+	switch count {
+	case 1:
+		return 1
+	case 2, 4:
+		return 2
+	default:
+		return 3
+	}
+}
+
+func GridEdge(columns int) int {
+	if columns >= 3 {
+		return 320
+	}
+	return 480
+}
+
+// MediaGridPath requests a smaller preview for narrow grid tiles, including GIFs.
+func MediaGridPath(itemKey, relPath string, columns int) string {
 	if strings.TrimSpace(itemKey) == "" || strings.TrimSpace(relPath) == "" {
 		return ""
 	}
 	base := companionapi.MediaPath(itemKey, relPath)
-	if strings.EqualFold(filepath.Ext(relPath), ".gif") {
-		return base
-	}
-	return base + "?w=480"
+	return fmt.Sprintf("%s?w=%d", base, GridEdge(columns))
 }
 
 // MediaViewerPath builds the authenticated desktop URL path for the image viewer.

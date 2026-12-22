@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"image"
 	"image/color"
+	"image/gif"
 	"image/jpeg"
 	"io"
 	"net"
@@ -94,6 +95,17 @@ func TestLoopbackIntegrationEndToEnd(t *testing.T) {
 	_ = os.MkdirAll(vDir, 0o700)
 	videoData := bytes.Repeat([]byte("MP4-RANGE-SYNTH-"), 256) // 4096 bytes
 	imgBytes := synthJPEG(800, 600)
+	var animation bytes.Buffer
+	frame := image.NewPaletted(image.Rect(0, 0, 800, 600), color.Palette{color.Black, color.White})
+	for i := range frame.Pix {
+		frame.Pix[i] = uint8((i/17 + i/31) % 2)
+	}
+	if err := gif.EncodeAll(&animation, &gif.GIF{Image: []*image.Paletted{frame, frame}, Delay: []int{5, 5}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(vDir, "tile.gif"), animation.Bytes(), 0600); err != nil {
+		t.Fatal(err)
+	}
 	_ = os.WriteFile(filepath.Join(vDir, "P01.mp4"), videoData, 0o600)
 	_ = os.WriteFile(filepath.Join(vDir, "cover.jpg"), imgBytes, 0o600)
 	// Also put an unregistered file beside the item to verify MediaPath rejects it!
@@ -111,6 +123,7 @@ func TestLoopbackIntegrationEndToEnd(t *testing.T) {
 		Duration: 30,
 		Author:   library.ItemAuthor{Site: "bilibili", UID: "1001", Mid: 1001, Name: "UP_Alpha"},
 		Media: []library.MediaFile{
+			{Role: "image", Path: "tile.gif", Bytes: int64(animation.Len()), SHA256: hexSHA256(animation.Bytes())},
 			{Role: "cover", Path: "cover.jpg", Bytes: int64(len(imgBytes)), SHA256: hexSHA256(imgBytes), Width: 800, Height: 600},
 			{Role: "video", Path: "P01.mp4", Bytes: int64(len(videoData)), SHA256: hexSHA256(videoData), Duration: 30},
 		},
@@ -291,6 +304,18 @@ func TestLoopbackIntegrationEndToEnd(t *testing.T) {
 	if err != nil || cfg.Width > 480 || cfg.Height > 480 {
 		t.Fatalf("thumbnail decode = (%dx%d, err=%v), want <=480", cfg.Width, cfg.Height, err)
 	}
+
+	gifPath := companionapi.MediaPath(videoMeta.ItemKey, "tile.gif")
+	_, preview := phone.doRaw(t, http.MethodGet, gifPath+"?w=320", token, nil)
+	previewCfg, err := jpeg.DecodeConfig(bytes.NewReader(preview))
+	if err != nil || previewCfg.Width != 320 || previewCfg.Height != 240 {
+		t.Fatalf("GIF preview: %+v %v", previewCfg, err)
+	}
+	_, original := phone.doRaw(t, http.MethodGet, gifPath, token, nil)
+	if !bytes.Equal(original, animation.Bytes()) {
+		t.Fatal("viewer lost original animation")
+	}
+	t.Logf("GIF preview %d bytes, original %d bytes", len(preview), len(original))
 
 	// MediaPath whitelist rejects unregistered file and path traversal.
 	for _, badRel := range []string{"secret_unregistered.txt", "../item.json", "..%2F..%2Fsettings.json"} {

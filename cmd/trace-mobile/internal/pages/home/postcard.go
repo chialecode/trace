@@ -912,7 +912,7 @@ func (p *Page) renderPostImages(c *ui.Context, h pagekit.Host, images []mediavie
 			Background(theme.ColorBgSecondary).
 			Label("查看图片 1 / 1")
 		tile.Children(func() {
-			p.renderImageTileContent(c, h, img, 0)
+			p.renderImageTileContent(c, h, img, 1, 0)
 		})
 		if tile.Clicked() {
 			p.triggerOpenImages(h, images, 0)
@@ -920,10 +920,7 @@ func (p *Page) renderPostImages(c *ui.Context, h pagekit.Host, images []mediavie
 		return
 	}
 
-	cols := 3
-	if len(images) == 2 || len(images) == 4 {
-		cols = 2
-	}
+	cols := mediaview.GridColumns(len(images))
 	shown := len(images)
 	overflow := 0
 	if shown > 9 {
@@ -946,7 +943,7 @@ func (p *Page) renderPostImages(c *ui.Context, h pagekit.Host, images []mediavie
 				Background(theme.ColorBgSecondary).
 				Label(fmt.Sprintf("查看图片 %d / %d", idx+1, len(images)))
 			tile.Children(func() {
-				p.renderImageTileContent(c, h, img, extra)
+				p.renderImageTileContent(c, h, img, cols, extra)
 			})
 			if tile.Clicked() {
 				p.triggerOpenImages(h, images, idx)
@@ -955,8 +952,8 @@ func (p *Page) renderPostImages(c *ui.Context, h pagekit.Host, images []mediavie
 	})
 }
 
-func (p *Page) renderImageTileContent(c *ui.Context, h pagekit.Host, img mediaview.ImageItem, extraOverflow int) {
-	thumbPath := mediaview.MediaThumbPath(img.ItemKey, img.RelPath)
+func (p *Page) renderImageTileContent(c *ui.Context, h pagekit.Host, img mediaview.ImageItem, cols, extraOverflow int) {
+	thumbPath := mediaview.MediaGridPath(img.ItemKey, img.RelPath, cols)
 	src, _, _ := p.loader.GetOrLoad(h, thumbPath)
 	if src != nil {
 		ui.Image(c, src).Fit(ui.Cover).Fill()

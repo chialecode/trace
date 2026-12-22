@@ -123,6 +123,7 @@ func (m *Manager) cacheVideoPartWithDetail(ctx context.Context, t *Task, upgrade
 		}
 	}
 	hasProtectedLocal := exists && localHasProtectedContent(meta)
+	recoveringPartial := exists && meta.Status == "partial"
 
 	if detail.IsUpowerLocked() {
 		upowerErr := site.NewUpowerLockedError("/x/web-interface/wbi/view")
@@ -505,6 +506,7 @@ func (m *Manager) cacheVideoPartWithDetail(ctx context.Context, t *Task, upgrade
 		DownloadTask:         t,
 		LogTask:              t,
 		LiveMeta:             &meta,
+		RecoveringPartial:    recoveringPartial,
 		HasProtectedLocal:    hasProtectedLocal,
 		Upgrade:              upgrade,
 		VideoUpgraded:        videoUpgraded,

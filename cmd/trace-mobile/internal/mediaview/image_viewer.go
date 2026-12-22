@@ -186,11 +186,15 @@ func (v *ImageViewer) ActivePath(i int) string {
 		return ""
 	}
 	item := v.items[i]
-	rel := item.RelPath
+	return MediaViewerPath(item.ItemKey, v.selectedRel(i), v.wantOriginal[i], item.GIF)
+}
+
+func (v *ImageViewer) selectedRel(i int) string {
+	item := v.items[i]
 	if v.wantNoWatermark[i] && item.NoWatermarkRelPath != "" {
-		rel = item.NoWatermarkRelPath
+		return item.NoWatermarkRelPath
 	}
-	return MediaViewerPath(item.ItemKey, rel, v.wantOriginal[i], item.GIF)
+	return item.RelPath
 }
 
 // IsMotionPlaying reports whether a live photo clip is currently active.
@@ -353,7 +357,7 @@ func (v *ImageViewer) View(c *ui.Context) {
 	ui.Box(c).Fill().Background(ui.Hex("#000000")).Children(func() {
 		// Full-screen swipeable pages.
 		mobile.PageView(c, &v.pageState, len(v.items), func(i int) {
-			v.renderPage(c, i, i == curIdx && motionActive && motionPlayer != nil, motionPlayer)
+			v.renderPage(c, i, i == curIdx, i == curIdx && motionActive && motionPlayer != nil, motionPlayer)
 		}).Fill()
 
 		// Floating dark Liquid Glass top bar: close, N / M, Weibo 原图/无水印 toggle, 查看原图.
@@ -527,7 +531,7 @@ func (v *ImageViewer) renderWatermarkToggle(c *ui.Context, idx int) {
 		})
 }
 
-func (v *ImageViewer) renderPage(c *ui.Context, i int, showMotion bool, motionPlayer PlaybackHandle) {
+func (v *ImageViewer) renderPage(c *ui.Context, i int, current, showMotion bool, motionPlayer PlaybackHandle) {
 	if showMotion && motionPlayer != nil && motionPlayer.NativeView() != nil {
 		ui.Box(c).Fill().Background(ui.Hex("#000000")).Children(func() {
 			ui.WebView(c, motionPlayer.NativeView()).Fill()
@@ -536,6 +540,10 @@ func (v *ImageViewer) renderPage(c *ui.Context, i int, showMotion bool, motionPl
 	}
 
 	path := v.ActivePath(i)
+	if !current {
+		item := v.items[i]
+		path = MediaGridPath(item.ItemKey, v.selectedRel(i), GridColumns(len(v.items)))
+	}
 	src, loading, failed := v.loader.GetOrLoad(v.host, path)
 
 	mobile.Zoomable(c, &v.zoomStates[i], mobile.ZoomOptions{

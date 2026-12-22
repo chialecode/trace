@@ -2,6 +2,7 @@ package download
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"os"
@@ -216,6 +217,7 @@ type bilibiliPartMediaRequest struct {
 
 	// Live in-place state (unused when Staged == true):
 	LiveMeta          *library.ItemMetadata
+	RecoveringPartial bool
 	HasProtectedLocal bool
 	Upgrade           bool
 	VideoUpgraded     bool
@@ -398,7 +400,7 @@ func (m *Manager) downloadBilibiliDASHVideo(
 		// temporary name the whole time, so an export folder never shows a
 		// finished-looking file that is not part of the item (remote.md §6.1).
 		legacyV := fmt.Sprintf("P%02d.video-%d-%d.m4s", req.LocalPage, cand.Quality, cand.CodecID)
-		vRel := storage.TempPrefix + legacyV
+		vRel := m.dashTempRel(req, legacyV)
 		if !req.Staged {
 			m.adoptLegacyName(req.DownloadTask, req.WorkDir, legacyV, vRel)
 		}
@@ -486,7 +488,7 @@ func (m *Manager) downloadBilibiliDASHAudio(
 		if sErr != nil {
 			return "", sErr
 		}
-		rawHighRel := storage.TempPrefix + fmt.Sprintf("P%02d.audio-%d.raw.m4s", req.LocalPage, req.Plan.Audio.Quality)
+		rawHighRel := m.dashTempRel(req, fmt.Sprintf("P%02d.audio-%d.raw.m4s", req.LocalPage, req.Plan.Audio.Quality))
 		rawHighPath := filepath.Join(req.WorkDir, rawHighRel)
 		hasRawHigh := false
 
@@ -655,7 +657,7 @@ func (m *Manager) downloadBilibiliDASHAudio(
 	)
 	for idx, cand := range audioCandidates {
 		legacyA := fmt.Sprintf("P%02d.audio-%d.m4s", req.LocalPage, cand.Quality)
-		rel := storage.TempPrefix + legacyA
+		rel := m.dashTempRel(req, legacyA)
 		if !req.Staged {
 			m.adoptLegacyName(req.DownloadTask, req.WorkDir, legacyA, rel)
 		}
@@ -792,6 +794,35 @@ func (m *Manager) removeProtectedTempFile(t *Task, itemDir, rel string) {
 		_ = os.Remove(full + storage.TempSuffix)
 	}
 	m.removeTempTaskProgress(t, rel)
+}
+
+// dashTempRel keeps untracked remnants intact. The alternative survives restarts
+// and goes through the same claimTaskFile checks before writing.
+func (m *Manager) dashTempRel(req bilibiliPartMediaRequest, legacy string) string {
+	rel := storage.TempPrefix + legacy
+	t := req.DownloadTask
+	if req.Staged || !req.RecoveringPartial || req.Upgrade || t == nil || t.TaskID == "" || taskOwnsRel(t, req.WorkDir, rel) {
+		return rel
+	}
+	id := sha256.Sum256([]byte(t.TaskID))
+	alternate := fmt.Sprintf("%s-%x.m4s", strings.TrimSuffix(rel, ".m4s"), id[:8])
+	if taskOwnsRel(t, req.WorkDir, alternate) {
+		return alternate
+	}
+	for _, name := range []string{rel, rel + ".part"} {
+		info, err := os.Lstat(filepath.Join(req.WorkDir, name))
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil || !info.Mode().IsRegular() {
+			return rel
+		}
+		if _, owned, err := m.findSiblingTaskOwningFile(t, req.WorkDir, rel, ""); err != nil || owned {
+			return rel
+		}
+		return alternate
+	}
+	return rel
 }
 
 func taskOwnsRel(t *Task, itemDir, rel string) bool {

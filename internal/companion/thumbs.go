@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"image"
+	_ "image/gif"
 	"image/jpeg"
 	_ "image/png"
 	"io"
@@ -96,11 +97,11 @@ func newThumbCache(dataDir string) *thumbCache {
 	}
 }
 
-// isResizableImageExt reports whether relPath is a static raster image suitable
-// for ?w= JPEG resizing. GIFs, videos, and audio are always served raw (design §6).
+// isResizableImageExt reports whether relPath is a raster image suitable
+// for ?w= JPEG resizing. GIF previews use the first frame (design §6).
 func isResizableImageExt(relPath string) bool {
 	switch strings.ToLower(filepath.Ext(relPath)) {
-	case ".jpg", ".jpeg", ".png", ".webp":
+	case ".jpg", ".jpeg", ".png", ".webp", ".gif":
 		return true
 	default:
 		return false

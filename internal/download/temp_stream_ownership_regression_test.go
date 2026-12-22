@@ -805,6 +805,15 @@ func TestForeignUntrackedM4SStillRejectedWithErrKindStorageAndPreserved(t *testi
 		if raw, err := os.ReadFile(foreignAudio); err != nil || !bytes.Equal(raw, foreignBody) {
 			t.Fatalf("foreign file %s was altered or removed: raw=%q err=%v", foreignAudio, raw, err)
 		}
+		// A new task repairing the partial manifest must finish without claiming the old audio.
+		repair := Task{TaskID: "dl-repair", Site: "bilibili", Kind: "video", TargetID: task.TargetID, CID: task.CID, Page: 1}
+		testutil.NoError(t, mgr.executeVideoTask(context.Background(), &repair))
+		if raw, err := os.ReadFile(foreignAudio); err != nil || !bytes.Equal(raw, foreignBody) {
+			t.Fatal("repair touched untracked audio")
+		}
+		if info, err := os.Stat(filepath.Join(vidDir, "P01.mp4")); err != nil || info.Size() == 0 {
+			t.Fatal("missing repaired video")
+		}
 	})
 
 	t.Run("ProtectedUpgradeForeignAudioPreservedWhileOwnVideoCleaned", func(t *testing.T) {

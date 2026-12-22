@@ -670,24 +670,54 @@ func (m *Manager) adoptLegacyName(t *Task, itemDir, oldRel, newRel string) {
 		return
 	}
 	idx := t.fileLedger().findOwnedIndex(oldRel)
-	if idx < 0 {
+	if idx < 0 || !taskOwnsRel(t, itemDir, oldRel) {
 		return
 	}
-	for _, pair := range [][2]string{{oldRel, newRel}, {oldRel + ".part", newRel + ".part"}} {
-		from, err1 := library.ResolveItemPath(itemDir, pair[0])
-		to, err2 := library.ResolveItemPath(itemDir, pair[1])
+	// Never transfer ownership if either destination already exists. Create
+	// exclusive links before retiring the old names, so a racing writer wins
+	// safely and a failed checkpoint can leave the original pair in place.
+	type move struct{ from, to string }
+	var moves []move
+	for _, suffix := range []string{"", ".part"} {
+		from, err1 := library.ResolveItemPath(itemDir, oldRel+suffix)
+		to, err2 := library.ResolveItemPath(itemDir, newRel+suffix)
 		if err1 != nil || err2 != nil {
+			return
+		}
+		if _, err := os.Lstat(to); !os.IsNotExist(err) {
+			return
+		}
+		info, err := os.Lstat(from)
+		if os.IsNotExist(err) {
 			continue
 		}
-		if _, err := os.Lstat(to); err == nil {
-			continue
+		if err != nil || !info.Mode().IsRegular() {
+			return
 		}
-		if _, err := os.Lstat(from); err == nil {
-			_ = os.Rename(from, to)
+		moves = append(moves, move{from, to})
+	}
+	if len(moves) == 0 {
+		return
+	}
+	for i, pair := range moves {
+		if err := os.Link(pair.from, pair.to); err != nil {
+			for _, linked := range moves[:i] {
+				_ = os.Remove(linked.to)
+			}
+			return
 		}
 	}
 	t.Files[idx].Path = newRel
-	_ = m.saveRunningTaskProgress(*t)
+	if err := m.saveRunningTaskProgress(*t); err != nil {
+		t.Files[idx].Path = oldRel
+		for _, linked := range moves {
+			_ = os.Remove(linked.to)
+		}
+		return
+	}
+	for _, pair := range moves {
+		_ = os.Remove(pair.from)
+	}
 }
 
 func recalculateTaskProgress(t *Task) {

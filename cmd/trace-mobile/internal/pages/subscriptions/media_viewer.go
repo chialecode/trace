@@ -305,7 +305,11 @@ func (p *Page) openImageViewer(h pagekit.Host, item companionapi.FeedItem, imgs 
 				}
 				reqPath := companionapi.MediaPath(item.ItemKey, rel)
 				maxSide := 2560
-				if !showOriginal && !im.GIF {
+				if i != curIdx {
+					cols := mediaview.GridColumns(len(imgs))
+					reqPath = mediaview.MediaGridPath(item.ItemKey, rel, cols)
+					maxSide = mediaview.GridEdge(cols)
+				} else if !showOriginal && !im.GIF {
 					reqPath += "?w=2560"
 				} else {
 					maxSide = 0

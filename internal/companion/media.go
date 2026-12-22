@@ -63,30 +63,15 @@ func (s *Server) handleMedia(w http.ResponseWriter, r *http.Request, rest string
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 
-	// Optional image resizing (?w=480 thumbnail or ?w=2560 viewer).
-	// GIFs, live photos, videos, and audio are always returned as original files (design §6).
+	// List thumbnails must never silently consume a full-size transfer.
 	if rawW := strings.TrimSpace(r.URL.Query().Get("w")); rawW != "" && isResizableImageExt(relPath) {
 		maxEdge, parseErr := strconv.Atoi(rawW)
 		if parseErr != nil || maxEdge <= 0 {
 			writeError(w, http.StatusBadRequest, companionapi.CodeBadRequest, "缩放参数不正确", nil)
 			return
 		}
-		if maxEdge > 4096 {
-			maxEdge = 4096
-		}
-		if s.thumbs != nil {
-			jpegData, tErr := s.thumbs.GetOrBuildContext(r.Context(), itemKey, relPath, fullPath, maxEdge)
-			if tErr == nil {
-				w.Header().Set("Content-Type", "image/jpeg")
-				w.Header().Set("Accept-Ranges", "bytes")
-				http.ServeContent(w, r, "thumb.jpg", time.Time{}, bytes.NewReader(jpegData))
-				return
-			}
-			// If client canceled the request (e.g. scrolled past), abort immediately
-			// instead of falling back to transmitting the uncompressed original file.
-			if r.Context().Err() != nil {
-				return
-			}
+		if s.servePreview(w, r, itemKey, relPath, fullPath, min(maxEdge, 4096)) {
+			return
 		}
 	}
 
@@ -128,6 +113,26 @@ func mediaStrongETag(info os.FileInfo) string {
 	return fmt.Sprintf(`"%x-%x"`, info.Size(), info.ModTime().UnixNano())
 }
 
+// servePreview permits an original fallback only for an opened large image.
+func (s *Server) servePreview(w http.ResponseWriter, r *http.Request, key, rel, path string, edge int) bool {
+	if s.thumbs != nil {
+		data, err := s.thumbs.GetOrBuildContext(r.Context(), key, rel, path, edge)
+		if r.Context().Err() != nil {
+			return true
+		}
+		if err == nil {
+			w.Header().Set("Content-Type", "image/jpeg")
+			http.ServeContent(w, r, "thumb.jpg", time.Time{}, bytes.NewReader(data))
+			return true
+		}
+	}
+	if edge > 480 {
+		return false
+	}
+	writeError(w, http.StatusUnprocessableEntity, companionapi.CodeBadRequest, "无法生成缩略图", nil)
+	return true
+}
+
 func (s *Server) handleAvatar(w http.ResponseWriter, r *http.Request, rest string) {
 	if !s.requireAnyLogin(w) {
 		return
@@ -150,6 +155,12 @@ func (s *Server) handleAvatar(w http.ResponseWriter, r *http.Request, rest strin
 	avatarPath := s.backend.AccountAvatarPath(strings.ToLower(strings.TrimSpace(siteID)), strings.TrimSpace(uid))
 	if strings.TrimSpace(avatarPath) == "" {
 		writeError(w, http.StatusNotFound, companionapi.CodeNotFound, "头像不存在", nil)
+		return
+	}
+	if r.URL.Query().Get("w") == "128" {
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		s.servePreview(w, r, "avatar:"+siteID+":"+uid, "avatar", avatarPath, 128)
 		return
 	}
 	f, err := os.Open(avatarPath)

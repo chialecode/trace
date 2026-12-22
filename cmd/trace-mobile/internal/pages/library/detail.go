@@ -680,17 +680,12 @@ func (p *Page) renderDetailLinks(c *ui.Context, h pagekit.Host, links []companio
 }
 
 func (p *Page) renderDetailImageGrid(c *ui.Context, h pagekit.Host, images []mediaview.ImageItem) {
-	cols := 3
-	if len(images) == 1 {
-		cols = 1
-	} else if len(images) == 2 || len(images) == 4 {
-		cols = 2
-	}
+	cols := mediaview.GridColumns(len(images))
 	ui.Grid(c).FillWidth().Columns(cols).Gap(6).Children(func() {
 		for i, img := range images {
 			idx := i
 			im := img
-			src, _, _ := p.loader.GetOrLoad(h, mediaview.MediaThumbPath(im.ItemKey, im.RelPath))
+			src, _, _ := p.loader.GetOrLoad(h, mediaview.MediaGridPath(im.ItemKey, im.RelPath, cols))
 			aspect := float32(1)
 			if cols == 1 {
 				aspect = 16.0 / 9.0

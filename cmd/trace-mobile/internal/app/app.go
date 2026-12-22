@@ -1149,7 +1149,11 @@ func (h *tabHost) FetchImage(ctx context.Context, path string) ([]byte, error) {
 	if cli == nil {
 		return nil, &companionclient.Error{Kind: companionclient.KindUnreachable}
 	}
-	raw, err := cli.FetchBytes(ctx, path)
+	requestPath := path
+	if strings.HasPrefix(path, companionapi.PathAvatarPrefix) && !strings.Contains(path, "?") {
+		requestPath += "?w=128"
+	}
+	raw, err := cli.FetchBytes(ctx, requestPath)
 	if err != nil {
 		return nil, err
 	}

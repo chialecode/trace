@@ -18,6 +18,44 @@ import (
 	"trace.invalid/trace/internal/testutil"
 )
 
+func TestDASHTempRelPreservesUntrackedFileAndResumesOwnPart(t *testing.T) {
+	for _, suffix := range []string{"", ".part"} {
+		dir := t.TempDir()
+		task := &Task{TaskID: "dl-test", ItemDir: dir}
+		req := bilibiliPartMediaRequest{WorkDir: dir, DownloadTask: task, RecoveringPartial: true}
+		m := &Manager{}
+		legacy := "P01.audio-30280.m4s"
+		normal := storage.TempPrefix + legacy
+		existing := filepath.Join(dir, normal+suffix)
+		testutil.NoError(t, os.WriteFile(existing, []byte("prior"), 0600))
+		alt := m.dashTempRel(req, legacy)
+		if alt == normal || !isTempStagingPath(alt) {
+			t.Fatalf("unexpected staging name %s", alt)
+		}
+		task.Files = []TaskFileProgress{{Path: legacy, Owned: true, ItemDir: dir, Status: "paused"}}
+		testutil.NoError(t, os.WriteFile(filepath.Join(dir, legacy), []byte("legacy"), 0600))
+		occupied := filepath.Join(dir, alt+suffix)
+		testutil.NoError(t, os.WriteFile(occupied, []byte("occupied"), 0600))
+		m.adoptLegacyName(task, dir, legacy, alt)
+		if task.Files[0].Path != legacy || taskOwnsRel(task, dir, alt) {
+			t.Fatal("took ownership of occupied destination")
+		}
+		if got, err := os.ReadFile(occupied); err != nil || string(got) != "occupied" {
+			t.Fatal("overwrote occupied destination")
+		}
+		testutil.NoError(t, os.Remove(occupied))
+		task.Files = []TaskFileProgress{{Path: alt, Owned: true, ItemDir: dir, Status: "paused"}}
+		testutil.NoError(t, os.WriteFile(filepath.Join(dir, alt+".part"), []byte("new"), 0600))
+		if got, err := os.ReadFile(existing); err != nil || string(got) != "prior" {
+			t.Fatal("untracked file modified")
+		}
+		testutil.NoError(t, os.Remove(existing))
+		if m.dashTempRel(req, legacy) != alt {
+			t.Fatal("lost resume path")
+		}
+	}
+}
+
 func TestBilibiliPartRefresherCachesSingleRefreshAndDetectsDrift(t *testing.T) {
 	t.Parallel()
 

@@ -515,12 +515,7 @@ func (p *Page) renderVideoPreviewCardSized(c *ui.Context, h pagekit.Host, item c
 }
 
 func (p *Page) renderImageGrid(c *ui.Context, h pagekit.Host, item companionapi.FeedItem, imgs []viewableImage) {
-	cols := 3
-	if len(imgs) == 1 {
-		cols = 1
-	} else if len(imgs) == 2 || len(imgs) == 4 {
-		cols = 2
-	}
+	cols := mediaview.GridColumns(len(imgs))
 	shown := imgs
 	if len(shown) > 9 {
 		shown = shown[:9]
@@ -544,8 +539,8 @@ func (p *Page) renderImageGrid(c *ui.Context, h pagekit.Host, item companionapi.
 					}
 					img := shown[idx]
 					tapIdx := idx
-					thumbPath := companionapi.MediaPath(item.ItemKey, img.Path) + "?w=480"
-					bmp := p.lookupBitmap(h, thumbPath, 480)
+					thumbPath := mediaview.MediaGridPath(item.ItemKey, img.Path, cols)
+					bmp := p.lookupBitmap(h, thumbPath, mediaview.GridEdge(cols))
 					tile := ui.ButtonBase(c.Key(idx)).
 						Label(fmt.Sprintf("查看大图 %d/%d", idx+1, len(imgs))).
 						Grow(1).

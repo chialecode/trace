@@ -591,6 +591,8 @@ func (m *cacheQueueManager) enterWaitingBackoffWithErrLocked(e *cacheQueueEntry,
 	e.rec.PauseReason = ""
 	if isLocalRL {
 		e.rec.StopReason = "操作触发本地限流保护，等待窗口重置"
+	} else if isolatedBackfillRisk && e.rec.BackfillPhase == backfillPhaseFallbackDetail {
+		e.rec.StopReason = "单条作品详情触发风控保护，仅此补全任务退避，连续两次将自动暂停"
 	} else {
 		e.rec.StopReason = backoffReasonText(kind)
 	}
@@ -627,6 +629,8 @@ func (m *cacheQueueManager) enterWaitingBackoffFromProbeLocked(e *cacheQueueEntr
 	e.rec.PauseReason = ""
 	if isLocalRL {
 		e.rec.StopReason = "操作触发本地限流保护，等待窗口重置"
+	} else if isolatedBackfillRisk && e.rec.BackfillPhase == backfillPhaseFallbackDetail {
+		e.rec.StopReason = "单条作品详情触发风控保护，仅此补全任务退避，连续两次将自动暂停"
 	} else if kind == site.ErrKindQuota {
 		e.rec.StopReason = backoffReasonText(kind)
 	} else {

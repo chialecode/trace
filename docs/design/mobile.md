@@ -111,7 +111,7 @@
 ## 6. 媒体
 
 - 一律经 `LibraryService.MediaPath(key, relPath)` 白名单读取登记文件（INV-08），支持 `Range` 与 `If-Range`，按实际文件扩展名返回准确的 `Content-Type`（如 `video/mp4`、`audio/flac`、`image/jpeg` 等），响应带 `Cache-Control: no-store`。
-- **缩略图**：`?w=480` 返回电脑端缩放后的 JPEG（视频与录像用登记的封面）；**看图**：`?w=2560` 按最长边缩放，“查看原图”不带参数返回原文件；GIF、实况片段与视频按原文件返回，不转码。
+- **缩略图**：`?w=320` 用于三列网格，单图、双列和视频封面用 480 像素，头像用 128 像素。电脑端返回 JPEG，GIF 取首帧，缩略图生成失败时显示占位图。看图时仅当前页请求最长边 2560 像素的大图，邻页使用缩略图。当前页 GIF、“查看原图”、实况片段与视频按原文件返回。
 - **视频**：系统播放器（`plugins/videoplayer`）不认自签名证书，手机端在 Go 里开一个只监听 `127.0.0.1` 随机端口的转发：播放器请求 `http://127.0.0.1:<端口>/media/...?t=<一次性票据>`，转发校验票据后用固定指纹的 TLS 1.3 与设备令牌向电脑端请求并原样回传（含 `Range` / `If-Range` 与 `206 Partial Content`）。票据 128 位随机、只在内存、绑定一个条目文件、播放器关闭即作废。Android 9+（`targetSdk=36`）默认拦截对 `127.0.0.1` 的明文请求，须由手机端的 Kotlin 原生模块提供 `network_security_config.xml`（仅放行 `127.0.0.1` 与 `localhost`，其余主机一律禁用明文；经原型 旧记录 117 实测通过）。
 - 电脑端不转码。手机不能解码的编码（AV1、HEVC、FLAC 等，或超出设备解码器上限的分辨率）采用**两层判定**：优先由 Kotlin 原生模块调用 `MediaCodecList(ALL_CODECS)` 预检目标编码与分辨率上限，再以运行期播放器错误回调（`State.Error != ""`）以及“预期有画面但 `State.Ready && Width == 0 && Height == 0`”（Android `MediaPlayer` 丢弃视频轨只播音轨时不报错误）兜底，命中后明确说明原因（FR-MOB-014）。
 - **弹幕、字幕与章节（FR-MOB-030）**：`VideoPartDTO` 附带 `danmakuRelPath`、`subtitles[]` 与 `chapters[]`；手机播放器按需经已鉴权接口将弹幕 XML 与 WebVTT/SRT 字幕读入内存（`Cache-Control: no-store`，绝不写手机磁盘，切换分 P、退出或断连立即清零），在纯 Go 中完成时间窗二分排版（滚动/顶部/底部防重叠，支持开关、透明度、密度、显示区域，随播放进度/暂停/拖动同步）与字幕轨切换、章节跳转条。
