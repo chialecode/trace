@@ -12,6 +12,7 @@ import (
 
 	"trace.invalid/trace/internal/library"
 	"trace.invalid/trace/internal/site"
+	"trace.invalid/trace/internal/site/douyin"
 	"trace.invalid/trace/internal/site/x"
 	"trace.invalid/trace/internal/subscription"
 )
@@ -572,6 +573,47 @@ func isBackoffOrQuotaKind(kind string) bool {
 
 const siteBackfillConsecRiskPauseThreshold = 2
 
+// Keep uncertain responses under the same stop policy as an explicit challenge.
+// Never persist an upstream message, endpoint, header value or response body.
+func douyinBackfillEvidence(err error) string {
+	diag, ok := douyin.ExtractResponseDiagnostics(err)
+	if !ok {
+		return "未取得明确风控证据"
+	}
+	var se *site.Error
+	if errors.As(err, &se) && se != nil {
+		switch se.Code {
+		case 10000, 10001:
+			return fmt.Sprintf("抖音要求验证码（%d）", se.Code)
+		case 8, 2154, 2156:
+			return fmt.Sprintf("抖音返回访问限制（%d）", se.Code)
+		}
+	}
+	switch {
+	case diag.HasBDTuringParams || diag.HasBDTuringVerify:
+		return "抖音明确要求安全验证"
+	case diag.HasChallengeField:
+		return "抖音返回验证相关字段"
+	case diag.HTTPStatus == 403:
+		return "抖音安全网关拒绝请求（HTTP 403）"
+	case diag.MissingWorkDetail:
+		return "作品详情为空，未确认风控"
+	case diag.EmptyBody:
+		return "抖音返回空响应，未确认风控"
+	case diag.NonJSON:
+		return "抖音返回非 JSON 内容，未确认风控"
+	default:
+		return "未取得明确风控证据"
+	}
+}
+
+func backfillWaitReason(sid site.ID, err error) string {
+	if sid == site.Douyin {
+		return douyinBackfillEvidence(err) + "，仅此补全任务退避，连续两次将自动暂停"
+	}
+	return "单条作品详情触发风控保护，仅此补全任务退避，连续两次将自动暂停"
+}
+
 func (m *cacheQueueManager) enterWaitingBackoffLocked(e *cacheQueueEntry, siteID site.ID, kind string) cacheQueueRecord {
 	return m.enterWaitingBackoffWithErrLocked(e, siteID, kind, nil)
 }
@@ -591,8 +633,8 @@ func (m *cacheQueueManager) enterWaitingBackoffWithErrLocked(e *cacheQueueEntry,
 	e.rec.PauseReason = ""
 	if isLocalRL {
 		e.rec.StopReason = "操作触发本地限流保护，等待窗口重置"
-	} else if isolatedBackfillRisk && e.rec.BackfillPhase == backfillPhaseFallbackDetail {
-		e.rec.StopReason = "单条作品详情触发风控保护，仅此补全任务退避，连续两次将自动暂停"
+	} else if isolatedBackfillRisk && (siteID == site.Douyin || e.rec.BackfillPhase == backfillPhaseFallbackDetail) {
+		e.rec.StopReason = backfillWaitReason(siteID, err)
 	} else {
 		e.rec.StopReason = backoffReasonText(kind)
 	}
@@ -629,8 +671,8 @@ func (m *cacheQueueManager) enterWaitingBackoffFromProbeLocked(e *cacheQueueEntr
 	e.rec.PauseReason = ""
 	if isLocalRL {
 		e.rec.StopReason = "操作触发本地限流保护，等待窗口重置"
-	} else if isolatedBackfillRisk && e.rec.BackfillPhase == backfillPhaseFallbackDetail {
-		e.rec.StopReason = "单条作品详情触发风控保护，仅此补全任务退避，连续两次将自动暂停"
+	} else if isolatedBackfillRisk && (siteID == site.Douyin || e.rec.BackfillPhase == backfillPhaseFallbackDetail) {
+		e.rec.StopReason = backfillWaitReason(siteID, probeErr)
 	} else if kind == site.ErrKindQuota {
 		e.rec.StopReason = backoffReasonText(kind)
 	} else {
@@ -661,6 +703,10 @@ func (m *cacheQueueManager) applyBackoffPolicyLocked(e *cacheQueueEntry, siteID 
 	}
 	policy := e.ensureStrategy().ErrorPolicy(e.rec, errForPolicy)
 	if policy.consecRiskPauseAt > 0 && kind == site.ErrKindRiskControl {
+		if siteID == site.Douyin && m.b != nil {
+			diag, _ := douyin.ExtractResponseDiagnostics(stepErr)
+			m.b.logInfo(fmt.Sprintf("cache_queue.douyin.backfill_response http=%d bytes=%d evidence=%s", diag.HTTPStatus, diag.BodyBytes, douyinBackfillEvidence(stepErr)))
+		}
 		e.rec.BackfillConsecRiskStops++
 		if e.rec.BackfillConsecRiskStops >= policy.consecRiskPauseAt {
 			isolatedBackfillRisk := policy.isolateRiskFromSite
@@ -682,10 +728,14 @@ func (m *cacheQueueManager) applyBackoffPolicyLocked(e *cacheQueueEntry, siteID 
 				m.b.logInfo(fmt.Sprintf("cache_queue.backfill_risk_pause site=%s id=%s consec=%d isolated=%v",
 					siteID, e.rec.ID, e.rec.BackfillConsecRiskStops, isolatedBackfillRisk))
 			}
+			reason := "历史补全连续触发风控，已自动暂停（避免影响定时检查与直播录制，可稍后手动恢复）"
+			if siteID == site.Douyin {
+				reason = douyinBackfillEvidence(stepErr) + "，连续两次触发保护，历史补全已自动暂停"
+			}
 			return m.pauseEntryLocked(
 				e,
 				"risk_control",
-				"历史补全连续触发风控，已自动暂停（避免影响定时检查与直播录制，可稍后手动恢复）",
+				reason,
 				"backfill_risk_pause",
 				pauseEntryOpts{clearActiveItem: true},
 			)

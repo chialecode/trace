@@ -241,14 +241,23 @@ func (rt *watchLaterRuntime) Start(ctx context.Context) error {
 	if rt == nil {
 		return nil
 	}
-	if err := rt.dl.Start(ctx); err != nil {
-		return err
-	}
 	rt.stopMu.Lock()
 	if rt.stopped || rt.autoDone != nil {
 		rt.stopMu.Unlock()
 		return nil
 	}
+	// Normalize interrupted tasks first, then restore only exit pauses before dispatch.
+	ready := make(chan struct{})
+	if err := rt.dl.StartWithGate(ctx, ready); err != nil {
+		rt.stopMu.Unlock()
+		return err
+	}
+	if err := rt.resumeExitDownloads(ctx); err != nil {
+		rt.stopMu.Unlock()
+		rt.dl.Stop()
+		return err
+	}
+	close(ready)
 	done := make(chan struct{})
 	rt.autoDone = done
 	rt.stopMu.Unlock()
@@ -257,6 +266,63 @@ func (rt *watchLaterRuntime) Start(ctx context.Context) error {
 		defer close(done)
 		rt.runAutoSyncLoop(ctx)
 	}()
+	return nil
+}
+
+// resumeExitDownloads runs once before any Watch-Later worker starts. Keep file
+// checkpoints and use ordinary dispatch, never the manual one-shot probe.
+func (rt *watchLaterRuntime) resumeExitDownloads(ctx context.Context) error {
+	tasks, err := rt.dl.ListNonTerminalTasks()
+	if err != nil {
+		return err
+	}
+	loggedIn := make(map[string]bool)
+	for _, sid := range []site.ID{site.Bilibili, site.Douyin, site.Weibo, site.X} {
+		loggedIn[string(sid)] = rt.b.requireSiteLogin(sid) == nil
+	}
+	tx, err := rt.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	now := rt.store.nowRFC3339()
+	resumed := 0
+	for _, t := range tasks {
+		if t.Status != "paused" || t.PauseReason != "app_closed" || !loggedIn[t.Site] {
+			continue
+		}
+		key := watchLaterTaskItemKey(t)
+		result, err := tx.ExecContext(ctx, `
+			UPDATE download_tasks SET status='queued', pause_reason='', error_kind='', error_message='',
+			 source=CASE WHEN source='queue' THEN 'queue' ELSE 'auto' END, updated_at=?
+			WHERE task_id=? AND status='paused' AND pause_reason='app_closed'
+			 AND EXISTS (SELECT 1 FROM wl_items WHERE item_key=? AND site=?
+			  AND inbox_state NOT IN (?,?) AND cache_state NOT IN (?,?))`,
+			now, t.TaskID, key, t.Site, WatchLaterInboxDismissed, WatchLaterInboxPromoted, WatchLaterCacheLibraryRef, WatchLaterCacheNeverCachedDead)
+		if err != nil {
+			return err
+		}
+		n, err := result.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			continue
+		}
+		// Multi-part tasks can share a cached item; retain its offline state.
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE wl_items SET cache_state=CASE WHEN cache_state IN (?,?) THEN cache_state ELSE ? END,
+			 last_error='', updated_at=? WHERE item_key=?`, WatchLaterCacheCached, WatchLaterCachePartial, WatchLaterCacheQueued, now, key); err != nil {
+			return err
+		}
+		resumed++
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	if resumed > 0 {
+		rt.b.logInfo(fmt.Sprintf("watchlater.resume_on_start count=%d", resumed))
+	}
 	return nil
 }
 

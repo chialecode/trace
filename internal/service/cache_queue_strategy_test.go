@@ -1324,6 +1324,9 @@ func TestSiteBackfillStrategyDeclarativeOutcomes(t *testing.T) {
 		if entry.rec.Status != CacheQueueWaitingBackoff || entry.rec.BackfillConsecRiskStops != 1 {
 			t.Fatalf("1st douyin risk: status=%s consec=%d stopReason=%q", entry.rec.Status, entry.rec.BackfillConsecRiskStops, entry.rec.StopReason)
 		}
+		if !strings.Contains(entry.rec.StopReason, "HTTP 403") {
+			t.Fatalf("missing gateway evidence: %s", entry.rec.StopReason)
+		}
 		if inBackoff, _ := b.subs.IsSiteInBackoff(string(site.Douyin)); inBackoff {
 			t.Fatal("douyin site_backfill risk_control must be isolated from site-wide backoff")
 		}

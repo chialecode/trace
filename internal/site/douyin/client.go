@@ -211,6 +211,9 @@ type ResponseDiagnostics struct {
 	HTTPStatus        int
 	BodyBytes         int
 	EmptyBody         bool
+	HasChallengeField bool
+	MissingWorkDetail bool
+	NonJSON           bool
 	HasBDTuringVerify bool
 	HasBDTuringParams bool
 	HasGuardResult    bool
@@ -1895,6 +1898,7 @@ func (c *Client) classifyHTTPAndEnvelopeError(ctx context.Context, endpoint stri
 
 	// Non-JSON HTML/text (e.g., <title>验证码中间页</title> or verify_page) -> risk_control.
 	if trimmed[0] != '{' && trimmed[0] != '[' {
+		diag.NonJSON = true
 		err := &site.Error{
 			Site:       site.Douyin,
 			Kind:       site.ErrKindRiskControl,
@@ -1924,6 +1928,7 @@ func (c *Client) classifyHTTPAndEnvelopeError(ctx context.Context, endpoint stri
 	}
 
 	if hasNonEmptyChallengeField(top) {
+		diag.HasChallengeField = true
 		err := &site.Error{
 			Site:       site.Douyin,
 			Kind:       site.ErrKindRiskControl,
@@ -1942,6 +1947,7 @@ func (c *Client) classifyHTTPAndEnvelopeError(ctx context.Context, endpoint stri
 		var dataMap map[string]json.RawMessage
 		if json.Unmarshal(dataRaw, &dataMap) == nil {
 			if hasNonEmptyChallengeField(dataMap) {
+				diag.HasChallengeField = true
 				err := &site.Error{
 					Site:       site.Douyin,
 					Kind:       site.ErrKindRiskControl,

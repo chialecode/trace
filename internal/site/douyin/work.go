@@ -615,6 +615,9 @@ func (c *Client) GetWorkDetail(ctx context.Context, awemeID string, opts StreamS
 			Endpoint: c.endpoints.AwemeDetail,
 			Message:  "抖音作品详情载荷为空，疑似触发风控拦截",
 		}
+		diag := rawResp.diag
+		diag.MissingWorkDetail = true
+		attachResponseDiag(se, diag)
 		c.ReportAutomaticError(ctx, se)
 		return nil, se
 	}

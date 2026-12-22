@@ -306,6 +306,8 @@ func TestMixedNoteAndVODWorkDetail(t *testing.T) {
 		payload = `{"status_code":0,"aweme_detail":null}`
 		if _, err := client.GetWorkDetail(ctx, "7300000000000000013", StreamSelectOptions{}); !site.IsKind(err, site.ErrKindRiskControl) {
 			t.Fatalf("silent null aweme_detail kind = %q, want risk_control (err=%v)", site.KindOf(err), err)
+		} else if diag, ok := ExtractResponseDiagnostics(err); !ok || !diag.MissingWorkDetail || diag.HasChallengeField || diag.HTTPStatus != 200 {
+			t.Fatalf("missing detail evidence: %+v", diag)
 		}
 	})
 }

@@ -2486,6 +2486,48 @@ func TestWatchLaterYieldsOnlyForSameSitePrimaryWorkAndForceContinue(t *testing.T
 	}
 }
 
+func TestWatchLaterStartupResumesOnlyExitDownloads(t *testing.T) {
+	t.Parallel()
+	b, err := NewBackend(Options{Locations: testLocations(t), Desktop: NewMockDesktop(), DisableBgWorkers: true})
+	testutil.NoError(t, err)
+	defer b.Close()
+	seedBiliLogin(t, b)
+	b.wl.dl.SetDispatchYieldChecker(func(download.Task) (bool, time.Duration) { return true, time.Minute })
+	cases := []struct{ id, site, status, reason, want string }{
+		{"exit", "bilibili", "paused", "app_closed", "queued"},
+		{"queued", "bilibili", "queued", "", "queued"},
+		{"running", "bilibili", "running", "", "queued"},
+		{"user", "bilibili", "paused", "user", "paused"},
+		{"storage", "bilibili", "paused", "storage", "paused"},
+		{"failed", "bilibili", "failed", "", "failed"},
+		{"hidden", "bilibili", "paused", "app_closed", "paused"},
+		{"logout", "douyin", "paused", "app_closed", "paused"},
+	}
+	for _, tc := range cases {
+		key := tc.site + ":video:" + tc.id
+		state := WatchLaterCacheQueued
+		if tc.id == "hidden" {
+			state = WatchLaterCacheLibraryRef
+		}
+		_, _, err := b.wl.store.UpsertDiscovered(WatchLaterItemDTO{ItemKey: key, Site: tc.site, Kind: "video", RawID: tc.id, InboxState: WatchLaterInboxUnread, CacheState: state, RemoteState: WatchLaterRemoteActive})
+		testutil.NoError(t, err)
+		source := "auto"
+		if tc.id == "running" {
+			source = "manual"
+		}
+		insertWLTestDownloadTask(t, b, download.Task{TaskID: tc.id, Site: tc.site, Kind: "video", Source: source, TargetID: tc.id, ItemKey: key, Status: tc.status, PauseReason: tc.reason, BytesDownloaded: 123})
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	testutil.NoError(t, b.wl.Start(ctx))
+	for _, tc := range cases {
+		task, ok, err := b.wl.dl.GetTask(tc.id)
+		if err != nil || !ok || task.Status != tc.want || task.BytesDownloaded != 123 || (tc.want == "queued" && (task.PauseReason != "" || task.Source != "auto")) {
+			t.Errorf("%s status=%s pause=%s bytes=%d err=%v", tc.id, task.Status, task.PauseReason, task.BytesDownloaded, err)
+		}
+	}
+}
+
 func TestResumeAllPausedWatchLaterResumesEveryPausedTaskInScope(t *testing.T) {
 	t.Parallel()
 	b, err := NewBackend(Options{
