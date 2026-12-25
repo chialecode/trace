@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"strings"
 
-	"trace.invalid/trace/internal/download"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -261,18 +260,8 @@ func (a *App) activeTasksSectionCount() int {
 	return a.activeWorkCount() + a.unfinishedCacheQueueCount()
 }
 
-func (a *App) retryableTaskCount() int {
-	n := 0
-	for _, t := range a.Tasks {
-		if download.IsRetryableTask(t) {
-			n++
-		}
-	}
-	return n
-}
-
 func (a *App) attentionItemCount() int {
-	return a.effectiveConflictCount() + a.retryableTaskCount() + a.recentLiveIncidentSessionCount() + a.effectiveQuarantineNoticeCount()
+	return a.attentionDownloadTaskCount() + a.effectiveConflictCount() + a.recentLiveIncidentSessionCount() + a.effectiveQuarantineNoticeCount()
 }
 
 func (a *App) attentionNavText() string {

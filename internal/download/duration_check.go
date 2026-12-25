@@ -21,8 +21,10 @@ const muxSourceTrackToleranceSec = 0.5
 // classifyDownloadError and site.KindOf classify it as schema_changed rather
 // than network.
 type MP4ValidationError struct {
-	Reason string
-	Err    error
+	// Only populated for a verified pair whose audio outlasts its video.
+	videoSec, audioSec float64
+	Reason             string
+	Err                error
 }
 
 func (e *MP4ValidationError) Error() string {

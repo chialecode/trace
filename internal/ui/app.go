@@ -761,6 +761,8 @@ type App struct {
 	Tasks                        []download.Task
 	TasksListState               ui.ListState
 	ExpandedTaskID               string
+	taskResponseID               string
+	backfillAuthorStatus         map[string]authorCheck
 	TaskRemoveConfirmID          string
 	TaskAcceptConfirmID          string
 	TaskExcludeConfirmID         string

@@ -260,6 +260,7 @@ type bilibiliPartMediaResult struct {
 	Summary         MuxTrackSummary
 	NewMedia        []library.MediaFile
 	Intermediate    []library.MediaFile
+	VideoStreamRel  string
 	ReadyPath       string
 	StageRelToClean string
 }
@@ -333,6 +334,24 @@ func (m *Manager) downloadBilibiliPartMedia(
 			muxOut = req.MP4Target + storage.TempSuffix
 		}
 		summary, err := MuxDASHFilesContext(ctx, vPath, aPath, muxOut)
+		// A complete HTTP download can still be a short transcode. Only switch
+		// codec when the audio independently agrees with the page duration.
+		for ctx.Err() == nil && shortDASHVideo(err, req.Duration) {
+			next, remaining, ok := nextVideoCodec(req.Plan, res.PartVideo.CodecID)
+			if !ok {
+				break
+			}
+			if req.Staged {
+				_ = os.Remove(vPath)
+			}
+			m.logf("INFO", "download short video fallback: site=bilibili task=%s page=P%02d qn=%d from_codec=%d to_codec=%d",
+				taskLogID(req.logTask()), req.logPage(), next.Quality, res.PartVideo.CodecID, streamCodecID(next))
+			req.Plan.Video, req.Plan.FallbackVideos = next, remaining
+			if err = downloadVideo(); err != nil {
+				return bilibiliPartMediaResult{}, err
+			}
+			summary, err = MuxDASHFilesContext(ctx, vPath, aPath, muxOut)
+		}
 		if err == nil {
 			err = validateVideoOutput(summary, req.Duration, aPath != "")
 		}
@@ -399,7 +418,7 @@ func (m *Manager) downloadBilibiliDASHVideo(
 		// The DASH streams are only material for the MP4: they carry a
 		// temporary name the whole time, so an export folder never shows a
 		// finished-looking file that is not part of the item (remote.md §6.1).
-		legacyV := fmt.Sprintf("P%02d.video-%d-%d.m4s", req.LocalPage, cand.Quality, cand.CodecID)
+		legacyV := fmt.Sprintf("P%02d.video-%d-%d.m4s", req.LocalPage, cand.Quality, streamCodecID(cand))
 		vRel := m.dashTempRel(req, legacyV)
 		if !req.Staged {
 			m.adoptLegacyName(req.DownloadTask, req.WorkDir, legacyV, vRel)
@@ -447,10 +466,11 @@ func (m *Manager) downloadBilibiliDASHVideo(
 		}
 		return "", retErr
 	}
+	res.VideoStreamRel = chosenRel
 	res.PartVideo = library.PartVideoInfo{
 		Quality:     chosenVideo.Quality,
 		QualityName: chosenVideo.QualityName,
-		CodecID:     chosenVideo.CodecID,
+		CodecID:     streamCodecID(chosenVideo),
 		Codecs:      chosenVideo.Codecs,
 		Width:       chosenVideo.Width,
 		Height:      chosenVideo.Height,
@@ -832,6 +852,33 @@ func taskOwnsRel(t *Task, itemDir, rel string) bool {
 func hasNonEmptyPartFile(finalPath string) bool {
 	info, err := os.Stat(finalPath + ".part")
 	return err == nil && !info.IsDir() && info.Size() > 0
+}
+
+func shortDASHVideo(err error, duration int) bool {
+	var mismatch *MP4ValidationError
+	want := float64(duration)
+	return duration > 0 && errors.As(err, &mismatch) && mismatch.audioSec > 0 &&
+		mismatch.videoSec < want-durationTolerance(want) && durationMismatch(mismatch.audioSec, want) == ""
+}
+
+// Missing codecid must not make distinct codecs share one resumable file.
+// Keep the source descriptors intact for matching refreshed URLs.
+func streamCodecID(stream site.SelectedVideoStream) int {
+	if stream.CodecID == 0 {
+		return bilibiliCodecIDFromCodec(stream.Codecs)
+	}
+	return stream.CodecID
+}
+
+func nextVideoCodec(plan site.PlayPlan, current int) (site.SelectedVideoStream, []site.SelectedVideoStream, bool) {
+	previous := plan.Video
+	for i, candidate := range plan.FallbackVideos {
+		if streamCodecID(previous) == current && candidate.Quality == plan.Video.Quality {
+			return candidate, plan.FallbackVideos[i+1:], true
+		}
+		previous = candidate
+	}
+	return site.SelectedVideoStream{}, nil, false
 }
 
 func shouldFallbackBilibiliVideoCodec(ctx context.Context, finalPath string, err error) bool {

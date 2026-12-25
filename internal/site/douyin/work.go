@@ -142,6 +142,7 @@ type rawURLContainer struct {
 }
 
 type rawDouyinAuthor struct {
+	IsBan          json.RawMessage  `json:"is_ban"`
 	UID            json.RawMessage  `json:"uid"`
 	SecUID         string           `json:"sec_uid"`
 	ShortID        string           `json:"short_id"`
@@ -475,6 +476,34 @@ func extractDouyinTextExtra(rawDesc string, extras []rawTextExtra) (hashtags []s
 	return hashtags, links
 }
 
+// emptyDetailFields only admits a numeric code, explicit nulls and an empty
+// filter object. Absent fields and arbitrary server strings stay absent.
+func emptyDetailFields(body []byte) string {
+	var fields struct {
+		Code   *int            `json:"status_code"`
+		Work   json.RawMessage `json:"aweme_detail"`
+		Filter json.RawMessage `json:"filter_detail"`
+	}
+	if json.Unmarshal(body, &fields) != nil {
+		return ""
+	}
+	var values []string
+	if fields.Code != nil {
+		values = append(values, fmt.Sprintf(`"status_code":%d`, *fields.Code))
+	}
+	if string(fields.Work) == "null" {
+		values = append(values, `"aweme_detail":null`)
+	}
+	switch string(fields.Filter) {
+	case "null", "{}":
+		values = append(values, `"filter_detail":`+string(fields.Filter))
+	}
+	if len(values) == 0 {
+		return ""
+	}
+	return "{" + strings.Join(values, ", ") + "}"
+}
+
 type awemeDetailEnvelope struct {
 	StatusCode   int           `json:"status_code"`
 	StatusMsg    string        `json:"status_msg"`
@@ -617,6 +646,7 @@ func (c *Client) GetWorkDetail(ctx context.Context, awemeID string, opts StreamS
 		}
 		diag := rawResp.diag
 		diag.MissingWorkDetail = true
+		diag.WorkFields = emptyDetailFields(rawResp.body)
 		attachResponseDiag(se, diag)
 		c.ReportAutomaticError(ctx, se)
 		return nil, se

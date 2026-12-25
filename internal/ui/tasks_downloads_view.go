@@ -473,7 +473,7 @@ func (a *App) activeDownloadTasks() []download.Task {
 }
 
 func (a *App) attentionDownloadTaskCount() int {
-	n := 0
+	n := a.backfillIssueCount()
 	for _, t := range a.Tasks {
 		if download.IsAttentionTask(t) {
 			n++
@@ -601,7 +601,7 @@ func (a *App) renderTasksDownloadsView(c *ui.Context) {
 				qPos = p
 			}
 			ui.Column(c).FillWidth().Padding(padTop, 16, padBottom, 16).ClipX().Children(func() {
-				a.renderDownloadTaskCardOrdered(c, task, qPos, queuedTotal)
+				a.renderTaskCard(c, taskCard{task: task}, qPos, queuedTotal)
 			})
 		}).Label("下载任务列表").Grow(1).FillWidth()
 	})
@@ -639,15 +639,23 @@ func formatBatchRetryInfo(res download.BatchRetryResult) string {
 	}
 }
 
-func (a *App) renderDownloadTaskCard(c *ui.Context, task download.Task) {
-	a.renderDownloadTaskCardOrdered(c, task, -1, 0)
-}
-
-func (a *App) renderDownloadTaskCardOrdered(c *ui.Context, task download.Task, queuedPos, queuedTotal int) {
+func (a *App) renderTaskCard(c *ui.Context, card taskCard, queuedPos, queuedTotal int) {
+	localMeta, hasLocal := a.lookupTaskLocalItemMeta(card.task)
+	if card.queue != nil && hasLocal {
+		card.addAuthorCheck(a, localMeta)
+	}
+	task := card.task
+	attention := download.IsAttentionTask(task)
+	showProgress := !attention || task.TotalBytes > 0 || task.BytesDownloaded > 0
 	taskSite := normalizeSiteIDUI(task.Site)
 	statusLabel := taskStatusText(task.Status)
+	if card.queue != nil {
+		statusLabel = "补全失败"
+		if card.issue.Deferred {
+			statusLabel = "已暂存"
+		}
+	}
 	isPaused := task.Status == "paused" || strings.HasPrefix(task.Status, "paused_")
-	localMeta, hasLocal := a.lookupTaskLocalItemMeta(task)
 	canKeepLocal := hasLocal && service.CanKeepLocalItemMeta(localMeta, task.Kind)
 	isDegraded := download.IsDegradedTask(task)
 	isConflict := download.IsConflictTask(task)
@@ -665,10 +673,6 @@ func (a *App) renderDownloadTaskCardOrdered(c *ui.Context, task download.Task, q
 		barCol = ColorDotRed
 	}
 	isExpanded := a.ExpandedTaskID == task.TaskID
-	parseInput, browserURL := taskParseInputAndURL(task, localMeta, hasLocal)
-	canForceRecache := hasLocal && localMeta.ItemKey != "" && localMeta.Kind != "live" && !localMeta.IsArchivedSnapshot()
-	canExcludeAuto := !canKeepLocal && canonicalTaskItemKeyUI(task) != ""
-
 	coverLookupKey := task.ItemKey
 	if hasLocal && localMeta.ItemKey != "" {
 		coverLookupKey = localMeta.ItemKey
@@ -707,7 +711,10 @@ func (a *App) renderDownloadTaskCardOrdered(c *ui.Context, task download.Task, q
 					ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(8).ClipX().Children(func() {
 						ui.Row(c).AlignItems(ui.Center).Gap(6).Grow(1).Shrink(1).ClipX().Children(func() {
 							DrawStatusDotFull(c, task.Status, task.Progress, isPaused, "任务状态："+statusLabel)
-							titleText := fmt.Sprintf("%s (%s)", task.Title, task.TargetID)
+							titleText := task.Title
+							if task.TargetID != "" {
+								titleText += " (" + task.TargetID + ")"
+							}
 							if hasLocal {
 								titleBtn := ui.ButtonBase(c).
 									Label("查看任务本地标题：" + task.TaskID).
@@ -731,19 +738,7 @@ func (a *App) renderDownloadTaskCardOrdered(c *ui.Context, task download.Task, q
 									FontSize(14).FontWeight(600).TextColor(ColorTextMain).SingleLine().Shrink(1)
 							}
 							renderSiteSmallBadgeWithDot(c, taskSite, "任务站点："+task.TaskID)
-							if isDegradedLocal {
-								ui.Box(c).
-									Label("任务本地已保留标记："+task.TaskID).
-									Shrink(0).
-									Padding(1, 6).
-									Radius(4).
-									Background(ui.RGBA(24, 128, 56, 0.10)).
-									Border(1, ui.RGBA(24, 128, 56, 0.28)).
-									Children(func() {
-										ui.Text(c, "本地缓存已保留").FontSize(11).FontWeight(600).TextColor(ColorDotGreen).SingleLine()
-									})
-							}
-							if task.Source == "auto" {
+							if !attention && task.Source == "auto" {
 								ui.Box(c).Shrink(0).Padding(1, 6).Radius(4).Background(ColorBgMain).Border(1, ColorBorder).Children(func() {
 									ui.Text(c, "自动").FontSize(11).FontWeight(600).TextColor(ColorTextMuted).SingleLine()
 								})
@@ -758,6 +753,10 @@ func (a *App) renderDownloadTaskCardOrdered(c *ui.Context, task download.Task, q
 						if task.Status == "running" && strings.TrimSpace(task.PhaseHint) != "" {
 							headerStatus = strings.TrimSpace(task.PhaseHint)
 						}
+						if !showProgress {
+							ui.Text(c, headerStatus).FontSize(12).FontWeight(600).TextColor(ColorTextMuted).SingleLine().Shrink(0)
+							return
+						}
 						progressSummary := fmt.Sprintf("%s · %.0f%% (%s / %s)",
 							headerStatus,
 							task.Progress*100,
@@ -770,13 +769,29 @@ func (a *App) renderDownloadTaskCardOrdered(c *ui.Context, task download.Task, q
 							FontSize(12).FontWeight(600).TextColor(ColorTextMuted).SingleLine().Shrink(0)
 					})
 
-					ui.Box(c).FillWidth().Height(6).Radius(3).Background(ColorBorder).Clip().Draw(func(p *ui.Painter, r ui.Rect) {
-						frac := float32(max(0.0, min(1.0, task.Progress)))
-						if frac > 0 {
-							p.Fill(ui.Rect{X: r.X, Y: r.Y, W: r.W * frac, H: r.H}, barCol, 3)
+					if attention {
+						line := card.metadata(localMeta)
+						if line != "" || isDegradedLocal {
+							ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).ClipX().Children(func() {
+								if line != "" {
+									ui.Text(c, line).FontSize(12).TextColor(ColorTextMuted).SingleLine().Shrink(1)
+								}
+								if isDegradedLocal {
+									ui.Box(c).Label("任务本地已保留标记：" + task.TaskID).Shrink(0).Children(func() {
+										ui.Text(c, "本地缓存已保留").FontSize(12).TextColor(ColorTextMuted).SingleLine()
+									})
+								}
+							})
 						}
-					})
-
+					}
+					if showProgress {
+						ui.Box(c).FillWidth().Height(6).Radius(3).Background(ColorBorder).Clip().Draw(func(p *ui.Painter, r ui.Rect) {
+							frac := float32(max(0.0, min(1.0, task.Progress)))
+							if frac > 0 {
+								p.Fill(ui.Rect{X: r.X, Y: r.Y, W: r.W * frac, H: r.H}, barCol, 3)
+							}
+						})
+					}
 					if task.QualityHint != "" {
 						ui.Text(c, "画质与音轨："+task.QualityHint).FontSize(12).FontWeight(600).TextColor(ColorInfoBlue).SingleLine()
 					}
@@ -798,15 +813,14 @@ func (a *App) renderDownloadTaskCardOrdered(c *ui.Context, task download.Task, q
 						ui.Row(c).FillWidth().Padding(6, 10).Radius(8).Background(bannerBg).AlignItems(ui.Center).Gap(6).ClipX().Children(func() {
 							DrawIcon(c, "alert-circle", 14, bannerIconCol, 1.8)
 							errLine := "原因：" + bannerErr
-							if task.ErrorKind != "" {
-								errLine = fmt.Sprintf("原因 [%s]：%s", task.ErrorKind, bannerErr)
-							}
 							maxLines := 2
 							if isLegacyDegradedBanner {
 								maxLines = 3
 							}
-							ui.Text(c, errLine).
-								FontSize(12).TextColor(bannerTextCol).MaxLines(maxLines).Grow(1).Shrink(1)
+							message := ui.Text(c, errLine).FontSize(12).TextColor(bannerTextCol).Grow(1).Shrink(1)
+							if !isExpanded || isDegradedBanner {
+								message.MaxLines(maxLines)
+							}
 						})
 					}
 
@@ -894,50 +908,24 @@ func (a *App) renderDownloadTaskCardOrdered(c *ui.Context, task download.Task, q
 
 					ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Wrap().ClipX().Children(func() {
 						switch {
+						case card.queue != nil:
+							a.renderBackfillAction(c, card)
 						case isDegradedLocal:
 							if AccentPillButton(c, "保留本地缓存", "保留本地缓存："+task.TaskID).Clicked() {
 								a.keepLocalAndDismissTaskAction(task.TaskID)
-							}
-							if OutlinePillButton(c, "查看本地", "查看本地："+task.TaskID).Clicked() {
-								a.openTaskLocalItem(localMeta.ItemKey)
-							}
-						case isPartial:
-							if AccentPillButton(c, "重试补全", "重试任务："+task.TaskID).Clicked() {
-								a.clearTaskInlineConfirms()
-								_, err := a.backend.RetryTask(task.TaskID)
-								a.finishTaskAction(err)
-							}
-							if canKeepLocal {
-								if OutlinePillButton(c, "保留已下载", "保留已下载："+task.TaskID).Clicked() {
-									a.openTaskAcceptConfirm(task.TaskID)
-								}
-							} else {
-								if OutlinePillButton(c, "移除", "移除任务："+task.TaskID).Clicked() {
-									a.openTaskRemoveConfirm(task.TaskID)
-								}
 							}
 						case isConflict:
 							if AccentPillButton(c, "查看内容冲突", "查看内容冲突："+task.TaskID).Clicked() {
 								a.clearTaskInlineConfirms()
 								a.openConflictForTask(task)
 							}
-							if OutlinePillButton(c, "移除", "移除任务："+task.TaskID).Clicked() {
-								a.openTaskRemoveConfirm(task.TaskID)
+						case isPartial || isOtherFailed:
+							label := "重试"
+							if isPartial {
+								label = "重试补全"
 							}
-						case isOtherFailed:
-							if AccentPillButton(c, "重试", "重试任务："+task.TaskID).Clicked() {
-								a.clearTaskInlineConfirms()
-								_, err := a.backend.RetryTask(task.TaskID)
-								a.finishTaskAction(err)
-							}
-							if canKeepLocal {
-								if OutlinePillButton(c, "保留本地缓存", "保留本地缓存："+task.TaskID).Clicked() {
-									a.keepLocalAndDismissTaskAction(task.TaskID)
-								}
-							} else {
-								if OutlinePillButton(c, "移除", "移除任务："+task.TaskID).Clicked() {
-									a.openTaskRemoveConfirm(task.TaskID)
-								}
+							if AccentPillButton(c, label, "重试任务："+task.TaskID).Clicked() {
+								a.retryTask(task.TaskID)
 							}
 						default:
 							if task.Status == "running" || task.Status == "queued" {
@@ -960,7 +948,7 @@ func (a *App) renderDownloadTaskCardOrdered(c *ui.Context, task download.Task, q
 									a.finishTaskAction(a.backend.RemoveTask(task.TaskID))
 								}
 							} else {
-								if DangerOutlinePillButton(c, "取消", "取消任务："+task.TaskID).Clicked() {
+								if !attention && DangerOutlinePillButton(c, "取消", "取消任务："+task.TaskID).Clicked() {
 									a.clearTaskInlineConfirms()
 									_, err := a.backend.CancelTask(task.TaskID)
 									a.finishTaskAction(err)
@@ -973,6 +961,7 @@ func (a *App) renderDownloadTaskCardOrdered(c *ui.Context, task download.Task, q
 							expandLabel = "收起详情"
 						}
 						if OutlinePillButton(c, expandLabel, "展开任务详情："+task.TaskID).Clicked() {
+							a.taskResponseID = ""
 							if isExpanded {
 								a.ExpandedTaskID = ""
 							} else {
@@ -980,89 +969,8 @@ func (a *App) renderDownloadTaskCardOrdered(c *ui.Context, task download.Task, q
 							}
 						}
 
-						if isDegradedLocal || isPartial || isOtherFailed {
-							hasMoreItems := isDegradedLocal || hasLocal || parseInput != "" || browserURL != "" || (isOtherFailed && canExcludeAuto)
-							if hasMoreItems {
-								menuKey := "task-card:" + task.TaskID
-								open := a.PostMenuKey == menuKey
-								MoreMenuButton(c, "任务更多："+task.TaskID, 30, &open, func(m *ui.Menu) {
-									switch {
-									case isDegradedLocal:
-										if m.Item("重试").Chosen() {
-											a.clearTaskInlineConfirms()
-											_, err := a.backend.RetryTask(task.TaskID)
-											a.finishTaskAction(err)
-										}
-										if parseInput != "" && m.Item("在解析页打开").Chosen() {
-											a.openTaskInParse(parseInput)
-										}
-										if browserURL != "" && m.Item("在浏览器中打开").Chosen() {
-											a.showError(a.backend.OpenExternalLink(browserURL))
-										}
-										if m.Item("在资源管理器中显示").Chosen() {
-											a.showError(a.backend.OpenItemFolder(localMeta.ItemKey))
-										}
-										if canKeepLocal && m.Item("仅移除任务记录").Chosen() {
-											a.openTaskRemoveConfirm(task.TaskID)
-										}
-										m.Separator()
-										if m.Item("删除本地缓存").Danger().Chosen() {
-											a.requestLibraryDelete(localMeta)
-										}
-									case isPartial:
-										if hasLocal && m.Item("查看本地").Chosen() {
-											a.openTaskLocalItem(localMeta.ItemKey)
-										}
-										if parseInput != "" && m.Item("在解析页打开").Chosen() {
-											a.openTaskInParse(parseInput)
-										}
-										if browserURL != "" && m.Item("在浏览器中打开").Chosen() {
-											a.showError(a.backend.OpenExternalLink(browserURL))
-										}
-										if hasLocal && m.Item("在资源管理器中显示").Chosen() {
-											a.showError(a.backend.OpenItemFolder(localMeta.ItemKey))
-										}
-										if canForceRecache && m.Item("强制重新下载").Chosen() {
-											a.openForceRecacheConfirm(localMeta.ItemKey, firstNonEmptyStrUI(task.Title, localMeta.Title, task.TargetID))
-										}
-										if canKeepLocal && m.Item("仅移除任务记录").Chosen() {
-											a.openTaskRemoveConfirm(task.TaskID)
-										}
-										if hasLocal {
-											m.Separator()
-											if m.Item("删除本地缓存").Danger().Chosen() {
-												a.requestLibraryDelete(localMeta)
-											}
-										}
-									case isOtherFailed:
-										if hasLocal && m.Item("查看本地").Chosen() {
-											a.openTaskLocalItem(localMeta.ItemKey)
-										}
-										if parseInput != "" && m.Item("在解析页打开").Chosen() {
-											a.openTaskInParse(parseInput)
-										}
-										if browserURL != "" && m.Item("在浏览器中打开").Chosen() {
-											a.showError(a.backend.OpenExternalLink(browserURL))
-										}
-										if hasLocal && m.Item("在资源管理器中显示").Chosen() {
-											a.showError(a.backend.OpenItemFolder(localMeta.ItemKey))
-										}
-										if !canKeepLocal && canExcludeAuto && m.Item("不再自动缓存并移除").Chosen() {
-											a.openTaskExcludeConfirm(task.TaskID)
-										}
-										if hasLocal {
-											if canKeepLocal && m.Item("仅移除任务记录").Chosen() {
-												a.openTaskRemoveConfirm(task.TaskID)
-											}
-											m.Separator()
-											if m.Item("删除本地缓存").Danger().Chosen() {
-												a.requestLibraryDelete(localMeta)
-											}
-										}
-									}
-								})
-								keyedMenuOpen(&a.PostMenuKey, menuKey, open)
-							}
+						if attention {
+							a.renderTaskMenu(c, card, localMeta, hasLocal, canKeepLocal)
 						}
 
 						if task.Status == "queued" && queuedPos >= 0 && queuedTotal >= 2 {
@@ -1084,7 +992,7 @@ func (a *App) renderDownloadTaskCardOrdered(c *ui.Context, task download.Task, q
 			})
 
 			if isExpanded {
-				a.renderDownloadTaskDetail(c, task, localMeta, hasLocal)
+				a.renderDownloadTaskDetail(c, card, localMeta, hasLocal)
 			}
 		})
 }
@@ -1096,7 +1004,11 @@ func formatTaskErrorDisplayUI(task download.Task, isPaused bool) (summary string
 	}
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
-		return "", nil
+		return downloadErrorKindLabel(task.ErrorKind), nil
+	}
+	// Older partial records lost the HTTP classification during aggregation.
+	if task.Status == "partial" && strings.Contains(raw, "部分媒体下载失败 (img_") && strings.Contains(raw, ": bilibili [unavailable http=404]") {
+		return "部分图片地址已失效（HTTP 404），已保存可用内容。", []string{raw}
 	}
 	if download.IsDegradedTask(task) || strings.EqualFold(strings.TrimSpace(task.ErrorKind), "degraded") {
 		return download.TrimRemoteDegradedPrefix(raw)
@@ -1247,16 +1159,18 @@ func renderTaskReasonDetailLineUI(c *ui.Context, line string, idx int) {
 	}
 }
 
-func (a *App) renderDownloadTaskDetail(c *ui.Context, task download.Task, localMeta library.ItemMetadata, hasLocal bool) {
-	detail, ok := a.lookupTaskDetailCached(task)
+func (a *App) renderDownloadTaskDetail(c *ui.Context, card taskCard, localMeta library.ItemMetadata, hasLocal bool) {
+	task := card.task
 	files := task.Files
 	attempts := task.Attempts
-	if ok {
-		if len(detail.Files) > 0 {
-			files = detail.Files
-		}
-		if len(detail.Attempts) > 0 {
-			attempts = detail.Attempts
+	if card.queue == nil {
+		if detail, ok := a.lookupTaskDetailCached(task); ok {
+			if len(detail.Files) > 0 {
+				files = detail.Files
+			}
+			if len(detail.Attempts) > 0 {
+				attempts = detail.Attempts
+			}
 		}
 	}
 	isPaused := task.Status == "paused" || strings.HasPrefix(task.Status, "paused_")
@@ -1271,8 +1185,8 @@ func (a *App) renderDownloadTaskDetail(c *ui.Context, task download.Task, localM
 		Gap(6).
 		ClipX().
 		Children(func() {
-			if reasonSummary != "" {
-				isDegraded := download.IsDegradedTask(task) || strings.EqualFold(strings.TrimSpace(task.ErrorKind), "degraded")
+			isDegraded := strings.EqualFold(strings.TrimSpace(task.ErrorKind), "degraded")
+			if reasonSummary != "" && (isDegraded || len(reasonDetails) != 0) {
 				heading := "失败原因详情"
 				switch {
 				case isDegraded:
@@ -1314,10 +1228,9 @@ func (a *App) renderDownloadTaskDetail(c *ui.Context, task download.Task, localM
 						if legacyBareDegraded {
 							summaryCol = ColorTextMuted
 						}
-						ui.Text(c, reasonSummary).
-							FontSize(12).
-							LineHeight(LineHeightCompact).
-							TextColor(summaryCol)
+						if isDegraded {
+							ui.Text(c, reasonSummary).FontSize(12).LineHeight(LineHeightCompact).TextColor(summaryCol)
+						}
 						for idx, line := range reasonDetails {
 							renderTaskReasonDetailLineUI(c.Key(idx), line, idx)
 						}
@@ -1352,6 +1265,21 @@ func (a *App) renderDownloadTaskDetail(c *ui.Context, task download.Task, localM
 					})
 			}
 
+			if download.IsAttentionTask(task) {
+				if card.issue.Local != "" {
+					ui.Text(c, "本地清单："+card.issue.Local).FontSize(12).TextColor(ColorTextMain)
+				}
+				if card.issue.Missing != "" {
+					ui.Text(c, "待补："+card.issue.Missing).FontSize(12).TextColor(ColorTextMain)
+				}
+				if tip := card.advice(hasLocal && service.CanKeepLocalItemMeta(localMeta, task.Kind)); tip != "" {
+					ui.Text(c, "处理建议："+tip).FontSize(12).LineHeight(LineHeightCompact).TextColor(ColorTextMain)
+				}
+				a.renderTaskResponse(c, card, attempts)
+				if card.queue != nil {
+					return
+				}
+			}
 			if hasLocal && len(localMeta.Missing) > 0 {
 				ui.Column(c).
 					Label("任务缺失项明细："+task.TaskID).
@@ -1428,7 +1356,7 @@ func (a *App) renderDownloadTaskDetail(c *ui.Context, task download.Task, localM
 					FontSize(12).FontWeight(600).TextColor(ColorTextMain).SingleLine()
 				limit := min(len(attempts), 5)
 				for i := 0; i < limit; i++ {
-					att := attempts[i]
+					att := attempts[len(attempts)-1-i]
 					errKind := firstNonEmptyStrUI(downloadErrorKindLabel(att.ErrorKind), "异常")
 					ui.Text(c, fmt.Sprintf("%s · 文件 %s · 节点 %s · 偏移 %s · %s (第 %d 次)",
 						att.Time, att.File, att.Host, FormatBytes(att.Offset), errKind, att.Attempt)).

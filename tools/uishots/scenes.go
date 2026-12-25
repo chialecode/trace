@@ -3553,6 +3553,11 @@ func buildCoreScenes(env *fixtureEnv, app *ui.App, clickAt1280 func(labels ...st
 					app.CacheConflictPendingCount = 1
 				}
 				app.TasksAttentionTab = ui.TasksAttentionTabDownloads
+				app.CacheQueue = []service.CacheQueueTask{{
+					ID: "cq_demo_empty", Site: "douyin", List: service.CacheQueueListSiteBackfill,
+					Status: service.CacheQueueWaitingBackoff, StopReason: "作品详情为空，未确认风控",
+					BackfillIssues: []service.BackfillIssue{{ItemKey: "demo_empty", Title: "山间摄影日记", CanDefer: true, Response: "HTTP 200 · 165 字节 · 作品详情为空"}},
+				}}
 				app.LiveAccounts = nil
 				app.SelectedLiveIncidentKey = "bilibili:live:9002"
 			},
@@ -3564,14 +3569,19 @@ func buildCoreScenes(env *fixtureEnv, app *ui.App, clickAt1280 func(labels ...st
 				"待处理分节：失败下载",
 				"待处理：全部保留本地",
 				"待处理：批量重试",
+				"待处理下载卡片：backfill:cq_demo_empty:demo_empty",
+				"暂存：backfill:cq_demo_empty:demo_empty",
+				"展开任务详情：backfill:cq_demo_empty:demo_empty",
+				"任务更多：backfill:cq_demo_empty:demo_empty",
 				"待处理下载卡片：task_demo_degraded",
 				"任务本地已保留标记：task_demo_degraded",
 				"保留本地缓存：task_demo_degraded",
-				"查看本地：task_demo_degraded",
+				"展开任务详情：task_demo_degraded",
 				"任务原因详情：task_demo_degraded",
 			},
 			RequiredTexts: []string{
-				"失败下载（1）",
+				"失败下载（2）",
+				"原因：站点未返回作品详情，原因未知。",
 				"内容冲突（1）",
 				"录制异常（2）",
 				"全部保留本地（1）",
@@ -3678,6 +3688,7 @@ func buildCoreScenes(env *fixtureEnv, app *ui.App, clickAt1280 func(labels ...st
 				app.TaskAcceptConfirmID = ""
 				app.TaskExcludeConfirmID = ""
 				app.PostMenuKey = ""
+
 				app.Tasks = []download.Task{
 					{
 						TaskID:          "task_demo_degraded",
@@ -3745,16 +3756,16 @@ func buildCoreScenes(env *fixtureEnv, app *ui.App, clickAt1280 func(labels ...st
 				"待处理下载卡片：task_demo_degraded",
 				"任务本地已保留标记：task_demo_degraded",
 				"保留本地缓存：task_demo_degraded",
-				"查看本地：task_demo_degraded",
+				"展开任务详情：task_demo_degraded",
 				"任务更多：task_demo_degraded",
 				"待处理下载卡片：task_demo_partial",
 				"重试任务：task_demo_partial",
-				"保留已下载：task_demo_partial",
+				"展开任务详情：task_demo_partial",
 				"任务更多：task_demo_partial",
 				"任务缺失项明细：task_demo_partial",
 				"待处理下载卡片：task_demo_fail",
 				"重试任务：task_demo_fail",
-				"移除任务：task_demo_fail",
+				"展开任务详情：task_demo_fail",
 				"任务更多：task_demo_fail",
 			},
 			RequiredTexts: []string{

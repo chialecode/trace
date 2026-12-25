@@ -2104,6 +2104,10 @@ func (j *siteBackfillJob) Step(ctx context.Context, env *queueStepEnv) stepOutco
 	}
 
 	processed := collectProcessedKeysLocked(entry)
+	deferred := deferredIssues(entry.rec.BackfillIssues)
+	for _, issue := range deferred {
+		processed[issue.ItemKey] = true
+	}
 	var (
 		cands   []library.ItemMetadata
 		scanErr error
@@ -2123,10 +2127,14 @@ func (j *siteBackfillJob) Step(ctx context.Context, env *queueStepEnv) stepOutco
 	}
 
 	doneSoFar := entry.rec.CachedCount + entry.rec.SkippedCount
-	if total := doneSoFar + len(cands); total > entry.rec.BackfillTotal {
+	if total := doneSoFar + len(cands) + len(deferred); total > entry.rec.BackfillTotal {
 		entry.rec.BackfillTotal = total
 	}
+	entry.rec.BackfillIssues = deferred
 	if len(cands) == 0 {
+		if len(deferred) > 0 {
+			return reviewDeferredOutcome()
+		}
 		return stepOutcome{
 			kind:   stepComplete,
 			saveOp: "backfill_complete",
@@ -2372,6 +2380,11 @@ func (j *siteBackfillJob) finalizeSiteBackfillItemLocked(
 		} else {
 			entry.rec.SkippedCount++
 		}
+		if len(entry.rec.BackfillIssues) > 0 {
+			out := reviewDeferredOutcome()
+			out.conflicts = conflicts
+			return out
+		}
 		return stepOutcome{
 			kind:      stepComplete,
 			saveOp:    "backfill_complete",
@@ -2523,6 +2536,12 @@ func (j *siteBackfillJob) stepDetailFallbackLocked(
 	})
 	if aborted {
 		return stepOutcome{kind: stepAborted}
+	}
+	if siteID == site.Douyin && stepErr != nil {
+		if diag, ok := douyin.ExtractResponseDiagnostics(stepErr); ok {
+			issue := m.douyinBackfillIssue(item, title, diag, douyinBackfillEvidence(stepErr))
+			entry.rec.BackfillIssues = append([]BackfillIssue{issue}, entry.rec.BackfillIssues...)
+		}
 	}
 	return j.finalizeSiteBackfillItemLocked(
 		ctx, env, item.ItemKey, title, enq, postInspect, conflictRec, stepErr,

@@ -206,22 +206,29 @@ func TestDownloadRangeZeroByteNetworkSkipsSameHostDifferentQueryRefresh(t *testi
 	}
 }
 
-func TestBilibiliDASHZeroByteFallbackToSameTierCodec(t *testing.T) {
+func TestBilibiliDASHFallbackToSameTierCodec(t *testing.T) {
 	t.Parallel()
-	vBytes, err := BuildSyntheticVideoM4S(60, 30)
+	vBytes, err := BuildSyntheticVideoM4S(180, 30)
 	if err != nil {
 		t.Fatalf("BuildSyntheticVideoM4S: %v", err)
 	}
-	aBytes, err := BuildSyntheticAudioM4S(94)
+	aBytes, err := BuildSyntheticAudioM4S(281)
 	if err != nil {
 		t.Fatalf("BuildSyntheticAudioM4S: %v", err)
 	}
 
+	shortVideo, err := BuildSyntheticVideoM4S(90, 30)
+	if err != nil {
+		t.Fatal(err)
+	}
 	cases := []struct {
-		name          string
-		failPrimaryAs string // "redirect" or "network"
-		wantAVCHits   int32
+		name            string
+		failPrimaryAs   string
+		wantAVCHits     int32
+		missingCodecIDs bool
 	}{
+		{name: "ShortVideoWithoutCodecIDs", failPrimaryAs: "short", wantAVCHits: 1, missingCodecIDs: true},
+		{name: "CompleteButShortVideo", failPrimaryAs: "short", wantAVCHits: 1},
 		{name: "Blocked302RedirectFallsBackToSameTierCodec", failPrimaryAs: "redirect", wantAVCHits: 1},
 		{name: "ZeroByteNetworkErrorFallsBackToSameTierCodec", failPrimaryAs: "network", wantAVCHits: 5},
 	}
@@ -231,6 +238,10 @@ func TestBilibiliDASHZeroByteFallbackToSameTierCodec(t *testing.T) {
 			var avcHits, av1Hits, playCalls atomic.Int32
 			avcDeadMirror := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				avcHits.Add(1)
+				if tc.failPrimaryAs == "short" {
+					http.ServeContent(w, r, "short.m4s", time.Time{}, bytes.NewReader(shortVideo))
+					return
+				}
 				if tc.failPrimaryAs == "redirect" {
 					http.Redirect(w, r, "https://off-allowlist-edge.example.net/v120-avc.m4s", http.StatusFound)
 					return
@@ -251,29 +262,33 @@ func TestBilibiliDASHZeroByteFallbackToSameTierCodec(t *testing.T) {
 						"desc":     "desc",
 						"pic":      apiSrvURL + "/media/cover.jpg",
 						"pubdate":  1700000000,
-						"duration": 2,
+						"duration": 6,
 						"owner":    map[string]any{"mid": 7701, "name": "SynthAuthor", "face": apiSrvURL + "/media/face.jpg"},
 						"pages": []map[string]any{
-							{"cid": 770101, "page": 1, "part": "P1", "duration": 2},
+							{"cid": 770101, "page": 1, "part": "P1", "duration": 6},
 						},
 					},
 				})
 			})
 			mux.HandleFunc("/x/player/wbi/playurl", func(w http.ResponseWriter, r *http.Request) {
 				call := playCalls.Add(1)
+				avcID, av1ID := 7, 13
+				if tc.missingCodecIDs {
+					avcID, av1ID = 0, 0
+				}
 				_ = json.NewEncoder(w).Encode(map[string]any{
 					"code": 0,
 					"data": map[string]any{
 						"quality":        120,
-						"timelength":     2000,
+						"timelength":     6000,
 						"accept_format":  "dash",
 						"accept_quality": []int{120, 80},
 						"dash": map[string]any{
-							"duration": 2,
+							"duration": 6,
 							"video": []map[string]any{
 								{
 									"id":        120,
-									"codecid":   7,
+									"codecid":   avcID,
 									"codecs":    "avc1.640034",
 									"width":     2160,
 									"height":    3840,
@@ -284,7 +299,7 @@ func TestBilibiliDASHZeroByteFallbackToSameTierCodec(t *testing.T) {
 								},
 								{
 									"id":        120,
-									"codecid":   13,
+									"codecid":   av1ID,
 									"codecs":    "av01.0.13M.08",
 									"width":     2160,
 									"height":    3840,

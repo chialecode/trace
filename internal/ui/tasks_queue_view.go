@@ -766,7 +766,11 @@ func (a *App) renderCacheQueueCard(c *ui.Context, cur service.CacheQueueTask, ex
 					}
 					if unfinished {
 						if cur.Status == service.CacheQueuePaused {
-							if AccentPillButton(c, "继续", "继续缓存队列："+cur.ID).Clicked() {
+							resumeLabel := "继续"
+							if cur.ReviewingDeferred() {
+								resumeLabel = "复查全部"
+							}
+							if AccentPillButton(c, resumeLabel, "继续缓存队列："+cur.ID).Clicked() {
 								_, err := a.backend.ResumeCacheQueue(cur.ID)
 								a.finishCacheQueueAction(err)
 							}
@@ -826,10 +830,23 @@ func (a *App) renderCacheQueueCard(c *ui.Context, cur service.CacheQueueTask, ex
 				}
 				ui.Text(c, prefix+cur.ActiveTitle).FontSize(12).FontWeight(600).TextColor(ColorAccent).SingleLine()
 			}
+			for _, issue := range cur.BackfillIssues {
+				a.renderTaskCard(c, backfillCard(&cur, issue), -1, 0)
+			}
 			if expanded {
 				a.renderCacheQueueRecent(c, cur)
 			}
 		})
+}
+
+func (a *App) backfillIssueCount() int {
+	n := 0
+	for _, q := range a.CacheQueue {
+		if isUnfinishedCacheQueueStatus(q.Status) {
+			n += len(q.BackfillIssues)
+		}
+	}
+	return n
 }
 
 func (a *App) renderCacheQueueRecent(c *ui.Context, cur service.CacheQueueTask) {

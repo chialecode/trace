@@ -527,7 +527,7 @@ func selectDashVideosOrder(tracks []rawDashTrack, preferredCodec string, targetQ
 
 	// Keep remaining distinct-codec streams at the exact same quality rank (zero
 	// resolution/dynamic-range downgrade) ordered by codec preference as fallbacks
-	// when the primary codec's CDN nodes fail at 0 bytes.
+	// when the primary fails at zero bytes or proves too short for the page.
 	seenCodecs := map[string]bool{codecNameFromTrack(chosen): true}
 	var fallbacks []SelectedVideoStream
 	for _, cand := range candidates[1:] {

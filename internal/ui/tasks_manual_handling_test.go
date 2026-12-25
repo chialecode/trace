@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -267,16 +268,16 @@ func TestTasksAttentionHeaderBatchCountsAndKeepLocalAllDegraded(t *testing.T) {
 	if !tt.HasText("全部保留本地（1）") {
 		t.Fatal("expected 全部保留本地（1） for degraded tasks with local items")
 	}
-	// Degraded with local item shows calm badge & primary 保留本地缓存.
+	// Degraded with local item shows retention note & primary 保留本地缓存.
 	if _, ok := tt.Find("任务本地已保留标记：tk-deg-local"); !ok || !tt.HasText("本地缓存已保留") {
-		t.Fatal("expected calm 本地缓存已保留 badge on degraded task with local item")
+		t.Fatal("expected calm 本地缓存已保留 note on degraded task with local item")
 	}
 	if _, ok := tt.Find("保留本地缓存：tk-deg-local"); !ok {
 		t.Fatal("expected primary 保留本地缓存 button on degraded task with local item")
 	}
 	// Orphan degraded task (no local item) must fall back to standard failed actions.
 	if _, ok := tt.Find("任务本地已保留标记：tk-deg-orphan"); ok {
-		t.Fatal("orphan degraded task must not show 本地缓存已保留 badge")
+		t.Fatal("orphan degraded task must not show 本地缓存已保留 note")
 	}
 	if _, ok := tt.Find("重试任务：tk-deg-orphan"); !ok {
 		t.Fatal("orphan degraded task must fall back to standard 重试 action")
@@ -384,6 +385,7 @@ func TestTasksManualCardActionsDetailsAndMenus(t *testing.T) {
 		conflicts:  []service.CacheConflictDTO{conflictDTO},
 		taskDetails: map[string]download.TaskDetail{
 			"tk-partial-media": {
+				Attempts: []download.TaskAttempt{{Time: "12:34", File: "images/03_live.mp4", Attempt: 2, HTTPStatus: 404, ErrorKind: "unavailable"}},
 				Files: []download.TaskFileProgress{
 					{Role: "image", Path: "images/01.jpg", Status: "completed", DownloadedBytes: 4096, TotalBytes: 4096},
 					{Role: "image_nowm", Path: "images/01_nowm.jpg", Status: "completed", DownloadedBytes: 4096, TotalBytes: 4096},
@@ -502,6 +504,11 @@ func TestTasksManualCardActionsDetailsAndMenus(t *testing.T) {
 			t.Fatalf("expanded partial detail missing %q", want)
 		}
 	}
+	clickMust(t, tt, "站点响应：tk-partial-media")
+	tt.Frame()
+	if !tt.HasText("12:34 · images/03_live.mp4 · 第 2 次 · HTTP 404") {
+		t.Fatal(tt.Texts())
+	}
 	// Collapse again to keep viewport compact for subsequent clicks.
 	if err := tt.Click("展开任务详情：tk-partial-media"); err != nil {
 		t.Fatalf("collapse partial card: %v", err)
@@ -509,9 +516,7 @@ func TestTasksManualCardActionsDetailsAndMenus(t *testing.T) {
 	tt.Frame()
 
 	// 3. Partial with media files: click 保留已下载 -> media inline confirm copy -> confirm invokes AcceptPartialTask.
-	if err := tt.Click("保留已下载：tk-partial-media"); err != nil {
-		t.Fatalf("click 保留已下载 on partial media card: %v", err)
-	}
+	chooseMenuItem(t, tt, "任务更多：tk-partial-media", "保留已下载")
 	tt.Frame()
 	wantMediaConfirm := "确认接受当前已下载内容？将忽略 2 项缺失附件并标记为已完成，后续全部缓存不再自动重试。已下载文件会保留。"
 	if !tt.HasText(wantMediaConfirm) {
@@ -526,9 +531,7 @@ func TestTasksManualCardActionsDetailsAndMenus(t *testing.T) {
 	}
 
 	// 4. Partial text-only stub (0 media files): inline confirm uses text-only wording!
-	if err := tt.Click("保留已下载：tk-partial-text"); err != nil {
-		t.Fatalf("click 保留已下载 on text-only partial card: %v", err)
-	}
+	chooseMenuItem(t, tt, "任务更多：tk-partial-text", "保留已下载")
 	tt.Frame()
 	wantTextConfirm := "确认保留已保存的正文与信息？将忽略 1 项缺失附件并标记为已完成，后续全部缓存不再自动重试。"
 	if !tt.HasText(wantTextConfirm) {
@@ -540,13 +543,7 @@ func TestTasksManualCardActionsDetailsAndMenus(t *testing.T) {
 	tt.Frame()
 
 	// 5. Partial ⋯ menu: verify 强制重新下载 opens DEC-079 modal & 删除本地缓存 opens PlanDelete modal.
-	if err := tt.Click("任务更多：tk-partial-text"); err != nil {
-		t.Fatalf("open more menu on partial card: %v", err)
-	}
-	tt.Frame()
-	if err := tt.Click("强制重新下载"); err != nil {
-		t.Fatalf("choose 强制重新下载 from partial menu: %v", err)
-	}
+	chooseMenuItem(t, tt, "任务更多：tk-partial-text", "强制重新下载")
 	tt.Frame()
 	if !app.ForceRecacheConfirm.Open || app.ForceRecacheConfirm.ItemKey != partialTextOnly.ItemKey {
 		t.Fatalf("expected ForceRecacheConfirm open for %q, got %+v", partialTextOnly.ItemKey, app.ForceRecacheConfirm)
@@ -554,13 +551,7 @@ func TestTasksManualCardActionsDetailsAndMenus(t *testing.T) {
 	app.ForceRecacheConfirm.Open = false
 	tt.Frame()
 
-	if err := tt.Click("任务更多：tk-partial-text"); err != nil {
-		t.Fatalf("re-open more menu on partial card: %v", err)
-	}
-	tt.Frame()
-	if err := tt.Click("删除本地缓存"); err != nil {
-		t.Fatalf("choose 删除本地缓存 from partial menu: %v", err)
-	}
+	chooseMenuItem(t, tt, "任务更多：tk-partial-text", "删除本地缓存")
 	tt.Frame()
 	if !app.DeleteConfirm.Open || app.DeleteConfirm.Item.ItemKey != partialTextOnly.ItemKey {
 		t.Fatalf("expected safe PlanDelete modal open for %q, got %+v", partialTextOnly.ItemKey, app.DeleteConfirm)
@@ -580,13 +571,7 @@ func TestTasksManualCardActionsDetailsAndMenus(t *testing.T) {
 	tt.Frame()
 
 	// 7. Uncached failed card: ⋯ -> 不再自动缓存并移除 -> inline confirm -> calls IgnoreTaskAndExcludeAutoCache.
-	if err := tt.Click("任务更多：tk-uncached-fail"); err != nil {
-		t.Fatalf("open more menu on uncached failed card: %v", err)
-	}
-	tt.Frame()
-	if err := tt.Click("不再自动缓存并移除"); err != nil {
-		t.Fatalf("choose 不再自动缓存并移除: %v", err)
-	}
+	chooseMenuItem(t, tt, "任务更多：tk-uncached-fail", "不再自动缓存并移除")
 	tt.Frame()
 	wantExcludeConfirm := "确认不再自动缓存该条目并移除任务记录？后续定时/全部缓存将跳过此条目，手动缓存仍可恢复。"
 	if !tt.HasText(wantExcludeConfirm) {
@@ -601,25 +586,13 @@ func TestTasksManualCardActionsDetailsAndMenus(t *testing.T) {
 	}
 
 	// 8. Degraded card: ⋯ menu open folder / browser works, and primary 保留本地缓存 calls KeepLocalAndDismissTask immediately.
-	if err := tt.Click("任务更多：tk-degraded"); err != nil {
-		t.Fatalf("open more menu on degraded card: %v", err)
-	}
-	tt.Frame()
-	if err := tt.Click("在资源管理器中显示"); err != nil {
-		t.Fatalf("choose 在资源管理器中显示: %v", err)
-	}
+	chooseMenuItem(t, tt, "任务更多：tk-degraded", "在资源管理器中显示")
 	tt.Frame()
 	if len(stub.openedFolders) != 1 || stub.openedFolders[0] != wbItem.ItemKey {
 		t.Fatalf("openedFolders = %v, want [%s]", stub.openedFolders, wbItem.ItemKey)
 	}
 
-	if err := tt.Click("任务更多：tk-degraded"); err != nil {
-		t.Fatalf("re-open more menu on degraded card: %v", err)
-	}
-	tt.Frame()
-	if err := tt.Click("在浏览器中打开"); err != nil {
-		t.Fatalf("choose 在浏览器中打开: %v", err)
-	}
+	chooseMenuItem(t, tt, "任务更多：tk-degraded", "在浏览器中打开")
 	tt.Frame()
 	if len(stub.openedExtURLs) != 1 || stub.openedExtURLs[0] != wbItem.URL {
 		t.Fatalf("openedExtURLs = %v, want [%s]", stub.openedExtURLs, wbItem.URL)
@@ -927,29 +900,16 @@ func TestTasksCachedNonDegradedFailedCardActionsAndParseLink(t *testing.T) {
 	tt := newTestTester(app.View, 1280, 900)
 	tt.Frame()
 
-	// Primary 重试 + secondary 保留本地缓存 (when local item exists on non-degraded failed task).
 	if _, ok := tt.Find("重试任务：tk-cached-net-fail"); !ok {
-		t.Fatal("expected primary 重试 button on cached non-degraded failed task")
+		t.Fatal("missing primary retry")
 	}
-	if _, ok := tt.Find("保留本地缓存：tk-cached-net-fail"); !ok {
-		t.Fatal("expected secondary 保留本地缓存 button on cached non-degraded failed task")
-	}
-	// Clicking ⋯ -> 仅移除任务记录 opens remove confirm.
-	if err := tt.Click("任务更多：tk-cached-net-fail"); err != nil {
-		t.Fatalf("open more menu: %v", err)
-	}
-	tt.Frame()
-	if err := tt.Click("仅移除任务记录"); err != nil {
-		t.Fatalf("click 仅移除任务记录: %v", err)
-	}
+	chooseMenuItem(t, tt, "任务更多：tk-cached-net-fail", "移除任务记录")
 	tt.Frame()
 	if app.TaskRemoveConfirmID != "tk-cached-net-fail" {
 		t.Fatalf("TaskRemoveConfirmID = %q, want tk-cached-net-fail", app.TaskRemoveConfirmID)
 	}
 	// Clicking 保留本地缓存 invokes KeepLocalAndDismissTask immediately.
-	if err := tt.Click("保留本地缓存：tk-cached-net-fail"); err != nil {
-		t.Fatalf("click 保留本地缓存: %v", err)
-	}
+	chooseMenuItem(t, tt, "任务更多：tk-cached-net-fail", "保留本地缓存")
 	tt.Frame()
 	if len(stub.keepLocalCalls) != 1 || stub.keepLocalCalls[0] != "tk-cached-net-fail" {
 		t.Fatalf("KeepLocalAndDismissTask calls = %v, want [tk-cached-net-fail]", stub.keepLocalCalls)
@@ -1040,17 +1000,17 @@ func TestTasksManualHandlingZeroOverflowAt720_1000_1280(t *testing.T) {
 		"待处理：批量重试",
 		"待处理下载卡片：tk_ov_deg",
 		"保留本地缓存：tk_ov_deg",
-		"查看本地：tk_ov_deg",
+		"展开任务详情：tk_ov_deg",
 		"任务更多：tk_ov_deg",
 		"待处理下载卡片：tk_ov_part",
 		"确认保留已下载栏：tk_ov_part",
 		"任务缺失项明细：tk_ov_part",
 		"重试任务：tk_ov_part",
-		"保留已下载：tk_ov_part",
+		"展开任务详情：tk_ov_part",
 		"任务更多：tk_ov_part",
 		"待处理下载卡片：tk_ov_fail",
 		"重试任务：tk_ov_fail",
-		"移除任务：tk_ov_fail",
+		"展开任务详情：tk_ov_fail",
 		"任务更多：tk_ov_fail",
 	}
 
@@ -1133,7 +1093,7 @@ func TestTasksDegradedBannerPrefixTrimAndExpandedQualityDiffDetails(t *testing.T
 	if tt.HasText(download.ErrRemoteDegradedRefused.Error()) {
 		t.Fatalf("collapsed degraded card banner must trim redundant boilerplate prefix; texts=%v", tt.Texts())
 	}
-	wantBanner := "原因 [degraded]：第 2 页实况视频等 2 项分辨率低于本地（如 第 2 页实况视频：本地 原画 1080×1920 → 源站 720P 720×1280），已保留本地原文件"
+	wantBanner := "原因：第 2 页实况视频等 2 项分辨率低于本地（如 第 2 页实况视频：本地 原画 1080×1920 → 源站 720P 720×1280），已保留本地原文件"
 	if !tt.HasText(wantBanner) {
 		t.Fatalf("collapsed degraded banner missing concrete summary %q; texts=%v", wantBanner, tt.Texts())
 	}
@@ -1343,7 +1303,7 @@ func TestTasksDegradedFullParamsAndLegacyFallbackDisplay(t *testing.T) {
 	for _, w := range []int{720, 1000, 1280} {
 		wTT.SetSize(w, 1600)
 		for _, want := range []string{
-			"原因 [degraded]：源站流清晰度低于本地已缓存版本，已保留本地原文件（旧版记录未保存源站参数，展开可重新检查）",
+			"原因：源站流清晰度低于本地已缓存版本，已保留本地原文件（旧版记录未保存源站参数，展开可重新检查）",
 			"降级保护原因详情",
 			"旧版本记录未保存源站参数，暂无可对比的源站差异；点击「重新检查」将向源站重新拉取参数并生成逐项对比（不会覆盖本地缓存）。",
 			"重新检查",
@@ -1356,8 +1316,8 @@ func TestTasksDegradedFullParamsAndLegacyFallbackDisplay(t *testing.T) {
 				t.Fatalf("width=%d legacy-bare missing %q; texts=%v", w, want, wTT.Texts())
 			}
 		}
-		// Card button row budget strictly preserved (1 primary + 2 secondary + ⋯).
-		for _, cardBtn := range []string{"保留本地缓存：tk_legacy_bare", "查看本地：tk_legacy_bare", "展开任务详情：tk_legacy_bare", "任务更多：tk_legacy_bare"} {
+		// Card button row budget strictly preserved (1 primary + 1 secondary + ⋯).
+		for _, cardBtn := range []string{"保留本地缓存：tk_legacy_bare", "展开任务详情：tk_legacy_bare", "任务更多：tk_legacy_bare"} {
 			if _, ok := wTT.Find(cardBtn); !ok {
 				t.Fatalf("width=%d legacy-bare missing card button %q", w, cardBtn)
 			}
@@ -1515,45 +1475,27 @@ func TestTasksHideKeepLocalForZeroMP4PartialVideoAndShowForVerifiedMP4(t *testin
 	for _, w := range []int{1280, 1000, 720} {
 		tt.SetSize(w, 1200)
 
-		// Zero-MP4 failed video: MUST hide 保留本地缓存 and show 重试 + 移除.
-		if _, ok := tt.Find("保留本地缓存：tk-zero-mp4-fail"); ok {
-			t.Fatalf("width=%d: zero-MP4 failed video must hide 保留本地缓存", w)
-		}
-		if _, ok := tt.Find("重试任务：tk-zero-mp4-fail"); !ok {
-			t.Fatalf("width=%d: zero-MP4 failed video missing 重试", w)
-		}
-		if _, ok := tt.Find("移除任务：tk-zero-mp4-fail"); !ok {
-			t.Fatalf("width=%d: zero-MP4 failed video missing 移除", w)
-		}
-
-		// Zero-MP4 partial video: MUST hide 保留已下载 and show 重试 + 移除.
-		if _, ok := tt.Find("保留已下载：tk-zero-mp4-partial"); ok {
-			t.Fatalf("width=%d: zero-MP4 partial video must hide 保留已下载", w)
-		}
-		if _, ok := tt.Find("移除任务：tk-zero-mp4-partial"); !ok {
-			t.Fatalf("width=%d: zero-MP4 partial video missing 移除", w)
-		}
-
-		// Verified-MP4 failed video: MUST keep 保留本地缓存 visible!
-		if _, ok := tt.Find("保留本地缓存：tk-verified-mp4-fail"); !ok {
-			t.Fatalf("width=%d: verified-MP4 failed video must still show 保留本地缓存", w)
+		for _, tc := range []struct {
+			id, action string
+			keep       bool
+		}{
+			{"tk-zero-mp4-fail", "保留本地缓存", false},
+			{"tk-zero-mp4-partial", "保留已下载", false},
+			{"tk-verified-mp4-fail", "保留本地缓存", true},
+		} {
+			if _, ok := tt.Find("重试任务：" + tc.id); !ok {
+				t.Fatalf("width=%d %s missing retry", w, tc.id)
+			}
+			items := menuItems(t, tt, "任务更多："+tc.id)
+			if slices.Contains(items, tc.action) != tc.keep || !slices.Contains(items, "移除任务记录") {
+				t.Fatalf("width=%d %s menu %v", w, tc.id, items)
+			}
+			if tc.id == "tk-zero-mp4-fail" && (!slices.Contains(items, "不再自动缓存并移除") || !slices.Contains(items, "删除本地缓存")) {
+				t.Fatalf("missing exclusion or delete: %v", items)
+			}
 		}
 	}
-
-	// Open ⋯ on zero-MP4 failed video: must expose 不再自动缓存并移除 and 删除本地缓存.
-	tt.SetSize(1280, 1200)
-	if err := tt.Click("任务更多：tk-zero-mp4-fail"); err != nil {
-		t.Fatalf("open more menu on zero-MP4 task: %v", err)
-	}
-	tt.Frame()
-	if !tt.HasText("不再自动缓存并移除") || !tt.HasText("删除本地缓存") {
-		t.Fatalf("zero-MP4 failed video more menu should offer 不再自动缓存并移除 and 删除本地缓存")
-	}
-
-	// Clicking 保留本地缓存 on verified-MP4 failed video invokes KeepLocalAndDismissTask.
-	if err := tt.Click("保留本地缓存：tk-verified-mp4-fail"); err != nil {
-		t.Fatalf("click 保留本地缓存 on verified-MP4 video: %v", err)
-	}
+	chooseMenuItem(t, tt, "任务更多：tk-verified-mp4-fail", "保留本地缓存")
 	tt.Frame()
 	if len(stub.keepLocalCalls) != 1 || stub.keepLocalCalls[0] != "tk-verified-mp4-fail" {
 		t.Fatalf("KeepLocalAndDismissTask calls = %v, want [tk-verified-mp4-fail]", stub.keepLocalCalls)

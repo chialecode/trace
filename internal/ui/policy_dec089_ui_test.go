@@ -2,11 +2,14 @@ package ui
 
 import (
 	"context"
+	"slices"
 	"sync"
 	"testing"
 	"time"
 
 	"trace.invalid/trace/internal/credential"
+	"trace.invalid/trace/internal/download"
+	"trace.invalid/trace/internal/library"
 	"trace.invalid/trace/internal/service"
 	"github.com/egoist/mygo/ui"
 )
@@ -75,6 +78,76 @@ func (s *dec089StubBackend) StatusOf(siteID string) credential.Status {
 }
 
 func (s *dec089StubBackend) HasAnyLogin() bool { return true }
+
+type backfillProfileStub struct {
+	service.BackendAPI
+	checked bool
+}
+
+func (s *backfillProfileStub) DouyinUser(ctx context.Context, uid string) (*service.DouyinUserView, error) {
+	if s.checked {
+		return nil, context.DeadlineExceeded
+	}
+	s.checked = true
+	return &service.DouyinUserView{SecUID: uid, IsBanned: true}, nil
+}
+
+func TestBackfillIssueControls(t *testing.T) {
+	app, _, cleanup := newTestUIApp(t)
+	defer cleanup()
+	issue := service.BackfillIssue{Title: "样例图文", ItemKey: "item1", Local: "图片 × 2", Missing: "第 1、2 页缺少媒体标识", Response: "HTTP 200 · 165 字节 · 作品详情为空", CanDefer: true}
+	q := service.CacheQueueTask{ID: "cq_empty", Site: "douyin", List: service.CacheQueueListSiteBackfill, User: service.CacheQueueBackfillUser, Status: service.CacheQueueWaitingBackoff, StopReason: "作品详情为空，未确认风控，仅此补全任务退避", BackfillIssues: []service.BackfillIssue{issue}}
+	meta := library.ItemMetadata{ItemKey: "item1", Site: "douyin", Kind: "dynamic", RawID: "7600000000000090001", Author: library.ItemAuthor{UID: "MS4wLjABAAAA_SYNTH_CREATOR_POSTS_01", Name: "合成作者"}}
+	actions := &manualTaskBackendStub{BackendAPI: app.backend, metaByKey: map[string]library.ItemMetadata{"item1": meta},
+		tasks: []download.Task{{TaskID: "ordinary", Status: "failed", ErrorMessage: "连接超时"}}}
+	app.backend = &dec089StubBackend{BackendAPI: &backfillProfileStub{BackendAPI: actions}, queues: []service.CacheQueueTask{q}}
+	posted := make(chan func(), 32)
+	app.dispatch = func(fn func()) { posted <- fn }
+	app.Tasks, app.CacheQueue = actions.tasks, []service.CacheQueueTask{q}
+	app.OpenCacheQueueTask(q.ID)
+	tt := newTestTester(app.View, 720, 960)
+	const id = "backfill:cq_empty:item1"
+	const more = "任务更多：" + id
+	for _, label := range []string{"查看任务本地标题：" + id, "暂存：" + id, "展开任务详情：" + id, more} {
+		rect, ok := tt.Find(label)
+		if !ok || rect.X < 0 || rect.X+rect.W > 720.5 || rect.W <= 0 {
+			t.Fatalf("control %s: %+v", label, rect)
+		}
+	}
+	app.selectTasksAttentionDownloads()
+	tt.Frame()
+	if app.attentionDownloadTaskCount() != 2 || !tt.HasText("失败 / 未完成的下载任务（2）") || !tt.HasText("批量重试（1）") || tt.HasText("历史补全失败（1）") {
+		t.Fatalf("expected single mixed list: %v", tt.Texts())
+	}
+	items := menuItems(t, tt, more)
+	if !slices.Contains(items, "本轮跳过该作者") || slices.Contains(items, "移除任务记录") {
+		t.Fatal(items)
+	}
+	clickMust(t, tt, "展开任务详情："+id)
+	tt.Frame()
+	if !tt.HasText("待补："+issue.Missing) || tt.HasText(issue.Response) {
+		t.Fatal(tt.Texts())
+	}
+	clickMust(t, tt, "站点响应："+id)
+	tt.Frame()
+	if !tt.HasText(issue.Response) {
+		t.Fatal(tt.Texts())
+	}
+	for _, item := range []string{"在浏览器中打开", "在浏览器中打开作者主页", "在资源管理器中显示"} {
+		chooseMenuItem(t, tt, more, item)
+	}
+	if len(actions.openedExtURLs) != 2 || actions.openedExtURLs[0] != "https://www.douyin.com/note/"+meta.RawID || actions.openedExtURLs[1] != "https://www.douyin.com/user/"+meta.Author.UID || len(actions.openedFolders) != 1 || actions.openedFolders[0] != meta.ItemKey {
+		t.Fatalf("urls=%v folders=%v", actions.openedExtURLs, actions.openedFolders)
+	}
+	for _, banned := range []bool{true, false} {
+		chooseMenuItem(t, tt, more, "重新检查作者状态")
+		waitUIIdle(t, app, posted)
+		tt.Frame()
+		if tt.HasText("原因：未获取到作品详情，作者主页显示该账号已被封禁。") != banned {
+			t.Fatal(tt.Texts())
+		}
+	}
+}
 
 func TestDEC089SettingsProbeQueueRetryAndWeiboMutedBanner(t *testing.T) {
 	t.Parallel()

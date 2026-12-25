@@ -571,6 +571,9 @@ func (m *Manager) cacheVideoPartWithDetail(ctx context.Context, t *Task, upgrade
 		m.removeTempTaskProgress(t, stageRelToClean)
 	}
 	for _, media := range intermediate {
+		if media.Role == "video_stream" && media.Path != mediaRes.VideoStreamRel {
+			m.removeTempTaskProgress(t, media.Path)
+		}
 		_ = os.Remove(filepath.Join(meta.ItemDir, media.Path))
 	}
 	if hasProtectedLocal {

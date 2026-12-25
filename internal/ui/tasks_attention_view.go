@@ -50,7 +50,7 @@ func (a *App) renderTasksAttentionView(c *ui.Context) {
 	recentIncidents := a.recentLiveIncidentSessions()
 	quarantineNotices := a.QuarantineNotices
 
-	dlN := len(retryable)
+	dlN := len(retryable) + a.backfillIssueCount()
 	confN := len(conflicts)
 	incN := len(recentIncidents)
 	qN := len(quarantineNotices)
@@ -143,7 +143,7 @@ func (a *App) renderTasksAttentionView(c *ui.Context) {
 					}
 				default:
 					if dlN > 0 {
-						a.renderAttentionFailedTasksGroup(c, retryable)
+						a.renderAttentionFailedTasksGroup(c, retryable, dlN)
 					} else {
 						a.renderAttentionTabEmptyState(c, TasksAttentionTabDownloads, dlN, confN, incN)
 					}
@@ -202,7 +202,7 @@ func (a *App) renderAttentionTabEmptyState(c *ui.Context, tab string, dlN, confN
 	})
 }
 
-func (a *App) renderAttentionFailedTasksGroup(c *ui.Context, retryable []download.Task) {
+func (a *App) renderAttentionFailedTasksGroup(c *ui.Context, retryable []download.Task, total int) {
 	batchRetryCount := 0
 	degradedLocalCount := 0
 	for _, t := range retryable {
@@ -225,7 +225,7 @@ func (a *App) renderAttentionFailedTasksGroup(c *ui.Context, retryable []downloa
 			Wrap().
 			ClipX().
 			Children(func() {
-				ui.Text(c, fmt.Sprintf("失败 / 未完成的下载任务（%d）", len(retryable))).
+				ui.Text(c, fmt.Sprintf("失败 / 未完成的下载任务（%d）", total)).
 					FontSize(15).
 					FontWeight(600).
 					TextColor(ColorTextMain).
@@ -244,11 +244,20 @@ func (a *App) renderAttentionFailedTasksGroup(c *ui.Context, retryable []downloa
 			})
 
 		ui.Column(c).Label("待处理失败任务列表").FillWidth().Gap(10).ClipX().Children(func() {
-			for _, task := range retryable {
-				t := task
-				ui.Box(c).Label("待处理下载卡片：" + t.TaskID).FillWidth().ClipX().Children(func() {
-					a.renderDownloadTaskCard(c, t)
+			render := func(card taskCard) {
+				ui.Box(c).Label("待处理下载卡片：" + card.task.TaskID).FillWidth().ClipX().Children(func() {
+					a.renderTaskCard(c, card, -1, 0)
 				})
+			}
+			for _, q := range a.CacheQueue {
+				if isUnfinishedCacheQueueStatus(q.Status) {
+					for _, issue := range q.BackfillIssues {
+						render(backfillCard(&q, issue))
+					}
+				}
+			}
+			for _, task := range retryable {
+				render(taskCard{task: task})
 			}
 		})
 	})

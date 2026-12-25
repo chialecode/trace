@@ -251,6 +251,7 @@ func MuxDASHFilesContext(ctx context.Context, videoPath, audioPath, outPath stri
 		if audio.actualSec > video.actualSec+durationTolerance(audio.actualSec) {
 			tol := durationTolerance(audio.actualSec)
 			return MuxTrackSummary{}, &MP4ValidationError{
+				videoSec: video.actualSec, audioSec: audio.actualSec,
 				Reason: fmt.Sprintf("DASH 音视频源流时长不一致：视频 %.1f 秒，音频 %.1f 秒，音频长于视频 %.1f 秒，超过允许容差 %.1f 秒",
 					video.actualSec, audio.actualSec, audio.actualSec-video.actualSec, tol),
 			}

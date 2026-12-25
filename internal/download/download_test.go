@@ -445,6 +445,9 @@ func TestDynamicCacheLinkedVideosAndPartialRetry(t *testing.T) {
 
 	// Attempt 1: img_02 fails -> task ends in "partial", img_01 and linked video are saved!
 	partialTask := waitForTaskStatus(t, mgr, task.TaskID, "partial", 5*time.Second)
+	if partialTask.ErrorKind != site.ErrKindUnavailable || !strings.Contains(partialTask.ErrorMessage, "404") {
+		t.Fatalf("image failure: %s %s", partialTask.ErrorKind, partialTask.ErrorMessage)
+	}
 	if _, err := os.Stat(filepath.Join(partialTask.ItemDir, "images", "01.jpg")); err != nil {
 		t.Fatalf("img_01.jpg should exist after partial run: %v", err)
 	}

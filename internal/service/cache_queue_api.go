@@ -580,6 +580,10 @@ func (m *cacheQueueManager) reconcileSiteOrderLocked(siteID site.ID) []cacheQueu
 // ResumeCacheQueue resumes a paused background cache queue task on its site,
 // or triggers a one-shot manual probe on a waiting_backoff task (DEC-089).
 func (b *Backend) ResumeCacheQueue(id string) (CacheQueueTask, error) {
+	return b.resumeCacheQueue(id, "", false)
+}
+
+func (b *Backend) resumeCacheQueue(id, itemKey string, deferItem bool) (CacheQueueTask, error) {
 	if err := b.requireDesktop(); err != nil {
 		return CacheQueueTask{}, err
 	}
@@ -634,6 +638,10 @@ func (b *Backend) ResumeCacheQueue(id string) (CacheQueueTask, error) {
 		return CacheQueueTask{}, &site.Error{Kind: site.ErrKindBadRequest, Message: "该缓存队列任务已结束，请重新加入队列"}
 	}
 	if entry.rec.Status != CacheQueuePaused && entry.rec.Status != CacheQueueWaitingBackoff {
+		if itemKey != "" {
+			m.mu.Unlock()
+			return CacheQueueTask{}, invalidBackfillAction()
+		}
 		dto := m.toDTOLocked(entry)
 		m.mu.Unlock()
 		return dto, nil
@@ -664,7 +672,17 @@ func (b *Backend) ResumeCacheQueue(id string) (CacheQueueTask, error) {
 
 	wasWaitingBackoff := entry.rec.Status == CacheQueueWaitingBackoff
 	var reconciled []cacheQueueRecord
-	if wasWaitingBackoff {
+	if itemKey != "" {
+		if err := updateBackfillIssues(&entry.rec, itemKey, deferItem); err != nil {
+			m.mu.Unlock()
+			return CacheQueueTask{}, err
+		}
+	} else if entry.rec.PauseReason == backfillReviewPause {
+		entry.rec.BackfillIssues = nil
+	}
+	if wasWaitingBackoff && deferItem {
+		entry.rec.UpdatedAt = m.nowRFC3339()
+	} else if wasWaitingBackoff {
 		// One-shot manual probe: immediately wake this waiting_backoff task to send
 		// a single live probe request while keeping background automation backed off.
 		delete(m.siteCooldownUntil, siteID)

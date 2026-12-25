@@ -174,6 +174,7 @@ func (m *Manager) executeDynamicTask(ctx context.Context, t *Task) (result error
 
 	var mediaFiles []library.MediaFile
 	var partialErrors []string
+	var imageFailure error
 	finalSaved := false
 	defer func() {
 		if result == nil || finalSaved {
@@ -274,6 +275,9 @@ func (m *Manager) executeDynamicTask(ctx context.Context, t *Task) (result error
 			} else {
 				if isStopError(dlErr) || isStorageError(dlErr) || ctx.Err() != nil {
 					return dlErr
+				}
+				if imageFailure == nil {
+					imageFailure = dlErr
 				}
 				partialErrors = append(partialErrors, fmt.Sprintf("img_%02d: %v", idx+1, dlErr))
 				continue
@@ -410,9 +414,18 @@ func (m *Manager) executeDynamicTask(ctx context.Context, t *Task) (result error
 	finalSaved = true
 
 	if len(partialErrors) > 0 {
-		return fmt.Errorf("部分媒体下载失败 (%s)", strings.Join(partialErrors, "; "))
+		return partialDynamicError(partialErrors, imageFailure)
 	}
 	return nil
+}
+
+// Keep the image error classification when aggregating multiple missing files.
+func partialDynamicError(messages []string, imageFailure error) error {
+	message := fmt.Sprintf("部分媒体下载失败 (%s)", strings.Join(messages, "; "))
+	if imageFailure == nil {
+		return errors.New(message)
+	}
+	return &site.Error{Site: site.Bilibili, Kind: classifyDownloadError(imageFailure), Message: message}
 }
 
 // motionRelName is where the motion clip of a dynamic's idx-th live photo
@@ -636,6 +649,7 @@ func (m *Manager) executeBilibiliDynamicStaged(
 	}
 	var mediaFiles []library.MediaFile
 	var partialErrors []string
+	var imageFailure error
 
 	// Monotonic orig.json protection (Invariant #4): never lose valid local orig.json!
 	if dyn.Origin != nil {
@@ -789,6 +803,9 @@ func (m *Manager) executeBilibiliDynamicStaged(
 						}
 					} else if isDegradedSiteError(dlErr) && (isConflict || forceOverwrite) {
 						return wrapRemoteDegraded(dlErr)
+					}
+					if imageFailure == nil {
+						imageFailure = dlErr
 					}
 					partialErrors = append(partialErrors, fmt.Sprintf("img_%02d: %v", idx+1, dlErr))
 					continue
@@ -1126,7 +1143,7 @@ func (m *Manager) executeBilibiliDynamicStaged(
 	}
 	t.ItemKey = saved.ItemKey
 	if len(partialErrors) > 0 {
-		return fmt.Errorf("部分媒体下载失败 (%s)", strings.Join(partialErrors, "; "))
+		return partialDynamicError(partialErrors, imageFailure)
 	}
 	return nil
 }

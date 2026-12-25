@@ -243,6 +243,8 @@ type CacheService interface {
 	PlanXSearchBackfill(restID string) (XSearchBackfillPlan, error)
 	PauseCacheQueue(id string) (CacheQueueTask, error)
 	ResumeCacheQueue(id string) (CacheQueueTask, error)
+	SetBackfillDeferred(id, itemKey string, deferred bool) (CacheQueueTask, error)
+	SkipBackfillAuthor(id, itemKey, authorUID string) (int, error)
 	MoveCacheQueue(id, direction string) (CacheQueueTask, error)
 	CancelCacheQueue(id string) (CacheQueueTask, error)
 	// RemoveCacheQueue deletes a finished cache queue task from the list;

@@ -213,6 +213,7 @@ type ResponseDiagnostics struct {
 	EmptyBody         bool
 	HasChallengeField bool
 	MissingWorkDetail bool
+	WorkFields        string // allowlisted JSON values from an empty detail response
 	NonJSON           bool
 	HasBDTuringVerify bool
 	HasBDTuringParams bool

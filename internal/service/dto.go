@@ -133,6 +133,7 @@ type DouyinWorkCardDTO struct {
 
 // DouyinUserView holds a Douyin creator's profile header and optional live banner state.
 type DouyinUserView struct {
+	IsBanned       bool   `json:"isBanned,omitempty"`
 	SecUID         string `json:"secUid"`
 	UID            string `json:"uid,omitempty"`
 	UniqueID       string `json:"uniqueId,omitempty"`
@@ -954,6 +955,7 @@ func mapDouyinUserView(u *douyin.UserProfile, liveRoom *LiveAccountState) *Douyi
 		FollowingCount: u.FollowingCount,
 		TotalFavorited: u.TotalFavorited,
 		IsPrivate:      u.IsPrivate,
+		IsBanned:       u.IsBanned,
 		LiveStatus:     liveStatus,
 		RoomID:         u.RoomID,
 		WebRID:         u.WebRID,

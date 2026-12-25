@@ -248,8 +248,8 @@ func TestTasksFourSectionsCountsAttentionAggregationAndResponsiveOverflow(t *tes
 		t.Fatal("error-paused task should explain pause reason")
 	}
 
-	// Click inline remove on failed task inside 待处理 › 失败下载 -> shows inline confirm.
-	testutil.NoError(t, tt.Click("移除任务：t_fail"))
+	// Choose remove from the menu on failed task inside 待处理 › 失败下载 -> shows inline confirm.
+	chooseMenuItem(t, tt, "任务更多：t_fail", "移除任务记录")
 	tt.Frame()
 	if _, ok := tt.Find("确认移除任务：t_fail"); !ok {
 		t.Fatal("expected inline remove confirm for failed task in 待处理")

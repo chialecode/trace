@@ -137,7 +137,7 @@ func (m *cacheQueueManager) onDownloadUpdated(siteName string) {
 // explicitly resumed by the user or by toggling the corresponding setting.
 func isStickyQueuePauseReason(reason string) bool {
 	switch strings.ToLower(strings.TrimSpace(reason)) {
-	case "user", "setting_disabled", "risk_control", "storage":
+	case "user", "setting_disabled", "risk_control", "storage", backfillReviewPause:
 		return true
 	default:
 		return false
@@ -576,12 +576,11 @@ const siteBackfillConsecRiskPauseThreshold = 2
 // Keep uncertain responses under the same stop policy as an explicit challenge.
 // Never persist an upstream message, endpoint, header value or response body.
 func douyinBackfillEvidence(err error) string {
-	diag, ok := douyin.ExtractResponseDiagnostics(err)
-	if !ok {
-		return "未取得明确风控证据"
-	}
 	var se *site.Error
 	if errors.As(err, &se) && se != nil {
+		if reason := backfillRequestReason(se.Kind, se.HTTPStatus); reason != "" {
+			return reason
+		}
 		switch se.Code {
 		case 10000, 10001:
 			return fmt.Sprintf("抖音要求验证码（%d）", se.Code)
@@ -589,6 +588,7 @@ func douyinBackfillEvidence(err error) string {
 			return fmt.Sprintf("抖音返回访问限制（%d）", se.Code)
 		}
 	}
+	diag, _ := douyin.ExtractResponseDiagnostics(err)
 	switch {
 	case diag.HasBDTuringParams || diag.HasBDTuringVerify:
 		return "抖音明确要求安全验证"
@@ -597,7 +597,7 @@ func douyinBackfillEvidence(err error) string {
 	case diag.HTTPStatus == 403:
 		return "抖音安全网关拒绝请求（HTTP 403）"
 	case diag.MissingWorkDetail:
-		return "作品详情为空，未确认风控"
+		return emptyDetailEvidence
 	case diag.EmptyBody:
 		return "抖音返回空响应，未确认风控"
 	case diag.NonJSON:

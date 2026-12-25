@@ -192,6 +192,7 @@ type CacheQueueRecentItem struct {
 
 // CacheQueueTask is the UI-facing DTO for one creator list background cache queue task.
 type CacheQueueTask struct {
+	BackfillIssues   []BackfillIssue        `json:"backfillIssues,omitempty"`
 	ID               string                 `json:"id"`
 	Site             string                 `json:"site"`
 	User             string                 `json:"user"`
@@ -227,6 +228,7 @@ type cacheQueueFile struct {
 }
 
 type cacheQueueRecord struct {
+	BackfillIssues          []BackfillIssue        `json:"backfillIssues,omitempty"`
 	ID                      string                 `json:"id"`
 	Site                    string                 `json:"site"`
 	User                    string                 `json:"user"`
@@ -377,6 +379,7 @@ func (m *cacheQueueManager) loadFromDiskLocked() (string, error) {
 		if clean.ID == "" || clean.Site == "" || clean.User == "" || clean.List == "" {
 			continue
 		}
+		m.restoreBackfillIssue(&clean)
 		seen := make(map[string]bool, len(clean.ProcessedKeys))
 		for _, k := range clean.ProcessedKeys {
 			if k != "" {
@@ -618,6 +621,7 @@ func sanitizeQueueRecord(r cacheQueueRecord) cacheQueueRecord {
 		}
 	}
 	r.ProcessedKeys = cleanProcessed
+	r.BackfillIssues = cleanBackfillIssues(r, sanitizeQueueText)
 
 	var cleanDL []string
 	for _, id := range r.ActiveDownloadIDs {
@@ -686,6 +690,7 @@ func (m *cacheQueueManager) buildPersistDocLocked() cacheQueueFile {
 	}
 	for _, e := range m.tasks {
 		rec := sanitizeQueueRecord(e.rec)
+		rec.BackfillIssues = cleanBackfillIssues(rec, m.sanitizeText)
 		rec.UserName = m.sanitizeText(rec.UserName)
 		rec.ActiveTitle = m.sanitizeText(rec.ActiveTitle)
 		rec.StopReason = m.sanitizeText(rec.StopReason)
@@ -1005,6 +1010,7 @@ func (m *cacheQueueManager) toDTOLocked(e *cacheQueueEntry) CacheQueueTask {
 		Status:           rec.Status,
 		StatusText:       m.statusTextLocked(rec),
 		PauseReason:      rec.PauseReason,
+		BackfillIssues:   append([]BackfillIssue(nil), rec.BackfillIssues...),
 		StopReason:       rec.StopReason,
 		Note:             rec.Note,
 		Cursor:           rec.Cursor,

@@ -302,11 +302,11 @@ func TestMixedNoteAndVODWorkDetail(t *testing.T) {
 			t.Fatalf("filter_detail kind = %q, want unavailable (err=%v)", site.KindOf(err), err)
 		}
 
-		// Silent empty aweme_detail without filter_detail -> ErrKindRiskControl.
-		payload = `{"status_code":0,"aweme_detail":null}`
+		// Silent empty aweme_detail without a filter reason -> ErrKindRiskControl.
+		payload = `{"status_code":0,"aweme_detail":null,"filter_detail":{"extra":"private"},"user":"synthetic"}`
 		if _, err := client.GetWorkDetail(ctx, "7300000000000000013", StreamSelectOptions{}); !site.IsKind(err, site.ErrKindRiskControl) {
 			t.Fatalf("silent null aweme_detail kind = %q, want risk_control (err=%v)", site.KindOf(err), err)
-		} else if diag, ok := ExtractResponseDiagnostics(err); !ok || !diag.MissingWorkDetail || diag.HasChallengeField || diag.HTTPStatus != 200 {
+		} else if diag, ok := ExtractResponseDiagnostics(err); !ok || !diag.MissingWorkDetail || diag.WorkFields != `{"status_code":0, "aweme_detail":null}` || diag.HasChallengeField || diag.HTTPStatus != 200 {
 			t.Fatalf("missing detail evidence: %+v", diag)
 		}
 	})
@@ -321,6 +321,17 @@ func TestUserProfileAndAwemePostTruthTable(t *testing.T) {
 	ctx := context.Background()
 	const targetSecUID = "MS4wLjABAAAA_SYNTH_CREATOR_POSTS_01"
 
+	t.Run("profile_ban_requires_explicit_flag", func(t *testing.T) {
+		for _, flag := range []bool{false, true} {
+			client := NewClient(ClientOptions{CredStore: openTestDouyinCredStore(t, true), MinInterval: -1, Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				return jsonHTTPResponse(http.StatusOK, fmt.Sprintf("{\"status_code\":0,\"user\":{\"sec_uid\":%q,\"aweme_count\":0,\"is_ban\":%t}}", targetSecUID, flag), nil), nil
+			})})
+			profile, err := client.GetUserProfile(ctx, targetSecUID)
+			if err != nil || profile.IsBanned != flag {
+				t.Fatalf("ban=%t profile=%+v err=%v", flag, profile, err)
+			}
+		}
+	})
 	t.Run("profile_other_and_paginated_posts_with_is_top_dedup_and_stall", func(t *testing.T) {
 		store := openTestDouyinCredStore(t, true)
 		mismatchMode := false
