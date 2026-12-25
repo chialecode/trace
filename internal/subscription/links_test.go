@@ -164,6 +164,13 @@ func TestSubscriptionCustomLinksPersistenceSnapshotImportAndRollback(t *testing.
 		t.Fatalf("updated.Links = %+v, want %+v", updated.Links, wantLinks)
 	}
 
+	added, err := mgr.AppendLink(sub.ID, CustomLink{URL: "https://example.org/phone"})
+	testutil.NoError(t, err)
+	if _, err := mgr.ReplaceLinks(sub.ID, wantLinks, nil); err == nil {
+		t.Fatal("stale desktop edit overwrote new link")
+	}
+	_, err = mgr.ReplaceLinks(sub.ID, added.Links, wantLinks)
+	testutil.NoError(t, err)
 	// Verify cloneSubscription isolates caller slice mutations.
 	updated.Links[0].Label = "外部篡改"
 	listed, err := mgr.List()

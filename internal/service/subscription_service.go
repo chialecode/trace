@@ -1036,3 +1036,25 @@ func (b *Backend) subscribedAccountName(siteID site.ID, uid string) string {
 	}
 	return ""
 }
+
+func (b *Backend) AppendSubscriptionLink(subID string, link subscription.CustomLink) (subscription.Subscription, error) {
+	if err := b.requireAnyLogin(); err != nil {
+		return subscription.Subscription{}, err
+	}
+	res, err := b.subs.AppendLink(subID, link)
+	if err == nil {
+		b.events.Publish(EventSubscriptionChecked, "links_updated")
+	}
+	return res, err
+}
+
+func (b *Backend) ReplaceSubscriptionLinks(subID string, original, next []subscription.CustomLink) (subscription.Subscription, error) {
+	if err := b.requireAnyLogin(); err != nil {
+		return subscription.Subscription{}, err
+	}
+	res, err := b.subs.ReplaceLinks(subID, original, next)
+	if err == nil {
+		b.events.Publish(EventSubscriptionChecked, "links_updated")
+	}
+	return res, err
+}

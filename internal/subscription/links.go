@@ -293,13 +293,47 @@ func clampCustomLinkRunes(s string, maxRunes int) string {
 
 // SetLinks atomically validates and replaces the custom external links of subID,
 // rolling back SQLite and in-memory state if disk persistence fails.
-func (m *Manager) SetLinks(subID string, links []CustomLink) (result Subscription, resultErr error) {
+func (m *Manager) SetLinks(subID string, links []CustomLink) (Subscription, error) {
+	return m.updateLinks(subID, func([]CustomLink) ([]CustomLink, error) { return links, nil })
+}
+
+var ErrDuplicateLink = errors.New("该链接已存在")
+
+func (m *Manager) AppendLink(subID string, link CustomLink) (Subscription, error) {
+	return m.updateLinks(subID, func(current []CustomLink) ([]CustomLink, error) {
+		for _, existing := range current {
+			if existing.URL == link.URL {
+				return nil, ErrDuplicateLink
+			}
+		}
+		return append(slices.Clone(current), link), nil
+	})
+}
+
+func (m *Manager) ReplaceLinks(subID string, original, next []CustomLink) (Subscription, error) {
+	return m.updateLinks(subID, func(current []CustomLink) ([]CustomLink, error) {
+		if !slices.Equal(original, current) {
+			return nil, errors.New("自定义链接已变化，请重新打开后再编辑")
+		}
+		return next, nil
+	})
+}
+
+func (m *Manager) updateLinks(subID string, edit func([]CustomLink) ([]CustomLink, error)) (result Subscription, resultErr error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	sub, ok, err := m.findByIDOrSubIDLocked(subID)
+	if err != nil || !ok {
+		return Subscription{}, fmt.Errorf("subscription: %s not found", subID)
+	}
+	links, err := edit(sub.Links)
+	if err != nil {
+		return Subscription{}, err
+	}
 	normLinks, err := NormalizeAndValidateCustomLinks(links)
 	if err != nil {
 		return Subscription{}, err
 	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
 	before, snapshotErr := m.listSubsOnlyLocked()
 	if snapshotErr != nil {
 		return Subscription{}, snapshotErr
@@ -310,10 +344,6 @@ func (m *Manager) SetLinks(subID string, links []CustomLink) (result Subscriptio
 		}
 	}()
 
-	sub, ok, err := m.findByIDOrSubIDLocked(subID)
-	if err != nil || !ok {
-		return Subscription{}, fmt.Errorf("subscription: %s not found", subID)
-	}
 	now := m.nowFunc()
 	sub.Links = normLinks
 	sub.UpdatedAt = now.UTC().Format(time.RFC3339)

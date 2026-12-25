@@ -98,31 +98,7 @@ func (p *Page) renderDetailView(c *ui.Context, h pagekit.Host, r *ui.Router, tit
 					}
 				})
 
-				// Clickable custom external links via Host.OpenExternal (FR-MOB-015).
-				if len(sub.Links) > 0 {
-					ui.Row(c).FillWidth().Gap(6).Wrap().AlignItems(ui.Center).ClipX().Children(func() {
-						for idx, lnk := range sub.Links {
-							link := lnk
-							lbl := firstNonEmpty(link.Label, link.URL)
-							linkBtn := ui.ButtonBase(c.Key("link-"+fmt.Sprint(idx))).
-								Label("打开外部链接："+lbl).
-								Radius(999).
-								Padding(6, 12).
-								MinHeight(34).
-								Background(theme.ColorAccentBg).
-								Center()
-							linkBtn.Children(func() {
-								ui.Text(c, "↗ "+lbl).FontSize(12).FontWeight(500).TextColor(theme.ColorAccent).SingleLine()
-							})
-							if linkBtn.Clicked() {
-								if err := h.OpenExternal(link.URL); err != nil {
-									p.actionErr = "无法打开链接：" + err.Error()
-								}
-							}
-						}
-					})
-				}
-
+				p.renderLinks(c, h, sub)
 				p.renderCheckProgressBanner(c, h)
 				p.renderFeedbackBanners(c)
 
@@ -166,6 +142,7 @@ func (p *Page) renderDetailView(c *ui.Context, h pagekit.Host, r *ui.Router, tit
 		}, sheetActions...)
 
 		p.renderTagsEditorSheet(c, h, sub)
+		p.renderLinkSheet(c, h, sub)
 	})
 }
 

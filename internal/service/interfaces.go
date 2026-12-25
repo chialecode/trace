@@ -339,6 +339,8 @@ type SubscriptionService interface {
 	UnlinkSubscriptionAccount(subID, site, uid string) (subscription.Subscription, error)
 	MoveSubscriptionAccount(site, uid, toSubID string) (subscription.Subscription, error)
 	MoveSubscriptionAccountToNew(site, uid, name, note string, rules subscription.SubRules) (subscription.Subscription, error)
+	AppendSubscriptionLink(subID string, link subscription.CustomLink) (subscription.Subscription, error)
+	ReplaceSubscriptionLinks(subID string, original, next []subscription.CustomLink) (subscription.Subscription, error)
 	SetSubscriptionLinks(subID string, links []subscription.CustomLink) (subscription.Subscription, error)
 	SetSubscriptionRules(subID string, rules subscription.SubRules) (subscription.Subscription, error)
 	// Atomic cache capability tags (DEC-070).

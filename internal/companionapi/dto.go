@@ -466,6 +466,7 @@ type SubscriptionDTO struct {
 	Tags                              []string                 `json:"tags,omitempty"`
 	TagLabels                         []string                 `json:"tagLabels,omitempty"`
 	HasAutoCacheWithoutScheduledCheck bool                     `json:"hasAutoCacheWithoutScheduledCheck,omitempty"`
+	CanAddLink                        bool                     `json:"canAddLink,omitempty"`
 	Links                             []CustomLinkDTO          `json:"links,omitempty"`
 	Accounts                          []SubscriptionAccountDTO `json:"accounts,omitempty"`
 	Live                              bool                     `json:"live"`

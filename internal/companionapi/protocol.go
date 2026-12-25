@@ -491,3 +491,5 @@ func ValidMobileLogEvents(events []MobileLogEvent) bool {
 	}
 	return true
 }
+
+func SubscriptionLinksPath(id string) string { return SubscriptionPath(id) + "/links" }

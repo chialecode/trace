@@ -92,6 +92,7 @@
 | `POST live/start`（`accountKey`）、`POST live/recordings/{id}/stop` | `LiveService.Start`、`Stop`；微博与 X 账号按现有规则拒绝 |
 | `POST checks`（`subIds`，空为全部）、`POST checks/account`、`POST checks/cancel` | `UpdateService.Check`、`CheckAccount`、`Cancel` |
 | `POST parse-and-cache`（`input`，FR-MOB-030） | 由电脑端解析链接/分享文案并直接加入缓存队列（支持已缓存检测；绝不返回在线预览流、站点签名 URL 或 Cookie） |
+| `POST subscriptions/{id}/links` | 追加一条自定义链接（`url` 与可选的 `label`），返回更新后的订阅，重复地址返回 409 |
 | `PUT subscriptions/{id}/tags`（`tags` / `preset`+`autoRecord`，FR-MOB-030） | 经 `SubscriptionService` 更新订阅能力标签并触发 `subs:changed` |
 | `POST conflicts/{id}/resolve`（`choice: keep_both \| keep_local \| use_remote`，FR-MOB-030） | 经 `CacheService` 按归档优先规则处理内容冲突并触发 `conflicts:changed` |
 | `GET/HEAD live/recordings/{id}/preview` 与 `preview.m3u8`（FR-MOB-030） | 录制中 `.part` 文件 Range 代理与 RFC 8216 v7 fMP4 HLS 字节范围播放列表（`Cache-Control: no-store`，用于手机端系统播放器连续实时预览） |
@@ -240,3 +241,5 @@
 - **界面**：手机端用 `ui.Tester` 在 360×800、412×915、800×1280 截图与断言（连接页的每种原因、主页、媒体库、看图、任务、订阅）；电脑端“设置 › 移动端”进 `tools/uishots` 三档宽度。
 - **模拟器冒烟**（有构建环境时）：`mygo dev -platform android` 安装后用自动化插件走一遍配对与浏览；CI 暂不跑。
 - **实机**：`needs-user` 检查，没做保持 `not-run`。
+
+配对手机从订阅详情“添加链接”提交名称（可选）和网址，电脑在原列表后追加并通知其他客户端。链接只在用户点按时交给系统打开。电脑端管理窗口保存前核对当前链接，避免覆盖手机新增的链接。

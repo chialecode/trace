@@ -459,7 +459,7 @@ func (a *App) persistSubLinksModal(next []subscription.CustomLink, successBanner
 		a.SubLinks.Error = userErrorText(err)
 		return false
 	}
-	updated, err := a.backend.SetSubscriptionLinks(a.SubLinks.SubID, norm)
+	updated, err := a.backend.ReplaceSubscriptionLinks(a.SubLinks.SubID, a.SubLinks.Links, norm)
 	if err != nil {
 		a.SubLinks.Error = userErrorText(err)
 		return false

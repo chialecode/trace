@@ -295,6 +295,7 @@ func sampleSubscriptionsFixture() ([]companionapi.SubscriptionDTO, []companionap
 			PresetLabel: "完整存档",
 			Tags:        []string{"scheduled_check", "cache_video", "cache_draw", "auto_record"},
 			TagLabels:   []string{"定时检查", "自动缓存视频", "自动缓存图文", "开播录制"},
+			CanAddLink:  true,
 			Links: []companionapi.CustomLinkDTO{
 				{Label: "个人主页", URL: "https://example.com/creator"},
 			},
@@ -683,6 +684,14 @@ func TestSubscriptionsAllSegmentsDetailControlsAndErrors(t *testing.T) {
 	assertNoForbiddenEntries(t, tt)
 	saveShotIfRequested(t, tt, "subs-detail-content-412x915")
 
+	testutil.NoError(t, tt.Click("添加自定义链接"))
+	settleAnim(tt)
+	if _, ok := tt.Find("链接地址"); !ok {
+		t.Fatal("missing URL input")
+	}
+	saveShotIfRequested(t, tt, "subs-add-link-412x915")
+	testutil.NoError(t, tt.Click("取消添加链接"))
+	settleAnim(tt)
 	// Tap custom external link -> calls Host.OpenExternal.
 	testutil.NoError(t, tt.Click("打开外部链接：个人主页"))
 	host.mu.Lock()

@@ -963,6 +963,20 @@ func TestV2LoopbackClientAndProxyEndToEnd(t *testing.T) {
 		t.Fatalf("ParseAndCache(unauth douyin) err = %+v, want code=%q site=douyin", err, companionapi.CodeAuthRequired)
 	}
 
+	for i, address := range []string{"https://example.org/a", "https://example.org/b"} {
+		var detail companionapi.SubscriptionDetailResponse
+		if err := cli.DoJSON(ctx, "POST", companionapi.SubscriptionLinksPath(sub.ID), companionapi.CustomLinkDTO{URL: address, Label: "主页"}, &detail); err != nil {
+			t.Fatal(err)
+		}
+		if !detail.Subscription.CanAddLink || len(detail.Subscription.Links) != i+1 || detail.Subscription.Links[i].URL != address || detail.Subscription.Links[i].Label != "主页" {
+			t.Fatal(detail.Subscription)
+		}
+		waitForEvent(companionapi.EventSubsChanged)
+	}
+	var duplicate companionapi.SubscriptionDetailResponse
+	if err := cli.DoJSON(ctx, "POST", companionapi.SubscriptionLinksPath(sub.ID), companionapi.CustomLinkDTO{URL: "https://example.org/a", Label: "另一名称"}, &duplicate); !errors.As(err, &ce) || ce.Code != companionapi.CodeConflict {
+		t.Fatalf("duplicate link error: %v", err)
+	}
 	// 3. Subscription tags update + WS subs:changed (DEC-100: full_archive includes auto_record by default;
 	// explicit AutoRecord override stays backward-compatible for legacy mobile clients).
 	subDet, err := cli.UpdateSubscriptionTags(ctx, sub.ID, companionapi.UpdateSubscriptionTagsRequest{

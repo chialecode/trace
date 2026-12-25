@@ -487,6 +487,13 @@ func (s *Server) routeAuthed(w http.ResponseWriter, r *http.Request, rel string,
 		s.handleSubscriptions(w, r)
 	case rel == "subscriptions/accounts" && r.Method == http.MethodGet:
 		s.handleSubscriptionsAccounts(w, r)
+	case strings.HasPrefix(rel, "subscriptions/") && strings.HasSuffix(rel, "/links") && r.Method == http.MethodPost:
+		id, err := url.PathUnescape(strings.TrimSuffix(strings.TrimPrefix(rel, "subscriptions/"), "/links"))
+		if err != nil || id == "" || strings.Contains(id, "/") {
+			writeError(w, http.StatusBadRequest, companionapi.CodeBadRequest, "订阅编号不正确", nil)
+			return
+		}
+		s.handleSubscriptionLink(w, r, id, body)
 	case strings.HasPrefix(rel, "subscriptions/") && strings.HasSuffix(rel, "/tags") && r.Method == http.MethodPut:
 		rawID := strings.TrimSuffix(strings.TrimPrefix(rel, "subscriptions/"), "/tags")
 		id, err := url.PathUnescape(rawID)
@@ -1461,8 +1468,9 @@ func (s *Server) mapSubscriptions(ctx context.Context, subs []subscription.Subsc
 			subscription.HasTag(sub.Tags, subscription.TagCacheWord) ||
 			subscription.HasTag(sub.Tags, subscription.TagCacheForward)
 		dto.HasAutoCacheWithoutScheduledCheck = hasAutoCache && !subscription.HasTag(sub.Tags, subscription.TagScheduledCheck)
+		dto.CanAddLink = true
 		for _, l := range sub.Links {
-			dto.Links = append(dto.Links, companionapi.CustomLinkDTO{Label: l.Label, URL: l.URL})
+			dto.Links = append(dto.Links, companionapi.CustomLinkDTO{Label: l.DisplayLabel(), URL: l.URL})
 		}
 		for _, a := range sub.Accounts {
 			as := strings.ToLower(strings.TrimSpace(a.Site))
@@ -3233,4 +3241,33 @@ func nonEmptyParts(vals ...string) []string {
 		}
 	}
 	return out
+}
+
+func (s *Server) handleSubscriptionLink(w http.ResponseWriter, r *http.Request, id string, body []byte) {
+	if !s.requireAnyLogin(w) {
+		return
+	}
+	var req companionapi.CustomLinkDTO
+	if json.Unmarshal(body, &req) != nil {
+		writeError(w, http.StatusBadRequest, companionapi.CodeBadRequest, "链接格式不正确", nil)
+		return
+	}
+	link, err := subscription.NormalizeAndValidateCustomLink(subscription.CustomLink{Label: req.Label, URL: req.URL})
+	if err != nil {
+		writeError(w, http.StatusBadRequest, companionapi.CodeBadRequest, "请检查链接名称和网址", nil)
+		return
+	}
+	updated, err := s.backend.AppendSubscriptionLink(id, link)
+	if errors.Is(err, subscription.ErrDuplicateLink) {
+		writeError(w, http.StatusConflict, companionapi.CodeConflict, err.Error(), nil)
+		return
+	}
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	mapped := s.mapSubscriptions(r.Context(), []subscription.Subscription{updated})
+	if r.Context().Err() == nil {
+		writeJSON(w, http.StatusOK, companionapi.SubscriptionDetailResponse{Subscription: mapped[0]})
+	}
 }

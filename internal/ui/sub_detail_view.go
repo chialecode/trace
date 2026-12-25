@@ -414,6 +414,9 @@ func (a *App) renderSubscriptionDetailHeader(c *ui.Context, sub *subscription.Su
 							a.backend.CancelSubscriptionCheck()
 						}
 					}
+					if OutlinePillButton(c, "添加链接", "添加自定义链接").Clicked() {
+						a.openSubLinksModal(*sub)
+					}
 					open := a.SubManageMenuOpen
 					MoreMenuButton(c, "订阅管理菜单", 32, &open, func(m *ui.Menu) {
 						if m.Item("检查更新").Chosen() {
@@ -457,7 +460,7 @@ func (a *App) renderSubscriptionDetailHeader(c *ui.Context, sub *subscription.Su
 					}
 					if OutlinePillButton(c, "保存名称", "保存名称和备注").Clicked() {
 						sub.Name = a.SubName
-						_, err := a.backend.UpsertSubscription(*sub)
+						err := a.saveSubscriptionMetadata(*sub)
 						a.showError(err)
 						if err == nil {
 							a.notifyInfo("已更新订阅名称")
@@ -474,7 +477,7 @@ func (a *App) renderSubscriptionDetailHeader(c *ui.Context, sub *subscription.Su
 					}
 					if OutlinePillButton(c, "保存备注", "保存名称和备注").Clicked() {
 						sub.Note = a.SubNote
-						_, err := a.backend.UpsertSubscription(*sub)
+						err := a.saveSubscriptionMetadata(*sub)
 						a.showError(err)
 						if err == nil {
 							a.notifyInfo("已更新订阅备注")
@@ -493,7 +496,7 @@ func (a *App) renderSubscriptionDetailHeader(c *ui.Context, sub *subscription.Su
 							choiceText := "使用 " + firstNonEmptyStrUI(acc.Name, "UID:"+acc.UID) + " · " + siteDisplayName(accSite)
 							if OutlinePillButton(c, choiceText, "订阅头像："+accSite+":"+acc.UID).Clicked() {
 								sub.Avatar = subscription.AvatarRef{Site: acc.Site, UID: acc.UID}
-								_, err := a.backend.UpsertSubscription(*sub)
+								err := a.saveSubscriptionMetadata(*sub)
 								a.showError(err)
 								if err == nil {
 									a.SubManageModalMode = ""
@@ -1262,7 +1265,7 @@ func (a *App) renderSubscriptionAccountsTab(c *ui.Context, sub *subscription.Sub
 								}
 								if m.Item("用作头像").Chosen() {
 									sub.Avatar = subscription.AvatarRef{Site: acc.Site, UID: acc.UID}
-									_, err := a.backend.UpsertSubscription(*sub)
+									err := a.saveSubscriptionMetadata(*sub)
 									a.showError(err)
 									if err == nil {
 										a.RefreshData()
@@ -1342,4 +1345,11 @@ func (a *App) renderSubscriptionAccountsTab(c *ui.Context, sub *subscription.Sub
 					})
 			}
 		})
+}
+
+// Omit links to preserve edits made by a phone since this view was loaded.
+func (a *App) saveSubscriptionMetadata(sub subscription.Subscription) error {
+	sub.Links = nil
+	_, err := a.backend.UpsertSubscription(sub)
+	return err
 }
