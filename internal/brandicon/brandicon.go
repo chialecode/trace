@@ -235,20 +235,25 @@ func diagonalGradient(size int, start, end color.RGBA) *image.RGBA {
 	return img
 }
 
-// Scale the continuous corners about the center for the inset white face.
+// Scale the smooth corners about the center for the inset white face. The
+// outer tile reaches each canvas edge at its midpoint, while the corners stay
+// transparent. This keeps the installed icon optically full-size in the
+// Windows shell while preserving a calm, rounded silhouette at small sizes.
 func tile(inset float32) shape {
 	return func(r *vector.Rasterizer, f float32) {
-		scale := f * (Design - 2*inset) / Design
-		pos := func(v float32) float32 { return v*scale + inset*f }
-		r.MoveTo(pos(360), pos(48))
-		r.LineTo(pos(664), pos(48))
-		r.CubeTo(pos(900), pos(48), pos(976), pos(124), pos(976), pos(360))
-		r.LineTo(pos(976), pos(664))
-		r.CubeTo(pos(976), pos(900), pos(900), pos(976), pos(664), pos(976))
-		r.LineTo(pos(360), pos(976))
-		r.CubeTo(pos(124), pos(976), pos(48), pos(900), pos(48), pos(664))
-		r.LineTo(pos(48), pos(360))
-		r.CubeTo(pos(48), pos(124), pos(124), pos(48), pos(360), pos(48))
+		left, top := inset*f, inset*f
+		right, bottom := (Design-inset)*f, (Design-inset)*f
+		radius := (Design - 2*inset) * 0.28 * f
+		corner := radius * 0.756
+		r.MoveTo(left+radius, top)
+		r.LineTo(right-radius, top)
+		r.CubeTo(right-radius+corner, top, right, top+radius-corner, right, top+radius)
+		r.LineTo(right, bottom-radius)
+		r.CubeTo(right, bottom-radius+corner, right-radius+corner, bottom, right-radius, bottom)
+		r.LineTo(left+radius, bottom)
+		r.CubeTo(left+radius-corner, bottom, left, bottom-radius+corner, left, bottom-radius)
+		r.LineTo(left, top+radius)
+		r.CubeTo(left, top+radius-corner, left+radius-corner, top, left+radius, top)
 		r.ClosePath()
 	}
 }

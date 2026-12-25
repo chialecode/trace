@@ -138,6 +138,37 @@ func TestDownsampleAlphaBoxPreservesBorderColorAndTraySizes(t *testing.T) {
 	}
 }
 
+func TestTileMatchesWindowsFootprintAtSmallSizes(t *testing.T) {
+	for _, tc := range []struct {
+		size int
+		want float64
+	}{
+		{size: 256, want: 0.95},
+		{size: 16, want: 0.95},
+	} {
+		img := Draw(tc.size, Options{})
+		visible := 0
+		for y := 0; y < tc.size; y++ {
+			for x := 0; x < tc.size; x++ {
+				_, _, _, alpha := img.At(x, y).RGBA()
+				if alpha >= 128*257 {
+					visible++
+				}
+			}
+		}
+		coverage := float64(visible) / float64(tc.size*tc.size)
+		if coverage < tc.want {
+			t.Fatalf("Draw(%d) alpha>=128 coverage = %.3f, want at least %.3f", tc.size, coverage, tc.want)
+		}
+		for _, point := range [][2]int{{tc.size / 2, 0}, {tc.size - 1, tc.size / 2}, {tc.size / 2, tc.size - 1}, {0, tc.size / 2}} {
+			_, _, _, alpha := img.At(point[0], point[1]).RGBA()
+			if alpha < 128*257 {
+				t.Fatalf("Draw(%d) edge midpoint (%d,%d) alpha = %d, want visible", tc.size, point[0], point[1], alpha/257)
+			}
+		}
+	}
+}
+
 func TestCommittedAssetIconsMatchMaster(t *testing.T) {
 	cases := []struct {
 		file  string
