@@ -59,6 +59,8 @@ type Page struct {
 	subsListSt  ui.ListState
 
 	accounts        []companionapi.SubscriptionAccountDTO
+	accountRows     []accountRow
+	accountCount    int
 	accountsLoading bool
 	accountsLoaded  bool
 	accountsErr     string
@@ -176,6 +178,8 @@ func (p *Page) OnDisconnected() {
 	p.subsRefresh.Refreshing = false
 
 	p.accounts = nil
+	p.accountRows = nil
+	p.accountCount = 0
 	p.accountsLoaded = false
 	p.accountsLoading = false
 	p.accountsErr = ""
@@ -514,6 +518,9 @@ func (p *Page) loadAccounts(h pagekit.Host) {
 		defer cancel()
 		var resp companionapi.AllAccountsResponse
 		err := cli.DoJSON(ctx, "GET", companionapi.PathSubscriptionsAccounts, nil, &resp)
+		if err == nil {
+			resp.Items = sortAccountsBySiteOrder(resp.Items)
+		}
 		h.Update(func() {
 			if p.sessionGen != gen {
 				return
@@ -524,7 +531,8 @@ func (p *Page) loadAccounts(h pagekit.Host) {
 				p.accountsErr = formatActionError(err, "")
 				return
 			}
-			p.accounts = sortAccountsBySiteOrder(resp.Items)
+			p.accounts = resp.Items
+			p.rebuildAccountRows()
 			p.accountsLoaded = true
 			p.accountsErr = ""
 		})

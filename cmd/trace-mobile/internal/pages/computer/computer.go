@@ -8,7 +8,6 @@ import (
 	"trace.invalid/trace/cmd/trace-mobile/internal/pagekit"
 	"trace.invalid/trace/cmd/trace-mobile/internal/theme"
 	"trace.invalid/trace/internal/companionclient"
-	"github.com/egoist/mygo/plugins/glass"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -127,9 +126,8 @@ func (p *Page) View(c *ui.Context, h pagekit.Host) {
 								Padding(16, 16).
 								Gap(12).
 								Radius(theme.CardRadius).
-								Material(glass.Glass{Style: glass.Regular, Tint: ui.RGBA(255, 246, 247, 0.88)}).
+								Background(ui.RGB(255, 246, 247)).
 								Border(1, theme.ColorErrorBorder).
-								Shadow(0, 4, 16, -2, ui.RGBA(196, 24, 46, 0.10)).
 								Children(func() {
 									ui.Text(c, "解除后将清除本机保存的配对记录与令牌，之后需要重新扫码连接。").
 										FontSize(13).
@@ -358,7 +356,11 @@ func renderAppUpdateCard(c *ui.Context, uh pagekit.AppUpdateHost) {
 					ui.Box(c).Size(7, 7).Radius(3.5).Background(dotCol).Shrink(0)
 					ui.Text(c, statusText).FontSize(13).TextColor(theme.ColorTextMuted).SingleLine().Grow(1).Shrink(1)
 				})
-				btn := theme.CompactGlassPillButton(c, "检查手机端更新", false)
+				btn := ui.ButtonBase(c).Label("检查手机端更新").MinHeight(44).
+					Padding(6, 13).Radius(999).Background(theme.ColorAccentBg).Center().Shrink(0)
+				if btn.Pressed() {
+					btn.Background(theme.ColorAccent.Alpha(0.20))
+				}
 				btn.Children(func() {
 					ui.Text(c, "检查更新").FontSize(12.5).FontWeight(600).TextColor(theme.ColorAccent).SingleLine()
 				})

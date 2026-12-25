@@ -13,7 +13,6 @@ import (
 	"os"
 	"sync"
 
-	"github.com/egoist/mygo/plugins/glass"
 	"github.com/egoist/mygo/ui"
 	"golang.org/x/image/vector"
 )
@@ -38,12 +37,10 @@ var (
 	ColorGlassRim        = ui.RGBA(255, 255, 255, 0.80)
 	ColorGlassRimSubtle  = ui.RGBA(255, 255, 255, 0.56)
 	ColorGlassRimDark    = ui.RGBA(255, 255, 255, 0.24)
-	ColorGlassTintChrome = ui.RGBA(255, 255, 255, 0.54)
 	ColorGlassTintHeader = ui.RGBA(246, 248, 252, 0.80)
 	ColorGlassTintPill   = ui.RGBA(255, 255, 255, 0.74)
 	ColorGlassTintDark   = ui.RGBA(16, 20, 28, 0.52)
 	ColorShadowSoft      = ui.RGBA(15, 23, 42, 0.055)
-	ColorShadowFloat     = ui.RGBA(15, 23, 42, 0.14)
 
 	ColorAccent      = ui.Hex("#1a73e8")
 	ColorAccentHover = ui.Hex("#1765cc")
@@ -144,7 +141,7 @@ func TraceTheme() *ui.Theme {
 	return t
 }
 
-// PrimaryPillButton renders a 46dp touch-friendly Liquid Glass primary capsule CTA (docs/ui.md §3.12).
+// PrimaryPillButton renders a 46dp touch-friendly primary capsule.
 func PrimaryPillButton(c *ui.Context, text, label string) ui.Element {
 	if label == "" {
 		label = text
@@ -154,19 +151,20 @@ func PrimaryPillButton(c *ui.Context, text, label string) ui.Element {
 		Radius(999).
 		Padding(12, 22).
 		MinHeight(46).
-		Material(glass.Glass{Style: glass.Regular, Tint: ColorAccent.Alpha(0.92), Interactive: true}).
-		Border(1, ui.RGBA(255, 255, 255, 0.24)).
-		Shadow(0, 4, 14, -2, ColorAccent.Alpha(0.28)).
+		Background(ColorAccent).
 		TextColor(ColorWhite).
 		Justify(ui.Center).
 		AlignItems(ui.Center)
+	if btn.Pressed() {
+		btn.Background(ColorAccentPress)
+	}
 	btn.Children(func() {
 		ui.Text(c, text).FontSize(14).FontWeight(600).TextColor(ColorWhite).SingleLine()
 	})
 	return btn
 }
 
-// SecondaryPillButton renders a 46dp touch-friendly frosted Liquid Glass capsule button.
+// SecondaryPillButton renders a 46dp touch-friendly secondary capsule.
 func SecondaryPillButton(c *ui.Context, text, label string) ui.Element {
 	if label == "" {
 		label = text
@@ -176,19 +174,21 @@ func SecondaryPillButton(c *ui.Context, text, label string) ui.Element {
 		Radius(999).
 		Padding(12, 20).
 		MinHeight(46).
-		Material(glass.Glass{Style: glass.Regular, Tint: ColorGlassTintPill, Interactive: true}).
+		Background(ColorBgSecondary).
 		Border(0, ui.Color{}).
-		Shadow(0, 2, 10, -2, ColorShadowSoft).
 		TextColor(ColorTextMain).
 		Justify(ui.Center).
 		AlignItems(ui.Center)
+	if btn.Pressed() {
+		btn.Background(ColorPressed)
+	}
 	btn.Children(func() {
 		ui.Text(c, text).FontSize(14).FontWeight(600).TextColor(ColorTextMain).SingleLine()
 	})
 	return btn
 }
 
-// DangerOutlinePillButton renders a 46dp destructive rose-tinted Liquid Glass capsule button.
+// DangerOutlinePillButton renders a 46dp rose-tinted destructive action.
 func DangerOutlinePillButton(c *ui.Context, text, label string) ui.Element {
 	if label == "" {
 		label = text
@@ -198,12 +198,14 @@ func DangerOutlinePillButton(c *ui.Context, text, label string) ui.Element {
 		Radius(999).
 		Padding(12, 20).
 		MinHeight(46).
-		Material(glass.Glass{Style: glass.Regular, Tint: ui.RGBA(255, 245, 246, 0.84), Interactive: true}).
+		Background(ui.RGB(255, 245, 246)).
 		Border(1, ui.RGBA(196, 24, 46, 0.30)).
-		Shadow(0, 2, 10, -2, ui.RGBA(196, 24, 46, 0.08)).
 		TextColor(ColorError).
 		Justify(ui.Center).
 		AlignItems(ui.Center)
+	if btn.Pressed() {
+		btn.Background(ColorErrorBorder)
+	}
 	btn.Children(func() {
 		ui.Text(c, text).FontSize(14).FontWeight(600).TextColor(ColorError).SingleLine()
 	})

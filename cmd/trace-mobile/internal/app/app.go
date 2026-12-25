@@ -71,6 +71,7 @@ type App struct {
 	proxy      *companionclient.MediaProxy
 	imgCache   *companionclient.MemoryImageCache
 	backoff    *companionclient.ReconnectSchedule
+	connCtx    context.Context
 	connCancel context.CancelFunc
 	retryTimer *time.Timer
 	tasksBadge int
@@ -244,7 +245,7 @@ func (a *App) setupWindows() {
 
 // View renders the edge-to-edge root view (used on Android and in ui.Tester):
 // either the full-screen pairing/connection gate, or the connected tab page
-// beneath the floating iOS Liquid Glass bottom tab bar.
+// beneath the floating bottom tab bar.
 func (a *App) View(c *ui.Context) {
 	c.SetTheme(theme.TraceTheme())
 	c.Root().Background(theme.ColorCanvas)
@@ -298,7 +299,7 @@ func (a *App) View(c *ui.Context) {
 				dockItems[i] = it
 			}
 			sel := idx
-			theme.GlassFloatingTabBar(c, &sel, idx == int(pagekit.TabComputer), dockItems...)
+			theme.FloatingTabBar(c, &sel, dockItems...)
 			if sel != idx {
 				a.closeActiveMediaAndChildren()
 				a.mu.Lock()
@@ -427,7 +428,7 @@ func (a *App) SetForeground(fg bool) {
 	if !fg {
 		a.CancelAppUpdateDownload()
 		a.closeRecoveryUpdateClient()
-		a.stopConnectionLocked(nil)
+		a.stopConnection(context.Background(), nil)
 		a.Update(func() {
 			a.stopQRScanner()
 		})
@@ -441,28 +442,29 @@ func (a *App) SetForeground(fg bool) {
 			a.ensureQRScanner()
 		}
 	})
-	a.backoff.Reset()
-	a.StartForegroundConnect()
+	a.RetryNow()
 }
 
 // OnNetworkChanged responds to OS connectivity changes (design §7.4 & §8).
 func (a *App) OnNetworkChanged(online bool) {
 	if !online {
-		a.stopConnectionLocked(&companionclient.Error{Kind: companionclient.KindPhoneOffline})
+		a.stopConnection(context.Background(), &companionclient.Error{Kind: companionclient.KindPhoneOffline})
 		return
 	}
 	a.mu.Lock()
-	fg := a.foreground
-	st := a.connState
+	reconnect := a.foreground && a.client == nil && a.connState != pagekit.ConnConnected
 	a.mu.Unlock()
-	if fg && st != pagekit.ConnConnected {
-		a.backoff.Reset()
-		a.StartForegroundConnect()
+	if reconnect {
+		a.RetryNow()
 	}
 }
 
 // StartForegroundConnect initiates connection if paired and in foreground.
 func (a *App) StartForegroundConnect() {
+	a.startForegroundConnect(nil)
+}
+
+func (a *App) startForegroundConnect(retry *time.Timer) {
 	rec, ok := a.store.LoadPairing()
 	if !ok {
 		a.Update(func() {
@@ -485,12 +487,12 @@ func (a *App) StartForegroundConnect() {
 		return
 	}
 	if !a.onlineFn() {
-		a.stopConnectionLocked(&companionclient.Error{Kind: companionclient.KindPhoneOffline})
+		a.stopConnection(context.Background(), &companionclient.Error{Kind: companionclient.KindPhoneOffline})
 		return
 	}
 
 	a.mu.Lock()
-	if !a.foreground {
+	if !a.foreground || (retry != nil && retry != a.retryTimer) {
 		a.mu.Unlock()
 		return
 	}
@@ -502,15 +504,20 @@ func (a *App) StartForegroundConnect() {
 		a.retryTimer = nil
 	}
 	ctx, cancel := context.WithCancel(context.Background())
+	a.connCtx = ctx
 	a.connCancel = cancel
 	a.mu.Unlock()
 
 	a.Update(func() {
 		a.mu.Lock()
+		if ctx.Err() != nil {
+			a.mu.Unlock()
+			return
+		}
 		a.connState = pagekit.ConnConnecting
 		a.tryingAddr = ""
-		if len(rec.OrderedAddrs()) > 0 {
-			a.tryingAddr = rec.OrderedAddrs()[0]
+		if addrs := rec.OrderedAddrs(); len(addrs) > 0 {
+			a.tryingAddr = addrs[0]
 		}
 		a.lastErr = nil
 		a.mu.Unlock()
@@ -522,7 +529,9 @@ func (a *App) StartForegroundConnect() {
 
 // RetryNow cancels any backoff sleep and reconnects immediately.
 func (a *App) RetryNow() {
+	a.mu.Lock()
 	a.backoff.Reset()
+	a.mu.Unlock()
 	a.StartForegroundConnect()
 }
 
@@ -540,23 +549,7 @@ func (a *App) StartRescan() {
 }
 
 func (a *App) cancelConnect() {
-	a.mu.Lock()
-	if a.connCancel != nil {
-		a.connCancel()
-		a.connCancel = nil
-	}
-	if a.retryTimer != nil {
-		a.retryTimer.Stop()
-		a.retryTimer = nil
-	}
-	a.mu.Unlock()
-	a.Update(func() {
-		a.mu.Lock()
-		a.connState = pagekit.ConnError
-		a.lastErr = &companionclient.Error{Kind: companionclient.KindCanceled}
-		a.mu.Unlock()
-		a.syncGateVisibility()
-	})
+	a.stopConnection(context.Background(), &companionclient.Error{Kind: companionclient.KindCanceled})
 }
 
 func (a *App) runConnectionSession(ctx context.Context, rec companionclient.PairingRecord, tok string) {
@@ -569,7 +562,8 @@ func (a *App) runConnectionSession(ctx context.Context, rec companionclient.Pair
 	if err != nil {
 		ce := asCompanionError(err)
 		if shouldTryMDNS(ce) && ctx.Err() == nil && rec.Node != "" {
-			if discCli, discSt, discAddr, discAddrs, discErr := a.tryMDNSReconnect(ctx, rec, tok); discErr == nil {
+			discCli, discSt, discAddr, discAddrs, discErr := a.tryMDNSReconnect(ctx, rec, tok)
+			if discErr == nil {
 				cli.Close()
 				cli = discCli
 				st = discSt
@@ -578,11 +572,8 @@ func (a *App) runConnectionSession(ctx context.Context, rec companionclient.Pair
 				rec.Addrs = mergeUniqueAddrs(discAddrs, rec.Addrs)
 				rec.LastAddr = activeAddr
 				_ = a.store.SavePairing(rec)
-			} else if discErr != nil {
-				// If a discovered host failed TLS certificate pinning, surface KindCertChanged immediately!
-				if dce := asCompanionError(discErr); dce != nil && dce.Kind == companionclient.KindCertChanged {
-					ce = dce
-				}
+			} else if companionclient.KindOf(discErr) == companionclient.KindCertChanged {
+				ce = asCompanionError(discErr)
 			}
 		}
 		if err != nil {
@@ -618,8 +609,6 @@ func (a *App) runConnectionSession(ctx context.Context, rec companionclient.Pair
 		return
 	}
 
-	a.backoff.Reset()
-	a.closeRecoveryUpdateClient()
 	a.mu.Lock()
 	if ctx.Err() != nil {
 		a.mu.Unlock()
@@ -628,6 +617,7 @@ func (a *App) runConnectionSession(ctx context.Context, rec companionclient.Pair
 		cli.Close()
 		return
 	}
+	a.backoff.Reset()
 	a.client = cli
 	a.proxy = proxy
 	a.desktop = snapshotFromStatus(rec, activeAddr, st)
@@ -636,9 +626,15 @@ func (a *App) runConnectionSession(ctx context.Context, rec companionclient.Pair
 
 	a.Update(func() {
 		a.mu.Lock()
+		if ctx.Err() != nil || a.client != cli {
+			a.mu.Unlock()
+			return
+		}
 		a.connState = pagekit.ConnConnected
 		a.lastErr = nil
 		a.mu.Unlock()
+		a.closeRecoveryUpdateClient()
+		a.CheckAppUpdate(false)
 		a.syncGateVisibility()
 		for i, pg := range a.pages {
 			pg.OnConnected(a.tabHost(i))
@@ -652,7 +648,6 @@ func (a *App) runConnectionSession(ctx context.Context, rec companionclient.Pair
 			a.shareSheet.SubmitShared(a.tabHost(activeIdx), pendingShare)
 		}
 	})
-	a.CheckAppUpdate(false)
 
 	logCtx, stopLogs := context.WithCancel(ctx)
 	defer stopLogs()
@@ -690,35 +685,44 @@ func (a *App) dispatchEvent(ev companionclient.EventFrame) {
 }
 
 func (a *App) handleDisconnect(sessionCtx context.Context, ce *companionclient.Error) {
-	if sessionCtx.Err() != nil {
+	if !a.stopConnection(sessionCtx, ce) {
 		return
 	}
-	a.stopConnectionLocked(ce)
 	if ce != nil && ce.Kind == companionclient.KindProtocolMismatch && (ce.UpdateSide == "mobile" || ce.UpdateSide == "") {
 		a.CheckAppUpdate(false)
 	}
 
 	a.mu.Lock()
-	fg := a.foreground
-	a.mu.Unlock()
-	if !fg || !shouldAutoReconnect(ce) {
+	defer a.mu.Unlock()
+	if !a.foreground || a.connCancel != nil || !shouldAutoReconnect(ce) {
 		return
 	}
 	delay := a.backoff.Next()
-	a.mu.Lock()
 	if a.retryTimer != nil {
 		a.retryTimer.Stop()
 	}
-	a.retryTimer = time.AfterFunc(delay, func() {
-		a.StartForegroundConnect()
+	var retry *time.Timer
+	retry = time.AfterFunc(delay, func() {
+		a.mu.Lock()
+		current := a.retryTimer
+		a.mu.Unlock()
+		if current == retry {
+			a.startForegroundConnect(retry)
+		}
 	})
-	a.mu.Unlock()
+	a.retryTimer = retry
 }
 
-func (a *App) stopConnectionLocked(ce *companionclient.Error) {
+func (a *App) stopConnection(ctx context.Context, ce *companionclient.Error) bool {
 	a.mu.Lock()
+	// Starting another attempt cancels its predecessor under this same lock.
+	if ctx.Err() != nil {
+		a.mu.Unlock()
+		return false
+	}
 	if a.connCancel != nil {
 		a.connCancel()
+		a.connCtx = nil
 		a.connCancel = nil
 	}
 	if a.retryTimer != nil {
@@ -729,37 +733,30 @@ func (a *App) stopConnectionLocked(ce *companionclient.Error) {
 	proxy := a.proxy
 	a.client = nil
 	a.proxy = nil
-	hasPairing := false
 	if _, ok := a.store.LoadPairing(); ok {
-		hasPairing = true
+		a.connState = pagekit.ConnError
+		a.lastErr = ce
+	} else {
+		a.connState = pagekit.ConnUnpaired
+		a.lastErr = nil
 	}
 	a.mu.Unlock()
 
 	a.closeActiveMediaAndChildren()
 	a.shareSheet.Reset()
+	a.imgCache.Clear()
+	a.Update(func() {
+		for _, pg := range a.pages {
+			pg.OnDisconnected()
+		}
+	})
 	if proxy != nil {
 		_ = proxy.Close()
 	}
 	if cli != nil {
 		cli.Close()
 	}
-	a.imgCache.Clear()
-
-	a.Update(func() {
-		for _, pg := range a.pages {
-			pg.OnDisconnected()
-		}
-		a.mu.Lock()
-		if !hasPairing {
-			a.connState = pagekit.ConnUnpaired
-			a.lastErr = nil
-		} else {
-			a.connState = pagekit.ConnError
-			a.lastErr = ce
-		}
-		a.mu.Unlock()
-		a.syncGateVisibility()
-	})
+	return true
 }
 
 func (a *App) syncGateVisibility() {
@@ -948,13 +945,14 @@ func (a *App) OpenExternal(rawURL string) error {
 func (a *App) RefreshStatus() {
 	a.mu.Lock()
 	cli := a.client
+	session := a.connCtx
 	a.mu.Unlock()
-	if cli == nil {
+	if cli == nil || session == nil {
 		return
 	}
 	rec, _ := a.store.LoadPairing()
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		ctx, cancel := context.WithTimeout(session, 10*time.Second)
 		defer cancel()
 		st, addr, err := cli.ConnectStatus(ctx)
 		if err != nil {
@@ -963,9 +961,12 @@ func (a *App) RefreshStatus() {
 		}
 		a.Update(func() {
 			a.mu.Lock()
+			defer a.mu.Unlock()
+			if session.Err() != nil || a.client != cli {
+				return
+			}
 			a.desktop = snapshotFromStatus(rec, addr, st)
 			a.tasksBadge = st.DownloadBadge
-			a.mu.Unlock()
 		})
 	}()
 }
@@ -991,7 +992,7 @@ func (a *App) Unpair() {
 		a.pair = pairingState{step: pairStepGuide}
 		a.mu.Unlock()
 	})
-	a.stopConnectionLocked(nil)
+	a.stopConnection(context.Background(), nil)
 }
 
 // HandleSharedText handles plain text / URLs received from Android ACTION_SEND
@@ -1058,7 +1059,7 @@ func (a *App) tryMDNSReconnect(
 	}
 	a.Update(func() {
 		a.mu.Lock()
-		if a.connState == pagekit.ConnConnecting {
+		if ctx.Err() == nil && a.connState == pagekit.ConnConnecting {
 			a.tryingAddr = "正在局域网自动发现电脑新地址"
 		}
 		a.mu.Unlock()
@@ -1066,8 +1067,16 @@ func (a *App) tryMDNSReconnect(
 	discCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
 	found, err := discoverFn(discCtx, rec.Node, rec.Channel)
-	if err != nil || len(found) == 0 {
+	if err != nil {
 		return nil, companionapi.StatusResponse{}, "", nil, err
+	}
+	if ctx.Err() != nil {
+		return nil, companionapi.StatusResponse{}, "", nil, ctx.Err()
+	}
+	// A completed browse can legitimately find no peers, especially on a VPN.
+	// Only a successful pinned status probe may replace the paired client.
+	if len(found) == 0 {
+		return nil, companionapi.StatusResponse{}, "", nil, &companionclient.Error{Kind: companionclient.KindUnreachable}
 	}
 	// Build a temporary PairingRecord with ONLY the newly discovered addresses
 	// (clearing stale LastAddr so OrderedAddrs dials discovered addresses directly

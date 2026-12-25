@@ -495,7 +495,8 @@ func (p *Page) renderGridRoute(c *ui.Context, h pagekit.Host, r *ui.Router, rout
 	}
 	f := p.filter
 	items := p.items
-	authors := append([]companionapi.LibraryAuthorSummary(nil), p.authors...)
+	// Each response replaces the author slice, so the sheet can keep this snapshot.
+	authors := p.authors
 	total := p.total
 	hasMore := p.hasMore
 	loading := p.loading

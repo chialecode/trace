@@ -428,6 +428,57 @@ func saveOptionalShot(t *testing.T, tt *ui.Tester, name string) {
 	testutil.NoError(t, png.Encode(f, tt.Image()))
 }
 
+func populatedHome(count int) (*Page, *homeTestHost) {
+	p := New()
+	for i := range count {
+		id := strconv.Itoa(i)
+		p.subs = append(p.subs, companionapi.FeedSubscriptionRow{SubID: id, Name: "订阅" + id})
+	}
+	st := p.feedForLocked("all")
+	st.loadedOnce = true
+	for i := range 50 {
+		id := strconv.Itoa(i)
+		st.items = append(st.items, companionapi.FeedItem{ItemKey: id, Title: "动态" + id, Text: "合成正文"})
+	}
+	return p, &homeTestHost{client: &companionclient.Client{}, router: ui.NewRouter("/")}
+}
+
+func TestAvatarStripOnlyBuildsViewportAndReachesLastSubscription(t *testing.T) {
+	p, host := populatedHome(300)
+	tt := newMobileTester(func(c *ui.Context) { p.View(c, host) }, 360, 800)
+	tt.Frame()
+	first, ok := tt.Find("订阅0")
+	if !ok || tt.HasText("订阅299") || p.stripScroll.MaxX < 19000 {
+		t.Fatalf("unexpected initial viewport, maxX=%v", p.stripScroll.MaxX)
+	}
+	maxX := p.stripScroll.MaxX
+	tt.Scroll(first.X+5, first.Y+5, maxX, 0)
+	tt.Frame()
+	last, ok := tt.Find("订阅299")
+	if !ok || last.X < 0 || last.X+last.W > 360 || tt.HasText("订阅0") || p.stripScroll.MaxX != maxX {
+		t.Fatalf("unexpected last avatar bounds=%+v offset=%v maxX=%v", last, p.stripScroll.X, p.stripScroll.MaxX)
+	}
+	p.subs = p.subs[:2]
+	tt.Frame()
+	if p.stripScroll.X != 0 || !tt.HasText("订阅0") || !tt.HasText("订阅1") {
+		t.Fatal("shorter filtered strip did not return to the visible range")
+	}
+}
+
+func BenchmarkHomeScroll(b *testing.B) {
+	p, host := populatedHome(300)
+	tt := newMobileTester(func(c *ui.Context) { p.View(c, host) }, 412, 915)
+	tt.Frame()
+	b.ReportAllocs()
+	for i := 0; b.Loop(); i++ {
+		delta := float32(16)
+		if i%60 >= 30 {
+			delta = -delta
+		}
+		tt.Scroll(200, 500, 0, delta)
+	}
+}
+
 func TestHome5000ItemsPerformanceSharedSeenPositionAndResponsive(t *testing.T) {
 	srv, host, cleanup := newSyntheticFeedServer(t, 5000)
 	defer cleanup()

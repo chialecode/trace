@@ -459,6 +459,29 @@ func TestConnectionGateAllReasonsAndResponsiveSizes(t *testing.T) {
 	}
 }
 
+func BenchmarkComputerScroll(b *testing.B) {
+	a := newTestApp(nil)
+	a.connState = pagekit.ConnConnected
+	a.activeTab = int(pagekit.TabComputer)
+	a.desktop = pagekit.DesktopSnapshot{
+		ComputerName: "Workstation-PC", Version: "0.1.0", ChannelLabel: "正式版",
+		CurrentAddr: "192.168.1.20:47382", UptimeText: "2 小时 15 分钟",
+		DiskFree: 128 << 30, DiskTotal: 512 << 30, MDNSActive: true, PreventSleep: true,
+	}
+	a.upd.state = pagekit.UpdateReadyToInstall
+	a.upd.remote = companionapi.MobileUpdateResponse{Available: true, VersionName: "0.1.1"}
+	tt := newMobileTester(a.View, 360, 720)
+	tt.Frame()
+	b.ReportAllocs()
+	for i := 0; b.Loop(); i++ {
+		delta := float32(10)
+		if i%60 >= 30 {
+			delta = -delta
+		}
+		tt.Scroll(180, 400, 0, delta)
+	}
+}
+
 func TestConnectedTabsComputerPageAndUnpair(t *testing.T) {
 	t.Parallel()
 	store := NewMemoryStore()
@@ -629,6 +652,68 @@ func makeSelfSignedTLSServerWith(t *testing.T, cache *cachedCert, handler http.H
 func makeSelfSignedTLSServer(t *testing.T, handler http.HandlerFunc) (*httptest.Server, string, string) {
 	t.Helper()
 	return makeSelfSignedTLSServerWith(t, &primaryTestCert, handler)
+}
+
+func TestReconnectWithoutLANDiscoveryKeepsPairingAndRetries(t *testing.T) {
+	// A closed local listener simulates a temporarily unreachable VPN address.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	testutil.NoError(t, err)
+	addr := ln.Addr().String()
+	testutil.NoError(t, ln.Close())
+	rec := companionclient.PairingRecord{
+		Node: "desktop", Channel: "stable", FP: strings.Repeat("c", 64),
+		LastAddr: addr, Addrs: []string{addr},
+	}
+	store := NewMemoryStore()
+	testutil.NoError(t, store.SavePairing(rec))
+	a := newTestApp(store)
+	defer a.SetForeground(false)
+	a.activeTab = int(pagekit.TabComputer)
+	a.upd.state = pagekit.UpdateReadyToInstall
+	a.OnResignActive()
+	a.OnBecomeActive()
+	discovered := false
+	a.mdnsDiscoverFn = func(context.Context, string, string) ([]string, error) {
+		discovered = true
+		return nil, nil
+	}
+	a.runConnectionSession(t.Context(), rec, "synthetic-token")
+	if !discovered || a.connState != pagekit.ConnError || a.lastErr == nil || a.retryTimer == nil {
+		t.Fatalf("expected a retry after empty discovery, state=%v error=%v", a.connState, a.lastErr)
+	}
+	if a.lastErr.Kind != companionclient.KindConnRefused && a.lastErr.Kind != companionclient.KindUnreachable {
+		t.Fatalf("lost original connection failure: %v", a.lastErr)
+	}
+	saved, ok := store.LoadPairing()
+	if !ok || saved.LastAddr != addr || a.client != nil || a.proxy != nil {
+		t.Fatal("empty discovery changed the paired address or installed a session")
+	}
+	if a.AppUpdateSnapshot().State != pagekit.UpdateReadyToInstall {
+		t.Fatal("reconnect discarded the ready update after returning from installer")
+	}
+	a.SetForeground(false)
+	if a.retryTimer != nil {
+		t.Fatal("suspending did not cancel pending retry")
+	}
+}
+
+func TestCanceledDiscoveryCannotDisconnectReplacementSession(t *testing.T) {
+	a := newTestApp(nil)
+	old, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	a.mdnsDiscoverFn = func(context.Context, string, string) ([]string, error) {
+		cancel()
+		return nil, nil
+	}
+	cli, _, _, _, err := a.tryMDNSReconnect(old, companionclient.PairingRecord{}, "")
+	if cli != nil || err != context.Canceled {
+		t.Fatalf("expected canceled discovery, got %v", err)
+	}
+	a.connState = pagekit.ConnConnected
+	a.handleDisconnect(old, &companionclient.Error{Kind: companionclient.KindUnreachable})
+	if a.connState != pagekit.ConnConnected || a.retryTimer != nil {
+		t.Fatal("stale disconnect disturbed the replacement connection")
+	}
 }
 
 func TestMDNSAutoDiscoveryPinnedCertSuccessAndRogueRejection(t *testing.T) {

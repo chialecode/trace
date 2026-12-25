@@ -57,6 +57,8 @@
 
 ## 桌面壳与界面
 
+- **局域网发现正常结束时可能没有候选地址，重连只在新客户端通过状态探测后才算成功。** VPN 暂时不可达且发现返回空列表时，曾将空客户端传给媒体代理，触发空指针闪退。证据：2026-12-25，`TestReconnectWithoutLANDiscoveryKeepsPairingAndRetries`。出现 1 次。
+
 - **不要在持有 `Shell.mu`（或任何主线程非重入互斥锁）期间调用 `ui.NewApp`、`mygo.NewWindow`、`Show`/`SetWindowButtonsTheme` 等 Win32/MyGo 窗口 API，也不要在首次显示窗口前漏绑 `BindEventLoop`。** Windows 下 `ShowWindow` 会同步发送 `WM_GETOBJECT` 并经 `UiaReturnRawElementProvider` 进入 `combase.dll` COM STA 嵌套消息循环，在当前主线程同一协程上重入派发托盘点击或 `RunOnMain` 回调；若 `openOrRestoreMainWindow` 持锁建窗/显示，二次点击托盘图标或后台回调会立刻自死锁 `Shell.mu` 导致整个界面永久未响应，且在 `BindEventLoop` 前调用 `SetWindowButtonsTheme` 还会触发 `settleShow` 让首帧在 `dispatch == nil` 下同步解码磁盘图片。始终以 `Hidden: true` 建窗、无锁完成绑定与状态发布后再显示，并以 `openingWindow` 防止重入重复建窗。证据：旧记录 130（2026-11-26）。出现 1 次。
 - **不要在循环中逐条广播批量 `EventLibraryChanged`/`EventCacheConflictsChanged` 事件，也不要在 `BindEventLoop` 中无合并地直派 `win.Update` 或在 UI 主线程同步执行重型 SQLite 全表扫描（`BackfillSummary`、`LibraryStatistics`、`CountCachedWorks`）。** MyGo `v0.10.0` 的 `mainLoop.drain()` 会同步循环排空全部队列回调后才返回 Win32 消息泵，后台历史补全一次突增数百条事件且每条都在主线程同步扫全表并反序列化 JSON 时，主线程会单核满载 100% 导致窗口完全卡死数分钟。批量更新须在源头合并为单条事件，`BindEventLoop` 须按语义合并并保持最多 1 个在途投递，重型本地统计/摘要/列表查询按可见页面懒刷新并在桌面分发模式下移入单飞异步协程执行。证据：旧记录 171（2026-11-28）。出现 1 次。
 - **渲染详情页时先按值拷贝可变状态指针（如 `*a.CurrentLibraryDetail`），并在渲染可触发跳转或删除的子卡片后重新判空，不要跨子组件渲染二次解引用同一字段。** 立即模式 UI 在同一帧内同步触发按钮回调，子卡片里的跳转或删除操作（如“在解析页打开”或进入作者空间）可能清空或替换 `a.CurrentLibraryDetail`，若后续条带渲染仍直接解引用该字段会当帧空指针 panic 崩溃。在分支前先按值快照当前详情，子组件返回后重新校验非空且仍是同一条目再继续渲染。证据：旧记录 434（2026-12-13）。出现 1 次。

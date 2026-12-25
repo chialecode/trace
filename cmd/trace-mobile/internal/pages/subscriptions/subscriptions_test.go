@@ -574,6 +574,16 @@ func TestSubscriptionsAllSegmentsDetailControlsAndErrors(t *testing.T) {
 	assertNoHorizontalOverflow(t, tt, 412)
 	assertNoForbiddenEntries(t, tt)
 	saveShotIfRequested(t, tt, "subs-accounts-412x915")
+	testutil.NoError(t, tt.Click("筛选站点：微博"))
+	tt.Frame()
+	if !tt.HasText("1 个账号") || !tt.HasText("微博（1）") || tt.HasText("B 站（2）") {
+		t.Fatalf("account rows did not follow the site filter: %v", tt.Texts())
+	}
+	testutil.NoError(t, tt.Click("筛选站点：全部"))
+	tt.Frame()
+	if !tt.HasText("5 个账号") || !tt.HasText("B 站（2）") {
+		t.Fatal("clearing account filter did not restore all rows")
+	}
 
 	// 3. 检查计划 segment: schedule, "检查全部", per-row "检查", top summary states Weibo/X unsupported without repeating per-card notices (DEC-100).
 	pg.activeSeg = segCheckPlan

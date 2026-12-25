@@ -18,7 +18,6 @@ import (
 	"trace.invalid/trace/cmd/trace-mobile/internal/theme"
 	"trace.invalid/trace/internal/companionapi"
 	"trace.invalid/trace/internal/companionclient"
-	"github.com/egoist/mygo/plugins/glass"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -60,6 +59,7 @@ type Page struct {
 	activeSite     string
 	feeds          map[string]*feedSliceState // keyed by site ("all", "bilibili", ...)
 	subs           []companionapi.FeedSubscriptionRow
+	stripScroll    ui.ScrollState
 	subsSiteLoaded string
 	subsLoading    bool
 	subsErr        string
@@ -153,6 +153,7 @@ func (p *Page) OnDisconnected() {
 	}
 	clear(p.feeds)
 	p.subs = nil
+	p.stripScroll.X = 0
 	p.subsSiteLoaded = ""
 	p.subsLoading = false
 	p.subsErr = ""
@@ -675,7 +676,6 @@ func (p *Page) renderMainRoute(c *ui.Context, h pagekit.Host, r *ui.Router, rout
 		p.mu.Lock()
 		st = p.feedForLocked(site)
 	}
-	subs := append([]companionapi.FeedSubscriptionRow(nil), p.subs...)
 	seenErr := p.seenErr
 	p.mu.Unlock()
 
@@ -689,7 +689,7 @@ func (p *Page) renderMainRoute(c *ui.Context, h pagekit.Host, r *ui.Router, rout
 		})
 
 		// Horizontal subscription avatar strip.
-		p.renderSubAvatarStrip(c, h, subs)
+		p.renderSubAvatarStrip(c, h)
 
 		if seenErr != "" {
 			p.renderInlineNotice(c, seenErr, true)
@@ -774,9 +774,7 @@ func (p *Page) renderSiteFilterBar(c *ui.Context, h pagekit.Host, activeSite str
 					Center().
 					ClipX()
 				if selected {
-					btn.Material(glass.Glass{Style: glass.Regular, Tint: ui.RGBA(255, 255, 255, 0.92), Interactive: true}).
-						Border(1, theme.ColorGlassRim).
-						Shadow(0, 2, 8, -1, ui.RGBA(15, 23, 42, 0.09))
+					btn.Background(theme.ColorBgMain)
 				} else if btn.Pressed() {
 					btn.Background(theme.ColorPressed)
 				} else if btn.Hovered() {
@@ -792,25 +790,44 @@ func (p *Page) renderSiteFilterBar(c *ui.Context, h pagekit.Host, activeSite str
 		})
 }
 
-func (p *Page) renderSubAvatarStrip(c *ui.Context, h pagekit.Host, subs []companionapi.FeedSubscriptionRow) {
-	if len(subs) == 0 {
+func (p *Page) renderSubAvatarStrip(c *ui.Context, h pagekit.Host) {
+	const chipWidth, gap = 58, 10
+	const stride = chipWidth + gap
+	width, _ := c.Size()
+	p.mu.Lock()
+	count := len(p.subs)
+	if count == 0 {
+		p.mu.Unlock()
 		return
 	}
+	// Keep two extra avatars on each side, accounting for the leading all chip.
+	// Clamp after filtering so the new tail is visible even before layout.
+	visible := int(width/stride) + 1
+	first := min(max(0, int(p.stripScroll.X/stride)-1), max(0, count-visible))
+	lo, hi := max(0, first-2), min(count, first+visible+2)
+	subs := append([]companionapi.FeedSubscriptionRow(nil), p.subs[lo:hi]...)
+	p.mu.Unlock()
+
 	ui.Box(c).
 		FillWidth().
 		Background(theme.ColorBgMain).
 		Children(func() {
-			ui.ScrollHorizontal(c).FillWidth().Scrollbars(false).Children(func() {
-				ui.Row(c).Padding(10, 12).Gap(10).AlignItems(ui.Start).Children(func() {
+			ui.ScrollHorizontal(c).TrackScroll(&p.stripScroll).FillWidth().Scrollbars(false).Children(func() {
+				ui.Row(c).Padding(10, 12).Gap(gap).AlignItems(ui.Start).Children(func() {
+					spacer := func(n int) {
+						if n > 0 {
+							ui.Box(c).Width(float32(n*stride - gap)).Height(1).Shrink(0)
+						}
+					}
 					// "全部动态" chip at the front of the avatar strip (docs/ui.md §3.1).
 					allBtn := ui.Button(c.Key("sub-all"), "").
 						Label("全部动态").
-						Width(58).
+						Width(chipWidth).Shrink(0).
 						Background(ui.Color{}).
 						Border(0, ui.Color{}).
 						Padding(0, 0).
 						Children(func() {
-							ui.Column(c).Width(58).Gap(4).AlignItems(ui.Center).Children(func() {
+							ui.Column(c).Width(chipWidth).Gap(4).AlignItems(ui.Center).Children(func() {
 								ui.Box(c).
 									Size(48, 48).
 									Radius(24).
@@ -832,8 +849,8 @@ func (p *Page) renderSubAvatarStrip(c *ui.Context, h pagekit.Host, subs []compan
 						p.mu.Unlock()
 					}
 
-					for _, row := range subs {
-						r := row
+					spacer(lo)
+					for _, r := range subs {
 						accLabel := r.Name
 						if r.Live {
 							accLabel += "，直播中"
@@ -843,12 +860,12 @@ func (p *Page) renderSubAvatarStrip(c *ui.Context, h pagekit.Host, subs []compan
 						}
 						itemBtn := ui.Button(c.Key("sub-"+r.SubID), "").
 							Label(accLabel).
-							Width(58).
+							Width(chipWidth).Shrink(0).
 							Background(ui.Color{}).
 							Border(0, ui.Color{}).
 							Padding(0, 0).
 							Children(func() {
-								ui.Column(c).Width(58).Gap(4).AlignItems(ui.Center).Children(func() {
+								ui.Column(c).Width(chipWidth).Gap(4).AlignItems(ui.Center).Children(func() {
 									p.renderSubStripAvatar(c, h, r)
 									ui.Text(c, r.Name).FontSize(11).FontWeight(500).TextColor(theme.ColorTextMain).SingleLine()
 								})
@@ -857,6 +874,7 @@ func (p *Page) renderSubAvatarStrip(c *ui.Context, h pagekit.Host, subs []compan
 							p.openSubscription(h, r.SubID, r.Name, r.AvatarPath, r.LatestPubTs)
 						}
 					}
+					spacer(count - hi)
 				})
 			})
 		})

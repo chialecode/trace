@@ -131,7 +131,7 @@
 
 - `mygo.NewTabs` 五个标签：主页、媒体库、订阅、任务、我的电脑；各标签内用 `ui.Router` 且 `SystemStack = true`（Android 返回键与预测性返回、iOS 左滑返回）。细节见[界面 §3.12](../ui.md#mobile)。
 - 视频播放器是 `PushWindow` 子窗口：`ui.WebView` 承载 `plugins/videoplayer` 原生画面铺满纯黑底（原生视图自行按比例适配），控件以渐变遮罩悬浮其上，其下一层全屏透明按钮接管画面上的点按以显示/隐藏控件（自动隐藏按 `ui.Context.Now` 计时并用 `After` 唤醒，便于 `ui.Tester` 推进时钟测试）；打开时经 `mygo.SystemBars.SetHidden(true)`（亮色图标）进入沉浸模式，关闭清理时与横屏一并恢复（显示系统栏、`BarStyleDark`）。交互细节见[界面 §3.12](../ui.md#mobile)。
-- 列表用虚拟化列表、`PullToRefresh`；看图用 `ui/mobile.Zoomable`；网格列数按宽度（< 600 dp 两列，600～900 三列，> 900 四列）。
+- 列表用虚拟化列表、`PullToRefresh`。主页横向头像条只构建可见范围和两侧少量预备项。全部账号收到新数据时排序，数据或筛选变化时重新分组。看图用 `ui/mobile.Zoomable`。网格列数按宽度（< 600 dp 两列，600～900 三列，> 900 四列）。
 - 图片由客户端取字节后交给 `ui.Image`（只放内存，上限 128 MiB，按最近使用淘汰）；不用会按缓存头写磁盘的 `ui/netimage`。
 
 ### 7.3 本机保存的东西
@@ -144,6 +144,7 @@
 
 - 前台（`resume`、`App.OnActivate`）才连接；进入后台（`suspend`）立即关闭 WebSocket 与转发、停止播放，不常驻后台、不用推送服务。
 - 自动重连只在前台进行，按 2、5、10、30 秒退避，之后每 30 秒；手机没联网（`mygo.Network`）时不重试，显示“手机没有连接网络”。
+- 已配对地址暂时不可达且局域网自动发现没有结果时，保留配对地址和原连接错误，按上述节奏重试。取消安装返回前台时也遵循此规则。
 
 <a id="mobile-update"></a>
 ### 7.5 从电脑端检查并更新手机端应用（DEC-110）

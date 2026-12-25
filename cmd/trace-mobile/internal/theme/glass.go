@@ -15,7 +15,7 @@ const (
 	keyboardInsetThreshold = float32(120)
 )
 
-// FloatingTabItem configures one tab inside GlassFloatingTabBar.
+// FloatingTabItem configures one tab inside FloatingTabBar.
 type FloatingTabItem struct {
 	Label    string
 	IconName string
@@ -23,22 +23,12 @@ type FloatingTabItem struct {
 	Dot      bool
 }
 
-// GlassFloatingTabBar renders the iOS 26 style floating Liquid Glass capsule
-// bottom tab bar above a progressive ScrollEdge, automatically hiding when the
-// on-screen IME keyboard is open.
-func GlassFloatingTabBar(c *ui.Context, selected *int, opaque bool, items ...FloatingTabItem) ui.Element {
+// FloatingTabBar uses a solid capsule so scrolling underneath it never
+// requires sampling and blurring the moving content.
+func FloatingTabBar(c *ui.Context, selected *int, items ...FloatingTabItem) ui.Element {
 	_, _, bottom, _ := c.SafeArea()
 	if bottom > keyboardInsetThreshold {
 		return ui.Box(c).Hidden(true)
-	}
-
-	if !opaque {
-		// Soft bottom scroll-edge pocket so scrolled cards and thumbnails glide
-		// smoothly beneath the floating capsule dock and refract through it.
-		ui.Box(c).
-			Absolute().Bottom(0).Left(0).Right(0).Height(96).ZIndex(24).
-			PassThrough().
-			Material(glass.ScrollEdge{Bottom: true, Background: ColorCanvas})
 	}
 
 	dock := ui.Row(c).
@@ -46,16 +36,12 @@ func GlassFloatingTabBar(c *ui.Context, selected *int, opaque bool, items ...Flo
 		Padding(5, 6).
 		Gap(2).
 		Radius(32).
-		Shadow(0, 10, 28, -4, ColorShadowFloat).
+		Background(ColorBgMain).
+		Border(1, ColorBorder).
 		AlignItems(ui.Center).
 		Role(ui.RoleTabList).
 		Label("底部导航栏")
 
-	if opaque {
-		dock.Background(ColorBgMain)
-	} else {
-		dock.Material(glass.Glass{Style: glass.Regular, Tint: ColorGlassTintChrome}).Border(1, ColorGlassRim)
-	}
 	dock.Children(func() {
 		for i, it := range items {
 			on := i == *selected
@@ -131,7 +117,7 @@ func GlassFloatingTabBar(c *ui.Context, selected *int, opaque bool, items ...Flo
 	return dock
 }
 
-// GlassTopBarOptions configures the translucent Liquid Glass top navigation header.
+// GlassTopBarOptions configures the top navigation header.
 type GlassTopBarOptions struct {
 	Title     string
 	Subtitle  string
@@ -140,9 +126,8 @@ type GlassTopBarOptions struct {
 	SubHeader func()
 }
 
-// GlassTopBar renders a crisp iOS 26 Liquid Glass navigation header with
-// optional circular leading/trailing glass controls and unified frosted
-// sub-header area (segmented switcher, filter bar, or action strip).
+// GlassTopBar lays out controls above the scroll viewport. The backdrop
+// here is always the same canvas, so use its tinted color directly.
 func GlassTopBar(c *ui.Context, o GlassTopBarOptions) ui.Element {
 	isSubPage := o.Leading != nil
 	titleSize := float32(23)
@@ -162,7 +147,7 @@ func GlassTopBar(c *ui.Context, o GlassTopBarOptions) ui.Element {
 	bar := ui.Column(c).
 		FillWidth().
 		Shrink(0).
-		Material(glass.Glass{Style: glass.Regular, Tint: ColorGlassTintHeader}).
+		Background(ColorGlassTintHeader).
 		ClipX().
 		Role(ui.RoleGroup)
 

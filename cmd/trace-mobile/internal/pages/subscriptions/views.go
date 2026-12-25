@@ -261,6 +261,34 @@ func (p *Page) renderSubscriptionGridCell(c *ui.Context, h pagekit.Host, sub com
 	}
 }
 
+type accountRow struct {
+	header string
+	acc    *companionapi.SubscriptionAccountDTO
+}
+
+// Accounts arrive sorted. Build one index per response or filter change,
+// leaving scrolling to visit only the rows requested by ui.List.
+func (p *Page) rebuildAccountRows() {
+	rows := make([]accountRow, 0, len(p.accounts)+4)
+	p.accountCount = 0
+	for start := 0; start < len(p.accounts); {
+		site := normalizeSite(p.accounts[start].Site)
+		end := start + 1
+		for end < len(p.accounts) && normalizeSite(p.accounts[end].Site) == site {
+			end++
+		}
+		if p.siteFilter == "all" || site == p.siteFilter {
+			rows = append(rows, accountRow{header: fmt.Sprintf("%s（%d）", siteShortLabel(site), end-start)})
+			for i := start; i < end; i++ {
+				rows = append(rows, accountRow{acc: &p.accounts[i]})
+			}
+			p.accountCount += end - start
+		}
+		start = end
+	}
+	p.accountRows = rows
+}
+
 func (p *Page) renderAllAccountsSegment(c *ui.Context, h pagekit.Host) {
 	if p.accountsLoading && !p.accountsLoaded {
 		p.renderLoadingSkeleton(c)
@@ -269,39 +297,6 @@ func (p *Page) renderAllAccountsSegment(c *ui.Context, h pagekit.Host) {
 	if p.accountsErr != "" && len(p.accounts) == 0 {
 		p.renderLoadError(c, p.accountsErr, func() { p.loadAccounts(h) })
 		return
-	}
-
-	// Build filtered accounts grouped in fixed site order: B站 → 抖音 → 微博 → X.
-	filtered := make([]companionapi.SubscriptionAccountDTO, 0, len(p.accounts))
-	for _, acc := range p.accounts {
-		if p.siteFilter != "all" && normalizeSite(acc.Site) != p.siteFilter {
-			continue
-		}
-		filtered = append(filtered, acc)
-	}
-	filtered = sortAccountsBySiteOrder(filtered)
-
-	type groupedRow struct {
-		isHeader bool
-		header   string
-		acc      companionapi.SubscriptionAccountDTO
-	}
-	var rows []groupedRow
-	lastSite := ""
-	siteCounts := make(map[string]int)
-	for _, acc := range filtered {
-		siteCounts[normalizeSite(acc.Site)]++
-	}
-	for _, acc := range filtered {
-		s := normalizeSite(acc.Site)
-		if s != lastSite {
-			lastSite = s
-			rows = append(rows, groupedRow{
-				isHeader: true,
-				header:   fmt.Sprintf("%s（%d）", siteShortLabel(s), siteCounts[s]),
-			})
-		}
-		rows = append(rows, groupedRow{acc: acc})
 	}
 
 	ui.Column(c).Grow(1).Basis(0).FillWidth().ClipX().Children(func() {
@@ -336,14 +331,16 @@ func (p *Page) renderAllAccountsSegment(c *ui.Context, h pagekit.Host) {
 				pill.Children(func() {
 					ui.Text(c, f.label).FontSize(12).FontWeight(600).TextColor(fg).SingleLine()
 				})
-				if pill.Clicked() {
+				if pill.Clicked() && !active {
 					p.siteFilter = f.id
+					p.rebuildAccountRows()
 				}
 			}
-			ui.Text(c, fmt.Sprintf("%d 个账号", len(filtered))).
+			ui.Text(c, fmt.Sprintf("%d 个账号", p.accountCount)).
 				FontSize(12).TextColor(theme.ColorTextMuted).SingleLine().Padding(0, 4)
 		})
 
+		rows := p.accountRows
 		if len(rows) == 0 {
 			sc := ui.Scroll(c).Grow(1).Basis(0).FillWidth().ClipX()
 			if sc.PullToRefresh(&p.accountsRefresh) {
@@ -362,7 +359,7 @@ func (p *Page) renderAllAccountsSegment(c *ui.Context, h pagekit.Host) {
 				return "acct-footer"
 			}
 			if i >= 0 && i < len(rows) {
-				if rows[i].isHeader {
+				if rows[i].acc == nil {
 					return "hdr:" + rows[i].header
 				}
 				ak := firstNonEmpty(rows[i].acc.AccountKey, normalizeSite(rows[i].acc.Site)+":"+strings.TrimSpace(rows[i].acc.UID))
@@ -379,14 +376,14 @@ func (p *Page) renderAllAccountsSegment(c *ui.Context, h pagekit.Host) {
 				return
 			}
 			row := rows[i]
-			if row.isHeader {
+			if row.acc == nil {
 				ui.Row(c).FillWidth().Padding(12, 16, 4, 16).ClipX().Children(func() {
 					ui.Text(c, row.header).FontSize(12.5).FontWeight(600).TextColor(theme.ColorTextMuted).SingleLine()
 				})
 				return
 			}
 			ui.Box(c).FillWidth().Padding(4, 12).ClipX().Children(func() {
-				p.renderAccountListRow(c, h, row.acc)
+				p.renderAccountListRow(c, h, *row.acc)
 			})
 		}).Label("全部账号列表").Grow(1).Basis(0).FillWidth()
 		if list.PullToRefresh(&p.accountsRefresh) {
