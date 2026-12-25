@@ -14,6 +14,10 @@ import (
 // Page implements pagekit.TabPage for 我的电脑.
 type Page struct {
 	confirmUnpair bool
+	viewport      ui.Handle
+	content       ui.Handle
+	offset        float32
+	lastFocus     uint64
 }
 
 // New returns the 我的电脑 tab page.
@@ -23,8 +27,61 @@ func (p *Page) ID() pagekit.TabID { return pagekit.TabComputer }
 func (p *Page) Title() string     { return "我的电脑" }
 
 func (p *Page) OnConnected(pagekit.Host)                         { p.confirmUnpair = false }
-func (p *Page) OnDisconnected()                                  { p.confirmUnpair = false }
 func (p *Page) OnEvent(pagekit.Host, companionclient.EventFrame) {}
+
+func (p *Page) OnDisconnected() {
+	p.confirmUnpair = false
+	p.offset = 0
+}
+
+// MyGo delivers both finger deltas and fling steps as InputScroll. Clip and
+// move one column so Android cannot stretch the cards or accumulate travel
+// past either end. Returning false at rest also stops a fling at the edge.
+func (p *Page) scrollViewport(c *ui.Context) ui.Element {
+	limit := func() float32 {
+		return max(0, p.content.Bounds(c).H-p.viewport.Bounds(c).H)
+	}
+	switch {
+	case c.Shortcut(0, ui.KeyHome):
+		p.offset = 0
+	case c.Shortcut(0, ui.KeyEnd):
+		p.offset = limit()
+	case c.Shortcut(0, ui.KeyPageDown):
+		p.offset += p.viewport.Bounds(c).H - theme.FloatingTabBarClearance
+	case c.Shortcut(0, ui.KeyPageUp):
+		p.offset -= p.viewport.Bounds(c).H - theme.FloatingTabBarClearance
+	case c.Shortcut(0, ui.KeyUp):
+		p.offset -= 40
+	case c.Shortcut(0, ui.KeyDown):
+		p.offset += 40
+	}
+	p.offset = min(max(0, p.offset), limit())
+	view := ui.Column(c).Fill().Clip().Bind(&p.viewport)
+	return view.HandleInput(func(ev ui.InputEvent) bool {
+		if ev.Kind != ui.InputScroll || ev.DY == 0 {
+			return false
+		}
+		prev := p.offset
+		p.offset = min(max(0, prev+ev.DY), limit())
+		return prev != p.offset
+	})
+}
+
+// Reveal newly keyboard-focused controls above the floating navigation bar.
+// A subsequent manual scroll must be able to move away from the same focus.
+func (p *Page) clicked(c *ui.Context, button ui.Element) bool {
+	if button.FocusVisible() && button.ID() != p.lastFocus {
+		p.lastFocus = button.ID()
+		view, b := p.viewport.Bounds(c), button.Bounds()
+		top, bottom := view.Y+6, view.Y+view.H-theme.FloatingTabBarClearance-6
+		if b.Y < top {
+			p.offset = max(0, p.offset+b.Y-top)
+		} else if b.Y+b.H > bottom {
+			p.offset += b.Y + b.H - bottom
+		}
+	}
+	return button.Clicked()
+}
 
 func (p *Page) View(c *ui.Context, h pagekit.Host) {
 	r := h.Router()
@@ -36,8 +93,12 @@ func (p *Page) View(c *ui.Context, h pagekit.Host) {
 		})
 		r.View(c, func(route *ui.Route) {
 			route.Title(p.Title())
-			ui.Scroll(c).Fill().ClipX().Scrollbars(false).Children(func() {
-				ui.Column(c).FillWidth().Shrink(0).Padding(14, 16, theme.FloatingTabBarClearance+16, 16).Gap(16).ClipX().Children(func() {
+			p.scrollViewport(c).Children(func() {
+				if !p.content.FocusWithin(c) {
+					p.lastFocus = 0
+				}
+				column := ui.Column(c).Bind(&p.content).FillWidth().Shrink(0)
+				column.Padding(14, 16, theme.FloatingTabBarClearance+16, 16).Gap(16).ClipX().Children(func() {
 					// Hero online computer status card
 					computerCard(c).Padding(16, 16).Gap(12).Children(func() {
 						ui.Row(c).FillWidth().Gap(14).AlignItems(ui.Center).ClipX().Children(func() {
@@ -96,7 +157,7 @@ func (p *Page) View(c *ui.Context, h pagekit.Host) {
 					// Mobile app version & LAN update card (DEC-110, ui.md §3.12)
 					if uh, ok := h.(pagekit.AppUpdateHost); ok {
 						renderSectionCard(c, "手机端应用与更新", func() {
-							renderAppUpdateCard(c, uh)
+							p.renderAppUpdateCard(c, uh)
 						})
 					}
 
@@ -117,7 +178,7 @@ func (p *Page) View(c *ui.Context, h pagekit.Host) {
 					// Unpair action at bottom (ui.md §3.12)
 					ui.Column(c).FillWidth().Padding(4, 0, 0, 0).Gap(10).Children(func() {
 						if !p.confirmUnpair {
-							if theme.DangerOutlinePillButton(c, "解除配对", "解除配对").FillWidth().Clicked() {
+							if p.clicked(c, theme.DangerOutlinePillButton(c, "解除配对", "解除配对").FillWidth()) {
 								p.confirmUnpair = true
 							}
 						} else {
@@ -134,10 +195,10 @@ func (p *Page) View(c *ui.Context, h pagekit.Host) {
 										LineHeight(theme.LineHeightCompact).
 										TextColor(theme.ColorError)
 									ui.Row(c).FillWidth().Gap(10).Children(func() {
-										if theme.SecondaryPillButton(c, "取消", "取消解除配对").Grow(1).Basis(0).Clicked() {
+										if p.clicked(c, theme.SecondaryPillButton(c, "取消", "取消解除配对").Grow(1).Basis(0)) {
 											p.confirmUnpair = false
 										}
-										if theme.DangerOutlinePillButton(c, "确认解除", "确认解除配对").Grow(1).Basis(0).Clicked() {
+										if p.clicked(c, theme.DangerOutlinePillButton(c, "确认解除", "确认解除配对").Grow(1).Basis(0)) {
 											p.confirmUnpair = false
 											h.Unpair()
 										}
@@ -146,6 +207,7 @@ func (p *Page) View(c *ui.Context, h pagekit.Host) {
 						}
 					})
 				})
+				column.Translate(0, -p.offset)
 			})
 		}).Grow(1).Basis(0).FillWidth()
 	})
@@ -156,7 +218,7 @@ func computerCard(c *ui.Context) ui.Element {
 	return ui.Column(c).FillWidth().Radius(theme.CardRadius).Background(theme.ColorBgMain).ClipX()
 }
 
-func renderAppUpdateCard(c *ui.Context, uh pagekit.AppUpdateHost) {
+func (p *Page) renderAppUpdateCard(c *ui.Context, uh pagekit.AppUpdateHost) {
 	u := uh.AppUpdateSnapshot()
 
 	curVer := firstNonEmpty(u.InstalledVersion, "未知")
@@ -228,7 +290,7 @@ func renderAppUpdateCard(c *ui.Context, uh pagekit.AppUpdateHost) {
 						theme.DrawIcon(c, "alert-circle", 16, theme.ColorWarnText, 1.9)
 						ui.Text(c, reason).FontSize(12.5).LineHeight(theme.LineHeightCompact).TextColor(theme.ColorWarnText).Grow(1).Shrink(1)
 					})
-				if theme.SecondaryPillButton(c, "重新检查", "检查手机端更新").FillWidth().Clicked() {
+				if p.clicked(c, theme.SecondaryPillButton(c, "重新检查", "检查手机端更新").FillWidth()) {
 					uh.CheckAppUpdate(true)
 				}
 			} else {
@@ -243,7 +305,7 @@ func renderAppUpdateCard(c *ui.Context, uh pagekit.AppUpdateHost) {
 					}
 					ui.Text(c, hint).FontSize(12).TextColor(theme.ColorTextMuted).LineHeight(theme.LineHeightCompact)
 				}
-				if theme.PrimaryPillButton(c, btnText, btnLabel).FillWidth().Clicked() {
+				if p.clicked(c, theme.PrimaryPillButton(c, btnText, btnLabel).FillWidth()) {
 					uh.StartAppUpdateDownload()
 				}
 			}
@@ -267,7 +329,7 @@ func renderAppUpdateCard(c *ui.Context, uh pagekit.AppUpdateHost) {
 			if len(stats) > 0 {
 				ui.Text(c, strings.Join(stats, " · ")).FontSize(12).TextColor(theme.ColorTextMuted).SingleLine()
 			}
-			if theme.SecondaryPillButton(c, "取消", "取消下载更新").FillWidth().Clicked() {
+			if p.clicked(c, theme.SecondaryPillButton(c, "取消", "取消下载更新").FillWidth()) {
 				uh.CancelAppUpdateDownload()
 			}
 
@@ -293,10 +355,10 @@ func renderAppUpdateCard(c *ui.Context, uh pagekit.AppUpdateHost) {
 					ui.Text(c, "安装包已就绪，请先开启“允许安装未知应用”权限；开启后返回 TRACE 将自动继续安装。").
 						FontSize(12.5).LineHeight(theme.LineHeightCompact).TextColor(theme.ColorWarnText).Grow(1).Shrink(1)
 				})
-			if theme.PrimaryPillButton(c, "前往系统设置", "前往开启未知来源安装权限").FillWidth().Clicked() {
+			if p.clicked(c, theme.PrimaryPillButton(c, "前往系统设置", "前往开启未知来源安装权限").FillWidth()) {
 				uh.OpenUnknownSourcesSettings()
 			}
-			if theme.SecondaryPillButton(c, "我已开启，立即安装", "复查权限并安装更新").FillWidth().Clicked() {
+			if p.clicked(c, theme.SecondaryPillButton(c, "我已开启，立即安装", "复查权限并安装更新").FillWidth()) {
 				uh.InstallDownloadedUpdate()
 			}
 
@@ -308,7 +370,7 @@ func renderAppUpdateCard(c *ui.Context, uh pagekit.AppUpdateHost) {
 				})
 				ui.Text(c, verLabel).FontSize(14).FontWeight(600).TextColor(theme.ColorTextMain).SingleLine().Grow(1).Shrink(1)
 			})
-			if theme.PrimaryPillButton(c, "立即安装", "安装手机端更新").FillWidth().Clicked() {
+			if p.clicked(c, theme.PrimaryPillButton(c, "立即安装", "安装手机端更新").FillWidth()) {
 				uh.InstallDownloadedUpdate()
 			}
 
@@ -331,10 +393,10 @@ func renderAppUpdateCard(c *ui.Context, uh pagekit.AppUpdateHost) {
 				ui.Text(c, "已保留未完成断点，点击重试将自动断点续传。").FontSize(12).TextColor(theme.ColorTextMuted)
 			}
 			ui.Row(c).FillWidth().Gap(10).Children(func() {
-				if theme.PrimaryPillButton(c, "重试", "重试手机端更新").Grow(1).Basis(0).Clicked() {
+				if p.clicked(c, theme.PrimaryPillButton(c, "重试", "重试手机端更新").Grow(1).Basis(0)) {
 					uh.RetryAppUpdate()
 				}
-				if theme.SecondaryPillButton(c, "检查更新", "检查手机端更新").Grow(1).Basis(0).Clicked() {
+				if p.clicked(c, theme.SecondaryPillButton(c, "检查更新", "检查手机端更新").Grow(1).Basis(0)) {
 					uh.CheckAppUpdate(true)
 				}
 			})
@@ -364,7 +426,7 @@ func renderAppUpdateCard(c *ui.Context, uh pagekit.AppUpdateHost) {
 				btn.Children(func() {
 					ui.Text(c, "检查更新").FontSize(12.5).FontWeight(600).TextColor(theme.ColorAccent).SingleLine()
 				})
-				if btn.Clicked() {
+				if p.clicked(c, btn) {
 					uh.CheckAppUpdate(true)
 				}
 			})

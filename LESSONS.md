@@ -57,6 +57,8 @@
 
 ## 桌面壳与界面
 
+- **Android 滑动问题要用触摸越界、立即反向和惯性到边验证。** MyGo 在 Android 端会将越界位移转换成整列纵向缩放，反向移动先消耗越界距离，普通滚轮基准测不到。证据：2026-12-25，切换合成测试的越界模式后，“我的电脑”反向拖回 20 dp，旧版行高从 17.78 变成 18.56 dp，修正后行高稳定并立即回移。出现 1 次。
+
 - **局域网发现正常结束时可能没有候选地址，重连只在新客户端通过状态探测后才算成功。** VPN 暂时不可达且发现返回空列表时，曾将空客户端传给媒体代理，触发空指针闪退。证据：2026-12-25，`TestReconnectWithoutLANDiscoveryKeepsPairingAndRetries`。出现 1 次。
 
 - **不要在持有 `Shell.mu`（或任何主线程非重入互斥锁）期间调用 `ui.NewApp`、`mygo.NewWindow`、`Show`/`SetWindowButtonsTheme` 等 Win32/MyGo 窗口 API，也不要在首次显示窗口前漏绑 `BindEventLoop`。** Windows 下 `ShowWindow` 会同步发送 `WM_GETOBJECT` 并经 `UiaReturnRawElementProvider` 进入 `combase.dll` COM STA 嵌套消息循环，在当前主线程同一协程上重入派发托盘点击或 `RunOnMain` 回调；若 `openOrRestoreMainWindow` 持锁建窗/显示，二次点击托盘图标或后台回调会立刻自死锁 `Shell.mu` 导致整个界面永久未响应，且在 `BindEventLoop` 前调用 `SetWindowButtonsTheme` 还会触发 `settleShow` 让首帧在 `dispatch == nil` 下同步解码磁盘图片。始终以 `Hidden: true` 建窗、无锁完成绑定与状态发布后再显示，并以 `openingWindow` 防止重入重复建窗。证据：旧记录 130（2026-11-26）。出现 1 次。

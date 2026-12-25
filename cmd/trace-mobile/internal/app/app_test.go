@@ -459,6 +459,72 @@ func TestConnectionGateAllReasonsAndResponsiveSizes(t *testing.T) {
 	}
 }
 
+func TestComputerTabRevealsControls(t *testing.T) {
+	a := makePairedConnectedTestApp()
+	a.activeTab = int(pagekit.TabComputer)
+	tt := ui.NewTester(a.View, 360, 600)
+	tt.SetInsets(20, 0, 12, 0)
+	check := func(label string, mods ui.Modifiers) {
+		t.Helper()
+		for range 10 {
+			tt.Key(mods, ui.KeyTab)
+			if tt.Focused(label) {
+				b, ok := tt.Find(label)
+				if !ok || b.Y < 60 || b.Y+b.H > 600-12-theme.FloatingTabBarClearance {
+					t.Fatalf("%s outside viewport: %+v", label, b)
+				}
+				return
+			}
+		}
+		t.Fatalf("never focused %s", label)
+	}
+	check("检查手机端更新", 0)
+	check("解除配对", 0)
+	check("检查手机端更新", ui.Shift)
+}
+
+func TestComputerTouchReversesImmediatelyAtBothEdges(t *testing.T) {
+	a := makePairedConnectedTestApp()
+	a.activeTab = int(pagekit.TabComputer)
+	tt := ui.NewTester(a.View, 360, 600)
+	tt.SetInsets(20, 0, 12, 0)
+	label := "当前连接地址"
+	row := func() ui.Rect {
+		box, ok := tt.Find(label)
+		if !ok || box.H == 0 {
+			t.Fatal("missing computer details")
+		}
+		return box
+	}
+	move := func(y float32) {
+		tt.Advance(time.Second / 120)
+		tt.FingerMove(180, y)
+	}
+	top := row()
+	tt.FingerDown(180, 260)
+	move(280)
+	move(430)
+	move(410)
+	if got := row(); got.Y != top.Y-20 || got.H != top.H {
+		t.Fatalf("reversing at top should immediately move 20dp: %+v -> %+v", top, got)
+	}
+	move(80)
+	tt.FingerUp(180, 80)
+	for range 16 {
+		tt.Advance(time.Second / 120)
+	}
+	label = "站点登录状态（仅电脑端管理）"
+	bottom := row()
+	tt.FingerDown(180, 440)
+	move(420)
+	move(220)
+	move(244)
+	if got := row(); got.Y != bottom.Y+24 || got.H != bottom.H {
+		t.Fatalf("reversing at bottom should immediately move 24dp: %+v -> %+v", bottom, got)
+	}
+	tt.FingerCancel()
+}
+
 func BenchmarkComputerScroll(b *testing.B) {
 	a := newTestApp(nil)
 	a.connState = pagekit.ConnConnected
