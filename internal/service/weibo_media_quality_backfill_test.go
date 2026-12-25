@@ -3,7 +3,6 @@ package service
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
 	"image"
 	"image/color"
@@ -29,14 +28,7 @@ import (
 
 func TestWeiboStandaloneVideoPlanMirrorContractAndQualityInspection(t *testing.T) {
 	t.Parallel()
-	loc := testLocations(t)
-	b, err := NewBackend(Options{
-		Locations:        loc,
-		Desktop:          NewMockDesktop(),
-		DisableBgWorkers: true,
-	})
-	testutil.NoError(t, err)
-	defer func() { _ = b.Close() }()
+	b := newBackfillTestBackend(t)
 
 	// 1. buildWeiboWorkPlanFromStandaloneVideo puts ONLY selected stream URL into VideoURLs.
 	vr := &weibo.VideoPageResult{
@@ -164,6 +156,28 @@ func TestWeiboStandaloneVideoPlanMirrorContractAndQualityInspection(t *testing.T
 	}
 	if dec := b.inspectWeiboCachedPostDeferred(remoteSuperset, v4Img, QueueOriginFullCache); dec.action != inspectEnqueue {
 		t.Fatalf("v4 InlinePicURL superset enrichment must trigger inspectEnqueue (not conflict), got %+v", dec)
+	}
+}
+
+func waitWeiboBackfill(t *testing.T, b *Backend, clock *fakeQueueClock, timeout time.Duration) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for {
+		list := b.ListCacheQueue()
+		if len(list) == 1 {
+			switch list[0].Status {
+			case CacheQueueCompleted:
+				return
+			case CacheQueueStopped, CacheQueuePaused:
+				t.Fatalf("backfill halted unexpectedly: %+v", list[0])
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for backfill: %+v", list)
+		}
+		if _, ok := clock.AdvanceToNextTimer(); !ok {
+			time.Sleep(15 * time.Millisecond)
+		}
 	}
 }
 
@@ -397,23 +411,7 @@ func TestWeiboQualityBackfillSummaryAndTierC2UpgradeToV5(t *testing.T) {
 	if _, err := b.StartWeiboBackfill(ctx); err != nil {
 		t.Fatalf("StartWeiboBackfill: %v", err)
 	}
-	deadline := time.Now().Add(15 * time.Second)
-	for {
-		list := b.ListCacheQueue()
-		if len(list) == 1 && list[0].Status == CacheQueueCompleted {
-			break
-		}
-		if len(list) == 1 && (list[0].Status == CacheQueueStopped || list[0].Status == CacheQueuePaused) {
-			t.Fatalf("backfill stopped unexpectedly: %+v", list[0])
-		}
-		if time.Now().After(deadline) {
-			raw, _ := json.Marshal(list)
-			t.Fatalf("timed out waiting for Weibo quality backfill; queues=%s", string(raw))
-		}
-		if _, ok := clock.AdvanceToNextTimer(); !ok {
-			time.Sleep(15 * time.Millisecond)
-		}
-	}
+	waitWeiboBackfill(t, b, clock, 15*time.Second)
 
 	// Verify all 4 items reached v5 with zero conflicts and zero remaining backfill items!
 	if conflicts, cErr := b.ListCacheConflicts(); cErr != nil || len(conflicts) != 0 {
@@ -565,19 +563,7 @@ func TestWeiboTierC2AbbreviatedPostAndWatermarkOffNeverFetchesOSLargeOrStampsV5(
 	if _, err := b.StartWeiboBackfill(ctx); err != nil {
 		t.Fatalf("StartWeiboBackfill: %v", err)
 	}
-	deadline := time.Now().Add(10 * time.Second)
-	for {
-		list := b.ListCacheQueue()
-		if len(list) == 1 && list[0].Status == CacheQueueCompleted {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("timed out waiting for abbreviated Tier C2 backfill; queues=%+v", list)
-		}
-		if _, ok := clock.AdvanceToNextTimer(); !ok {
-			time.Sleep(15 * time.Millisecond)
-		}
-	}
+	waitWeiboBackfill(t, b, clock, 10*time.Second)
 
 	if osLargeHits.Load() != 0 {
 		t.Fatalf("Tier C2 must NOT request /oslarge/ when WeiboRemoveWatermark=false or payload is MediaIncomplete, got %d hits", osLargeHits.Load())
@@ -593,14 +579,7 @@ func TestWeiboTierC2AbbreviatedPostAndWatermarkOffNeverFetchesOSLargeOrStampsV5(
 
 func TestWeiboDimensionlessComponentVideoInspectConvergesToSkipNoOp(t *testing.T) {
 	t.Parallel()
-	loc := testLocations(t)
-	b, err := NewBackend(Options{
-		Locations:        loc,
-		Desktop:          NewMockDesktop(),
-		DisableBgWorkers: true,
-	})
-	testutil.NoError(t, err)
-	defer func() { _ = b.Close() }()
+	b := newBackfillTestBackend(t)
 
 	// 1. Single-video: local 1280x720 vs dimensionless /tv/api/component "高清 1080P"
 	// triggers inspectEnqueue, and after upgrading to 1920x1080 converges to inspectSkipNoOp.
@@ -845,14 +824,7 @@ func makeServiceSyntheticMP4(t *testing.T, frames, fps int) []byte {
 
 func TestWeiboV6PlaceholderGuardCoverUpgradeLegacyFallbackAndVideoMetrics(t *testing.T) {
 	t.Parallel()
-	loc := testLocations(t)
-	b, err := NewBackend(Options{
-		Locations:        loc,
-		Desktop:          NewMockDesktop(),
-		DisableBgWorkers: true,
-	})
-	testutil.NoError(t, err)
-	defer func() { _ = b.Close() }()
+	b := newBackfillTestBackend(t)
 
 	portraitPH := makeServiceGrayPlaceholderGIF(t, 360, 480, 1)
 	landscapePH := makeServiceGrayPlaceholderGIF(t, 480, 360, 1)
@@ -1245,23 +1217,7 @@ func TestWeiboV6E2EBackfillRepairsDefectsAndConvergesWithoutLoop(t *testing.T) {
 	if _, err := b.StartWeiboBackfill(ctx); err != nil {
 		t.Fatalf("StartWeiboBackfill: %v", err)
 	}
-	deadline := time.Now().Add(20 * time.Second)
-	for {
-		list := b.ListCacheQueue()
-		if len(list) == 1 && list[0].Status == CacheQueueCompleted {
-			break
-		}
-		if len(list) == 1 && (list[0].Status == CacheQueueStopped || list[0].Status == CacheQueuePaused) {
-			t.Fatalf("backfill halted unexpectedly: %+v", list[0])
-		}
-		if time.Now().After(deadline) {
-			raw, _ := json.Marshal(list)
-			t.Fatalf("timed out waiting for Weibo v6 backfill; queues=%s", string(raw))
-		}
-		if _, ok := clock.AdvanceToNextTimer(); !ok {
-			time.Sleep(15 * time.Millisecond)
-		}
-	}
+	waitWeiboBackfill(t, b, clock, 20*time.Second)
 
 	// Verify Item 1 (WB-2 + #293): refetch returned placeholder again -> marked partial with
 	// WeiboImageUnavailableReason, while original images/01.gif and its manifest entry are
@@ -1560,23 +1516,7 @@ func TestWeiboNoWMDecoupledRemoveWMFalseQualityBackfillThenToggleTrueFastCDN(t *
 		if sErr != nil || len(started) != 1 {
 			t.Fatalf("%s StartBackfill: started=%+v err=%v", label, started, sErr)
 		}
-		deadline := time.Now().Add(20 * time.Second)
-		for {
-			list := b.ListCacheQueue()
-			if len(list) == 1 && list[0].Status == CacheQueueCompleted {
-				break
-			}
-			if len(list) == 1 && (list[0].Status == CacheQueueStopped || list[0].Status == CacheQueuePaused) {
-				t.Fatalf("%s backfill halted unexpectedly: %+v", label, list[0])
-			}
-			if time.Now().After(deadline) {
-				raw, _ := json.Marshal(list)
-				t.Fatalf("%s timed out waiting for backfill; queues=%s", label, string(raw))
-			}
-			if _, ok := clock.AdvanceToNextTimer(); !ok {
-				time.Sleep(15 * time.Millisecond)
-			}
-		}
+		waitWeiboBackfill(t, b, clock, 20*time.Second)
 	}
 
 	runBackfillToCompletion("phase1-removeWM-false")

@@ -1326,6 +1326,7 @@ func TestDEC096BilibiliDynamicLinkedVideoReusesProbeAndArmsGateCCooldown(t *test
 	nowStart := time.Date(2026, 9, 5, 10, 0, 0, 0, time.UTC)
 	clock := newFakeQueueClock(nowStart)
 
+	var transient atomic.Bool
 	var (
 		viewCalls    atomic.Int32
 		playURLCalls atomic.Int32
@@ -1337,6 +1338,10 @@ func TestDEC096BilibiliDynamicLinkedVideoReusesProbeAndArmsGateCCooldown(t *test
 			_, _ = fmt.Fprint(w, `{"code":0,"data":{"isLogin":true,"mid":778899,"uname":"测试用户","wbi_img":{"img_url":"https://i0.hdslb.com/bfs/wbi/7cd084941338484aae1ad9425b84077c.png","sub_url":"https://i0.hdslb.com/bfs/wbi/4932caff0ff746eab6f01bf08b70ac45.png"}}}`)
 		case "/x/web-interface/wbi/view", "/x/web-interface/view":
 			viewCalls.Add(1)
+			if transient.Load() {
+				w.WriteHeader(http.StatusBadGateway)
+				return
+			}
 			bvid := r.URL.Query().Get("bvid")
 			if bvid == "BV1dynDead001" {
 				_, _ = fmt.Fprint(w, `{"code":-404,"message":"啥都木有"}`)
@@ -1433,5 +1438,50 @@ func TestDEC096BilibiliDynamicLinkedVideoReusesProbeAndArmsGateCCooldown(t *test
 	dec2 := b.inspectBilibiliCachedDynamicDeferred(remoteDyn, dynAfter, QueueOriginFullCache)
 	if dec2.action != inspectSkipNoOp {
 		t.Fatalf("second inspection within 7d Gate C cooldown must skip (no loop), got %+v", dec2)
+	}
+	vidAfter.Status = "partial"
+	vidAfter.Missing = []library.MissingRecord{{Item: "P02.mp4", Reason: "network"}}
+	_, err = b.lib.SaveItemMetadataOnly(vidDir, vidAfter)
+	testutil.NoError(t, err)
+	if dec := b.inspectBilibiliCachedDynamicDeferred(remoteDyn, dynAfter, CacheQueueOriginBackfill); dec.action != inspectSkipNoOp {
+		t.Fatal("linked partial bypassed cooldown")
+	}
+	vidAfter.RecheckedAt = ""
+	_, err = b.lib.SaveItemMetadataOnly(vidDir, vidAfter)
+	testutil.NoError(t, err)
+	dynAfter.CacheStandardVersion--
+	_, err = b.lib.SaveItemMetadataOnly(dynDir, dynAfter)
+	testutil.NoError(t, err)
+	retry := b.inspectBilibiliCachedDynamicDeferred(remoteDyn, dynAfter, CacheQueueOriginBackfill)
+	if retry.enqueue == nil || retry.postInspect == nil {
+		t.Fatal("missing independent linked video and dynamic handling")
+	}
+	transient.Store(true)
+	failed, probeErr := retry.enqueue(ctx)
+	if probeErr == nil || failed.itemKey != vidAfter.ItemKey {
+		t.Fatalf("lost linked key: %q %v", failed.itemKey, probeErr)
+	}
+	retry.postInspect()
+	env := &queueStepEnv{m: b.queue, siteID: site.Bilibili, entry: &cacheQueueEntry{rec: cacheQueueRecord{Site: "bilibili", List: CacheQueueListSiteBackfill}}}
+	out := (&siteBackfillJob{}).finalizeSiteBackfillItemLocked(ctx, env, dynAfter.ItemKey, "", failed, retry.postInspect, nil, probeErr, false, false, false)
+	if out.afterUnlock == nil {
+		t.Fatalf("unexpected queue outcome: %v", out.kind)
+	}
+	out.afterUnlock()
+	if dec := b.inspectBilibiliCachedDynamicDeferred(remoteDyn, dynAfter, CacheQueueOriginBackfill); dec.action != inspectSkipNoOp {
+		t.Fatal("second dynamic reprobed the same failed video")
+	}
+	transient.Store(false)
+	clock.Advance(8 * 24 * time.Hour)
+	retry = b.inspectBilibiliCachedDynamicDeferred(remoteDyn, dynAfter, CacheQueueOriginBackfill)
+	if retry.enqueue == nil {
+		t.Fatal("linked video cooldown never expired")
+	}
+	_, err = retry.enqueue(ctx)
+	testutil.NoError(t, err)
+	video, _, _ := b.lib.GetItemMetaOnly(vidAfter.ItemKey)
+	dynamic, _, _ := b.lib.GetItemMetaOnly(savedDyn.ItemKey)
+	if !library.IsAutoRecheckSkipped(video) || dynamic.CacheStandardVersion != library.BilibiliDynamicStandardVersion {
+		t.Fatal("deleted video not paused or dynamic not upgraded")
 	}
 }

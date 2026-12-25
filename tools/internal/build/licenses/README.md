@@ -16,6 +16,6 @@
 
 | 文件 | 适用组件 | 来源 | 原文 SHA-256 |
 | --- | --- | --- | --- |
-| `apache-2.0.txt` | AndroidX CameraX `1.6.2`、`androidx.core:core:1.16.0`、`com.google.zxing:core:3.5.4` 及 MyGo Android 宿主 Apache-2.0 依赖 | `androidx.camera:camera-core:1.6.2` AAR `META-INF/androidx/camera/camera-core/LICENSE.txt`（标准 Apache License 2.0 条款 §1–§9） | `a6cba85bc92e0cff7a450b1d873c0eaa2e9fc96bf472df0247a26bec77bf3ff9` |
-| `libyuv-bsd-3-clause.txt` | CameraX `camera-core:1.6.2` 内置 JNI `libyuv`（`libimage_processing_util_jni.so`） | Chromium `libyuv` 上游 `LICENSE`（BSD-3-Clause） | `2b2cc1180c7e6988328ad2033b04b80117419db9c4c584918bbb3cfec7e9364f` |
-| `zxing-notice.txt` | `com.google.zxing:core:3.5.4` | [ZXing `zxing-3.5.4` 上游 `NOTICE`](https://github.com/zxing/zxing/blob/zxing-3.5.4/NOTICE)（Barcode4J 与 JCommander 声明） | `f7b6d2e519508888baf9202545499e38e57870ddb53bc41850de35c1e8779b00` |
+| `apache-2.0.txt` | AndroidX CameraX `1.7.0`、`androidx.core:core:1.18.0`、`com.google.zxing:core:3.6.0` 及 MyGo Android 宿主 Apache-2.0 依赖 | `androidx.camera:camera-core:1.7.0` AAR `META-INF/androidx/camera/camera-core/LICENSE.txt`（标准 Apache License 2.0 条款 §1–§9） | `a6cba85bc92e0cff7a450b1d873c0eaa2e9fc96bf472df0247a26bec77bf3ff9` |
+| `libyuv-bsd-3-clause.txt` | CameraX `camera-core:1.7.0` 内置 JNI `libyuv`（`libimage_processing_util_jni.so`） | Chromium `libyuv` 上游 `LICENSE`（BSD-3-Clause） | `2b2cc1180c7e6988328ad2033b04b80117419db9c4c584918bbb3cfec7e9364f` |
+| `zxing-notice.txt` | `com.google.zxing:core:3.6.0` | [ZXing `zxing-3.6.0` 上游 `NOTICE`](https://github.com/zxing/zxing/blob/zxing-3.6.0/NOTICE)（Barcode4J 与 JCommander 声明） | `f7b6d2e519508888baf9202545499e38e57870ddb53bc41850de35c1e8779b00` |

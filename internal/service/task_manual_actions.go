@@ -832,6 +832,18 @@ func (b *Backend) IgnoreTaskAndExcludeAutoCache(taskID string) error {
 	return nil
 }
 
+func resumeBackfill(meta *library.ItemMetadata) {
+	meta.SkipAutoRecheck = false
+	meta.SkipAutoRecheckVersion = 0
+	meta.RecheckedAt = ""
+	if meta.Site == string(site.Bilibili) {
+		meta.RecheckedStandardVersion = 0
+	}
+	if meta.Site == string(site.Weibo) {
+		meta.RecheckedStandardVersion = library.WeiboCacheStandardVersion
+	}
+}
+
 // ResumeItemAutoRecheck clears SkipAutoRecheck and SkipAutoRecheckVersion on a
 // cached library item (plus any matching cache_exclusions entry), saves via
 // SaveItemMetadataOnly, and emits EventLibraryChanged.
@@ -866,8 +878,7 @@ func (b *Backend) ResumeItemAutoRecheck(itemKey string) (library.ItemMetadata, e
 	if !meta.SkipAutoRecheck && meta.SkipAutoRecheckVersion == 0 {
 		return meta, nil
 	}
-	meta.SkipAutoRecheck = false
-	meta.SkipAutoRecheckVersion = 0
+	resumeBackfill(&meta)
 	saved, err := b.lib.SaveItemMetadataOnly(meta.ItemDir, meta)
 	if err != nil {
 		return library.ItemMetadata{}, err
@@ -920,8 +931,7 @@ func (b *Backend) ResumeAllAutoRecheck() (int, error) {
 			if !ok || strings.TrimSpace(fresh.ItemDir) == "" || fresh.IsArchivedSnapshot() || fresh.IsSyntheticLocal() || !library.IsAutoRecheckSkipped(fresh) {
 				continue
 			}
-			fresh.SkipAutoRecheck = false
-			fresh.SkipAutoRecheckVersion = 0
+			resumeBackfill(&fresh)
 			saved, sErr := b.lib.SaveItemMetadataOnly(fresh.ItemDir, fresh)
 			if sErr != nil {
 				if firstErr == nil {

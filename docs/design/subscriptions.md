@@ -106,6 +106,8 @@ TRACE 以订阅为逻辑入口（DEC-026）：一个订阅代表一个被追踪�
 <a id="auto-cache"></a>
 ## 4. 自动缓存（FR-CACHE-007）
 
+缓存标准升级后，桌面端按站点复用或创建一条低优先级历史补全队列，覆盖未订阅作者和转发，排除直播、归档快照、纯本地条目和当前标准已暂停项。继续遵守登录、请求额度、退避与手动暂停。跨版本清空旧的处理键和时间线游标，同版本保留进度，取消或移除后重启不会重新创建。部分完成归入跳过，保留缺失明细。明确不可用的条目按当前标准暂停，可手动恢复。临时失败或原因未知时记下本次复查版本和时间，七天后可再次补全。
+
 - 自动缓存来自订阅的能力标签（`cache_video`、`cache_draw`、`cache_word`、`cache_forward`，第 1 节）。订阅从没有 `cache_*` 标签变成至少有一个 `cache_*` 标签时把 `rules.autoCache.since` 设为当前时间；移除全部 `cache_*` 标签时清空，重新添加时重新计时；其余标签变动不动 `since`。
 - 每轮检查中任一站点检查结束后，立即对开启规则的订阅执行该站的自动缓存（`FetchCreatorPosts` 同步将刚拉取的完整列表载荷预热写入纯内存计划缓存 `douyinWorkCache` / `weiboPostCache` / `xPostCache`，常规新帖可 0 额外详情 API 直接入队）：取这一轮新写入的、`pub_ts ≥ since`、类型命中 `types` 的记录（`video` = 视频动态、抖音视频作品、微博视频微博与 X 单视频帖（不含 GIF），`draw` = 图文与带图文字、抖音图文作品、微博图文与混排、X 多图/GIF/混排，`word` = 纯文字与微博/X 降级卡片，`forward` = 转发、微博快转与 X 纯转帖；X 引用帖按 [DEC-091](../decisions.md#dec-091) 既可按自身媒体类型命中 `video`/`draw`/`word`——使「追更并保存」自动保存带图/视频的自引用与普通引用帖——也可命中 `cache_forward`，并仍归档在 `x/<rest_id>/forwards/<status_id>/` 与 `via` 下保持路径兼容）、还没有 `auto_task_id` 的记录，调用与手动缓存相同的 `CacheDynamic`（抖音作品是 `CacheDouyinWork`，微博是 `CacheWeiboPost`，X 是 `CacheXPost`），任务带 `source: "auto"`。**每站每轮最多建 20 个任务**（四站互不挤占），按发布时间从早到晚；剩下的留到下一轮，在订阅上显示“还有 N 条等待自动缓存”。
 - 这一轮因风控、限流或未登录停止时不建任务。已经缓存过的动态（索引里已有，微博核对 `weibo:dynamic:<mid>` 与 `weibo:video:<id>`，X 核对 `x:dynamic:<status_id>`）只记 `auto_task_id` 为已有条目，不重复建任务；已在 `updates.db` `cache_exclusions` 表中标记排除的未落盘条目由 `evaluateAutoCacheRulesForSites` 直接跳过，不再重复自动入队。

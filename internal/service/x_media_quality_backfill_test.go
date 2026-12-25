@@ -20,10 +20,7 @@ import (
 
 func TestXMediaQualityPlannerRTQuoteArticleThreadQuotesAndUnifiedLabels(t *testing.T) {
 	t.Parallel()
-	loc := testLocations(t)
-	b, err := NewBackend(Options{Locations: loc, Desktop: NewMockDesktop(), DisableBgWorkers: true})
-	testutil.NoError(t, err)
-	defer func() { _ = b.Close() }()
+	b := newBackfillTestBackend(t)
 
 	// 1. Quote Tweet of an X Article extracts originPost.Article while preserving quote author's commentary.
 	quotedArtPost := &x.Post{
@@ -187,19 +184,16 @@ func TestXMediaQualityPlannerRTQuoteArticleThreadQuotesAndUnifiedLabels(t *testi
 
 func TestXMediaQualityV4BackfillDetectionAndNoFalseConflicts(t *testing.T) {
 	t.Parallel()
-	loc := testLocations(t)
-	b, err := NewBackend(Options{Locations: loc, Desktop: NewMockDesktop(), DisableBgWorkers: true})
-	testutil.NoError(t, err)
-	defer func() { _ = b.Close() }()
+	b := newBackfillTestBackend(t)
 
-	if library.XCacheStandardVersion != 5 {
-		t.Fatalf("XCacheStandardVersion = %d, want 5", library.XCacheStandardVersion)
+	if library.XCacheStandardVersion != 6 {
+		t.Fatalf("XCacheStandardVersion = %d, want 6", library.XCacheStandardVersion)
 	}
 
-	// 1. Offline scanSiteBackfillCandidates(site.X) picks up v4 items and skips v5 complete items.
+	// 1. Offline scanSiteBackfillCandidates(site.X) picks up v4 items and skips current complete items.
 	dirV4 := filepath.Join(b.lib.CacheDir(), "x", "9201", "posts", "1909800000000000001")
-	dirV5 := filepath.Join(b.lib.CacheDir(), "x", "9201", "posts", "1909800000000000002")
-	for _, d := range []string{dirV4, dirV5} {
+	dirCurrent := filepath.Join(b.lib.CacheDir(), "x", "9201", "posts", "1909800000000000002")
+	for _, d := range []string{dirV4, dirCurrent} {
 		testutil.NoError(t, os.MkdirAll(d, 0o700))
 	}
 	metaV4, err := b.lib.SaveItem(dirV4, library.ItemMetadata{
@@ -208,9 +202,9 @@ func TestXMediaQualityV4BackfillDetectionAndNoFalseConflicts(t *testing.T) {
 		Author: library.ItemAuthor{Site: "x", UID: "9201", UniqueID: "x9201", Name: "X9201"},
 	})
 	testutil.NoError(t, err)
-	_, err = b.lib.SaveItem(dirV5, library.ItemMetadata{
+	_, err = b.lib.SaveItem(dirCurrent, library.ItemMetadata{
 		Version: 1, ID: "dynamic:1909800000000000002", Site: "x", Kind: "dynamic", Status: "complete",
-		Title: "V5 item", Text: "V5 item", CacheStandardVersion: 5,
+		Title: "Current item", Text: "Current item", CacheStandardVersion: library.XCacheStandardVersion,
 		Author: library.ItemAuthor{Site: "x", UID: "9201", UniqueID: "x9201", Name: "X9201"},
 	})
 	testutil.NoError(t, err)
@@ -435,10 +429,7 @@ func TestXMediaQualityV4BackfillDetectionAndNoFalseConflicts(t *testing.T) {
 
 func TestXArticlePlannerAndDTOSkipEmptyVideoBlocksAndPreserveCaptions(t *testing.T) {
 	t.Parallel()
-	loc := testLocations(t)
-	b, err := NewBackend(Options{Locations: loc, Desktop: NewMockDesktop(), DisableBgWorkers: true})
-	testutil.NoError(t, err)
-	defer func() { _ = b.Close() }()
+	b := newBackfillTestBackend(t)
 
 	vid1 := x.MediaItem{
 		MediaKey:     "7_art_vid_1",
@@ -532,10 +523,7 @@ func TestXArticlePlannerAndDTOSkipEmptyVideoBlocksAndPreserveCaptions(t *testing
 
 func TestXInspectDeferredV5BlindSpotsAndNominalBitrateNonLoop(t *testing.T) {
 	t.Parallel()
-	loc := testLocations(t)
-	b, err := NewBackend(Options{Locations: loc, Desktop: NewMockDesktop(), DisableBgWorkers: true})
-	testutil.NoError(t, err)
-	defer func() { _ = b.Close() }()
+	b := newBackfillTestBackend(t)
 
 	smallJPG := synthJPEGBytes(t, 320, 240)
 	fullJPG := synthJPEGBytes(t, 1280, 960)
@@ -957,10 +945,7 @@ func TestXBackfillV4ToV5EndToEndUpgradeAndConvergence(t *testing.T) {
 
 func TestBuildXWorkPlanFromPostNestedOriginMedia(t *testing.T) {
 	t.Parallel()
-	loc := testLocations(t)
-	b, err := NewBackend(Options{Locations: loc, Desktop: NewMockDesktop(), DisableBgWorkers: true})
-	testutil.NoError(t, err)
-	defer func() { _ = b.Close() }()
+	b := newBackfillTestBackend(t)
 
 	// 1. RT -> Quote with media on both middle and inner: Pages preserve FromNestedOrigin accurately.
 	rtMixed := &x.Post{

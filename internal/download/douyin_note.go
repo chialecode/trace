@@ -946,6 +946,26 @@ func (m *Manager) cacheSniffedImageWithUpgradeOpts(
 		return nil, err
 	}
 	n, sha, ct, err := m.downloadWithTransportRefreshCT(ctx, transport, urls, tempFull, role, t, refreshURLs)
+	status := site.HTTPStatusOf(err)
+	if siteID == site.X && upgradeOpts.XOriginalSize && role == "image" && width > 0 && height > 0 && ctx.Err() == nil && (status == 404 || status == 410) && site.ShouldAttemptImageCDNFallback(err, false) {
+		if orig, large := site.XPhotoURLs(firstURL, false); large != orig {
+			// A different representation must never resume bytes from the original.
+			part := tempFull + ".part"
+			if removeErr := os.Remove(part); removeErr != nil && !os.IsNotExist(removeErr) {
+				return nil, removeErr
+			}
+			n, sha, ct, err = m.downloadWithTransportRefreshCT(ctx, transport, []string{large}, tempFull, role, t, nil)
+			if err != nil {
+				_ = os.Remove(part)
+			}
+			if err == nil {
+				if w, h, ok := DecodeImageDimensions(tempFull); !ok || w != width || h != height {
+					_ = os.Remove(tempFull)
+					err = &site.Error{Site: site.X, Kind: site.ErrKindUnavailable, Message: "原图失效，备用图片尺寸与原图不符"}
+				}
+			}
+		}
+	}
 	var ext string
 	if err == nil {
 		if site.LooksLikeExpiredPlaceholderImageFileForSite(siteID, tempFull, firstURL, width, height, false) {

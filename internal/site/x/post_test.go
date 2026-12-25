@@ -384,7 +384,7 @@ func TestPostMediaMixed4ItemsGIFVideoBitrateHLSOnlyAndDegradedCards(t *testing.T
 						{"media_key":"3_1","type":"photo","url":"https://t.co/SynthM4","media_url_https":"https://pbs.twimg.com/media/SynthImg1.jpeg","original_info":{"width":1920,"height":1080}},
 						{"media_key":"16_2","type":"animated_gif","url":"https://t.co/SynthM4","media_url_https":"https://pbs.twimg.com/tweet_video_thumb/SynthGif2.jpg","video_info":{"variants":[{"bitrate":0,"content_type":"video/mp4","url":"https://video.twimg.com/tweet_video/SynthGif2.mp4"}]}},
 						{"media_key":"7_3","type":"video","url":"https://t.co/SynthM4","media_url_https":"https://pbs.twimg.com/ext_tw_video_thumb/3/img/thumb.png","video_info":{"duration_millis":12400,"variants":[{"content_type":"application/x-mpegURL","url":"https://video.twimg.com/ext_tw_video/3/pl/master.m3u8"},{"bitrate":832000,"content_type":"video/mp4","url":"https://video.twimg.com/ext_tw_video/3/pu/vid/640x360/low.mp4"},{"bitrate":2176000,"content_type":"video/mp4","url":"https://video.twimg.com/ext_tw_video/3/pu/vid/avc1/1280x720/high.mp4"}]}},
-						{"media_key":"3_4","type":"photo","url":"https://t.co/SynthM4","media_url_https":"https://pbs.twimg.com/media/SynthImg4?format=webp&name=medium","original_info":{"width":800,"height":600}}
+						{"media_key":"3_4","type":"photo","url":"https://t.co/SynthM4","media_url_https":"https://pbs.twimg.com/media/SynthImg4?format=webp&name=medium","sizes":{"large":{"w":800,"h":600}}}
 					]
 				}
 			}
@@ -435,6 +435,10 @@ func TestPostMediaMixed4ItemsGIFVideoBitrateHLSOnlyAndDegradedCards(t *testing.T
 		}
 		// Item 4: photo with existing query format=webp -> name=orig.
 		m3 := post.Media[3]
+		plan, err := NewAdapter(client).PlanDownloadFromPost(post)
+		if err != nil || len(plan.Images) != 4 || !plan.Images[0].OriginalSize || plan.Images[3].OriginalSize || m3.Width != 800 || m3.Height != 600 {
+			t.Fatalf("photo size provenance lost: %v %+v", err, plan.Images)
+		}
 		if m3.Index != 4 || m3.Kind != MediaKindPhoto || m3.ImageURL != "https://pbs.twimg.com/media/SynthImg4?format=webp&name=orig" {
 			t.Fatalf("m3 = %+v (url=%q)", m3, m3.ImageURL)
 		}

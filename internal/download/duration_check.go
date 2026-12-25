@@ -98,6 +98,7 @@ type dashMuxExpectation struct {
 	audioDurSec     float64
 	hasAudio        bool
 	allowShortAudio bool
+	keepAudioTail   bool
 }
 
 // durationTolerance is how far a saved file's duration may be from the one
@@ -294,7 +295,7 @@ func validateProgressiveOutput(summary MuxTrackSummary, expect *dashMuxExpectati
 			summary.VideoDurSec > 0 &&
 			summary.AudioDurSec > 0 &&
 			summary.AudioDurSec <= summary.VideoDurSec+durationTolerance(summary.VideoDurSec)
-		if !allowShort {
+		if !allowShort && !(expect != nil && expect.keepAudioTail && summary.AudioDurSec > summary.VideoDurSec) {
 			missingDecl := expect != nil && expect.hasAudio &&
 				summary.VideoDurSec > 0 && summary.AudioDurSec > 0 &&
 				summary.AudioDurSec < summary.VideoDurSec && !expect.allowShortAudio

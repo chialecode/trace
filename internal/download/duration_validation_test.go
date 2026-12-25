@@ -414,6 +414,14 @@ func TestMuxDASHRejectsTruncatedHeaderMismatchLongerAudioAndHeaderlessShortAudio
 			if _, statErr := os.Stat(out); !os.IsNotExist(statErr) {
 				t.Fatalf("rejected mux left output file %s on disk", out)
 			}
+			if tc.name == "audio_longer_than_video_still_rejected" {
+				sum, err := muxDASH(context.Background(), vp, ap, out, 10)
+				testutil.NoError(t, err)
+				testutil.NoError(t, validateVideoOutput(sum, 10, true))
+				if !sum.keptAudioTail || math.Abs(sum.VideoDurSec-4) > .05 || math.Abs(sum.AudioDurSec-10) > .05 || math.Abs(sum.DurationSec-10) > .05 {
+					t.Fatalf("unexpected audio tail: %+v", sum)
+				}
+			}
 		})
 	}
 }
@@ -552,7 +560,10 @@ func TestVideoDownloadEndToEndShortAudioPassesAndTruncatedAudioReportsSchemaChan
 	})
 	coverBytes := []byte("\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00\xff\xd9")
 
-	buildBiliVideoMux := func(bvid string, aid, cid, mid int64, title string, audioPayload []byte) (*http.ServeMux, *string) {
+	downloadPair := func(t *testing.T, bvid string, vBytes, audioPayload []byte) (*Manager, *library.Store, Task) {
+		t.Helper()
+		const aid, cid, mid = 91001, 910011, 81001
+		const title = "合成音视频时长校验"
 		mux := http.NewServeMux()
 		var srvURL string
 		mux.HandleFunc("/x/web-interface/wbi/view", func(w http.ResponseWriter, r *http.Request) {
@@ -623,32 +634,54 @@ func TestVideoDownloadEndToEndShortAudioPassesAndTruncatedAudioReportsSchemaChan
 			w.Header().Set("Content-Length", strconv.Itoa(len(audioPayload)))
 			_, _ = w.Write(audioPayload)
 		})
-		return mux, &srvURL
-	}
-
-	t.Run("IntactShortAudioCompletesCleanly", func(t *testing.T) {
-		t.Parallel()
-		bvid := "BV1SynthShortA01"
-		mux, srvURL := buildBiliVideoMux(bvid, 91001, 910011, 81001, "合成短音轨完整视频", intactShortAudio)
 		mgr, libStore, srv := setupDownloadEnv(t, mux, 2)
-		*srvURL = srv.URL
+		srvURL = srv.URL
 		dlCfg := mgr.dlSettings
 		dlCfg.SaveDanmaku = false
 		dlCfg.SaveSubtitles = false
 		mgr.UpdateSettings(dlCfg)
 
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-		defer cancel()
+		t.Cleanup(cancel)
 		if err := mgr.Start(ctx); err != nil {
 			t.Fatalf("mgr.Start: %v", err)
 		}
-		defer mgr.Stop()
+		t.Cleanup(func() { mgr.Stop() })
 
 		tasks, err := mgr.EnqueueVideo(ctx, VideoEnqueueRequest{BVID: bvid})
 		if err != nil || len(tasks) != 1 {
 			t.Fatalf("EnqueueVideo: tasks=%+v err=%v", tasks, err)
 		}
 		finalTask := waitForTaskTerminal(t, mgr, tasks[0].TaskID, 12*time.Second)
+		return mgr, libStore, finalTask
+	}
+
+	t.Run("LongAudioNeedsExplicitRetry", func(t *testing.T) {
+		t.Parallel()
+		const id = "BV1SynthTail003"
+		short := buildSynthVideoM4SWithHeaders(t, 120, 30, synthDeclaredDurOpts{sidxSec: 4})
+		audio := buildSynthAudioM4SWithHeaders(t, 469, synthDeclaredDurOpts{mvhdSec: 10})
+		mgr, lib, failed := downloadPair(t, id, short, audio)
+		if !failed.CanKeepAudioTail() {
+			t.Fatalf("expected retryable mismatch: %+v", failed)
+		}
+		_, err := mgr.RetryWithAudioTail(failed.TaskID)
+		testutil.NoError(t, err)
+		done := waitForTaskTerminal(t, mgr, failed.TaskID, 12*time.Second)
+		meta, ok, err := lib.GetItem(id)
+		if err != nil || !ok || done.Status != "completed" || meta.Status != "complete" || len(meta.Parts) != 1 {
+			t.Fatalf("task=%s %s item=%s %v", done.Status, done.ErrorMessage, meta.Status, err)
+		}
+		sum, err := InspectMP4File(filepath.Join(meta.ItemDir, meta.Parts[0].File))
+		testutil.NoError(t, err)
+		if math.Abs(sum.AudioDurSec-10) > .05 || math.Abs(sum.VideoDurSec-4) > .05 {
+			t.Fatalf("incorrect output: %+v", sum)
+		}
+	})
+	t.Run("IntactShortAudioCompletesCleanly", func(t *testing.T) {
+		t.Parallel()
+		bvid := "BV1SynthShortA01"
+		_, libStore, finalTask := downloadPair(t, bvid, vBytes, intactShortAudio)
 		if finalTask.Status != "completed" {
 			t.Fatalf("final task status=%q errKind=%q err=%q, want completed", finalTask.Status, finalTask.ErrorKind, finalTask.ErrorMessage)
 		}
@@ -667,26 +700,10 @@ func TestVideoDownloadEndToEndShortAudioPassesAndTruncatedAudioReportsSchemaChan
 	t.Run("TruncatedAudioFailsAsSchemaChangedNotNetwork", func(t *testing.T) {
 		t.Parallel()
 		bvid := "BV1SynthTruncA02"
-		mux, srvURL := buildBiliVideoMux(bvid, 91002, 910021, 81002, "合成截断音轨失败视频", truncatedAudio)
-		mgr, libStore, srv := setupDownloadEnv(t, mux, 2)
-		*srvURL = srv.URL
-		dlCfg := mgr.dlSettings
-		dlCfg.SaveDanmaku = false
-		dlCfg.SaveSubtitles = false
-		mgr.UpdateSettings(dlCfg)
-
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-		defer cancel()
-		if err := mgr.Start(ctx); err != nil {
-			t.Fatalf("mgr.Start: %v", err)
+		mgr, libStore, finalTask := downloadPair(t, bvid, vBytes, truncatedAudio)
+		if _, err := mgr.RetryWithAudioTail(finalTask.TaskID); err == nil {
+			t.Fatal("truncated audio must not be accepted")
 		}
-		defer mgr.Stop()
-
-		tasks, err := mgr.EnqueueVideo(ctx, VideoEnqueueRequest{BVID: bvid})
-		if err != nil || len(tasks) != 1 {
-			t.Fatalf("EnqueueVideo: tasks=%+v err=%v", tasks, err)
-		}
-		finalTask := waitForTaskTerminal(t, mgr, tasks[0].TaskID, 12*time.Second)
 		if finalTask.Status != "failed" {
 			t.Fatalf("final task status=%q, want failed", finalTask.Status)
 		}

@@ -707,6 +707,7 @@ func buildXPlannedPageFromMedia(m x.MediaItem, index int) download.PlannedNotePa
 		MediaID:           library.SanitizeMediaToken(m.MediaKey),
 		FromOrigin:        m.FromOrigin,
 		FromNestedOrigin:  m.FromNestedOrigin,
+		OriginalSize:      m.OriginalSize,
 		HLSOnly:           m.HLSOnly,
 		UnavailableReason: m.UnavailableReason,
 		ImageURLs:         imgURLs,

@@ -384,6 +384,8 @@
 <a id="media-cdn"></a>
 ## 5. 媒体下载、白名单与跳转规则（R-D）
 
+2026-12-25 协议核对。继续优先 playback_list，缺失时检查 media_info 和视频组件接口。主图按原尺寸选择，oslarge 用于静态无水印伴侣图。
+
 <a id="cdn-domains"></a>
 ### 5.1 媒体 CDN 域名、防盗链、签名 TTL 与容器特性
 

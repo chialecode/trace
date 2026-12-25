@@ -123,19 +123,16 @@ func (b *Backend) scanWeiboBackfillBuckets(excludeKeys map[string]bool) (weiboBa
 	}
 	removeWM := b.weiboRemoveWatermarkEnabled()
 	subUIDs := b.subscribedWeiboUIDSet()
-
+	now := b.backfillClockNow()
 	for _, meta := range items {
-		if meta.IsArchivedSnapshot() || meta.IsSyntheticLocal() {
+		if !backfillResource(meta) {
 			continue
 		}
 		if library.IsAutoRecheckSkipped(meta) {
 			out.summary.PausedAutoRecheckItems++
 			continue
 		}
-		if meta.Status != "complete" && meta.Status != "partial" {
-			continue
-		}
-		if len(excludeKeys) > 0 && excludeKeys[meta.ItemKey] {
+		if excludeKeys[meta.ItemKey] || backfillCoolingDown(meta, now) {
 			continue
 		}
 		missingNoWM := library.WeiboNeedsNoWMBackfill(meta, removeWM)
@@ -146,7 +143,12 @@ func (b *Backend) scanWeiboBackfillBuckets(excludeKeys map[string]bool) (weiboBa
 		historicalOther := weiboNeedsHistoricalOtherBackfill(meta, isSubscribed, removeWM)
 		qualityBackfill := weiboNeedsQualityBackfill(meta, removeWM)
 		if !missingNoWM && !legacyLinks && !missingEditHistory && !historicalOther && !qualityBackfill {
-			continue
+			retry := library.IsAutoRecheckVersionReleased(meta) || meta.RecheckedStandardVersion >= library.WeiboCacheStandardVersion
+			if meta.CacheStandardVersion >= library.WeiboCacheStandardVersion || !retry {
+				continue
+			}
+			// Even plain text and previously verified media need one new-standard inspection.
+			historicalOther = true
 		}
 		out.summary.TotalItems++
 		if missingNoWM {
@@ -570,44 +572,22 @@ func (b *Backend) scanSiteBackfillCandidatesWithPaused(siteID site.ID, excludeKe
 	if err != nil {
 		return nil, 0, err
 	}
-	now := time.Now().UTC()
-	if b.queue != nil && b.queue.clock != nil {
-		now = b.queue.clock.Now().UTC()
-	}
+	now := b.backfillClockNow()
 	pausedCount := 0
 	var out []library.ItemMetadata
 	for _, meta := range items {
-		if meta.IsArchivedSnapshot() || meta.IsSyntheticLocal() {
+		if !backfillResource(meta) {
 			continue
 		}
 		if library.IsAutoRecheckSkipped(meta) {
 			pausedCount++
 			continue
 		}
-		if meta.Status != "complete" && meta.Status != "partial" {
+		if excludeKeys[meta.ItemKey] || backfillCoolingDown(meta, now) {
 			continue
 		}
-		if len(excludeKeys) > 0 && excludeKeys[meta.ItemKey] {
+		if !needsStandardBackfill(meta) {
 			continue
-		}
-		if strings.EqualFold(meta.Kind, "live") {
-			continue
-		}
-		targetStd := library.SiteCacheStandardVersion(meta.Site, meta.Kind)
-		if meta.CacheStandardVersion >= targetStd && !library.NeedsCompletion(meta) {
-			continue
-		}
-		if siteID == site.Bilibili && strings.EqualFold(meta.Kind, "video") && !library.NeedsCompletion(meta) {
-			// Only enforce the 7-day RecheckedAt cooldown when the item was already
-			// probed at the active standard version (or has reached targetStd).
-			// Legacy items rechecked under an older standard (< targetStd) must not
-			// be hidden from one-click backfill when a new standard is rolled out.
-			if meta.CacheStandardVersion >= targetStd || meta.RecheckedStandardVersion >= targetStd {
-				lastChecked := latestCheckedTime(meta.RecheckedAt, meta.UpgradeCheckedAt)
-				if !lastChecked.IsZero() && now.Sub(lastChecked) < bilibiliRecheckCooldown {
-					continue
-				}
-			}
 		}
 		out = append(out, meta)
 	}
@@ -795,67 +775,65 @@ func (b *Backend) StartBackfill(ctx context.Context) ([]CacheQueueTask, error) {
 }
 
 func (b *Backend) startSiteBackfillTask(siteID site.ID, total int, initialPhase string) (CacheQueueTask, error) {
-	if existing, ok := b.FindCacheQueueTask(string(siteID), CacheQueueBackfillUser, CacheQueueListSiteBackfill); ok {
-		return existing, nil
-	}
 	if initialPhase != backfillPhaseOfflineAudio {
 		initialPhase = backfillPhaseSiteStandard
 	}
+	return b.enqueueBackfill(siteID, total, initialPhase, nil, false)
+}
+
+// Manual and standard-upgrade scans share the same persistent per-site job.
+func (b *Backend) enqueueBackfill(sid site.ID, total int, phase string, uids []string, full bool) (CacheQueueTask, error) {
 	m := b.queue
 	m.mu.Lock()
+	list := CacheQueueListSiteBackfill
+	threshold := m.pickRestThresholdForSiteLocked(sid)
+	if sid == site.Weibo {
+		list = CacheQueueListWeiboBackfill
+		phase = ""
+	}
 	now := m.nowRFC3339()
-	for _, e := range m.tasks {
-		if isSiteBackfillRecord(e.rec) && e.rec.Site == string(siteID) && isUnfinishedQueueStatus(e.rec.Status) {
+	rec := cacheQueueRecord{
+		ID:   makeCacheQueueID(string(sid), list, CacheQueueBackfillUser),
+		Site: string(sid), User: CacheQueueBackfillUser, UserName: "历史缓存补全",
+		List: list, Kind: list, Origin: CacheQueueOriginBackfill,
+		BackfillTotal: total, BackfillPhase: phase, BackfillSubUIDs: uids, BackfillFull: full,
+		BackfillStandard: library.SiteCacheStandardVersion(string(sid), "dynamic"),
+		HasMore:          true, RestThreshold: threshold, Status: CacheQueueQueued,
+		CreatedAt: now, UpdatedAt: now,
+	}
+	prev := slices.Clone(m.tasks)
+	for i, e := range m.tasks {
+		if e.rec.Site != rec.Site || e.rec.List != list {
+			continue
+		}
+		if isUnfinishedQueueStatus(e.rec.Status) {
+			if full && !e.rec.BackfillFull {
+				e.rec.BackfillFull = true
+				if err := m.saveLocked(); err != nil {
+					e.rec.BackfillFull = false
+					m.mu.Unlock()
+					return CacheQueueTask{}, err
+				}
+			}
 			dto := m.toDTOLocked(e)
 			m.mu.Unlock()
 			return dto, nil
 		}
+		rec.ID = e.rec.ID
+		m.tasks = slices.Delete(m.tasks, i, i+1)
+		break
 	}
-
-	prevTasks := append([]*cacheQueueEntry(nil), m.tasks...)
-	taskID := makeCacheQueueID(string(siteID), CacheQueueListSiteBackfill, CacheQueueBackfillUser)
-	for i, e := range m.tasks {
-		if isSiteBackfillRecord(e.rec) && e.rec.Site == string(siteID) {
-			taskID = e.rec.ID
-			m.tasks = append(m.tasks[:i], m.tasks[i+1:]...)
-			break
-		}
-	}
-	rec := cacheQueueRecord{
-		ID:            taskID,
-		Site:          string(siteID),
-		User:          CacheQueueBackfillUser,
-		UserName:      "历史缓存补全",
-		List:          CacheQueueListSiteBackfill,
-		Kind:          CacheQueueKindSiteBackfill,
-		Origin:        CacheQueueOriginBackfill,
-		BackfillPhase: initialPhase,
-		BackfillTotal: total,
-		HasMore:       true,
-		RestThreshold: m.pickRestThresholdForSiteLocked(siteID),
-		Status:        CacheQueueQueued,
-		CreatedAt:     now,
-		UpdatedAt:     now,
-	}
-	entry := &cacheQueueEntry{
-		rec: rec,
-		rt: cacheQueueRuntime{
-			seenKeys: make(map[string]bool),
-		},
-		strategy: &siteBackfillJob{},
-	}
+	entry := &cacheQueueEntry{rec: rec, rt: cacheQueueRuntime{seenKeys: make(map[string]bool)}, strategy: newQueueJobStrategy(rec)}
 	m.tasks = append(m.tasks, entry)
 	if err := m.saveLocked(); err != nil {
-		m.tasks = prevTasks
+		m.tasks = prev
 		m.mu.Unlock()
 		return CacheQueueTask{}, err
 	}
-	notifyRec := entry.rec
 	dto := m.toDTOLocked(entry)
 	m.mu.Unlock()
-
-	m.notifyState(notifyRec)
-	m.wakeSite(siteID)
+	m.notifyState(rec)
+	m.wakeSite(sid)
 	return dto, nil
 }
 
@@ -899,64 +877,7 @@ func (b *Backend) StartWeiboBackfill(ctx context.Context) (CacheQueueTask, error
 		}
 	}
 
-	m := b.queue
-	m.mu.Lock()
-	now := m.nowRFC3339()
-
-	for _, e := range m.tasks {
-		if isWeiboBackfillRecord(e.rec) && isUnfinishedQueueStatus(e.rec.Status) {
-			dto := m.toDTOLocked(e)
-			m.mu.Unlock()
-			return dto, nil
-		}
-	}
-
-	prevTasks := append([]*cacheQueueEntry(nil), m.tasks...)
-	taskID := makeCacheQueueID(string(site.Weibo), CacheQueueListWeiboBackfill, CacheQueueBackfillUser)
-	for i, e := range m.tasks {
-		if isWeiboBackfillRecord(e.rec) {
-			taskID = e.rec.ID
-			m.tasks = append(m.tasks[:i], m.tasks[i+1:]...)
-			break
-		}
-	}
-
-	rec := cacheQueueRecord{
-		ID:              taskID,
-		Site:            string(site.Weibo),
-		User:            CacheQueueBackfillUser,
-		UserName:        "历史缓存补全",
-		List:            CacheQueueListWeiboBackfill,
-		Kind:            CacheQueueKindWeiboBackfill,
-		Origin:          CacheQueueOriginBackfill,
-		BackfillTotal:   buckets.summary.TotalItems,
-		BackfillSubUIDs: append([]string(nil), buckets.subscribedUIDs...),
-		HasMore:         true,
-		RestThreshold:   m.pickRestThresholdLocked(),
-		Status:          CacheQueueQueued,
-		CreatedAt:       now,
-		UpdatedAt:       now,
-	}
-	entry := &cacheQueueEntry{
-		rec: rec,
-		rt: cacheQueueRuntime{
-			seenKeys: make(map[string]bool),
-		},
-		strategy: &weiboBackfillJob{},
-	}
-	m.tasks = append(m.tasks, entry)
-	if err := m.saveLocked(); err != nil {
-		m.tasks = prevTasks
-		m.mu.Unlock()
-		return CacheQueueTask{}, err
-	}
-	notifyRec := entry.rec
-	dto := m.toDTOLocked(entry)
-	m.mu.Unlock()
-
-	m.notifyState(notifyRec)
-	m.wakeSite(site.Weibo)
-	return dto, nil
+	return b.enqueueBackfill(site.Weibo, buckets.summary.TotalItems, "", buckets.subscribedUIDs, false)
 }
 
 func isWeiboBackfillRecord(r cacheQueueRecord) bool {
@@ -1033,8 +954,8 @@ func (m *cacheQueueManager) markBackfillProcessedLocked(entry *cacheQueueEntry, 
 	if entry.rt.seenKeys == nil {
 		entry.rt.seenKeys = make(map[string]bool)
 	}
-	entry.rt.seenKeys[itemKey] = true
-	if !slices.Contains(entry.rec.ProcessedKeys, itemKey) {
+	if !entry.rt.seenKeys[itemKey] {
+		entry.rt.seenKeys[itemKey] = true
 		entry.rec.ProcessedKeys = append(entry.rec.ProcessedKeys, itemKey)
 	}
 }
@@ -1091,7 +1012,8 @@ func isBackfillStorageError(err error) bool {
 type weiboBackfillState = timelineMatchBuffer[backfillMatchedItem]
 
 type weiboBackfillJob struct {
-	state weiboBackfillState
+	pending []string
+	state   weiboBackfillState
 }
 
 func (j *weiboBackfillJob) Kind() queueJobKind                         { return queueJobKindWeiboBackfill }
@@ -1131,6 +1053,7 @@ func (j *weiboBackfillJob) OnItemFinishedLocked(_ *cacheQueueManager, entry *cac
 func (j *weiboBackfillJob) OnCompleteLocked(entry *cacheQueueEntry) {
 	clearBackfillCompletionRecordLocked(entry)
 	j.state = weiboBackfillState{}
+	j.pending = nil
 }
 
 func (j *weiboBackfillJob) fastCDNWaitOutcomeLocked(
@@ -1222,12 +1145,18 @@ func (j *weiboBackfillJob) Step(ctx context.Context, env *queueStepEnv) stepOutc
 	}
 
 	processed := collectProcessedKeysLocked(entry)
+	full := entry.rec.BackfillFull
 	var (
 		buckets weiboBackfillBuckets
 		scanErr error
 	)
 	if env.runUnlocked(ctx, func() {
-		buckets, scanErr = m.b.scanWeiboBackfillBuckets(processed)
+		if full {
+			buckets.fallbackDetail, scanErr = m.b.standardDetailWindow(site.Weibo, processed, &j.pending)
+			buckets.summary.TotalItems = len(j.pending)
+		} else {
+			buckets, scanErr = m.b.scanWeiboBackfillBuckets(processed)
+		}
 	}) {
 		return stepOutcome{kind: stepAborted}
 	}
@@ -1601,6 +1530,7 @@ func (j *weiboBackfillJob) stepSubscribedTimelineLocked(
 }
 
 type weiboFallbackDetailResult struct {
+	terminal    bool
 	post        *weibo.Post
 	getErr      error
 	backfillErr error
@@ -1709,17 +1639,23 @@ func (b *Backend) executeWeiboFallbackDetailItem(
 					}
 				} else {
 					wErr := b.dl.WaitTasks(stepCtx, dlTask.TaskID)
+					finished, exists, readErr := b.dl.GetTask(dlTask.TaskID)
 					dismissed := b.consumeSilentDismissTask(dlTask.TaskID)
 					if wErr != nil {
 						if stepCtx.Err() == nil && ctx.Err() == nil && isRemoteDegradedOrUnavailableError(wErr) {
+							out.terminal = true
 							if b.advanceVersionReleasedSkipAutoRecheck(item.ItemKey) {
 								dismissed = true
 							}
 						} else {
 							out.backfillErr = wErr
 						}
-					} else {
+					} else if readErr != nil {
+						out.backfillErr = readErr
+					} else if exists && finished.Status == "completed" {
 						out.didCache = true
+					} else if exists && finished.Status == "partial" {
+						out.terminal = isRemoteDegradedOrUnavailableTaskErrorKind(finished.ErrorKind)
 					}
 					if dismissed {
 						_ = b.dl.Remove(dlTask.TaskID)
@@ -1814,48 +1750,38 @@ func (j *weiboBackfillJob) stepFallbackDetailLocked(
 		return stepOutcome{kind: stepAborted, conflicts: conflicts}
 	}
 
-	refreezeAfterStep := false
+	terminal := detailRes.terminal
 	switch {
 	case detailRes.getErr != nil:
 		if out, handled := env.errorOutcomeLocked(j, detailRes.getErr, isProbe, true, conflicts); handled {
 			return out
 		}
-		// Post deleted / unavailable / forbidden: skip without modifying local files.
-		if isRemoteDegradedOrUnavailableError(detailRes.getErr) {
-			refreezeAfterStep = true
-		}
-		m.markBackfillProcessedLocked(entry, item.ItemKey)
-		entry.rec.SkippedCount++
+		terminal = isRemoteDegradedOrUnavailableError(detailRes.getErr)
 	case detailRes.backfillErr != nil:
 		if out, handled := env.errorOutcomeLocked(j, detailRes.backfillErr, false, false, conflicts); handled {
 			return out
 		}
-		if kind := site.KindOf(detailRes.backfillErr); isBackoffOrQuotaKind(kind) && m.b != nil {
-			// Optional /oslarge/ CDN 418/429 skips this item without stamping v3 or tripping JSON API backoff.
+		terminal = isRemoteDegradedOrUnavailableError(detailRes.backfillErr)
+		if kind := site.KindOf(detailRes.backfillErr); isBackoffOrQuotaKind(kind) {
 			m.b.logInfo(fmt.Sprintf("backfill.fallback_cdn_skip site=weibo item=%s kind=%s", item.ItemKey, kind))
 		}
-		m.markBackfillProcessedLocked(entry, item.ItemKey)
-		entry.rec.SkippedCount++
 	case detailRes.post == nil || detailRes.post.Unavailable:
-		refreezeAfterStep = true
-		m.markBackfillProcessedLocked(entry, item.ItemKey)
-		entry.rec.SkippedCount++
+		terminal = true
 	default:
 		entry.rec.BackfillConsecRiskStops = 0
-		m.markBackfillProcessedLocked(entry, item.ItemKey)
-		if detailRes.didCache {
-			entry.rec.CachedCount++
-			m.appendBackfillRecentLocked(entry, item.ItemKey, title, m.nowRFC3339())
-		} else {
-			entry.rec.SkippedCount++
-		}
 	}
-
+	m.markBackfillProcessedLocked(entry, item.ItemKey)
+	if detailRes.didCache {
+		entry.rec.CachedCount++
+		m.appendBackfillRecentLocked(entry, item.ItemKey, title, m.nowRFC3339())
+	} else {
+		entry.rec.SkippedCount++
+	}
 	afterUnlock := func() {
-		if refreezeAfterStep && ctx.Err() == nil && m.b != nil {
-			m.b.advanceVersionReleasedSkipAutoRecheck(item.ItemKey)
+		if !detailRes.didCache {
+			m.b.settleBackfill(ctx, item.ItemKey, terminal)
 		}
-		if detailRes.didCache && m.b != nil && m.b.events != nil {
+		if detailRes.didCache && m.b.events != nil {
 			m.b.events.PublishSite(EventLibraryChanged, string(site.Weibo), item.ItemKey)
 		}
 	}
@@ -2037,7 +1963,8 @@ type siteBackfillState struct {
 }
 
 type siteBackfillJob struct {
-	state siteBackfillState
+	pending []string
+	state   siteBackfillState
 }
 
 func (j *siteBackfillJob) resetSubCounters() {
@@ -2081,6 +2008,7 @@ func (j *siteBackfillJob) OnItemFinishedLocked(_ *cacheQueueManager, entry *cach
 func (j *siteBackfillJob) OnCompleteLocked(entry *cacheQueueEntry) {
 	clearBackfillCompletionRecordLocked(entry)
 	j.state = siteBackfillState{}
+	j.pending = nil
 }
 
 // advanceSiteBackfillStep executes one step of the cross-site backfill strategy.
@@ -2113,7 +2041,11 @@ func (j *siteBackfillJob) Step(ctx context.Context, env *queueStepEnv) stepOutco
 		scanErr error
 	)
 	if env.runUnlocked(ctx, func() {
-		cands, scanErr = m.b.scanSiteBackfillCandidates(siteID, processed)
+		if j.pending != nil {
+			cands, scanErr = m.b.standardDetailWindow(siteID, processed, &j.pending)
+		} else {
+			cands, scanErr = m.b.scanSiteBackfillCandidates(siteID, processed)
+		}
 	}) {
 		return stepOutcome{kind: stepAborted}
 	}
@@ -2148,7 +2080,7 @@ func (j *siteBackfillJob) Step(ctx context.Context, env *queueStepEnv) stepOutco
 
 	// Pure offline zero-API repair pass for Bilibili Hi-Res/Dolby audio sidecar .m4a
 	// defragmentation (0 API calls, 0 delay, works without login or during site backoff).
-	if siteID == site.Bilibili {
+	if siteID == site.Bilibili && j.pending == nil {
 		var offlineBatch []library.ItemMetadata
 		for _, c := range cands {
 			if bilibiliHasAudioSidecarMeta(c) && !j.state.offlineAudioDone[c.ItemKey] {
@@ -2188,6 +2120,9 @@ func (j *siteBackfillJob) Step(ctx context.Context, env *queueStepEnv) stepOutco
 	}
 
 	// --- Tier C2 / Site Standard: Per-item detail fallback ---
+	if entry.rec.BackfillFull && siteID == site.Bilibili && j.pending == nil && len(cands) > 2 && len(deferred) == 0 {
+		j.pending = backfillItemKeys(cands)
+	}
 	return j.stepDetailFallbackLocked(ctx, env, cands)
 }
 
@@ -2336,12 +2271,14 @@ func (j *siteBackfillJob) finalizeSiteBackfillItemLocked(
 		}
 		m.markBackfillProcessedLocked(entry, itemKey)
 		return stepOutcome{
-			kind:        stepItemDone,
-			itemKey:     itemKey,
-			title:       "",
-			cached:      false,
-			zeroAPI:     fromTimeline,
-			afterUnlock: env.refreezeOnDegradedErrorFn(ctx, itemKey, stepErr),
+			kind:    stepItemDone,
+			itemKey: itemKey,
+			title:   "",
+			cached:  false,
+			zeroAPI: fromTimeline,
+			afterUnlock: func() {
+				m.b.settleBackfill(ctx, firstNonEmpty(enq.itemKey, itemKey), isRemoteDegradedOrUnavailableError(stepErr))
+			},
 		}
 	}
 
@@ -2373,6 +2310,13 @@ func (j *siteBackfillJob) finalizeSiteBackfillItemLocked(
 	}
 
 	didUpgrade := !enq.probedNoTask && postInspect != nil && conflictRec == nil
+	var settle func()
+	if !didUpgrade {
+		settle = func() {
+			m.b.settleBackfill(ctx, itemKey, false)
+		}
+	}
+
 	if completeOnNoTask {
 		if didUpgrade {
 			entry.rec.CachedCount++
@@ -2382,22 +2326,25 @@ func (j *siteBackfillJob) finalizeSiteBackfillItemLocked(
 		}
 		if len(entry.rec.BackfillIssues) > 0 {
 			out := reviewDeferredOutcome()
+			out.afterUnlock = settle
 			out.conflicts = conflicts
 			return out
 		}
 		return stepOutcome{
-			kind:      stepComplete,
-			saveOp:    "backfill_complete",
-			conflicts: conflicts,
+			kind:        stepComplete,
+			saveOp:      "backfill_complete",
+			afterUnlock: settle,
+			conflicts:   conflicts,
 		}
 	}
 	return stepOutcome{
-		kind:      stepItemDone,
-		itemKey:   itemKey,
-		title:     title,
-		cached:    didUpgrade,
-		zeroAPI:   fromTimeline,
-		conflicts: conflicts,
+		kind:        stepItemDone,
+		itemKey:     itemKey,
+		title:       title,
+		cached:      didUpgrade,
+		afterUnlock: settle,
+		zeroAPI:     fromTimeline,
+		conflicts:   conflicts,
 	}
 }
 
@@ -2549,7 +2496,7 @@ func (j *siteBackfillJob) stepDetailFallbackLocked(
 	)
 }
 
-func (b *Backend) handleSiteBackfillDetailUnavailable(siteID site.ID, itemKey string, err error) (queueEnqueued, bool) {
+func (b *Backend) handleSiteBackfillDetailUnavailable(ctx context.Context, siteID site.ID, itemKey string, err error) (queueEnqueued, bool) {
 	isBlockedOrForbidden := site.IsKind(err, site.ErrKindForbidden) || site.IsKind(err, site.ErrKindBlocked)
 	isUnavailable := site.IsKind(err, site.ErrKindUnavailable)
 	if siteID == site.Bilibili {
@@ -2559,7 +2506,7 @@ func (b *Backend) handleSiteBackfillDetailUnavailable(siteID site.ID, itemKey st
 	if !isUnavailable && !isBlockedOrForbidden {
 		return queueEnqueued{}, false
 	}
-	b.advanceVersionReleasedSkipAutoRecheck(itemKey)
+	b.settleBackfill(ctx, itemKey, true)
 	return queueEnqueued{itemKey: itemKey, probedNoTask: true, probeRejected: isBlockedOrForbidden}, true
 }
 
@@ -2670,7 +2617,7 @@ func (b *Backend) executeOneSiteBackfillItem(
 		}
 		dyn, dErr := b.bili.DynamicDetail(ctx, meta.RawID)
 		if dErr != nil {
-			if enq, ok := b.handleSiteBackfillDetailUnavailable(site.Bilibili, meta.ItemKey, dErr); ok {
+			if enq, ok := b.handleSiteBackfillDetailUnavailable(ctx, site.Bilibili, meta.ItemKey, dErr); ok {
 				return enq, nil, nil, nil
 			}
 			return queueEnqueued{}, nil, nil, dErr
@@ -2708,7 +2655,7 @@ func (b *Backend) executeOneSiteBackfillItem(
 			PreferredCodec: b.preferredDouyinCodec(),
 		})
 		if dErr != nil {
-			if enq, ok := b.handleSiteBackfillDetailUnavailable(site.Douyin, meta.ItemKey, dErr); ok {
+			if enq, ok := b.handleSiteBackfillDetailUnavailable(ctx, site.Douyin, meta.ItemKey, dErr); ok {
 				return enq, nil, nil, nil
 			}
 			return queueEnqueued{}, nil, nil, dErr
@@ -2718,7 +2665,7 @@ func (b *Backend) executeOneSiteBackfillItem(
 	case site.X:
 		post, gErr := b.x.GetPost(ctx, meta.RawID)
 		if gErr != nil {
-			if enq, ok := b.handleSiteBackfillDetailUnavailable(site.X, meta.ItemKey, gErr); ok {
+			if enq, ok := b.handleSiteBackfillDetailUnavailable(ctx, site.X, meta.ItemKey, gErr); ok {
 				return enq, nil, nil, nil
 			}
 			return queueEnqueued{}, nil, nil, gErr

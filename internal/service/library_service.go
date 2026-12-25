@@ -1012,26 +1012,23 @@ func (b *Backend) requireTaskSiteLogin(taskID string) error {
 // Explicit user resume is marked as a single-shot manual probe so backed-off sites
 // can be tested and recovered without automatic-request short-circuiting (DEC-089).
 func (b *Backend) ResumeTask(taskID string) (download.Task, error) {
-	if err := b.requireTaskSiteLogin(taskID); err != nil {
-		return download.Task{}, err
-	}
-	b.markExplicitManualRecacheTask(taskID)
-	task, err := b.dl.ResumeManualProbe(taskID)
-	if err != nil {
-		b.consumeExplicitManualRecacheTask(taskID)
-		return download.Task{}, err
-	}
-	b.clearCacheExclusion(task.ItemKey, canonicalTaskItemKey(task))
-	return task, nil
+	return b.RetryTask(taskID)
 }
 
-// RetryTask retries a failed or partial download task after verifying its owning site is logged in.
 func (b *Backend) RetryTask(taskID string) (download.Task, error) {
+	return b.retryDownload(taskID, b.dl.ResumeManualProbe)
+}
+
+func (b *Backend) RetryWithAudioTail(taskID string) (download.Task, error) {
+	return b.retryDownload(taskID, b.dl.RetryWithAudioTail)
+}
+
+func (b *Backend) retryDownload(taskID string, retry func(string) (download.Task, error)) (download.Task, error) {
 	if err := b.requireTaskSiteLogin(taskID); err != nil {
 		return download.Task{}, err
 	}
 	b.markExplicitManualRecacheTask(taskID)
-	task, err := b.dl.ResumeManualProbe(taskID)
+	task, err := retry(taskID)
 	if err != nil {
 		b.consumeExplicitManualRecacheTask(taskID)
 		return download.Task{}, err

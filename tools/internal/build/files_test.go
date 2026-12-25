@@ -168,8 +168,8 @@ func TestRootThirdPartyNoticesCoversGoMod(t *testing.T) {
 		"SIL OPEN FONT LICENSE Version 1.1",
 		"Apache License",
 		"Version 2.0, January 2004",
-		"androidx.camera:camera-core:1.6.2",
-		"com.google.zxing:core:3.5.4",
+		"androidx.camera:camera-core:1.7.0",
+		"com.google.zxing:core:3.6.0",
 		"The LibYuv Project Authors",
 		"NOTICES FOR BARCODE4J",
 	} {

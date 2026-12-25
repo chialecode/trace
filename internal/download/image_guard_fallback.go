@@ -1003,6 +1003,7 @@ func (m *Manager) downloadBilibiliImageStagedWithUpgrade(
 // ImageSlotUpgradeOptions configures when an existing valid local image slot
 // should bypass reuse and attempt a lossless/higher-resolution upgrade.
 type ImageSlotUpgradeOptions struct {
+	XOriginalSize bool
 	// UpgradeCandidate reports whether an existing local image (given its
 	// relative path and stored Source URL) is eligible for a site-specific
 	// quality upgrade (e.g. Douyin non-original template, Bilibili @... resized

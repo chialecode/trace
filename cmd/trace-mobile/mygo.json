@@ -2,7 +2,7 @@
   "name": "TRACE",
   "slug": "trace",
   "identifier": "app.desktop.trace",
-  "version": "0.1.15",
+  "version": "0.1.16",
   "icon": "../../assets/icon.png",
   "publisher": "TRACE",
   "copyright": "© 2026 TRACE",

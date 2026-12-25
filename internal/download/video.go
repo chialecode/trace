@@ -1286,11 +1286,13 @@ func validateVideoOutput(summary MuxTrackSummary, duration int, audio bool) erro
 		reason = "合并后的 MP4 结构不对：缺少 elst 编辑列表"
 	case summary.DurationSec <= 0:
 		reason = "合并后的 MP4 时长为 0"
-	case audio && trackLengthsDisagree(summary) && !summary.ShortAudioVerified:
+	case audio && trackLengthsDisagree(summary) && !summary.ShortAudioVerified && !summary.keptAudioTail:
 		reason = formatTrackLengthsDisagreeReason(summary, false)
 	default:
 		checkDur := summary.DurationSec
-		if summary.VideoDurSec > 0 {
+		if summary.keptAudioTail {
+			checkDur = summary.AudioDurSec
+		} else if summary.VideoDurSec > 0 {
 			checkDur = summary.VideoDurSec
 		}
 		reason = durationMismatch(checkDur, float64(duration))

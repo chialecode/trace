@@ -399,7 +399,7 @@ type exception struct {
 
 // govulncheck is the Go team's vulnerability scanner. It reports a vulnerability only when the code calls it,
 // unlike a module-version lookup that also flags packages TRACE never imports. Pinned; v1.1.x crashes on Go 1.27.
-const govulncheck = "golang.org/x/vuln/cmd/govulncheck@v1.9.0"
+const govulncheck = "golang.org/x/vuln/cmd/govulncheck@v1.11.0"
 
 type osvEntry struct {
 	ID      string   `json:"id"`

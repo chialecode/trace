@@ -295,6 +295,7 @@ func (a *Adapter) PlanDownloadFromPost(post *Post) (site.DownloadPlan, error) {
 			MediaRole:         role,
 			FromOrigin:        m.FromOrigin,
 			FromNestedOrigin:  m.FromNestedOrigin,
+			OriginalSize:      m.OriginalSize,
 			UnavailableReason: m.UnavailableReason,
 			Width:             m.Width,
 			Height:            m.Height,

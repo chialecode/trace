@@ -437,6 +437,8 @@ Twitter Snowflake 为 **64 位有符号正整数**（最高位 bit 63 恒为 `0`
 <a id="media-cdn"></a>
 ## 6. 媒体下载、白名单与跳转规则（R-E）
 
+2026-12-25 协议核对。旧照片的两种 orig 地址均返回 404，官方 large 返回 200，JPEG 解码为 344×204，与独立详情核对取得的 original_info 原始宽高一致（sizes.large 只能作为预览信息）。仅同一公开媒体路径在 404/410 后尝试该档，缓存须核对两个维度。视频继续使用 video_info.variants 的 MP4 候选。
+
 <a id="cdn-domains"></a>
 ### 6.1 CDN 域名、防盗链、签名与 HLS 容器特性
 

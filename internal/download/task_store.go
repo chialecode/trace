@@ -1010,6 +1010,8 @@ func (m *Manager) claimNextQueuedLocked() (Task, bool, bool, time.Time) {
 		return Task{}, false, false, earliestSkipped
 	}
 	isManualProbe := m.manualProbeTasks[t.TaskID]
+	t.allowAudioTail = isManualProbe && m.audioTailRetries[t.TaskID]
+	delete(m.audioTailRetries, t.TaskID)
 	if isManualProbe {
 		delete(m.manualProbeTasks, t.TaskID)
 		if m.activeProbeSite == nil {

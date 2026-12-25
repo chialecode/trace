@@ -1705,6 +1705,11 @@ func (c *Client) FetchImageLimited(ctx context.Context, rawURL string, maxBytes 
 	}
 
 	data, ct, sawPlaceholder, err := c.fetchSingleXImage(ctx, transportSpec, normalized, maxBytes)
+	if status := site.HTTPStatusOf(err); (status == 404 || status == 410) && ctx.Err() == nil {
+		if orig, large := site.XPhotoURLs(normalized, c.allowLocalhost); normalized == orig && large != orig {
+			data, ct, sawPlaceholder, err = c.fetchSingleXImage(ctx, transportSpec, large, maxBytes)
+		}
+	}
 	if err == nil {
 		return data, ct, nil
 	}

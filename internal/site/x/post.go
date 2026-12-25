@@ -105,6 +105,7 @@ type VideoVariant struct {
 // MediaItem represents one ordered media attachment (photo, animated_gif, or video, up to 4).
 // All raw CDN download URLs are tagged json:"-" so signed URLs are never persisted.
 type MediaItem struct {
+	OriginalSize      bool           `json:"-"`     // width and height from original_info, not sizes.large
 	Index             int            `json:"index"` // 1-based original order
 	MediaKey          string         `json:"mediaKey,omitempty"`
 	Kind              string         `json:"kind"` // MediaKindPhoto, MediaKindGIF, MediaKindVideo
@@ -1776,12 +1777,8 @@ func parseMediaEntities(raw []rawMediaEntity, allowLocalhost bool) (items []Medi
 			shortURLs = append(shortURLs, u)
 		}
 
-		width, height := extractMediaDimensions(&rm)
-		// Only the original (name=orig) is cached for /media/ photos. name=large and
-		// bare /media/ URLs are recompressed copies; non-/media/ thumbs keep their
-		// original path intact (user request 2026-11-24).
+		width, height, originalSize := extractMediaDimensions(&rm)
 		origImg, _ := buildPhotoURLs(rm.MediaURLHTTPS, allowLocalhost)
-		var fallbackImgs []string
 		unavail, unavailReason := classifyXMediaAvailability(rm.ExtMediaAvailability)
 
 		item := MediaItem{
@@ -1792,7 +1789,7 @@ func parseMediaEntities(raw []rawMediaEntity, allowLocalhost bool) (items []Medi
 			AltText:           strings.TrimSpace(rm.ExtAltText),
 			PublicPreviewURL:  SafePublicImageURL(origImg),
 			ImageURL:          origImg,
-			FallbackImageURLs: fallbackImgs,
+			OriginalSize:      originalSize,
 			Unavailable:       unavail,
 			UnavailableReason: unavailReason,
 		}
@@ -1825,25 +1822,25 @@ func parseMediaEntities(raw []rawMediaEntity, allowLocalhost bool) (items []Medi
 	return items, shortURLs, hasHLSOnly
 }
 
-func extractMediaDimensions(rm *rawMediaEntity) (int, int) {
+func extractMediaDimensions(rm *rawMediaEntity) (int, int, bool) {
 	if rm == nil {
-		return 0, 0
+		return 0, 0, false
 	}
 	if rm.OriginalInfo != nil {
 		w := int(parseJSONInt64(rm.OriginalInfo.Width))
 		h := int(parseJSONInt64(rm.OriginalInfo.Height))
 		if w > 0 && h > 0 {
-			return w, h
+			return w, h, true
 		}
 	}
 	if rm.Sizes != nil && rm.Sizes.Large != nil {
 		w := int(parseJSONInt64(rm.Sizes.Large.W))
 		h := int(parseJSONInt64(rm.Sizes.Large.H))
 		if w > 0 && h > 0 {
-			return w, h
+			return w, h, false
 		}
 	}
-	return 0, 0
+	return 0, 0, false
 }
 
 // ParseVideoCodecFromURL extracts the normalized video codec ("avc", "hevc", "av1", "vp9")
@@ -2012,66 +2009,8 @@ func parseVideoDimensionsFromURL(rawURL string) (int, int) {
 	return w, h
 }
 
-// buildPhotoURLs normalizes pbs.twimg.com/media/ image URLs to ?format=<ext>&name=orig
-// (primary) and ?format=<ext>&name=large (secondary) per x.md §5.4 #1.
-// Non-/media/ paths (such as /ext_tw_video_thumb/, /amplify_video_thumb/,
-// /tweet_video_thumb/, /card_img/) are returned untouched so their original file
-// extension and CDN path parameters are never corrupted.
 func buildPhotoURLs(rawURL string, allowLocalhost bool) (origURL, largeURL string) {
-	norm := normalizeXMediaURL(rawURL, allowLocalhost)
-	if norm == "" {
-		return "", ""
-	}
-	u, err := url.Parse(norm)
-	if err != nil || u.Host == "" {
-		return norm, norm
-	}
-	host := strings.ToLower(u.Hostname())
-	isMediaHost := host == "pbs.twimg.com" || (allowLocalhost && site.IsLoopbackHost(host))
-	if !isMediaHost || !strings.HasPrefix(u.Path, "/media/") {
-		return norm, norm
-	}
-
-	// Strip legacy Twitter size suffix like ":large", ":orig", ":small".
-	p := u.Path
-	if colon := strings.LastIndexByte(p, ':'); colon > strings.LastIndexByte(p, '/') {
-		p = p[:colon]
-	}
-
-	q := u.Query()
-	format := strings.ToLower(strings.TrimSpace(q.Get("format")))
-	if format == "" {
-		if dot := strings.LastIndexByte(p, '.'); dot > strings.LastIndexByte(p, '/') {
-			ext := strings.ToLower(p[dot+1:])
-			switch ext {
-			case "jpg", "jpeg":
-				format = "jpg"
-				p = p[:dot]
-			case "png":
-				format = "png"
-				p = p[:dot]
-			case "webp":
-				format = "webp"
-				p = p[:dot]
-			}
-		}
-	} else if format == "jpeg" {
-		format = "jpg"
-	}
-
-	makeWithSize := func(size string) string {
-		cp := *u
-		cp.Path = p
-		nq := cp.Query()
-		if format != "" {
-			nq.Set("format", format)
-		}
-		nq.Set("name", size)
-		cp.RawQuery = nq.Encode()
-		return cp.String()
-	}
-
-	return makeWithSize("orig"), makeWithSize("large")
+	return site.XPhotoURLs(normalizeXMediaURL(rawURL, allowLocalhost), allowLocalhost)
 }
 
 // upgradeAvatarURL replaces _normal. with _400x400. on profile_image_url_https per x.md §5.4 #1.

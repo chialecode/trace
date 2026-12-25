@@ -40,7 +40,7 @@ Maintenance & policy:
 - github.com/asticode/go-astits v1.17.0
   License: MIT (Copyright (c) 2017 Quentin Renard)
 
-- github.com/bluenviron/mediacommon/v2 v2.10.1
+- github.com/bluenviron/mediacommon/v2 v2.11.0
   License: MIT (Copyright (c) 2023 aler9)
 
 - github.com/egoist/mygo v0.11.1
@@ -72,19 +72,19 @@ Maintenance & policy:
 3. INDIRECT GO MODULE DEPENDENCIES (go.mod)
 ================================================================================
 
-- github.com/ProtonMail/go-crypto v1.4.1
+- github.com/ProtonMail/go-crypto v1.5.2
   License: BSD-3-Clause + Additional IP Rights Grant (Patents) (The Go Authors / Proton AG)
 
-- github.com/asticode/go-astikit v0.30.0
+- github.com/asticode/go-astikit v0.59.0
   License: MIT (Copyright (c) 2020 Quentin Renard)
 
-- github.com/cloudflare/circl v1.6.3
+- github.com/cloudflare/circl v1.6.5
   License: BSD-3-Clause (Copyright (c) 2019 Cloudflare)
 
 - github.com/dustin/go-humanize v1.1.0
   License: MIT (Copyright (c) 2005-2008 Dustin Sallings)
 
-- github.com/ebitengine/purego v0.11.1
+- github.com/ebitengine/purego v0.11.3
   License: Apache-2.0 (full text reproduced in Section 6 below)
 
 - github.com/go-text/typesetting v0.3.5
@@ -93,19 +93,19 @@ Maintenance & policy:
 - github.com/google/uuid v1.6.0
   License: BSD-3-Clause (Copyright (c) 2009, 2014 Google Inc.)
 
-- github.com/klauspost/compress v1.20.2
+- github.com/klauspost/compress v1.21.0
   License: BSD-3-Clause / Apache-2.0 / MIT (Copyright (c) 2012 The Go Authors; Copyright (c) 2019 Klaus Post)
 
 - github.com/mattn/go-isatty v0.0.24
   License: MIT (Copyright (c) Yasuhiro MATSUMOTO)
 
-- github.com/ncruces/go-strftime v1.1.0
+- github.com/ncruces/go-strftime v1.2.2
   License: MIT (Copyright (c) 2022 Nuno Cruces)
 
 - github.com/remyoudompheng/bigfft v0.0.0-20230129092748-24d4a6f8daec
   License: BSD-3-Clause (Copyright (c) 2012 The Go Authors)
 
-- github.com/ulikunitz/xz v0.5.15
+- github.com/ulikunitz/xz v0.5.18
   License: BSD-3-Clause (Copyright (c) 2014-2022 Ulrich Kunitz)
 
 - github.com/yeqown/reedsolomon v1.0.0
@@ -116,22 +116,22 @@ Maintenance & policy:
 - go.digitalxero.dev/rpm v0.3.4
   License: MIT (Copyright (c) 2026 Dj Gilcrease)
 
-- golang.org/x/crypto v0.57.0
+- golang.org/x/crypto v0.62.0
   License: BSD-3-Clause + Additional IP Rights Grant (Patents) (Copyright 2009 The Go Authors)
 
-- golang.org/x/net v0.59.0
+- golang.org/x/net v0.65.0
   License: BSD-3-Clause + Additional IP Rights Grant (Patents) (Copyright 2009 The Go Authors)
 
 - golang.org/x/text v0.45.0
   License: BSD-3-Clause + Additional IP Rights Grant (Patents) (Copyright 2009 The Go Authors)
 
-- modernc.org/libc v1.80.1
+- modernc.org/libc v1.83.5
   License: BSD-3-Clause (Copyright (c) 2017 The Libc Authors; see upstream LICENSE-3RD-PARTY.md)
 
 - modernc.org/mathutil v1.7.1
   License: BSD-3-Clause (Copyright (c) 2014 The mathutil Authors)
 
-- modernc.org/memory v1.12.1
+- modernc.org/memory v1.13.2
   License: BSD-3-Clause (Copyright (c) 2017 The Memory Authors; includes Go BSD-3-Clause
   and mmap-go BSD-3-Clause Copyright (c) 2011 Evan Shaw)
 
@@ -141,20 +141,20 @@ Maintenance & policy:
 
 Pinned Gradle dependencies audited by tools/internal/build/mobile_notices.go:
 
-- androidx.camera:camera-core:1.6.2 — AndroidX CameraX Core (includes JNI libyuv)
+- androidx.camera:camera-core:1.7.0 — AndroidX CameraX Core (includes JNI libyuv)
   Upstream: https://developer.android.com/jetpack/androidx/releases/camera
   License: Apache-2.0 (bundled libyuv: BSD-3-Clause, reproduced below)
 
-- androidx.camera:camera-camera2:1.6.2 — AndroidX CameraX Camera2
+- androidx.camera:camera-camera2:1.7.0 — AndroidX CameraX Camera2
   License: Apache-2.0
 
-- androidx.camera:camera-lifecycle:1.6.2 — AndroidX CameraX Lifecycle
+- androidx.camera:camera-lifecycle:1.7.0 — AndroidX CameraX Lifecycle
   License: Apache-2.0
 
-- androidx.camera:camera-view:1.6.2 — AndroidX CameraX View
+- androidx.camera:camera-view:1.7.0 — AndroidX CameraX View
   License: Apache-2.0
 
-- com.google.zxing:core:3.5.4 — ZXing Core
+- com.google.zxing:core:3.6.0 — ZXing Core
   Upstream: https://github.com/zxing/zxing
   License: Apache-2.0 (upstream NOTICE reproduced below)
 
@@ -306,7 +306,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------
-libyuv (bundled in androidx.camera:camera-core:1.6.2, BSD-3-Clause)
+libyuv (bundled in androidx.camera:camera-core:1.7.0, BSD-3-Clause)
 ------------------------------------------------------------------------
 Copyright 2011 The LibYuv Project Authors. All rights reserved.
 
@@ -339,7 +339,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ------------------------------------------------------------------------
-ZXing Core (com.google.zxing:core:3.5.4) NOTICE
+ZXing Core (com.google.zxing:core:3.6.0) NOTICE
 ------------------------------------------------------------------------
 --------------------------------------------------------------------------------
 NOTICES FOR BARCODE4J

@@ -21,6 +21,7 @@ type WorkPlanOptions struct {
 
 // PlannedNotePage describes one 1-based page in a Douyin/Weibo/X image or mixed note.
 type PlannedNotePage struct {
+	OriginalSize      bool `json:"-"`
 	Index             int
 	Kind              string // "image", "gif", "live_photo", "video", "unknown"
 	MediaID           string `json:"mediaId,omitempty"`
@@ -384,6 +385,7 @@ func convertSiteDownloadPlan(p site.DownloadPlan) WorkDownloadPlan {
 			Kind:              pageKind,
 			FromOrigin:        img.FromOrigin,
 			FromNestedOrigin:  img.FromNestedOrigin,
+			OriginalSize:      img.OriginalSize,
 			HLSOnly:           pageHLSOnly,
 			UnavailableReason: img.UnavailableReason,
 			Width:             img.Width,

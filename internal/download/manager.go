@@ -60,6 +60,7 @@ type TaskDetail struct {
 
 // Task represents a persistent download/cache task stored in SQLite.
 type Task struct {
+	allowAudioTail    bool
 	quotaDeferred     bool   // claimed from a queued task that already exhausted its budget once
 	TaskID            string `json:"taskId"`
 	Site              string `json:"site"`
@@ -258,6 +259,7 @@ type Manager struct {
 	autoReqSource            string
 	onManualProbeResult      func(siteID site.ID, err error)
 	manualProbeTasks         map[string]bool
+	audioTailRetries         map[string]bool
 	activeProbeSite          map[site.ID]string
 	queueOrder               []string
 	activeStageMu            sync.Mutex
@@ -1546,6 +1548,7 @@ func (m *Manager) clearTaskCachedMetadataLocked(taskID string) {
 	}
 	delete(m.taskVideoDetails, taskID)
 	delete(m.taskDynamicItems, taskID)
+	delete(m.audioTailRetries, taskID)
 }
 
 func (m *Manager) storeTaskVideoDetail(taskID string, detail site.VideoDetail) {
@@ -1882,7 +1885,7 @@ func (m *Manager) Pause(taskID string) (Task, error) {
 
 // Resume transitions a paused, failed, or partial task back to "queued".
 func (m *Manager) Resume(taskID string) (Task, error) {
-	return m.resumeInternal(taskID, false)
+	return m.resumeInternal(taskID, false, false)
 }
 
 // ResumeManualProbe transitions a paused, failed, or partial task back to "queued"
@@ -1890,10 +1893,20 @@ func (m *Manager) Resume(taskID string) (Task, error) {
 // retry/continue bypasses site backoff short-circuiting and automatic-request
 // guards for a single attempt.
 func (m *Manager) ResumeManualProbe(taskID string) (Task, error) {
-	return m.resumeInternal(taskID, true)
+	return m.resumeInternal(taskID, true, false)
 }
 
-func (m *Manager) resumeInternal(taskID string, manualProbe bool) (Task, error) {
+// CanKeepAudioTail also recognizes failures persisted by older builds.
+func (t Task) CanKeepAudioTail() bool {
+	return t.Site == "bilibili" && t.Kind == "video" && t.Status == "failed" &&
+		strings.Contains(t.ErrorMessage, "DASH 音视频源流时长不一致") && strings.Contains(t.ErrorMessage, "音频长于视频")
+}
+
+func (m *Manager) RetryWithAudioTail(taskID string) (Task, error) {
+	return m.resumeInternal(taskID, true, true)
+}
+
+func (m *Manager) resumeInternal(taskID string, manualProbe, keepAudioTail bool) (Task, error) {
 	m.mu.Lock()
 	if m.migrationBlocked {
 		m.mu.Unlock()
@@ -1908,6 +1921,10 @@ func (m *Manager) resumeInternal(taskID string, manualProbe bool) (Task, error) 
 		hasCurrentRow = true
 	}
 	currentStatus := currentTask.Status
+	if keepAudioTail && !currentTask.CanKeepAudioTail() {
+		m.mu.Unlock()
+		return Task{}, fmt.Errorf("该任务已变化，请刷新后重试")
+	}
 	if currentStatus != "queued" {
 		delete(m.initialPlans, taskID)
 		m.clearTaskCachedMetadataLocked(taskID)
@@ -1950,6 +1967,12 @@ func (m *Manager) resumeInternal(taskID string, manualProbe bool) (Task, error) 
 			} else {
 				m.enqueuePendingPrunedCleanupLocked(taskID, prevTask, prunedFiles)
 			}
+		}
+		if keepAudioTail && n > 0 {
+			if m.audioTailRetries == nil {
+				m.audioTailRetries = make(map[string]bool)
+			}
+			m.audioTailRetries[taskID] = true
 		}
 		if manualProbe && (n > 0 || currentStatus == "queued") {
 			if m.manualProbeTasks == nil {

@@ -531,6 +531,7 @@ type RichCardSummary struct {
 
 // MediaImageAsset describes a single image page (and optional Live Photo or mixed video clip) in an image-note post.
 type MediaImageAsset struct {
+	OriginalSize      bool     `json:"-"`
 	Index             int      `json:"index"`               // 1-based page index
 	MediaRole         string   `json:"mediaRole,omitempty"` // "", "image", "gif", "live_photo", "video"
 	FromOrigin        bool     `json:"fromOrigin,omitempty"`

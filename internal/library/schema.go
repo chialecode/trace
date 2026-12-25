@@ -22,17 +22,17 @@ const CurrentCacheStandardVersion = 2
 // Per-site cache standard baseline versions recorded on item.json manifests
 // without bumping item.json (v1), library.db (v2), or cache-queue.json (v3) (DEC-096).
 const (
-	// BilibiliVideoStandardVersion = 4 builds on v3 (chapters/view_points,
+	// BilibiliVideoStandardVersion = 5 builds on v3 (chapters/view_points,
 	// full P1..PN extras/AI-subtitle tracking, RemotePartCount) and adds
 	// @-stripped/magic-sniffed cover upgrades, unified video quality caps,
 	// and defragmented verified Hi-Res/Dolby audio sidecar .m4a files.
-	BilibiliVideoStandardVersion = 4
-	// BilibiliDynamicStandardVersion = 4 builds on v3 (forward orig.json,
+	BilibiliVideoStandardVersion = 5
+	// BilibiliDynamicStandardVersion = 5 builds on v3 (forward orig.json,
 	// path-aligned live motion photos, linked video checks, AssetIDs, legacy
 	// inline link cleanup) and adds @-stripped/magic-sniffed dynamic image
 	// upgrades, rich_text_nodes[].pics, MAJOR_TYPE_UGC_SEASON, and card covers.
-	BilibiliDynamicStandardVersion = 4
-	// DouyinCacheStandardVersion = 6 covers v3 (OriginalState anti-loop tracking,
+	BilibiliDynamicStandardVersion = 5
+	// DouyinCacheStandardVersion = 7 covers v3 (OriginalState anti-loop tracking,
 	// same-resolution higher-bitrate & mixed-note video upgrades, cover backfill,
 	// and AssetIDs/MediaID completion), v4 (.jpeg/.png & ImageX template image/cover
 	// upgrades over .webp/.heic, pixel-first resolution tier & Tier>HDR>FPS>Codec
@@ -46,7 +46,7 @@ const (
 	// videos upgrade to higher-resolution bit_rate[] streams while preserving
 	// equal-or-higher-resolution genuine originals, plus 64 KiB Range pre-probe
 	// before full OriginalURLs download).
-	DouyinCacheStandardVersion = 6
+	DouyinCacheStandardVersion = 7
 	// WeiboNoWMStandardVersion = 3 is the historical baseline that introduced
 	// dual-save watermark-free (/oslarge/) companion images (DEC-078/DEC-079).
 	WeiboNoWMStandardVersion = 3
@@ -54,7 +54,7 @@ const (
 	// companion evaluation from CacheStandardVersion (item.json stays v1).
 	WeiboNoWMStatePending = "pending"
 	WeiboNoWMStateChecked = "checked"
-	// WeiboCacheStandardVersion = 6 covers v3 (/oslarge/ companions + legacy link
+	// WeiboCacheStandardVersion = 7 covers v3 (/oslarge/ companions + legacy link
 	// cleanup), v4 (DEC-094 editHistory backfill, EditCount sync, structured
 	// Links/Origin.Links, uniform stamping), v5 (top-stream-only video mirror
 	// contract, HDR/FPS/bitrate/component video selection, full-res static/card
@@ -64,8 +64,8 @@ const (
 	// video cover quality backfill, LegacyFallback /tv/api/component probing,
 	// probed MP4 FPS/bitrate/codec & HDR/DynamicRange persistence with anti-loop
 	// checked ceilings).
-	WeiboCacheStandardVersion = 6
-	// XCacheStandardVersion = 5 builds on v3 (DEC-093 CardKindArticle -> ItemArticle,
+	WeiboCacheStandardVersion = 7
+	// XCacheStandardVersion = 6 builds on v3 (DEC-093 CardKindArticle -> ItemArticle,
 	// DEC-091 metadata backfill, note_tweet expansion, SelfThreadID threads) and v4
 	// (Issue #215 mirror-safe top-variant MP4s, bitrate-less resolution sort, real
 	// video codec parsing, video-s.twimg.com host support, _original card covers,
@@ -76,7 +76,7 @@ const (
 	// (without video-dim pollution on covers), post-download video pixel non-downgrade
 	// guards (preserving X nominal bitrate semantics), mixed-post nil VideoInfo &
 	// zero-bitrate video upgrade parity, and dimensionless-variant sort hardening.
-	XCacheStandardVersion = 5
+	XCacheStandardVersion = 6
 )
 
 // SiteCacheStandardVersion returns the active cache completeness and metadata

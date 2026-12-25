@@ -407,6 +407,8 @@ func (b *Backend) runBackgroundStartupSelfHeal(ctx context.Context, releaseSwapG
 		return
 	}
 
+	b.seedStandardBackfill(ctx, nonLiveItems)
+
 	// Phase 2A.5: verify existing ".trace-conflict-stage-*" snapshots, upgrade
 	// legacy pending conflicts for paced pre-caching, and sweep orphan stage dirs.
 	b.reconcileConflictStagesStartup(ctx, nonLiveItems)

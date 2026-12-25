@@ -250,7 +250,7 @@ func (b *Backend) SkipBackfillAuthor(id, itemKey, authorUID string) (int, error)
 	}
 	m := b.queue
 	m.mu.Lock()
-	result, count, err := m.skipAuthorLocked(id, itemKey, keys)
+	result, count, err := m.skipAuthorLocked(id, itemKey, keys, candidates)
 	m.mu.Unlock()
 	if err == nil {
 		m.notifyState(result)
@@ -259,7 +259,7 @@ func (b *Backend) SkipBackfillAuthor(id, itemKey, authorUID string) (int, error)
 	return count, err
 }
 
-func (m *cacheQueueManager) skipAuthorLocked(id, itemKey string, keys map[string]bool) (cacheQueueRecord, int, error) {
+func (m *cacheQueueManager) skipAuthorLocked(id, itemKey string, keys map[string]bool, candidates []library.ItemMetadata) (cacheQueueRecord, int, error) {
 	var entry *cacheQueueEntry
 	for _, e := range m.tasks {
 		if e.rec.ID == id {
@@ -314,10 +314,20 @@ func (m *cacheQueueManager) skipAuthorLocked(id, itemKey string, keys map[string
 		}
 	}
 	if task.ReviewingDeferred() && len(rec.BackfillIssues) == 0 {
-		rec.Status = CacheQueueCompleted
 		rec.PauseReason = ""
 		rec.StopReason = ""
-		clearBackfillCompletionRecordLocked(entry)
+		// A standard upgrade releases previously processed authors while retaining
+		// deferred items. The last deferred author need not be the last candidate.
+		pending := slices.ContainsFunc(candidates, func(item library.ItemMetadata) bool {
+			return !processed[item.ItemKey] && !keys[item.ItemKey]
+		})
+		if pending {
+			rec.Status = CacheQueueQueued
+			rec.BackfillConsecRiskStops = 0
+		} else {
+			rec.Status = CacheQueueCompleted
+			clearBackfillCompletionRecordLocked(entry)
+		}
 	}
 	if err := m.saveLocked(); err != nil {
 		entry.rec = prev

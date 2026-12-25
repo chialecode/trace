@@ -927,6 +927,11 @@ func (a *App) renderTaskCard(c *ui.Context, card taskCard, queuedPos, queuedTota
 							if AccentPillButton(c, label, "重试任务："+task.TaskID).Clicked() {
 								a.retryTask(task.TaskID)
 							}
+							if task.CanKeepAudioTail() && OutlinePillButton(c, "仍缓存（末段仅音频）", "保留完整音频和较短画面："+task.TaskID).Clicked() {
+								a.clearTaskInlineConfirms()
+								_, err := a.backend.RetryWithAudioTail(task.TaskID)
+								a.finishTaskAction(err)
+							}
 						default:
 							if task.Status == "running" || task.Status == "queued" {
 								if OutlinePillButton(c, "暂停", "暂停任务："+task.TaskID).Clicked() {

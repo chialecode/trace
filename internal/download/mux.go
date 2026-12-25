@@ -36,7 +36,8 @@ type MuxTrackSummary struct {
 	MaxTrackDiffSec    float64  `json:"maxTrackDiffSec"`
 	SourceVideoDurSec  float64  `json:"-"`
 	SourceAudioDurSec  float64  `json:"-"`
-	ShortAudioVerified bool     `json:"-"`
+	keptAudioTail      bool
+	ShortAudioVerified bool `json:"-"`
 }
 
 // MuxDASHFiles remuxes a Bilibili DASH video .m4s file and an optional audio .m4s file

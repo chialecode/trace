@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"os"
 	"path"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -866,6 +867,8 @@ func (m *Manager) executeXPostTask(
 				}
 				return nil, nil
 			})
+			opts := XImageSlotUpgradeOptions(prev.CacheStandardVersion, imgCandidates, false)
+			opts.XOriginalSize = page.OriginalSize
 			imgMedia, imgErr := sess.StageOrUpgradeImageSlot(ctx, workImageSlotRequest{
 				Site:            site.X,
 				Role:            "image",
@@ -880,7 +883,7 @@ func (m *Manager) executeXPostTask(
 				PlannedH:        page.Height,
 				Transport:       plan.Transport,
 				RefreshURLs:     refreshImg,
-				UpgradeOpts:     XImageSlotUpgradeOptions(prev.CacheStandardVersion, imgCandidates, false),
+				UpgradeOpts:     opts,
 				DecodeLocalDims: true,
 			})
 			if imgErr != nil {
@@ -2399,89 +2402,15 @@ func isXPageHLSOnly(page PlannedNotePage) bool {
 		strings.EqualFold(strings.TrimSpace(page.QualityName), "hls_only")
 }
 
-// buildXImageCandidateURLs normalizes pbs.twimg.com/media/ URLs to ?format=<ext>&name=orig
-// (per x.md §5.4 #1). Recompressed ?name=large copies are never used as fallbacks.
-// Non-media or non-allowlisted URLs pass through unchanged for host allowlist enforcement.
+// Always try originals first. The download path separately checks whether a
+// missing original has a display variant with the exact same pixel dimensions.
 func buildXImageCandidateURLs(rawURLs []string) []string {
-	var primaries []string
-	seen := make(map[string]bool, len(rawURLs))
-	addPrimary := func(s string) {
-		if s != "" && !seen[s] {
-			seen[s] = true
-			primaries = append(primaries, s)
-		}
-	}
+	var out []string
 	for _, raw := range rawURLs {
-		trimmed := strings.TrimSpace(raw)
-		if trimmed == "" {
-			continue
+		orig, _ := site.XPhotoURLs(strings.TrimSpace(raw), false)
+		if orig != "" && !slices.Contains(out, orig) {
+			out = append(out, orig)
 		}
-		origURL, _, normalized := normalizeXMediaImageOrigAndLarge(trimmed)
-		if normalized {
-			// Originals only: never fall back to the recompressed name=large copy.
-			addPrimary(origURL)
-		} else {
-			addPrimary(trimmed)
-		}
-	}
-	return primaries
-}
-
-func normalizeXMediaImageOrigAndLarge(raw string) (origURL, largeURL string, normalized bool) {
-	u, err := url.Parse(raw)
-	if err != nil || !strings.EqualFold(u.Scheme, "https") || u.User != nil {
-		return raw, "", false
-	}
-	if !strings.EqualFold(u.Hostname(), "pbs.twimg.com") || !strings.HasPrefix(u.Path, "/media/") {
-		return raw, "", false
-	}
-
-	p := u.Path
-	// Strip legacy Twitter colon size suffix (e.g. /media/ID.jpg:large).
-	if slash := strings.LastIndexByte(p, '/'); slash >= 0 {
-		if colon := strings.IndexByte(p[slash+1:], ':'); colon >= 0 {
-			p = p[:slash+1+colon]
-		}
-	}
-
-	q := u.Query()
-	ext := strings.ToLower(path.Ext(p))
-	switch ext {
-	case ".jpg", ".jpeg", ".png", ".webp":
-		p = strings.TrimSuffix(p, ext)
-		fmtVal := strings.TrimPrefix(ext, ".")
-		if fmtVal == "jpeg" {
-			fmtVal = "jpg"
-		}
-		if strings.TrimSpace(q.Get("format")) == "" {
-			q.Set("format", fmtVal)
-		}
-	}
-	if strings.EqualFold(strings.TrimSpace(q.Get("format")), "jpeg") {
-		q.Set("format", "jpg")
-	}
-
-	origU := *u
-	origU.Path = p
-	origQ := cloneValues(q)
-	origQ.Set("name", "orig")
-	origU.RawQuery = origQ.Encode()
-	origU.Fragment = ""
-
-	largeU := *u
-	largeU.Path = p
-	largeQ := cloneValues(q)
-	largeQ.Set("name", "large")
-	largeU.RawQuery = largeQ.Encode()
-	largeU.Fragment = ""
-
-	return origU.String(), largeU.String(), true
-}
-
-func cloneValues(in url.Values) url.Values {
-	out := make(url.Values, len(in))
-	for k, v := range in {
-		out[k] = append([]string(nil), v...)
 	}
 	return out
 }

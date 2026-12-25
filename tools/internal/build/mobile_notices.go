@@ -52,42 +52,42 @@ type mobileNativeGradleNotice struct {
 var expectedMobileNativeGradleCoords = []mobileNativeGradleNotice{
 	{
 		GroupArtifact: "androidx.camera:camera-core",
-		Version:       "1.6.2",
+		Version:       "1.7.0",
 		Component:     "AndroidX CameraX Core (includes JNI libyuv)",
 		Upstream:      "https://developer.android.com/jetpack/androidx/releases/camera",
 		License:       "Apache-2.0 (bundled libyuv: BSD-3-Clause)",
 	},
 	{
 		GroupArtifact: "androidx.camera:camera-camera2",
-		Version:       "1.6.2",
+		Version:       "1.7.0",
 		Component:     "AndroidX CameraX Camera2",
 		Upstream:      "https://developer.android.com/jetpack/androidx/releases/camera",
 		License:       "Apache-2.0",
 	},
 	{
 		GroupArtifact: "androidx.camera:camera-lifecycle",
-		Version:       "1.6.2",
+		Version:       "1.7.0",
 		Component:     "AndroidX CameraX Lifecycle",
 		Upstream:      "https://developer.android.com/jetpack/androidx/releases/camera",
 		License:       "Apache-2.0",
 	},
 	{
 		GroupArtifact: "androidx.camera:camera-view",
-		Version:       "1.6.2",
+		Version:       "1.7.0",
 		Component:     "AndroidX CameraX View",
 		Upstream:      "https://developer.android.com/jetpack/androidx/releases/camera",
 		License:       "Apache-2.0",
 	},
 	{
 		GroupArtifact: "androidx.core:core",
-		Version:       "1.16.0",
+		Version:       "1.18.0",
 		Component:     "AndroidX Core (FileProvider & PackageInfoCompat)",
 		Upstream:      "https://developer.android.com/jetpack/androidx/releases/core",
 		License:       "Apache-2.0",
 	},
 	{
 		GroupArtifact: "com.google.zxing:core",
-		Version:       "3.5.4",
+		Version:       "3.6.0",
 		Component:     "ZXing Core",
 		Upstream:      "https://github.com/zxing/zxing",
 		License:       "Apache-2.0",
@@ -294,13 +294,13 @@ func writeMobileAndroidNotices(b *strings.Builder, hostCoords []gradleCoord) {
 	}
 
 	b.WriteString("------------------------------------------------------------------------\n")
-	b.WriteString("Component: libyuv (bundled in androidx.camera:camera-core:1.6.2 libimage_processing_util_jni.so)\n")
+	b.WriteString("Component: libyuv (bundled in androidx.camera:camera-core:1.7.0 libimage_processing_util_jni.so)\n")
 	b.WriteString("------------------------------------------------------------------------\n")
 	b.WriteString("[LICENSE (BSD-3-Clause)]\n")
 	b.WriteString(strings.TrimSpace(libyuvBSD3License) + "\n\n")
 
 	b.WriteString("------------------------------------------------------------------------\n")
-	b.WriteString("Component: ZXing Core (com.google.zxing:core:3.5.4)\n")
+	b.WriteString("Component: ZXing Core (com.google.zxing:core:3.6.0)\n")
 	b.WriteString("------------------------------------------------------------------------\n")
 	b.WriteString("Copyright (C) 2010 ZXing authors (https://github.com/zxing/zxing)\n")
 	b.WriteString("Licensed under the Apache License, Version 2.0 (reproduced below).\n\n")

@@ -165,6 +165,21 @@ func (m *cacheQueueManager) Start(ctx context.Context) {
 			if e.rec.Site != string(sid) || !isUnfinishedQueueStatus(e.rec.Status) {
 				continue
 			}
+			if (isSiteBackfillRecord(e.rec) || isWeiboBackfillRecord(e.rec)) && e.rec.BackfillStandard < library.SiteCacheStandardVersion(e.rec.Site, "dynamic") {
+				// Keep active downloads, manual pauses and deferred items. The previous
+				// standard's processed keys and timeline cursor cannot exclude new work.
+				e.rec.BackfillStandard = library.SiteCacheStandardVersion(e.rec.Site, "dynamic")
+				e.rec.BackfillFull = true
+				e.rec.ProcessedKeys = nil
+				clear(e.rt.seenKeys)
+				e.rec.BackfillSubUIDs = nil
+				e.rec.BackfillSubCursor = ""
+				e.rec.BackfillSubIndex = 0
+				e.rec.BackfillPhase = ""
+				e.rec.CachedCount, e.rec.SkippedCount, e.rec.BackfillTotal = 0, 0, 0
+				e.rec.RecentItems = nil
+				changed = true
+			}
 			if e.rec.Status == CacheQueuePaused && isStickyQueuePauseReason(e.rec.PauseReason) {
 				continue
 			}
@@ -976,6 +991,7 @@ const (
 )
 
 type activeDownloadSummary struct {
+	partial                       bool
 	stillRunning                  bool
 	hasActiveExecution            bool
 	queuedDLIDs                   []string
@@ -1025,6 +1041,8 @@ func (m *cacheQueueManager) inspectActiveDownloads(activeIDs []string, activeIte
 		case "completed":
 			// Part succeeded.
 		case "partial":
+			summary.partial = true
+			summary.terminalDegradedOrUnavailable = summary.terminalDegradedOrUnavailable || isRemoteDegradedOrUnavailableTaskErrorKind(t.ErrorKind)
 			if m.b != nil && m.b.lib != nil {
 				checkKey := firstNonEmpty(t.ItemKey, activeItemKey)
 				if _, exists, lErr := m.b.lib.GetItem(checkKey); lErr != nil || !exists {
@@ -1062,7 +1080,7 @@ func (m *cacheQueueManager) inspectActiveDownloads(activeIDs []string, activeIte
 				summary.recordPause(activePauseAuth, "auth_required", "")
 			} else if isBackoffOrQuotaKind(t.ErrorKind) {
 				summary.recordPause(activePauseBackoff, t.ErrorKind, "")
-			} else if isRemoteDegradedOrUnavailableTaskErrorKind(t.ErrorKind) {
+			} else if isRemoteDegradedOrUnavailableTaskErrorKind(t.ErrorKind) || t.CanKeepAudioTail() {
 				summary.terminalDegradedOrUnavailable = true
 			}
 		}
@@ -1272,6 +1290,12 @@ func (m *cacheQueueManager) reconcileActiveDownloads(
 	}
 	if ctx.Err() != nil {
 		return true
+	}
+	if isSiteBackfillRecord(recSnapshot) || isWeiboBackfillRecord(recSnapshot) {
+		summary.allSucceeded = summary.allSucceeded && !summary.partial && !silentDismissedAny
+		if !summary.allSucceeded {
+			m.b.settleBackfill(ctx, activeItemKey, summary.terminalDegradedOrUnavailable)
+		}
 	}
 	phaseBStrat.OnPhaseBFinished(m.b, recSnapshot, queuePhaseBResult{
 		itemKey:                       activeItemKey,

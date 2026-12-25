@@ -774,7 +774,8 @@ func (j *creatorListJob) scanAndEnqueuePageLocked(ctx context.Context, env *queu
 		handledCached := false
 		if cand.inspectCached != nil && m.b != nil && m.b.profile != ProfileRemote && m.b.lib != nil {
 			if localMeta, exists := lookupQueueExistingItem(m.b, cand.key); exists {
-				if localMeta.IsArchivedSnapshot() || library.IsAutoRecheckSkipped(localMeta) {
+				if localMeta.IsArchivedSnapshot() || library.IsAutoRecheckSkipped(localMeta) ||
+					entry.rec.Origin == QueueOriginFullCache && library.NeedsCompletion(localMeta) && backfillCoolingDown(localMeta, m.clock.Now()) {
 					markSkipped(cand.key)
 					continue
 				}

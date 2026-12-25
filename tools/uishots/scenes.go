@@ -3794,6 +3794,18 @@ func buildCoreScenes(env *fixtureEnv, app *ui.App, clickAt1280 func(labels ...st
 			},
 		},
 		{
+			Name: "tasks-audio-tail",
+			Setup: func() {
+				app.Tasks = []download.Task{{TaskID: "task_demo_tail", Site: "bilibili", Kind: "video", Status: "failed",
+					Title: "分段视频 · 画面提前结束", ErrorKind: "schema_changed",
+					ErrorMessage: "DASH 音视频源流时长不一致，音频长于视频",
+				}}
+				app.OpenTasksConflicts()
+				app.TasksAttentionTab = ui.TasksAttentionTabDownloads
+				app.ExpandedTaskID = ""
+			},
+			RequiredLabels: []string{"重试任务：task_demo_tail", "保留完整音频和较短画面：task_demo_tail"},
+		}, {
 			Name: "tasks-conflicts",
 			Setup: func() {
 				seedRecentAndLive()

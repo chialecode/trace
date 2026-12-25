@@ -85,14 +85,7 @@ func TestDouyinPlanner4KOriginalCapAndUnifiedStreamRanking(t *testing.T) {
 	}
 	detail.Video = &detail.AvailableStreams[2]
 
-	loc := testLocations(t)
-	b, err := NewBackend(Options{
-		Locations:        loc,
-		Desktop:          NewMockDesktop(),
-		DisableBgWorkers: true,
-	})
-	testutil.NoError(t, err)
-	defer func() { _ = b.Close() }()
+	b := newBackfillTestBackend(t)
 	ctx := context.Background()
 
 	// 1. VideoQuality == "best" enables OriginalURLs and picks HDR over 60fps SDR over 30fps AVC.
@@ -170,18 +163,11 @@ func TestDouyinPlanner4KOriginalCapAndUnifiedStreamRanking(t *testing.T) {
 
 func TestDouyinBackfillV4OfflineScanInspectAndTier0AntiLoop(t *testing.T) {
 	t.Parallel()
-	if library.DouyinCacheStandardVersion != 6 {
-		t.Fatalf("DouyinCacheStandardVersion = %d, want 6", library.DouyinCacheStandardVersion)
+	if library.DouyinCacheStandardVersion != 7 {
+		t.Fatalf("DouyinCacheStandardVersion = %d, want 7", library.DouyinCacheStandardVersion)
 	}
 
-	loc := testLocations(t)
-	b, err := NewBackend(Options{
-		Locations:        loc,
-		Desktop:          NewMockDesktop(),
-		DisableBgWorkers: true,
-	})
-	testutil.NoError(t, err)
-	defer func() { _ = b.Close() }()
+	b := newBackfillTestBackend(t)
 
 	const secUID = "MS4wLjABAAAA_SYNTH_DY_BF_V4_01"
 	webp32 := synthVP8LWebPBytes(32, 32)
@@ -376,6 +362,34 @@ func TestDouyinBackfillV4OfflineScanInspectAndTier0AntiLoop(t *testing.T) {
 	}
 }
 
+func newDouyinBackfillBackend(t *testing.T, clock *fakeQueueClock, baseURL string) *Backend {
+	t.Helper()
+	loc := testLocations(t)
+	b, err := NewBackend(Options{
+		Locations:        loc,
+		Desktop:          NewMockDesktop(),
+		DisableBgWorkers: true,
+		CacheQueueClock:  clock,
+		CacheQueueRand:   func(int) int { return 0 },
+		DouyinOpts: douyin.ClientOptions{
+			Endpoints: douyin.Endpoints{
+				ProfileSelf:  baseURL + "/aweme/v1/web/user/profile/self/",
+				ProfileOther: baseURL + "/aweme/v1/web/user/profile/other/",
+				AwemeDetail:  baseURL + "/aweme/v1/web/aweme/detail/",
+				AwemePost:    baseURL + "/aweme/v1/web/aweme/post/",
+				PlayOriginal: baseURL + "/aweme/v1/play/",
+			},
+			MinInterval: -1, JitterMax: -1, AllowLocalhost: true,
+		},
+	})
+	testutil.NoError(t, err)
+	t.Cleanup(func() { b.Close() })
+	testutil.NoError(t, b.dl.Start(t.Context()))
+	_, err = b.LoginWithCookie(t.Context(), "douyin", "sessionid=synth_dy_e2e; ttwid=ttwid_e2e", "")
+	testutil.NoError(t, err)
+	return b
+}
+
 func TestDouyinBackfillV4EndToEndWebPNoteUpgradesToJPEGAndStops(t *testing.T) {
 	t.Parallel()
 	clock := newFakeQueueClock(time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC))
@@ -420,33 +434,7 @@ func TestDouyinBackfillV4EndToEndWebPNoteUpgradesToJPEGAndStops(t *testing.T) {
 	}))
 	defer dySrv.Close()
 
-	loc := testLocations(t)
-	b, err := NewBackend(Options{
-		Locations:        loc,
-		Desktop:          NewMockDesktop(),
-		DisableBgWorkers: true,
-		CacheQueueClock:  clock,
-		CacheQueueRand:   func(int) int { return 0 },
-		DouyinOpts: douyin.ClientOptions{
-			Endpoints: douyin.Endpoints{
-				ProfileSelf:  dySrv.URL + "/aweme/v1/web/user/profile/self/",
-				ProfileOther: dySrv.URL + "/aweme/v1/web/user/profile/other/",
-				AwemeDetail:  dySrv.URL + "/aweme/v1/web/aweme/detail/",
-				AwemePost:    dySrv.URL + "/aweme/v1/web/aweme/post/",
-			},
-			MinInterval: -1, JitterMax: -1, AllowLocalhost: true,
-		},
-	})
-	testutil.NoError(t, err)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer func() {
-		cancel()
-		_ = b.Close()
-	}()
-	testutil.NoError(t, b.dl.Start(ctx))
-	if _, err := b.LoginWithCookie(ctx, "douyin", "sessionid=synth_dy_e2e; ttwid=ttwid_e2e", ""); err != nil {
-		t.Fatal(err)
-	}
+	b := newDouyinBackfillBackend(t, clock, dySrv.URL)
 
 	// Seed a historical v3 Douyin image note with images/01.webp and cover.webp.
 	itemDir := filepath.Join(b.lib.CacheDir(), "douyin", site.DouyinAuthorDir(secUID), "works", awemeID)
@@ -471,8 +459,8 @@ func TestDouyinBackfillV4EndToEndWebPNoteUpgradesToJPEGAndStops(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	b.queue.Start(ctx)
-	tasks, err := b.StartBackfill(ctx)
+	b.queue.Start(t.Context())
+	tasks, err := b.StartBackfill(t.Context())
 	if err != nil || len(tasks) != 1 || tasks[0].Site != "douyin" {
 		t.Fatalf("StartBackfill = %+v, err=%v; want 1 douyin task", tasks, err)
 	}
@@ -502,10 +490,7 @@ func TestDouyinBackfillV4EndToEndWebPNoteUpgradesToJPEGAndStops(t *testing.T) {
 
 func TestDouyinMixedNoteVideoSmallerCoverAtV4AntiLoopAndWidescreenCompare(t *testing.T) {
 	t.Parallel()
-	loc := testLocations(t)
-	b, err := NewBackend(Options{Locations: loc, Desktop: NewMockDesktop(), DisableBgWorkers: true})
-	testutil.NoError(t, err)
-	defer func() { _ = b.Close() }()
+	b := newBackfillTestBackend(t)
 
 	const secUID = "MS4wLjABAAAA_SYNTH_DY_MIX_COVER01"
 	const awemeID = "7630000000000000955"
@@ -700,33 +685,7 @@ func TestDouyinBackfillV5LivePhotoLyingDimsUpgradeDowngradeGuardAndTier0Sync(t *
 	}))
 	defer dySrv.Close()
 
-	loc := testLocations(t)
-	b, err := NewBackend(Options{
-		Locations:        loc,
-		Desktop:          NewMockDesktop(),
-		DisableBgWorkers: true,
-		CacheQueueClock:  clock,
-		CacheQueueRand:   func(int) int { return 0 },
-		DouyinOpts: douyin.ClientOptions{
-			Endpoints: douyin.Endpoints{
-				ProfileSelf:  dySrv.URL + "/aweme/v1/web/user/profile/self/",
-				ProfileOther: dySrv.URL + "/aweme/v1/web/user/profile/other/",
-				AwemeDetail:  dySrv.URL + "/aweme/v1/web/aweme/detail/",
-				AwemePost:    dySrv.URL + "/aweme/v1/web/aweme/post/",
-			},
-			MinInterval: -1, JitterMax: -1, AllowLocalhost: true,
-		},
-	})
-	testutil.NoError(t, err)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer func() {
-		cancel()
-		_ = b.Close()
-	}()
-	testutil.NoError(t, b.dl.Start(ctx))
-	if _, err := b.LoginWithCookie(ctx, "douyin", "sessionid=synth_dy_e2e_v5; ttwid=ttwid_e2e_v5", ""); err != nil {
-		t.Fatal(err)
-	}
+	b := newDouyinBackfillBackend(t, clock, dySrv.URL)
 
 	seedV4LivePhoto := func(awemeID, desc, imgRel string, imgBytes []byte) string {
 		t.Helper()
@@ -770,34 +729,12 @@ func TestDouyinBackfillV5LivePhotoLyingDimsUpgradeDowngradeGuardAndTier0Sync(t *
 		t.Fatalf("scanSiteBackfillCandidates(douyin) = %d items (err=%v), want 3", len(cands), err)
 	}
 
-	b.queue.Start(ctx)
-	tasks, err := b.StartBackfill(ctx)
+	b.queue.Start(t.Context())
+	tasks, err := b.StartBackfill(t.Context())
 	if err != nil || len(tasks) != 1 || tasks[0].Site != "douyin" {
 		t.Fatalf("StartBackfill = %+v, err=%v; want 1 douyin task", tasks, err)
 	}
-	// Advance fake clock until the single douyin site_backfill queue completes all 3 items.
-	deadline := time.Now().Add(15 * time.Second)
-	for time.Now().Before(deadline) {
-		var done bool
-		for _, qt := range b.ListCacheQueue() {
-			if qt.ID == tasks[0].ID && qt.Status == CacheQueueCompleted {
-				done = true
-				break
-			}
-		}
-		if done {
-			break
-		}
-		if clock.ActiveTimerCount() > 0 {
-			dur, _ := clock.WaitForPendingTimer(t, 2*time.Second)
-			clock.Advance(dur)
-		} else {
-			time.Sleep(15 * time.Millisecond)
-		}
-	}
-	waitQueuePredicate(t, b, tasks[0].ID, "douyin v5 backfill completed", func(qt CacheQueueTask) bool {
-		return qt.Status == CacheQueueCompleted
-	})
+	waitBackfillCompleteWithFakeClock(t, b, clock, tasks[0].ID, "douyin v5 backfill completed")
 
 	// 1. Upgraded Live Photo: .webp -> .jpg, true 128x224 in Media & NotePages, v5, old .webp removed.
 	gotUpg, ok, err := b.GetLibraryItem("douyin:dynamic:" + idUpgrade)
@@ -1095,34 +1032,7 @@ func TestDouyinBackfillV6LowerResOriginalUpgradesAndGenuine4KPreserved(t *testin
 	}))
 	defer dySrv.Close()
 
-	loc := testLocations(t)
-	b, err := NewBackend(Options{
-		Locations:        loc,
-		Desktop:          NewMockDesktop(),
-		DisableBgWorkers: true,
-		CacheQueueClock:  clock,
-		CacheQueueRand:   func(int) int { return 0 },
-		DouyinOpts: douyin.ClientOptions{
-			Endpoints: douyin.Endpoints{
-				ProfileSelf:  dySrv.URL + "/aweme/v1/web/user/profile/self/",
-				ProfileOther: dySrv.URL + "/aweme/v1/web/user/profile/other/",
-				AwemeDetail:  dySrv.URL + "/aweme/v1/web/aweme/detail/",
-				AwemePost:    dySrv.URL + "/aweme/v1/web/aweme/post/",
-				PlayOriginal: dySrv.URL + "/aweme/v1/play/",
-			},
-			MinInterval: -1, JitterMax: -1, AllowLocalhost: true,
-		},
-	})
-	testutil.NoError(t, err)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer func() {
-		cancel()
-		_ = b.Close()
-	}()
-	testutil.NoError(t, b.dl.Start(ctx))
-	if _, err := b.LoginWithCookie(ctx, "douyin", "sessionid=synth_dy_e2e_v6; ttwid=ttwid_e2e_v6", ""); err != nil {
-		t.Fatal(err)
-	}
+	b := newDouyinBackfillBackend(t, clock, dySrv.URL)
 
 	// Seed 1: Historical unversioned (v=0) 720x1280 "original" single video (reproducing trapped pre-#223 cache).
 	dirLow := filepath.Join(b.lib.CacheDir(), "douyin", site.DouyinAuthorDir(secUID), "works", idLowOrig)
@@ -1238,33 +1148,12 @@ func TestDouyinBackfillV6LowerResOriginalUpgradesAndGenuine4KPreserved(t *testin
 		t.Fatalf("scanSiteBackfillCandidates(douyin) = %d (err=%v), want 3", len(cands), err)
 	}
 
-	b.queue.Start(ctx)
-	tasks, err := b.StartBackfill(ctx)
+	b.queue.Start(t.Context())
+	tasks, err := b.StartBackfill(t.Context())
 	if err != nil || len(tasks) != 1 || tasks[0].Site != "douyin" {
 		t.Fatalf("StartBackfill = %+v, err=%v; want 1 douyin task", tasks, err)
 	}
-	deadline := time.Now().Add(15 * time.Second)
-	for time.Now().Before(deadline) {
-		var done bool
-		for _, qt := range b.ListCacheQueue() {
-			if qt.ID == tasks[0].ID && qt.Status == CacheQueueCompleted {
-				done = true
-				break
-			}
-		}
-		if done {
-			break
-		}
-		if clock.ActiveTimerCount() > 0 {
-			dur, _ := clock.WaitForPendingTimer(t, 2*time.Second)
-			clock.Advance(dur)
-		} else {
-			time.Sleep(15 * time.Millisecond)
-		}
-	}
-	waitQueuePredicate(t, b, tasks[0].ID, "douyin v6 backfill completed", func(qt CacheQueueTask) bool {
-		return qt.Status == CacheQueueCompleted
-	})
+	waitBackfillCompleteWithFakeClock(t, b, clock, tasks[0].ID, "douyin v6 backfill completed")
 
 	// 1. Single video upgraded from 720P "original" to 1080x1920 normal_1080_0 + OriginalState="unavailable" + v6,
 	//    and regressed OriginalURLs aborted after ONLY 1x 64 KiB Range pre-probe!
@@ -1272,10 +1161,10 @@ func TestDouyinBackfillV6LowerResOriginalUpgradesAndGenuine4KPreserved(t *testin
 	if err != nil || !ok || gotLow.DouyinVideo == nil {
 		t.Fatalf("GetLibraryItem(lowOrig): ok=%v err=%v", ok, err)
 	}
-	if gotLow.Version != 1 || gotLow.CacheStandardVersion != 6 ||
+	if gotLow.Version != 1 || gotLow.CacheStandardVersion != library.DouyinCacheStandardVersion ||
 		gotLow.DouyinVideo.Gear != "normal_1080_0" || gotLow.DouyinVideo.Width != 1080 || gotLow.DouyinVideo.Height != 1920 ||
 		gotLow.DouyinVideo.OriginalState != "unavailable" {
-		t.Fatalf("expected upgraded 1080x1920 + OriginalState=unavailable + v6, got ver=%d std=%d video=%+v", gotLow.Version, gotLow.CacheStandardVersion, gotLow.DouyinVideo)
+		t.Fatalf("expected upgraded 1080x1920 + OriginalState=unavailable + current standard, got ver=%d std=%d video=%+v", gotLow.Version, gotLow.CacheStandardVersion, gotLow.DouyinVideo)
 	}
 	mu.Lock()
 	lowOrigReqs := append([]string(nil), origRanges["v0200fg10000v6low001"]...)
@@ -1293,8 +1182,8 @@ func TestDouyinBackfillV6LowerResOriginalUpgradesAndGenuine4KPreserved(t *testin
 		t.Fatalf("GetLibraryItem(noteOrig): ok=%v err=%v pages=%+v", ok, err, gotNote.NotePages)
 	}
 	nvi := gotNote.NotePages[0].VideoInfo
-	if gotNote.CacheStandardVersion != 6 || nvi.Gear != "normal_1080_0" || nvi.Width != 1080 || nvi.Height != 1920 || nvi.OriginalState != "unavailable" {
-		t.Fatalf("expected upgraded note video 1080x1920 + OriginalState=unavailable + v6, got std=%d vi=%+v", gotNote.CacheStandardVersion, nvi)
+	if gotNote.CacheStandardVersion != library.DouyinCacheStandardVersion || nvi.Gear != "normal_1080_0" || nvi.Width != 1080 || nvi.Height != 1920 || nvi.OriginalState != "unavailable" {
+		t.Fatalf("expected upgraded note video 1080x1920 + OriginalState=unavailable + current standard, got std=%d vi=%+v", gotNote.CacheStandardVersion, nvi)
 	}
 	if len(noteOrigReqs) != 1 || noteOrigReqs[0] != "bytes=0-65535" || noteOrigBytes != 65536 {
 		t.Fatalf("expected note-video regressed original aborted in 64 KiB pre-probe, got reqs=%v bytes=%d", noteOrigReqs, noteOrigBytes)
@@ -1305,7 +1194,7 @@ func TestDouyinBackfillV6LowerResOriginalUpgradesAndGenuine4KPreserved(t *testin
 	if err != nil || !ok || got4K.DouyinVideo == nil {
 		t.Fatalf("GetLibraryItem(4KOrig): ok=%v err=%v", ok, err)
 	}
-	if got4K.CacheStandardVersion != 6 || got4K.DouyinVideo.Gear != "original" || got4K.DouyinVideo.Width != 2160 || got4K.DouyinVideo.Height != 3840 {
+	if got4K.CacheStandardVersion != library.DouyinCacheStandardVersion || got4K.DouyinVideo.Gear != "original" || got4K.DouyinVideo.Width != 2160 || got4K.DouyinVideo.Height != 3840 {
 		t.Fatalf("expected genuine 4K original preserved at v6, got std=%d video=%+v", got4K.CacheStandardVersion, got4K.DouyinVideo)
 	}
 	if fourKVideoHits.Load() != 0 {

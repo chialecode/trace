@@ -259,6 +259,7 @@ type CacheService interface {
 	PauseTask(taskID string) (download.Task, error)
 	ResumeTask(taskID string) (download.Task, error)
 	RetryTask(taskID string) (download.Task, error)
+	RetryWithAudioTail(taskID string) (download.Task, error)
 	RetryAllTasks() (download.BatchRetryResult, error)
 	CancelTask(taskID string) (download.Task, error)
 	RemoveTask(taskID string) error

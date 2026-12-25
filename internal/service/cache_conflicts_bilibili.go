@@ -274,6 +274,47 @@ func (b *Backend) inspectBilibiliCachedDynamicDeferred(d bilibili.DynamicItem, m
 		return withPostInspect(cachedInspectDecision{action: inspectEnqueue})
 	}
 
+	// The dynamic and its linked video complete independently.
+	appendDynamicMetadataUpgrade := func() {
+		// Tier 0 lock-free metadata backfill: legacy inline links, AssetIDs, and
+		// BilibiliDynamicStandardVersion.
+		_, hasLegacyInline := cleanLegacyInlineLinksInItem(meta, nil)
+		needTier0 := hasLegacyInline ||
+			(len(meta.AssetIDs) == 0 && len(remoteAssets) > 0) ||
+			(meta.Status == "complete" && len(meta.Missing) == 0 && meta.CacheStandardVersion < library.BilibiliDynamicStandardVersion)
+		if needTier0 && b != nil && b.lib != nil && strings.TrimSpace(meta.ItemKey) != "" {
+			itemKeyCopy := meta.ItemKey
+			assetsCopy := append([]string(nil), remoteAssets...)
+			remoteLinks := extractSafeLinksFromDiffText(d.Text, "bilibili")
+			appendPostInspect(func() {
+				fresh, ok, gErr := b.lib.GetItem(itemKeyCopy)
+				if gErr != nil || !ok || strings.TrimSpace(fresh.ItemDir) == "" {
+					return
+				}
+				changed := false
+				if cleaned, hadLegacy := cleanLegacyInlineLinksInItem(fresh, remoteLinks); hadLegacy {
+					fresh = cleaned
+					changed = true
+				}
+				if len(fresh.AssetIDs) == 0 && len(assetsCopy) > 0 {
+					fresh.AssetIDs = assetsCopy
+					changed = true
+				}
+				if fresh.Status == "complete" && len(fresh.Missing) == 0 && fresh.CacheStandardVersion < library.BilibiliDynamicStandardVersion {
+					fresh.CacheStandardVersion = library.BilibiliDynamicStandardVersion
+					changed = true
+				}
+				if !changed {
+					return
+				}
+				if _, sErr := b.lib.SaveItemMetadataOnly(fresh.ItemDir, fresh); sErr == nil && b.events != nil {
+					b.events.PublishSite(EventLibraryChanged, string(site.Bilibili), itemKeyCopy)
+				}
+			})
+		}
+
+	}
+
 	// (b) Linked video completeness / BilibiliVideoStandardVersion check (DEC-096).
 	// Existing cached linked videos reuse probeBilibiliCachedVideo (0-PlayURL when at
 	// ceiling, stamps vidMeta.RecheckedAt on deleted/upower-locked videos for Gate C
@@ -303,25 +344,14 @@ func (b *Backend) inspectBilibiliCachedDynamicDeferred(d bilibili.DynamicItem, m
 				}
 				continue
 			}
-			if library.NeedsCompletion(vidMeta) {
-				vmCopy := vidMeta
-				probeVidMeta = &vmCopy
+			if needsStandardBackfill(vidMeta) && !library.IsAutoRecheckSkipped(vidMeta) && !backfillCoolingDown(vidMeta, now) {
+				probeVidMeta = &vidMeta
 				probeVidRef = v
 				break
 			}
-			if vidMeta.CacheStandardVersion < library.BilibiliVideoStandardVersion {
-				lastChecked := latestCheckedTime(vidMeta.RecheckedAt, vidMeta.UpgradeCheckedAt)
-				inCooldown := vidMeta.RecheckedStandardVersion >= library.BilibiliVideoStandardVersion &&
-					!lastChecked.IsZero() && now.Sub(lastChecked) < bilibiliRecheckCooldown
-				if !inCooldown {
-					vmCopy := vidMeta
-					probeVidMeta = &vmCopy
-					probeVidRef = v
-					break
-				}
-			}
 		}
 		if probeVidMeta != nil {
+			appendDynamicMetadataUpgrade()
 			vidMetaCopy := *probeVidMeta
 			vidBVID := strings.TrimSpace(probeVidRef.BVID)
 			vidTitle := firstNonEmpty(probeVidRef.Title, vidMetaCopy.Title, vidBVID)
@@ -332,10 +362,13 @@ func (b *Backend) inspectBilibiliCachedDynamicDeferred(d bilibili.DynamicItem, m
 			return withPostInspect(cachedInspectDecision{
 				action: inspectProbePaced,
 				enqueue: func(ctx context.Context) (queueEnqueued, error) {
-					return b.probeBilibiliCachedVideo(ctx, bilibili.UserVideoItem{
-						BVID:  vidBVID,
-						Title: vidTitle,
+					enq, err := b.probeBilibiliCachedVideo(ctx, bilibili.UserVideoItem{
+						BVID: vidBVID, Title: vidTitle,
 					}, vidMetaCopy, queueOrigin, forMid)
+					if err != nil {
+						enq.itemKey = vidMetaCopy.ItemKey
+					}
+					return enq, err
 				},
 			})
 		}
@@ -367,43 +400,7 @@ func (b *Backend) inspectBilibiliCachedDynamicDeferred(d bilibili.DynamicItem, m
 		}
 	}
 
-	// Tier 0 lock-free metadata backfill: legacy inline links, AssetIDs, and
-	// BilibiliDynamicStandardVersion.
-	_, hasLegacyInline := cleanLegacyInlineLinksInItem(meta, nil)
-	needTier0 := hasLegacyInline ||
-		(len(meta.AssetIDs) == 0 && len(remoteAssets) > 0) ||
-		(meta.Status == "complete" && len(meta.Missing) == 0 && meta.CacheStandardVersion < library.BilibiliDynamicStandardVersion)
-	if needTier0 && b != nil && b.lib != nil && strings.TrimSpace(meta.ItemKey) != "" {
-		itemKeyCopy := meta.ItemKey
-		assetsCopy := append([]string(nil), remoteAssets...)
-		remoteLinks := extractSafeLinksFromDiffText(d.Text, "bilibili")
-		appendPostInspect(func() {
-			fresh, ok, gErr := b.lib.GetItem(itemKeyCopy)
-			if gErr != nil || !ok || strings.TrimSpace(fresh.ItemDir) == "" {
-				return
-			}
-			changed := false
-			if cleaned, hadLegacy := cleanLegacyInlineLinksInItem(fresh, remoteLinks); hadLegacy {
-				fresh = cleaned
-				changed = true
-			}
-			if len(fresh.AssetIDs) == 0 && len(assetsCopy) > 0 {
-				fresh.AssetIDs = assetsCopy
-				changed = true
-			}
-			if fresh.Status == "complete" && len(fresh.Missing) == 0 && fresh.CacheStandardVersion < library.BilibiliDynamicStandardVersion {
-				fresh.CacheStandardVersion = library.BilibiliDynamicStandardVersion
-				changed = true
-			}
-			if !changed {
-				return
-			}
-			if _, sErr := b.lib.SaveItemMetadataOnly(fresh.ItemDir, fresh); sErr == nil && b.events != nil {
-				b.events.PublishSite(EventLibraryChanged, string(site.Bilibili), itemKeyCopy)
-			}
-		})
-	}
-
+	appendDynamicMetadataUpgrade()
 	return withPostInspect(cachedInspectDecision{action: inspectSkipNoOp})
 }
 
@@ -782,7 +779,11 @@ func (b *Backend) probeBilibiliCachedVideo(
 			isBlockedOrForbidden {
 			// (c) Remote deleted / unavailable / forbidden -> preserve local V1 untouched & arm Gate C cooldown;
 			// do not consume QualityRecheckedAt on forbidden/blocked responses.
-			stampRecheckedOnly(!isBlockedOrForbidden)
+			if queueOrigin == CacheQueueOriginBackfill && !isBlockedOrForbidden {
+				b.settleBackfill(probeCtx, itemKey, true)
+			} else {
+				stampRecheckedOnly(!isBlockedOrForbidden)
+			}
 			return queueEnqueued{itemKey: itemKey, probedNoTask: true, probeRejected: isBlockedOrForbidden}, nil
 		}
 		return queueEnqueued{}, err
@@ -1127,7 +1128,11 @@ func (b *Backend) probeBilibiliCachedVideo(
 				isBlockedOrForbidden {
 				// (c) Preview-only / restricted -> preserve V1 untouched & arm Gate C cooldown;
 				// do not consume QualityRecheckedAt on forbidden/blocked responses.
-				stampRecheckedOnly(!isBlockedOrForbidden)
+				if queueOrigin == CacheQueueOriginBackfill && !isBlockedOrForbidden {
+					b.settleBackfill(probeCtx, itemKey, true)
+				} else {
+					stampRecheckedOnly(!isBlockedOrForbidden)
+				}
 				return queueEnqueued{itemKey: itemKey, probedNoTask: true, probeRejected: isBlockedOrForbidden}, nil
 			}
 			return queueEnqueued{}, pErr

@@ -9,8 +9,8 @@ import (
 
 // TestMobileThirdPartyNotices verifies MobileThirdPartyNotices succeeds on the
 // live repository and emits verbatim attributions for Go stdlib, mobile Inter
-// font (OFL-1.1), every compiled Android Go module, AndroidX CameraX 1.6.2 +
-// bundled libyuv (BSD-3-Clause), com.google.zxing:core:3.5.4 (Apache-2.0 +
+// font (OFL-1.1), every compiled Android Go module, AndroidX CameraX 1.7.0 +
+// bundled libyuv (BSD-3-Clause), com.google.zxing:core:3.6.0 (Apache-2.0 +
 // NOTICE), MyGo Android host deps, and full Apache-2.0 license text.
 func TestMobileThirdPartyNotices(t *testing.T) {
 	root := filepath.Join("..", "..", "..")
@@ -34,12 +34,12 @@ func TestMobileThirdPartyNotices(t *testing.T) {
 		"Module: github.com/go-text/typesetting",
 		"Module: golang.org/x/image",
 		"Module: golang.org/x/text",
-		"androidx.camera:camera-core:1.6.2",
-		"androidx.camera:camera-camera2:1.6.2",
-		"androidx.camera:camera-lifecycle:1.6.2",
-		"androidx.camera:camera-view:1.6.2",
-		"androidx.core:core:1.16.0",
-		"com.google.zxing:core:3.5.4",
+		"androidx.camera:camera-core:1.7.0",
+		"androidx.camera:camera-camera2:1.7.0",
+		"androidx.camera:camera-lifecycle:1.7.0",
+		"androidx.camera:camera-view:1.7.0",
+		"androidx.core:core:1.18.0",
+		"com.google.zxing:core:3.6.0",
 		"androidx.core:core-ktx:",
 		"com.google.android.material:material:",
 		"org.jetbrains.kotlinx:kotlinx-coroutines-android:",

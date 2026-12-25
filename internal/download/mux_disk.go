@@ -230,6 +230,12 @@ func (f contextIO) Seek(offset int64, whence int) (int64, error) {
 // MuxDASHFilesContext keeps media on disk. Only sample tables and a fixed copy
 // buffer are in memory, including when input/output offsets require co64.
 func MuxDASHFilesContext(ctx context.Context, videoPath, audioPath, outPath string) (MuxTrackSummary, error) {
+	return muxDASH(ctx, videoPath, audioPath, outPath, 0)
+}
+
+// A positive page duration is provided only on a user-approved retry, after
+// checking alternate video streams. Each track must still match its source.
+func muxDASH(ctx context.Context, videoPath, audioPath, outPath string, audioTailPageDuration int) (MuxTrackSummary, error) {
 	video, err := readDiskTrack(ctx, videoPath, "vide", 1)
 	if err != nil {
 		return MuxTrackSummary{}, err
@@ -247,8 +253,9 @@ func MuxDASHFilesContext(ctx context.Context, videoPath, audioPath, outPath stri
 		defer audio.source.Close()
 		tracks = append(tracks, audio)
 		expect.hasAudio = true
-		// Audio longer than video beyond DEC-060 tolerance is never allowed.
-		if audio.actualSec > video.actualSec+durationTolerance(audio.actualSec) {
+		longAudio := audio.actualSec > video.actualSec+durationTolerance(audio.actualSec)
+		expect.keepAudioTail = longAudio && audioTailPageDuration > 0 && durationMismatch(audio.actualSec, float64(audioTailPageDuration)) == ""
+		if longAudio && !expect.keepAudioTail {
 			tol := durationTolerance(audio.actualSec)
 			return MuxTrackSummary{}, &MP4ValidationError{
 				videoSec: video.actualSec, audioSec: audio.actualSec,
@@ -569,6 +576,7 @@ func writeProgressiveDisk(ctx context.Context, source *os.File, sourcePath, outP
 	}
 	if expect != nil {
 		summary.ShortAudioVerified = expect.allowShortAudio
+		summary.keptAudioTail = expect.keepAudioTail
 	}
 	if err := os.Rename(out.Name(), outPath); err != nil {
 		return summary, err

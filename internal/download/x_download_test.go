@@ -3,6 +3,7 @@ package download
 import (
 	"bytes"
 	"context"
+	"image/color"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -535,10 +536,12 @@ func TestXMultiImageOrigFallbackGIFMixedThreadPartialForwardsAndNoMove(t *testin
 	var (
 		mu          sync.Mutex
 		img01Query  string
+		legacyHits  atomic.Int32
 		img02Reqs   []string
 		missingReqs []string
 		hlsMixedHit atomic.Int32
 	)
+	legacyPhoto := makeSyntheticJPEG(t, 344, 204, color.RGBA{G: 120, A: 255})
 
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		host := strings.ToLower(r.Host)
@@ -563,6 +566,15 @@ func TestXMultiImageOrigFallbackGIFMixedThreadPartialForwardsAndNoMove(t *testin
 			w.Header().Set("Content-Length", strconv.Itoa(len(pngBytes)))
 			_, _ = w.Write(pngBytes)
 
+		case host == "pbs.twimg.com" && r.URL.Path == "/media/Legacy":
+			if r.URL.Query().Get("name") != "large" {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			legacyHits.Add(1)
+			w.Header().Set("Content-Length", strconv.Itoa(len(legacyPhoto)))
+			w.Header().Set("Content-Type", "image/jpeg")
+			_, _ = w.Write(legacyPhoto)
 		case host == "pbs.twimg.com" && r.URL.Path == "/media/SynthImgMissing":
 			mu.Lock()
 			missingReqs = append(missingReqs, r.URL.RawQuery)
@@ -923,6 +935,33 @@ func TestXMultiImageOrigFallbackGIFMixedThreadPartialForwardsAndNoMove(t *testin
 		t.Fatalf("CountCachedWorks = %+v, want author=3 forwarder=2 origin=0", counts)
 	}
 
+	for i, tc := range []struct {
+		width    int
+		original bool
+		want     string
+	}{{344, true, "completed"}, {688, true, "partial"}, {344, false, "partial"}} {
+		id := "100000000000001000" + strconv.Itoa(i)
+		planner.setSitePlan(id, func(int) (site.DownloadPlan, error) {
+			return site.DownloadPlan{
+				Site: site.X, TargetID: id, Kind: "image_note", AuthorUID: authorRestID, Media: strictTransport,
+				Images: []site.MediaImageAsset{{
+					Index: 1, MediaRole: "image", Width: tc.width, Height: 204, OriginalSize: tc.original,
+					ImageURLs: []string{"https://pbs.twimg.com/media/Legacy.jpg"},
+				}},
+			}, nil
+		})
+		task, err := mgr.EnqueueXWork(t.Context(), XWorkEnqueueRequest{TargetID: id})
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := waitForTaskTerminal(t, mgr, task.TaskID, 10*time.Second)
+		if got.Status != tc.want {
+			t.Fatalf("%+v: %s %s", tc, got.Status, got.ErrorMessage)
+		}
+	}
+	if legacyHits.Load() != 2 {
+		t.Fatalf("legacy requests: %d", legacyHits.Load())
+	}
 	// Zero signed-URL or cookie sentinels persisted anywhere.
 	assertNoSentinelsInTreeAndDB(
 		t,

@@ -352,6 +352,9 @@ func (m *Manager) downloadBilibiliPartMedia(
 			}
 			summary, err = MuxDASHFilesContext(ctx, vPath, aPath, muxOut)
 		}
+		if shortDASHVideo(err, req.Duration) && !req.Staged && req.DownloadTask != nil && req.DownloadTask.allowAudioTail && req.LiveMeta != nil && !mediaIsValid(*req.LiveMeta, req.MP4Rel) {
+			summary, err = muxDASH(ctx, vPath, aPath, muxOut, req.Duration)
+		}
 		if err == nil {
 			err = validateVideoOutput(summary, req.Duration, aPath != "")
 		}

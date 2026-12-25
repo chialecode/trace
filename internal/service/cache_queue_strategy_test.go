@@ -1246,25 +1246,93 @@ func TestBackfillResponseReason(t *testing.T) {
 	}
 }
 
+func newBackfillTestBackend(t *testing.T) *Backend {
+	t.Helper()
+	b, err := NewBackend(Options{Locations: testLocations(t), Desktop: NewMockDesktop(), DisableBgWorkers: true})
+	testutil.NoError(t, err)
+	t.Cleanup(func() { b.Close() })
+	return b
+}
+
+func TestBackfillStandardUpgradeAndPartialRetry(t *testing.T) {
+	t.Parallel()
+	b := newBackfillTestBackend(t)
+	ctx := t.Context()
+	testutil.NoError(t, b.WaitBackgroundSelfHeal(ctx))
+	item := saveSynthMediaItem(t, b, "x/9201/posts/1909800000000000001", library.ItemMetadata{
+		Site: "x", Kind: "dynamic", ID: "dynamic:1909800000000000001", Status: "partial",
+		CacheStandardVersion: library.XCacheStandardVersion - 1,
+		Author:               library.ItemAuthor{Site: "x", UID: "9201", Name: "Synth"},
+		Missing:              []library.MissingRecord{{Item: "images/01.jpg", Reason: "unavailable"}},
+	}, nil)
+	items := []library.ItemMetadata{item}
+	// Simulate startup with no live queue goroutines or site requests.
+	b.queue.started = true
+	b.seedStandardBackfill(ctx, items)
+	if len(b.queue.tasks) != 1 {
+		t.Fatalf("seeded %d tasks", len(b.queue.tasks))
+	}
+	entry := b.queue.tasks[0]
+	if entry.rec.BackfillStandard != library.XCacheStandardVersion || entry.rec.BackfillTotal != 1 {
+		t.Fatalf("seed: %+v", entry.rec)
+	}
+	entry.rec.Status = CacheQueueRunning
+	entry.rec.ActiveDownloadIDs = []string{"synth-partial"}
+	entry.rec.ActiveItemKey = item.ItemKey
+	insertSynthDownloadTaskRow(t, b.loc.DataDir, "synth-partial", "x", "dynamic", "queue", item.RawID, "partial", "", "", "", item.ItemKey, item.ItemDir)
+	b.queue.mu.Lock()
+	b.queue.reconcileActiveDownloads(ctx, site.X, entry, make(chan struct{}))
+	if entry.rec.CachedCount != 0 || entry.rec.SkippedCount != 1 {
+		t.Fatalf("partial: %+v", entry.rec)
+	}
+	fresh, ok, err := b.lib.GetItemMetaOnly(item.ItemKey)
+	testutil.NoError(t, err)
+	if !ok || fresh.Status != "partial" || fresh.CacheStandardVersion != item.CacheStandardVersion || !backfillCoolingDown(fresh, time.Now()) || backfillCoolingDown(fresh, time.Now().Add(8*24*time.Hour)) {
+		t.Fatal("partial coverage or cooldown corrupted")
+	}
+	cands, err := b.scanSiteBackfillCandidates(site.X, nil)
+	testutil.NoError(t, err)
+	if len(cands) != 0 {
+		t.Fatal("fresh scan picked the same partial")
+	}
+	b.queue.tasks = nil
+	b.seedStandardBackfill(ctx, items)
+	if len(b.queue.tasks) != 0 {
+		t.Fatal("removed queue recreated on startup")
+	}
+}
+
+func TestBackfillStandardWeiboResume(t *testing.T) {
+	b := newBackfillTestBackend(t)
+	seedDouyinLogin(t, b)
+	m := seedWeiboStaticItemForBackfill(t, b, "100001", "5093000000000001", "", nil, library.WeiboCacheStandardVersion-1, nil, "已缓存正文", nil, nil)
+	for _, all := range []bool{false, true} {
+		b.settleBackfill(t.Context(), m.ItemKey, true)
+		if all {
+			n, err := b.ResumeAllAutoRecheck()
+			testutil.NoError(t, err)
+			if n != 1 {
+				t.Fatal("expected one resumed item")
+			}
+		} else {
+			_, err := b.ResumeItemAutoRecheck(m.ItemKey)
+			testutil.NoError(t, err)
+		}
+		sum, err := b.BackfillSummary()
+		testutil.NoError(t, err)
+		if sum.TotalItems != 1 || sum.PausedAutoRecheckItems != 0 {
+			t.Fatalf("resume all=%v: %+v", all, sum)
+		}
+	}
+}
+
 func TestSiteBackfillStrategyDeclarativeOutcomes(t *testing.T) {
 	t.Parallel()
 
 	baseNow := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
 
-	t.Run("defer_empty_detail_and_review_after_restart", func(t *testing.T) {
-		clk := newFakeQueueClock(baseNow)
-		var mode atomic.Int32 // 0 = missing detail, 1 = unavailable
-		dySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if mode.Load() == 0 {
-				w.Header().Set("Content-Type", "application/json")
-				_, _ = w.Write([]byte(`{"status_code":0,"aweme_detail":null}`))
-				return
-			}
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{"status_code":0,"aweme_detail":null,"filter_detail":{"aweme_id":"7600000000000090001","filter_reason":"status_deleted"}}`))
-		}))
-		defer dySrv.Close()
-
+	setupDouyin := func(t *testing.T, clk CacheQueueClock, dySrv *httptest.Server) (*Backend, *cacheQueueEntry) {
+		t.Helper()
 		b, err := NewBackend(Options{
 			Locations:        testLocations(t),
 			Desktop:          NewMockDesktop(),
@@ -1279,16 +1347,7 @@ func TestSiteBackfillStrategyDeclarativeOutcomes(t *testing.T) {
 			},
 		})
 		testutil.NoError(t, err)
-		defer b.Close()
-
-		img := makeServiceTestJPEG(t, 800, 600, color.RGBA{R: 120, G: 80, B: 60, A: 255})
-		dyItem := saveSynthMediaItem(t, b, "douyin/sec_sb_1/works/7600000000000090001", library.ItemMetadata{
-			Site: "douyin", Kind: "dynamic", ID: "dynamic:7600000000000090001", Status: "complete",
-			Title: "Douyin Backfill Item", CacheStandardVersion: 1,
-			NotePages: []library.NotePageRecord{{Index: 1, Kind: "image", Image: "images/01.jpg"}},
-			Author:    library.ItemAuthor{Site: "douyin", UID: "sec_sb_1", Name: "DYBF"},
-			Media:     []library.MediaFile{{Role: "image", Path: "images/01.jpg", Width: 800, Height: 600, Bytes: int64(len(img))}},
-		}, map[string][]byte{"images/01.jpg": img})
+		t.Cleanup(func() { b.Close() })
 
 		sbJob := &siteBackfillJob{}
 		entry := &cacheQueueEntry{
@@ -1301,6 +1360,32 @@ func TestSiteBackfillStrategyDeclarativeOutcomes(t *testing.T) {
 			rt:       cacheQueueRuntime{seenKeys: map[string]bool{}},
 			strategy: sbJob,
 		}
+		return b, entry
+	}
+	t.Run("defer_empty_detail_and_review_after_restart", func(t *testing.T) {
+		clk := newFakeQueueClock(baseNow)
+		var mode atomic.Int32 // 0 = missing detail, 1 = unavailable
+		dySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if mode.Load() == 0 {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"status_code":0,"aweme_detail":null}`))
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"status_code":0,"aweme_detail":null,"filter_detail":{"aweme_id":"7600000000000090001","filter_reason":"status_deleted"}}`))
+		}))
+		defer dySrv.Close()
+
+		b, entry := setupDouyin(t, clk, dySrv)
+		img := makeServiceTestJPEG(t, 800, 600, color.RGBA{R: 120, G: 80, B: 60, A: 255})
+		dyItem := saveSynthMediaItem(t, b, "douyin/sec_sb_1/works/7600000000000090001", library.ItemMetadata{
+			Site: "douyin", Kind: "dynamic", ID: "dynamic:7600000000000090001", Status: "complete",
+			Title: "Douyin Backfill Item", CacheStandardVersion: 1,
+			NotePages: []library.NotePageRecord{{Index: 1, Kind: "image", Image: "images/01.jpg"}},
+			Author:    library.ItemAuthor{Site: "douyin", UID: "sec_sb_1", Name: "DYBF"},
+			Media:     []library.MediaFile{{Role: "image", Path: "images/01.jpg", Width: 800, Height: 600, Bytes: int64(len(img))}},
+		}, map[string][]byte{"images/01.jpg": img})
+
 		seedDouyinLogin(t, b)
 		b.queue.mu.Lock()
 		b.queue.tasks = []*cacheQueueEntry{entry}
@@ -1364,6 +1449,9 @@ func TestSiteBackfillStrategyDeclarativeOutcomes(t *testing.T) {
 		if entry.rec.Status != CacheQueueCompleted || entry.rec.SkippedCount != 2 {
 			t.Fatalf("review: %+v", entry.rec)
 		}
+		if again, err := b.scanSiteBackfillCandidates(site.Douyin, nil); err != nil || len(again) != 0 {
+			t.Fatalf("unavailable works returned on a fresh scan: %d %v", len(again), err)
+		}
 	})
 
 	t.Run("auth_pause_quota_backoff_consec_risk_and_complete", func(t *testing.T) {
@@ -1380,22 +1468,7 @@ func TestSiteBackfillStrategyDeclarativeOutcomes(t *testing.T) {
 		}))
 		defer dySrv.Close()
 
-		b, err := NewBackend(Options{
-			Locations:        testLocations(t),
-			Desktop:          NewMockDesktop(),
-			DisableBgWorkers: true,
-			CacheQueueClock:  clk,
-			CacheQueueRand:   func(int) int { return 0 },
-			DouyinOpts: douyin.ClientOptions{
-				AllowLocalhost: true,
-				MinInterval:    -1,
-				JitterMax:      -1,
-				Endpoints:      douyin.Endpoints{AwemeDetail: dySrv.URL + "/aweme/detail/"},
-			},
-		})
-		testutil.NoError(t, err)
-		defer b.Close()
-
+		b, entry := setupDouyin(t, clk, dySrv)
 		img := makeServiceTestJPEG(t, 800, 600, color.RGBA{R: 120, G: 80, B: 60, A: 255})
 		dyItem := saveSynthMediaItem(t, b, "douyin/sec_sb_1/works/7600000000000090001", library.ItemMetadata{
 			Site: "douyin", Kind: "dynamic", ID: "dynamic:7600000000000090001", Status: "complete",
@@ -1405,17 +1478,6 @@ func TestSiteBackfillStrategyDeclarativeOutcomes(t *testing.T) {
 			Media:  []library.MediaFile{{Role: "image", Path: "images/01.jpg", Width: 800, Height: 600, Bytes: int64(len(img))}},
 		}, map[string][]byte{"images/01.jpg": img})
 
-		sbJob := &siteBackfillJob{}
-		entry := &cacheQueueEntry{
-			rec: cacheQueueRecord{
-				ID: "cq_sb_dy", Site: string(site.Douyin), User: CacheQueueBackfillUser,
-				List: CacheQueueListSiteBackfill, Kind: CacheQueueKindSiteBackfill,
-				Origin: CacheQueueOriginBackfill, BackfillPhase: backfillPhaseSiteStandard,
-				Status: CacheQueueRunning, HasMore: true,
-			},
-			rt:       cacheQueueRuntime{seenKeys: map[string]bool{}},
-			strategy: sbJob,
-		}
 		b.queue.mu.Lock()
 		b.queue.tasks = []*cacheQueueEntry{entry}
 
@@ -1475,7 +1537,7 @@ func TestSiteBackfillStrategyDeclarativeOutcomes(t *testing.T) {
 		mode.Store(1)
 		b.queue.mu.Lock()
 		entry.rec.Status = CacheQueueRunning
-		sbJob.OnResumeLocked(&entry.rec)
+		entry.strategy.OnResumeLocked(&entry.rec)
 		b.queue.runStrategyStepLocked(context.Background(), site.Douyin, entry)
 		if entry.rec.Status != CacheQueueCompleted || entry.rec.SkippedCount != 1 || entry.rec.Note != "已补全 0 条，跳过 1 条" {
 			t.Fatalf("expected completed on final unavailable douyin item, got rec=%+v", entry.rec)
@@ -1742,6 +1804,15 @@ func TestSkipBackfillAuthor(t *testing.T) {
 	}
 	entry.rec.Status = CacheQueuePaused
 	entry.rec.PauseReason = backfillReviewPause
+	old := entry.rec
+	entry.rec.ProcessedKeys = nil
+	clear(entry.rt.seenKeys)
+	_, err = b.SkipBackfillAuthor(entry.rec.ID, unrelated, other)
+	testutil.NoError(t, err)
+	if entry.rec.Status != CacheQueueQueued || len(entry.rec.ProcessedKeys) != 1 {
+		t.Fatalf("lost released candidates: %+v", entry.rec)
+	}
+	entry.rec = old
 	_, err = b.SkipBackfillAuthor(entry.rec.ID, unrelated, other)
 	testutil.NoError(t, err)
 	if entry.rec.Status != CacheQueueCompleted || entry.rec.SkippedCount != 4 {

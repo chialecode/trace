@@ -237,6 +237,8 @@ type cacheQueueRecord struct {
 	List                    string                 `json:"list"`
 	Kind                    string                 `json:"kind,omitempty"`
 	Origin                  string                 `json:"origin,omitempty"`
+	BackfillFull            bool                   `json:"backfillFull,omitempty"`
+	BackfillStandard        int                    `json:"backfillStandard,omitempty"`
 	BackfillPhase           string                 `json:"backfillPhase,omitempty"`
 	BackfillTotal           int                    `json:"backfillTotal,omitempty"`
 	BackfillSubUIDs         []string               `json:"backfillSubUids,omitempty"`
@@ -615,8 +617,10 @@ func sanitizeQueueRecord(r cacheQueueRecord) cacheQueueRecord {
 	r.UpdatedAt = sanitizeCursorFallbackRFC3339(r.UpdatedAt)
 
 	var cleanProcessed []string
+	seenProcessed := make(map[string]bool, len(r.ProcessedKeys))
 	for _, k := range r.ProcessedKeys {
-		if ck := sanitizeItemKey(k); ck != "" && !slices.Contains(cleanProcessed, ck) {
+		if ck := sanitizeItemKey(k); ck != "" && !seenProcessed[ck] {
+			seenProcessed[ck] = true
 			cleanProcessed = append(cleanProcessed, ck)
 		}
 	}

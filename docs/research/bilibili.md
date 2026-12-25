@@ -213,6 +213,8 @@ dm_img_list=[] dm_img_str=bm8gd2ViZ2 dm_cover_img_str=bm8gd2ViZ2 dm_img_inter={"
 <a id="media-cdn"></a>
 ## 15. 媒体文件下载（已真实检查）
 
+2026-12-25 协议核对。点播沿用 playurl 的 fnval=4048、fourk=1 和 DASH 分轨选择。对短画面保留音频的选择发生在换流和容器检查之后，见 [DEC-118](../decisions.md#dec-118)。
+
 - 视频与音频流：`platform=pc` 的地址校验 `Referer`，请求带 `Referer: https://www.bilibili.com/` 和公共 UA；支持 `Range`。主地址和备用地址可能指向不同类型的节点：`upos-*.bilivideo.com`（官方节点）、`*.mcdn.bilivideo.cn`（PCDN，常带非标准端口）以及其他区域镜像域名；额度统计与下载器按非 API 域名识别媒体流。
 - **点播 302 跳转白名单与同档跨编码回退**（2026-12-05 DEC-077 只读诊断）：部分官方镜像节点（如 `upos-sz-mirrorhw.bilivideo.com`）对特定高码率 DASH 视频流返回 HTTP `302` 并跳转到白名单外的第三方边缘域名；TRACE 对 bilivideo.com 子域发起的点播请求额外允许重定向到 zz 加纯数字编号的 yirujs.com 节点，仍限 HTTPS 默认端口并去掉凭证。其他跳转继续采用官方 CDN 白名单（`PublicRedirects: false`），将越界 302 归类为 `blocked`（不误报 `network` 退避重试）并单趟轮换当前轨道其余官方候选地址；若全部候选均被拒且刷新 `playurl` 后仍落在已失败主机，立即跳过冗余重试，并在 0 字节失败时按 `codecOrder` 自动尝试同一清晰度档位的其余 DASH 编码流（零画质降级），保留 `offset > 0` 断点不切换编码。
 - **提前断开与分段拉取**（2026-11-04 / 2026-11-05 实测）：2026-11-04 一次不带 `Range` 的整段请求在 512 KiB 处被服务器关闭，连接正常结束但长度不足。社区下载工具普遍用分段 `Range` 请求、段内重试和节点轮换应对；TRACE 的做法见[媒体与存储选型 §5](2026-11-05-media.md#download)。2026-11-05 ACT-004 实测走 TRACE 的 8 MiB 闭区间 `Range` 分段拉取（`upos-sz-mirrorhwo1.bilivideo.com` 3 段 HTTP 206 共 `17,394,145` 字节、`upos-sz-mirrorcos.bilivideo.com` 1 段 HTTP 206 `205,332` 字节、`i0.hdslb.com` 2 段 HTTP 206 共 `4,017,952` 字节），全程 0 次断连、0 次重试。
