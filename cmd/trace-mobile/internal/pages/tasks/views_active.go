@@ -25,30 +25,45 @@ func (p *Page) renderActiveSegment(c *ui.Context, h pagekit.Host) {
 		return
 	}
 
-	sc := ui.Scroll(c).Grow(1).Basis(0).FillWidth().Background(theme.ColorCanvas).ClipX()
-	if sc.PullToRefresh(&p.activeRefresh) {
+	downloads := len(p.downloads)
+	queueHeader := downloads + 1
+	state := &p.lists[segActive]
+	state.Key = func(i int) any {
+		switch {
+		case i == 0:
+			return "downloads"
+		case i < queueHeader:
+			return "download:" + p.downloads[i-1].TaskID
+		case i == queueHeader:
+			return "queues"
+		default:
+			return "queue:" + p.queues[i-queueHeader-1].ID
+		}
+	}
+	sc := taskList(c, state, queueHeader+1+len(p.queues), func(i int) {
+		switch {
+		case i == 0:
+			p.renderDownloadsHeader(c, h)
+		case i < queueHeader:
+			p.renderDownloadTaskCard(c, h, p.downloads[i-1])
+		case i == queueHeader:
+			p.renderQueuesHeader(c)
+		default:
+			p.renderCacheQueueCard(c, h, p.queues[i-queueHeader-1])
+		}
+	})
+	if theme.VerticalScroll(c, sc, &p.activeRefresh) {
 		p.loadDownloads(h)
 		p.loadQueues(h)
 	}
-	sc.Children(func() {
-		ui.Column(c).FillWidth().Padding(14, 14, theme.FloatingTabBarClearance+16, 14).Gap(18).ClipX().Children(func() {
-			// Section 1: 下载任务
-			p.renderDownloadsSection(c, h)
-
-			// Section 2: 缓存队列
-			p.renderQueuesSection(c, h)
-		})
-	})
 }
 
-func (p *Page) renderDownloadsSection(c *ui.Context, h pagekit.Host) {
-	finished := 0
-	for _, t := range p.downloads {
-		if t.Status == "completed" || t.Status == "canceled" {
-			finished++
-		}
-	}
+func taskList(c *ui.Context, state *ui.ListState, n int, row func(int)) ui.Element {
+	return ui.List(c, state, n, row).Grow(1).Basis(0).FillWidth().Background(theme.ColorCanvas).Padding(14, 14, theme.FloatingTabBarClearance+16, 14).Gap(8).ClipX()
+}
 
+func (p *Page) renderDownloadsHeader(c *ui.Context, h pagekit.Host) {
+	finished := p.finishedCount
 	ui.Column(c).FillWidth().Gap(8).ClipX().Children(func() {
 		ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(8).ClipX().Children(func() {
 			ui.Text(c, fmt.Sprintf("下载任务（%d）", len(p.downloads))).
@@ -84,11 +99,6 @@ func (p *Page) renderDownloadsSection(c *ui.Context, h pagekit.Host) {
 				ui.Text(c, "电脑端开始缓存后，下载进度与逐文件详情会显示在这里。").
 					FontSize(12.5).LineHeight(theme.LineHeightCompact).TextColor(theme.ColorTextMuted).TextAlign(ui.Center)
 			})
-			return
-		}
-
-		for _, t := range p.downloads {
-			p.renderDownloadTaskCard(c, h, t)
 		}
 	})
 }
@@ -416,8 +426,8 @@ func (p *Page) renderDownloadActionSheet(c *ui.Context, h pagekit.Host) {
 	}, actions...)
 }
 
-func (p *Page) renderQueuesSection(c *ui.Context, h pagekit.Host) {
-	ui.Column(c).FillWidth().Gap(8).ClipX().Children(func() {
+func (p *Page) renderQueuesHeader(c *ui.Context) {
+	ui.Column(c).FillWidth().Padding(10, 0, 0, 0).Gap(8).ClipX().Children(func() {
 		ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(8).ClipX().Children(func() {
 			ui.Text(c, fmt.Sprintf("缓存队列（%d）", len(p.queues))).
 				FontSize(14).FontWeight(600).TextColor(theme.ColorTextMain).SingleLine()
@@ -434,11 +444,6 @@ func (p *Page) renderQueuesSection(c *ui.Context, h pagekit.Host) {
 				ui.Text(c, "电脑端开启「全部缓存」后，队列进度与最近缓存内容会显示在这里。").
 					FontSize(12.5).LineHeight(theme.LineHeightCompact).TextColor(theme.ColorTextMuted).TextAlign(ui.Center)
 			})
-			return
-		}
-
-		for _, q := range p.queues {
-			p.renderCacheQueueCard(c, h, q)
 		}
 	})
 }
@@ -647,7 +652,7 @@ func (p *Page) renderDownloadDetailView(c *ui.Context, h pagekit.Host, r *ui.Rou
 		isUncachedFailed := isUncachedExcludableFailedTask(task)
 		anyBusy := p.busyActionKey != ""
 
-		ui.Scroll(c).Grow(1).Basis(0).FillWidth().ClipX().Children(func() {
+		theme.Scroll(c).Grow(1).Basis(0).FillWidth().ClipX().Children(func() {
 			ui.Column(c).FillWidth().Padding(14, 14, 28, 14).Gap(12).ClipX().Children(func() {
 				p.renderFeedbackBanners(c)
 

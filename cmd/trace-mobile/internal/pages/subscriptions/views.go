@@ -167,7 +167,7 @@ func (p *Page) renderAllSubscriptionsSegment(c *ui.Context, h pagekit.Host) {
 	}
 	if len(p.subs) == 0 {
 		sc := ui.Scroll(c).Grow(1).Basis(0).FillWidth().ClipX()
-		if sc.PullToRefresh(&p.subsRefresh) {
+		if theme.VerticalScroll(c, sc, &p.subsRefresh) {
 			p.loadSubscriptions(h)
 		}
 		sc.Children(func() {
@@ -216,7 +216,7 @@ func (p *Page) renderAllSubscriptionsSegment(c *ui.Context, h pagekit.Host) {
 			}
 		})
 	}).Label("全部订阅网格").Grow(1).Basis(0).FillWidth()
-	if list.PullToRefresh(&p.subsRefresh) {
+	if theme.VerticalScroll(c, list, &p.subsRefresh) {
 		p.loadSubscriptions(h)
 	}
 }
@@ -343,7 +343,7 @@ func (p *Page) renderAllAccountsSegment(c *ui.Context, h pagekit.Host) {
 		rows := p.accountRows
 		if len(rows) == 0 {
 			sc := ui.Scroll(c).Grow(1).Basis(0).FillWidth().ClipX()
-			if sc.PullToRefresh(&p.accountsRefresh) {
+			if theme.VerticalScroll(c, sc, &p.accountsRefresh) {
 				p.loadAccounts(h)
 			}
 			sc.Children(func() {
@@ -386,7 +386,7 @@ func (p *Page) renderAllAccountsSegment(c *ui.Context, h pagekit.Host) {
 				p.renderAccountListRow(c, h, *row.acc)
 			})
 		}).Label("全部账号列表").Grow(1).Basis(0).FillWidth()
-		if list.PullToRefresh(&p.accountsRefresh) {
+		if theme.VerticalScroll(c, list, &p.accountsRefresh) {
 			p.loadAccounts(h)
 		}
 	})
@@ -480,7 +480,7 @@ func (p *Page) renderCheckPlanSegment(c *ui.Context, h pagekit.Host) {
 
 		if len(p.plan) == 0 {
 			sc := ui.Scroll(c).Grow(1).Basis(0).FillWidth().ClipX()
-			if sc.PullToRefresh(&p.planRefresh) {
+			if theme.VerticalScroll(c, sc, &p.planRefresh) {
 				p.loadCheckPlan(h)
 			}
 			sc.Children(func() {
@@ -514,7 +514,7 @@ func (p *Page) renderCheckPlanSegment(c *ui.Context, h pagekit.Host) {
 				p.renderCheckPlanCard(c, h, p.plan[i])
 			})
 		}).Label("检查计划列表").Grow(1).Basis(0).FillWidth()
-		if list.PullToRefresh(&p.planRefresh) {
+		if theme.VerticalScroll(c, list, &p.planRefresh) {
 			p.loadCheckPlan(h)
 		}
 	})

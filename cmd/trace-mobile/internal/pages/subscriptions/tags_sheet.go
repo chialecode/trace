@@ -91,7 +91,7 @@ func (p *Page) renderTagsEditorSheet(c *ui.Context, h pagekit.Host, sub companio
 		activePresetName := mobilePresetLabelByID(activePresetID)
 		depWarn := hasAutoCacheWithoutScheduledCheck(draft)
 
-		ui.Scroll(c).Fill().Children(func() {
+		theme.Scroll(c).Fill().Children(func() {
 			ui.Column(c).FillWidth().Padding(10, 16, 28, 16).Gap(12).ClipX().Children(func() {
 				// Header row.
 				ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(8).Children(func() {

@@ -21,44 +21,37 @@ func (p *Page) renderLiveSegment(c *ui.Context, h pagekit.Host) {
 		return
 	}
 
-	sc := ui.Scroll(c).Grow(1).Basis(0).FillWidth().Background(theme.ColorCanvas).ClipX()
-	if sc.PullToRefresh(&p.liveRefresh) {
-		p.loadLiveRecordings(h)
+	state := &p.lists[segLive]
+	state.Key = func(i int) any {
+		if len(p.recordings) == 0 {
+			return "empty"
+		}
+		rec := p.recordings[i]
+		return firstNonEmpty(rec.RecordingKey, rec.ItemKey, rec.AccountKey+":"+rec.StartedAt)
 	}
-	sc.Children(func() {
-		ui.Column(c).FillWidth().Padding(14, 14, theme.FloatingTabBarClearance+16, 14).Gap(12).ClipX().Children(func() {
-			if len(p.recordings) == 0 {
-				theme.GlassCard(c).Padding(36, 20).AlignItems(ui.Center).Gap(6).Children(func() {
-					ui.Text(c, "现在没有直播在录制").FontSize(15).FontWeight(700).TextColor(theme.ColorTextMain)
-					ui.Text(c, "在订阅的「账号」里可以对正在直播的 B 站或抖音账号开始录制。").
-						FontSize(12.5).LineHeight(theme.LineHeightCompact).TextColor(theme.ColorTextMuted).TextAlign(ui.Center)
-				})
-				return
-			}
+	sc := taskList(c, state, max(1, len(p.recordings)), func(i int) {
+		if len(p.recordings) == 0 {
+			theme.GlassCard(c).Padding(36, 20).AlignItems(ui.Center).Gap(6).Children(func() {
+				ui.Text(c, "现在没有直播在录制").FontSize(15).FontWeight(700).TextColor(theme.ColorTextMain)
+				ui.Text(c, "在订阅的「账号」里可以对正在直播的 B 站或抖音账号开始录制。").
+					FontSize(12.5).LineHeight(theme.LineHeightCompact).TextColor(theme.ColorTextMuted).TextAlign(ui.Center)
+			})
+			return
+		}
 
-			var active, recent []companionapi.LiveRecordingDTO
-			for _, rec := range p.recordings {
-				if rec.Recording {
-					active = append(active, rec)
-				} else {
-					recent = append(recent, rec)
-				}
+		ui.Column(c).FillWidth().Gap(10).Children(func() {
+			if i == 0 && p.activeRecordings > 0 {
+				ui.Text(c, fmt.Sprintf("正在录制（%d）", p.activeRecordings)).FontSize(13).FontWeight(600).TextColor(theme.ColorTextMuted).Padding(0, 2)
 			}
-
-			if len(active) > 0 {
-				ui.Text(c, fmt.Sprintf("正在录制（%d）", len(active))).FontSize(13).FontWeight(600).TextColor(theme.ColorTextMuted).Padding(0, 2)
-				for _, rec := range active {
-					p.renderLiveRecordingCard(c, h, rec)
-				}
+			if i == p.activeRecordings {
+				ui.Text(c, fmt.Sprintf("最近结束的录制（%d）", len(p.recordings)-i)).FontSize(13).FontWeight(600).TextColor(theme.ColorTextMuted).Padding(6, 2, 0, 2)
 			}
-			if len(recent) > 0 {
-				ui.Text(c, fmt.Sprintf("最近结束的录制（%d）", len(recent))).FontSize(13).FontWeight(600).TextColor(theme.ColorTextMuted).Padding(6, 2, 0, 2)
-				for _, rec := range recent {
-					p.renderLiveRecordingCard(c, h, rec)
-				}
-			}
+			p.renderLiveRecordingCard(c, h, p.recordings[i])
 		})
 	})
+	if theme.VerticalScroll(c, sc, &p.liveRefresh) {
+		p.loadLiveRecordings(h)
+	}
 }
 
 func (p *Page) renderLiveRecordingCard(c *ui.Context, h pagekit.Host, rec companionapi.LiveRecordingDTO) {
@@ -190,109 +183,109 @@ func (p *Page) renderPendingSegment(c *ui.Context, h pagekit.Host) {
 		return
 	}
 
-	var failedDownloads []companionapi.DownloadTaskDTO
-	for _, t := range p.downloads {
-		if isRetryableDownloadTask(t) {
-			failedDownloads = append(failedDownloads, t)
+	failedStart := len(p.conflicts)
+	incidentStart := failedStart + len(p.retryable)
+	total := incidentStart + len(p.incidents)
+	state := &p.lists[segPending]
+	state.Key = func(i int) any {
+		switch {
+		case total == 0:
+			return "empty"
+		case i < failedStart:
+			return "conflict:" + p.conflicts[i].ID
+		case i < incidentStart:
+			return "failed:" + p.downloads[p.retryable[i-failedStart]].TaskID
+		default:
+			sess := p.incidents[i-incidentStart]
+			return "incident:" + firstNonEmpty(sess.RecordingKey, sess.ItemKey, sess.Site+":"+sess.UID+":"+sess.StartedAt)
 		}
 	}
+	sc := taskList(c, state, max(1, total), func(i int) {
+		if total == 0 {
+			theme.GlassCard(c).Padding(36, 20).AlignItems(ui.Center).Gap(6).Children(func() {
+				ui.Text(c, "目前没有需要处理的事项").FontSize(15).FontWeight(700).TextColor(theme.ColorTextMain)
+				ui.Text(c, "内容冲突、失败下载任务与近期录制异常会汇总在这里。").
+					FontSize(12.5).LineHeight(theme.LineHeightCompact).TextColor(theme.ColorTextMuted).TextAlign(ui.Center)
+			})
+			return
+		}
 
-	sc := ui.Scroll(c).Grow(1).Basis(0).FillWidth().Background(theme.ColorCanvas).ClipX()
-	if sc.PullToRefresh(&p.pendingRefresh) {
+		ui.Column(c).FillWidth().Gap(8).Children(func() {
+			switch {
+			case i < failedStart:
+				if i == 0 {
+					p.renderConflictHeader(c)
+				}
+				p.renderConflictCard(c, h, p.conflicts[i])
+			case i < incidentStart:
+				if i == failedStart {
+					p.renderRetryHeader(c, h)
+				}
+				p.renderPendingDownloadCard(c, h, p.downloads[p.retryable[i-failedStart]])
+			default:
+				if i == incidentStart {
+					ui.Text(c, fmt.Sprintf("近期录制异常（%d 场）", len(p.incidents))).FontSize(14).FontWeight(600).TextColor(theme.ColorTextMain)
+				}
+				renderLiveIncidentSessionCard(c, p.incidents[i-incidentStart])
+			}
+		})
+	})
+	if theme.VerticalScroll(c, sc, &p.pendingRefresh) {
 		p.loadConflicts(h)
 		p.loadDownloads(h)
 		p.loadLiveIncidents(h)
 	}
-	sc.Children(func() {
-		ui.Column(c).FillWidth().Padding(14, 14, theme.FloatingTabBarClearance+16, 14).Gap(16).ClipX().Children(func() {
-			if len(p.conflicts) == 0 && len(failedDownloads) == 0 && len(p.incidents) == 0 {
-				theme.GlassCard(c).Padding(36, 20).AlignItems(ui.Center).Gap(6).Children(func() {
-					ui.Text(c, "目前没有需要处理的事项").FontSize(15).FontWeight(700).TextColor(theme.ColorTextMain)
-					ui.Text(c, "内容冲突、失败下载任务与近期录制异常会汇总在这里。").
-						FontSize(12.5).LineHeight(theme.LineHeightCompact).TextColor(theme.ColorTextMuted).TextAlign(ui.Center)
-				})
-				return
-			}
+}
 
-			// 1. Actionable content conflicts: keep_both (recommended), keep_local, inline-confirmed use_remote (FR-MOB-030).
-			if len(p.conflicts) > 0 {
-				ui.Column(c).FillWidth().Gap(8).ClipX().Children(func() {
-					ui.Text(c, fmt.Sprintf("内容冲突（%d）", len(p.conflicts))).FontSize(14).FontWeight(600).TextColor(theme.ColorTextMain)
-					ui.Row(c).
-						Label("内容冲突归档保护说明").
-						FillWidth().
-						Padding(10, 12).
-						Radius(10).
-						Background(theme.ColorWarnBg).
-						Border(1, ui.RGBA(243, 161, 21, 0.35)).
-						AlignItems(ui.Center).
-						Gap(8).
-						ClipX().
-						Children(func() {
-							theme.DrawIcon(c, "alert-circle", 16, theme.ColorWarnText, 1.8)
-							ui.Text(c, "源站内容与本地已缓存版本不一致时不会自动覆盖，默认可同时保留本地旧版与源站新版。").
-								FontSize(12).LineHeight(theme.LineHeightCompact).TextColor(theme.ColorWarnText).MaxLines(3).Grow(1).Shrink(1)
-						})
-
-					for _, cf := range p.conflicts {
-						p.renderConflictCard(c, h, cf)
-					}
-				})
-			}
-
-			// 2. Failed / incomplete download tasks (manual handling: keep-local / accept-partial / exclude / retry / remove).
-			if len(failedDownloads) > 0 {
-				degradedCount := 0
-				for _, t := range failedDownloads {
-					if isDegradedDownloadTask(t) {
-						degradedCount++
-					}
-				}
-				ui.Column(c).FillWidth().Gap(8).ClipX().Children(func() {
-					ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(8).Wrap().ClipX().Children(func() {
-						ui.Text(c, fmt.Sprintf("失败 / 未完成的下载任务（%d）", len(failedDownloads))).
-							FontSize(14).FontWeight(600).TextColor(theme.ColorTextMain).SingleLine()
-						if degradedCount > 0 {
-							batchBusy := p.busyActionKey == "dl:keep-local-degraded"
-							anyBusy := p.busyActionKey != ""
-							lbl := fmt.Sprintf("全部保留本地（%d）", degradedCount)
-							if batchBusy {
-								lbl = "处理中…"
-							}
-							btn := ui.Button(c, "").
-								Label("全部保留本地降级任务").
-								Radius(999).
-								Padding(6, 12).
-								MinHeight(36).
-								Background(theme.ColorBgMain).
-								Border(1, theme.ColorBorderStrong).
-								Disabled(anyBusy).
-								Shrink(0).
-								Center()
-							btn.Children(func() {
-								ui.Text(c, lbl).FontSize(12).FontWeight(600).TextColor(theme.ColorTextMain).SingleLine()
-							})
-							if btn.Clicked() && !anyBusy {
-								p.keepLocalAllDegraded(h)
-							}
-						}
-					})
-					for _, t := range failedDownloads {
-						p.renderPendingDownloadCard(c, h, t)
-					}
-				})
-			}
-
-			// 3. Recent live incidents (read-only on mobile).
-			if len(p.incidents) > 0 {
-				ui.Column(c).FillWidth().Gap(8).ClipX().Children(func() {
-					ui.Text(c, fmt.Sprintf("近期录制异常（%d 场）", len(p.incidents))).FontSize(14).FontWeight(600).TextColor(theme.ColorTextMain)
-					for _, sess := range p.incidents {
-						renderLiveIncidentSessionCard(c, sess)
-					}
-				})
-			}
+func (p *Page) renderConflictHeader(c *ui.Context) {
+	ui.Text(c, fmt.Sprintf("内容冲突（%d）", len(p.conflicts))).FontSize(14).FontWeight(600).TextColor(theme.ColorTextMain)
+	ui.Row(c).
+		Label("内容冲突归档保护说明").
+		FillWidth().
+		Padding(10, 12).
+		Radius(10).
+		Background(theme.ColorWarnBg).
+		Border(1, ui.RGBA(243, 161, 21, 0.35)).
+		AlignItems(ui.Center).
+		Gap(8).
+		ClipX().
+		Children(func() {
+			theme.DrawIcon(c, "alert-circle", 16, theme.ColorWarnText, 1.8)
+			ui.Text(c, "源站内容与本地已缓存版本不一致时不会自动覆盖，默认可同时保留本地旧版与源站新版。").
+				FontSize(12).LineHeight(theme.LineHeightCompact).TextColor(theme.ColorWarnText).MaxLines(3).Grow(1).Shrink(1)
 		})
+
+}
+
+func (p *Page) renderRetryHeader(c *ui.Context, h pagekit.Host) {
+	degradedCount := p.degradedCount
+	ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(8).Wrap().ClipX().Children(func() {
+		ui.Text(c, fmt.Sprintf("失败 / 未完成的下载任务（%d）", len(p.retryable))).
+			FontSize(14).FontWeight(600).TextColor(theme.ColorTextMain).SingleLine()
+		if degradedCount > 0 {
+			batchBusy := p.busyActionKey == "dl:keep-local-degraded"
+			anyBusy := p.busyActionKey != ""
+			lbl := fmt.Sprintf("全部保留本地（%d）", degradedCount)
+			if batchBusy {
+				lbl = "处理中…"
+			}
+			btn := ui.Button(c, "").
+				Label("全部保留本地降级任务").
+				Radius(999).
+				Padding(6, 12).
+				MinHeight(36).
+				Background(theme.ColorBgMain).
+				Border(1, theme.ColorBorderStrong).
+				Disabled(anyBusy).
+				Shrink(0).
+				Center()
+			btn.Children(func() {
+				ui.Text(c, lbl).FontSize(12).FontWeight(600).TextColor(theme.ColorTextMain).SingleLine()
+			})
+			if btn.Clicked() && !anyBusy {
+				p.keepLocalAllDegraded(h)
+			}
+		}
 	})
 }
 
@@ -640,12 +633,19 @@ func (p *Page) renderHistorySegment(c *ui.Context, h pagekit.Host) {
 		return
 	}
 
-	sc := ui.Scroll(c).Grow(1).Basis(0).FillWidth().Background(theme.ColorCanvas).ClipX()
-	if sc.PullToRefresh(&p.historyRefresh) {
-		p.loadTransfers(h)
+	state := &p.lists[segHistory]
+	state.Key = func(i int) any {
+		if i == 0 {
+			return "header"
+		}
+		return "transfer:" + p.transfers[i-1].ID
 	}
-	sc.Children(func() {
-		ui.Column(c).FillWidth().Padding(14, 14, theme.FloatingTabBarClearance+16, 14).Gap(12).ClipX().Children(func() {
+	sc := taskList(c, state, len(p.transfers)+1, func(i int) {
+		if i > 0 {
+			renderReadOnlyTransferCard(c, p.transfers[i-1])
+			return
+		}
+		ui.Column(c).FillWidth().Gap(12).Children(func() {
 			ui.Text(c, "导入与导出仅在电脑端发起和管理，此处只读查看记录。").
 				FontSize(12).TextColor(theme.ColorTextMuted).Padding(0, 4)
 
@@ -658,11 +658,11 @@ func (p *Page) renderHistorySegment(c *ui.Context, h pagekit.Host) {
 				return
 			}
 
-			for _, tr := range p.transfers {
-				renderReadOnlyTransferCard(c, tr)
-			}
 		})
 	})
+	if theme.VerticalScroll(c, sc, &p.historyRefresh) {
+		p.loadTransfers(h)
+	}
 }
 
 func renderReadOnlyTransferCard(c *ui.Context, tr companionapi.TransferJobDTO) {

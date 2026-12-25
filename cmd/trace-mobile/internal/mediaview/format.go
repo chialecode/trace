@@ -136,37 +136,45 @@ func ExtractLinks(text string, explicit []companionapi.TextLink) []companionapi.
 // Douyin #话题, X @handle/#hashtag/$CASHTAG), unambiguous bare domains, and
 // allowlisted legacy sinaweibo:// / "标题 (https://...)" normalization.
 func ExtractLinksForSite(siteID, text string, explicit []companionapi.TextLink) []companionapi.TextLink {
+	links, _ := mobileLinks(siteID, text, explicit)
+	return links
+}
+
+// Keep original byte offsets alongside the de-duplicated list. Displaying a
+// repeated reference should create two tap targets, even for the same URL.
+func mobileLinks(siteID, text string, explicit []companionapi.TextLink) ([]companionapi.TextLink, []mobileURLSpan) {
 	normSite := strings.ToLower(strings.TrimSpace(siteID))
 	seen := make(map[string]bool)
 	seenBase := make(map[string]bool)
 	out := make([]companionapi.TextLink, 0, len(explicit))
 	validExplicit := make([]companionapi.TextLink, 0, len(explicit))
-	add := func(label, rawURL string, isInline bool) bool {
+	add := func(label, rawURL string, isInline bool) companionapi.TextLink {
 		resolved := rawURL
 		if strings.HasPrefix(strings.ToLower(strings.TrimSpace(resolved)), "sinaweibo://") {
 			resolved = normalizeMobileLegacyWeiboAppURL(resolved)
 		}
 		cleanU, ok := normalizeSafeExternalURL(resolved)
 		if !ok {
-			return false
+			return companionapi.TextLink{}
 		}
-		normFull := canonicalMobileURLKey(cleanU, false)
-		normBase := canonicalMobileURLKey(cleanU, true)
-		if seen[normFull] || (isInline && seenBase[normBase]) {
-			return false
-		}
-		seen[normFull] = true
-		seenBase[normBase] = true
 		lbl := strings.TrimSpace(label)
 		if lbl == "" || lbl == cleanU || strings.HasPrefix(strings.ToLower(lbl), "http://") || strings.HasPrefix(strings.ToLower(lbl), "https://") {
 			lbl = compactURLDisplay(cleanU)
 		}
-		out = append(out, companionapi.TextLink{Label: lbl, URL: cleanU})
-		return true
+		link := companionapi.TextLink{Label: lbl, URL: cleanU}
+		normFull := canonicalMobileURLKey(cleanU, false)
+		normBase := canonicalMobileURLKey(cleanU, true)
+		if seen[normFull] || (isInline && seenBase[normBase]) {
+			return link
+		}
+		seen[normFull] = true
+		seenBase[normBase] = true
+		out = append(out, link)
+		return link
 	}
 	for _, l := range explicit {
-		if add(l.Label, l.URL, false) {
-			validExplicit = append(validExplicit, out[len(out)-1])
+		if link := add(l.Label, l.URL, false); link.URL != "" {
+			validExplicit = append(validExplicit, link)
 		}
 	}
 
@@ -184,46 +192,28 @@ func ExtractLinksForSite(siteID, text string, explicit []companionapi.TextLink) 
 		add(sp.label, sp.url, true)
 	}
 
+	addEntities := func(spans []mobileURLSpan) {
+		for _, sp := range spans {
+			add(sp.label, sp.url, false)
+		}
+		claimedSpans = append(claimedSpans, spans...)
+	}
 	switch normSite {
 	case "x":
-		for _, m := range scanMobileXMentions(text, claimedSpans) {
-			add(m.Label, m.URL, false)
-		}
-		for _, h := range scanMobileXHashtags(text, claimedSpans) {
-			add(h.Label, h.URL, false)
-		}
-		for _, c := range scanMobileXCashtags(text, claimedSpans) {
-			add(c.Label, c.URL, false)
-		}
+		addEntities(scanMobileXMentions(text, claimedSpans))
+		addEntities(scanMobileXHashtags(text, claimedSpans))
+		addEntities(scanMobileXCashtags(text, claimedSpans))
 	case "weibo":
-		var wbTags []companionapi.TextLink
-		wbTags, claimedSpans = scanMobilePairedHashtags(text, claimedSpans, "weibo")
-		for _, h := range wbTags {
-			add(h.Label, h.URL, false)
-		}
-		var wbStocks []companionapi.TextLink
-		wbStocks, claimedSpans = scanMobileWeiboStocks(text, claimedSpans)
-		for _, st := range wbStocks {
-			add(st.Label, st.URL, false)
-		}
-		for _, m := range scanMobileWeiboMentions(text, claimedSpans) {
-			add(m.Label, m.URL, false)
-		}
+		addEntities(scanMobilePairedHashtags(text, claimedSpans, "weibo"))
+		addEntities(scanMobileWeiboStocks(text, claimedSpans))
+		addEntities(scanMobileWeiboMentions(text, claimedSpans))
 	case "bilibili":
-		var biliTags []companionapi.TextLink
-		biliTags, claimedSpans = scanMobilePairedHashtags(text, claimedSpans, "bilibili")
-		for _, h := range biliTags {
-			add(h.Label, h.URL, false)
-		}
-		for _, ref := range scanMobileBilibiliRefs(text, claimedSpans) {
-			add(ref.Label, ref.URL, false)
-		}
+		addEntities(scanMobilePairedHashtags(text, claimedSpans, "bilibili"))
+		addEntities(scanMobileBilibiliRefs(text, claimedSpans))
 	case "douyin":
-		for _, h := range scanMobileDouyinHashtags(text, claimedSpans) {
-			add(h.Label, h.URL, false)
-		}
+		addEntities(scanMobileDouyinHashtags(text, claimedSpans))
 	}
-	return out
+	return out, claimedSpans
 }
 
 // IsSafeExternalURL reports whether rawURL is a clean http:// or https:// web URL
@@ -648,7 +638,7 @@ func scanMobileInlineURLSpans(text string) []mobileURLSpan {
 				out = append(out, mobileURLSpan{start: spanStart, end: spanEnd, url: cleanU, label: label})
 			} else {
 				// Still record the raw span so Pass 3/4 never extract fragments inside unsafe/CDN URLs.
-				out = append(out, mobileURLSpan{start: start, end: cleanEnd, url: cand})
+				out = append(out, mobileURLSpan{start: start, end: cleanEnd})
 			}
 		}
 		if cleanEnd <= start {
@@ -670,7 +660,7 @@ func claimMobileExplicitLinkSpans(text, siteID string, explicit []companionapi.T
 	if text == "" || len(explicit) == 0 {
 		return claimed
 	}
-	claimNeedle := func(needle string) {
+	claimNeedle := func(needle string, link companionapi.TextLink) {
 		if needle == "" || len(needle) > len(text) {
 			return
 		}
@@ -683,7 +673,7 @@ func claimMobileExplicitLinkSpans(text, siteID string, explicit []companionapi.T
 			idx := cur + rel
 			end := idx + len(needle)
 			if !mobileSpanOverlaps(idx, end, claimed) {
-				claimed = append(claimed, mobileURLSpan{start: idx, end: end})
+				claimed = append(claimed, mobileURLSpan{start: idx, end: end, url: link.URL, label: link.Label})
 				return
 			}
 			cur = idx + 1
@@ -691,13 +681,13 @@ func claimMobileExplicitLinkSpans(text, siteID string, explicit []companionapi.T
 	}
 	for _, vl := range explicit {
 		lbl := strings.TrimSpace(vl.Label)
-		if lbl == "" || lbl == "网页链接" || strings.Contains(lbl, "://") {
+		if lbl == "" || strings.Contains(lbl, "://") {
 			continue
 		}
-		claimNeedle(lbl)
+		claimNeedle(lbl, vl)
 		if siteID == "weibo" && strings.HasSuffix(lbl, "超话") {
 			if base := strings.TrimSpace(strings.TrimSuffix(lbl, "超话")); base != "" {
-				claimNeedle("#" + base + "[超话]#")
+				claimNeedle("#"+base+"[超话]#", vl)
 			}
 		}
 	}
@@ -852,8 +842,8 @@ func isMobileASCIIAlnum(b byte) bool {
 	return (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9')
 }
 
-func scanMobileXMentions(text string, urlSpans []mobileURLSpan) []companionapi.TextLink {
-	var out []companionapi.TextLink
+func scanMobileXMentions(text string, urlSpans []mobileURLSpan) []mobileURLSpan {
+	var out []mobileURLSpan
 	overlapsURL := func(s, e int) bool {
 		for _, sp := range urlSpans {
 			if s < sp.end && e > sp.start {
@@ -935,9 +925,9 @@ func scanMobileXMentions(text string, urlSpans []mobileURLSpan) []companionapi.T
 			continue
 		}
 		handle := text[handleStart:end]
-		out = append(out, companionapi.TextLink{
-			Label: "@" + handle,
-			URL:   "https://x.com/" + handle,
+		out = append(out, mobileURLSpan{start: i, end: end,
+			label: "@" + handle,
+			url:   "https://x.com/" + handle,
 		})
 		i = end
 	}
@@ -993,8 +983,8 @@ func looksLikeMobileURLPrefixBeforeSlash(text string, slashIdx int) bool {
 	return false
 }
 
-func scanMobileXHashtags(text string, urlSpans []mobileURLSpan) []companionapi.TextLink {
-	var out []companionapi.TextLink
+func scanMobileXHashtags(text string, urlSpans []mobileURLSpan) []mobileURLSpan {
+	var out []mobileURLSpan
 	overlapsURL := func(s, e int) bool {
 		for _, sp := range urlSpans {
 			if s < sp.end && e > sp.start {
@@ -1053,9 +1043,9 @@ func scanMobileXHashtags(text string, urlSpans []mobileURLSpan) []companionapi.T
 			continue
 		}
 		tag := text[tagStart:end]
-		out = append(out, companionapi.TextLink{
-			Label: "#" + tag,
-			URL:   "https://x.com/hashtag/" + url.PathEscape(tag),
+		out = append(out, mobileURLSpan{start: i, end: end,
+			label: "#" + tag,
+			url:   "https://x.com/hashtag/" + url.PathEscape(tag),
 		})
 		i = end
 	}
@@ -1066,8 +1056,8 @@ func isMobileASCIIAlnumRune(r rune) bool {
 	return (r >= 'A' && r <= 'Z') || (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9')
 }
 
-func scanMobileXCashtags(text string, claimed []mobileURLSpan) []companionapi.TextLink {
-	var out []companionapi.TextLink
+func scanMobileXCashtags(text string, claimed []mobileURLSpan) []mobileURLSpan {
+	var out []mobileURLSpan
 	for i := 0; i < len(text); {
 		if text[i] != '$' {
 			_, w := utf8.DecodeRuneInString(text[i:])
@@ -1138,9 +1128,9 @@ func scanMobileXCashtags(text string, claimed []mobileURLSpan) []companionapi.Te
 			continue
 		}
 		sym := text[symStart:end]
-		out = append(out, companionapi.TextLink{
-			Label: "$" + sym,
-			URL:   "https://x.com/search?q=%24" + sym + "&src=cashtag_click",
+		out = append(out, mobileURLSpan{start: i, end: end,
+			label: "$" + sym,
+			url:   "https://x.com/search?q=%24" + sym + "&src=cashtag_click",
 		})
 		i = end
 	}
@@ -1165,8 +1155,8 @@ func isValidMobilePairedHashtagInner(inner string) bool {
 	return runeCount >= 1 && runeCount <= 40 && hasAlnum
 }
 
-func scanMobilePairedHashtags(text string, claimed []mobileURLSpan, siteID string) ([]companionapi.TextLink, []mobileURLSpan) {
-	var out []companionapi.TextLink
+func scanMobilePairedHashtags(text string, claimed []mobileURLSpan, siteID string) []mobileURLSpan {
+	var out []mobileURLSpan
 	for i := 0; i < len(text); {
 		if text[i] != '#' {
 			_, w := utf8.DecodeRuneInString(text[i:])
@@ -1242,10 +1232,10 @@ func scanMobilePairedHashtags(text string, claimed []mobileURLSpan, siteID strin
 			continue
 		}
 		claimed = append(claimed, mobileURLSpan{start: i, end: end, url: targetURL, label: label})
-		out = append(out, companionapi.TextLink{Label: label, URL: targetURL})
+		out = append(out, claimed[len(claimed)-1])
 		i = end
 	}
-	return out, claimed
+	return out
 }
 
 func isValidMobileWeiboStockInner(inner string) bool {
@@ -1273,8 +1263,8 @@ func isValidMobileWeiboStockInner(inner string) bool {
 	return runeCount >= 2 && runeCount <= 30 && hasLetter
 }
 
-func scanMobileWeiboStocks(text string, claimed []mobileURLSpan) ([]companionapi.TextLink, []mobileURLSpan) {
-	var out []companionapi.TextLink
+func scanMobileWeiboStocks(text string, claimed []mobileURLSpan) []mobileURLSpan {
+	var out []mobileURLSpan
 	for i := 0; i < len(text); {
 		if text[i] != '$' {
 			_, w := utf8.DecodeRuneInString(text[i:])
@@ -1325,14 +1315,14 @@ func scanMobileWeiboStocks(text string, claimed []mobileURLSpan) ([]companionapi
 		targetURL := "https://s.weibo.com/weibo?q=%24" + url.QueryEscape(inner) + "%24"
 		label := text[i:end]
 		claimed = append(claimed, mobileURLSpan{start: i, end: end, url: targetURL, label: label})
-		out = append(out, companionapi.TextLink{Label: label, URL: targetURL})
+		out = append(out, claimed[len(claimed)-1])
 		i = end
 	}
-	return out, claimed
+	return out
 }
 
-func scanMobileWeiboMentions(text string, claimed []mobileURLSpan) []companionapi.TextLink {
-	var out []companionapi.TextLink
+func scanMobileWeiboMentions(text string, claimed []mobileURLSpan) []mobileURLSpan {
+	var out []mobileURLSpan
 	for i := 0; i < len(text); {
 		r, w := utf8.DecodeRuneInString(text[i:])
 		if w <= 0 {
@@ -1401,9 +1391,9 @@ func scanMobileWeiboMentions(text string, claimed []mobileURLSpan) []companionap
 			continue
 		}
 		nick := text[nickStart:end]
-		out = append(out, companionapi.TextLink{
-			Label: "@" + nick,
-			URL:   "https://weibo.com/n/" + url.PathEscape(nick),
+		out = append(out, mobileURLSpan{start: i, end: end,
+			label: "@" + nick,
+			url:   "https://weibo.com/n/" + url.PathEscape(nick),
 		})
 		i = end
 	}
@@ -1420,8 +1410,8 @@ func isMobileBilibiliRefBoundaryRune(r rune) bool {
 	return isMobileASCIIAlnumRune(r) || r == '_' || unicode.Is(unicode.Latin, r) || unicode.IsDigit(r)
 }
 
-func scanMobileBilibiliRefs(text string, claimed []mobileURLSpan) []companionapi.TextLink {
-	var out []companionapi.TextLink
+func scanMobileBilibiliRefs(text string, claimed []mobileURLSpan) []mobileURLSpan {
+	var out []mobileURLSpan
 	for i := 0; i < len(text); {
 		b := text[i]
 		if b != 'B' && b != 'a' && b != 'A' && b != 'c' && b != 'C' {
@@ -1493,17 +1483,17 @@ func scanMobileBilibiliRefs(text string, claimed []mobileURLSpan) []companionapi
 			i = end
 			continue
 		}
-		out = append(out, companionapi.TextLink{
-			Label: text[i:end],
-			URL:   targetURL,
+		out = append(out, mobileURLSpan{start: i, end: end,
+			label: text[i:end],
+			url:   targetURL,
 		})
 		i = end
 	}
 	return out
 }
 
-func scanMobileDouyinHashtags(text string, claimed []mobileURLSpan) []companionapi.TextLink {
-	var out []companionapi.TextLink
+func scanMobileDouyinHashtags(text string, claimed []mobileURLSpan) []mobileURLSpan {
+	var out []mobileURLSpan
 	for i := 0; i < len(text); {
 		if text[i] != '#' {
 			_, w := utf8.DecodeRuneInString(text[i:])
@@ -1552,9 +1542,9 @@ func scanMobileDouyinHashtags(text string, claimed []mobileURLSpan) []companiona
 			continue
 		}
 		tag := text[tagStart:end]
-		out = append(out, companionapi.TextLink{
-			Label: "#" + tag,
-			URL:   "https://www.douyin.com/search/" + url.PathEscape(tag) + "?type=general",
+		out = append(out, mobileURLSpan{start: i, end: end,
+			label: "#" + tag,
+			url:   "https://www.douyin.com/search/" + url.PathEscape(tag) + "?type=general",
 		})
 		i = end
 	}

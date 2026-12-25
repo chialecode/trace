@@ -328,7 +328,7 @@ func (p *Page) renderSegmentText(c *ui.Context, h pagekit.Host, siteID, expandKe
 	p.mu.Unlock()
 
 	isLong := utf8.RuneCountInString(body) > 180 || strings.Count(body, "\n") >= 6
-	el := ui.Text(c, body).FontSize(14).LineHeight(theme.LineHeightBody).TextColor(theme.ColorTextMain)
+	el := mediaview.LinkedText(c, h, siteID, body, rawLinks, "").FontSize(14).LineHeight(theme.LineHeightBody).TextColor(theme.ColorTextMain)
 	if isLong && !expanded {
 		el.MaxLines(6)
 	}
@@ -350,9 +350,7 @@ func (p *Page) renderSegmentText(c *ui.Context, h pagekit.Host, siteID, expandKe
 			p.mu.Unlock()
 		}
 	}
-	if links := mediaview.ExtractLinksForSite(siteID, body, rawLinks); len(links) > 0 {
-		p.renderExternalLinks(c, h, links)
-	}
+
 }
 
 func (p *Page) renderCompactThreadVideoCard(c *ui.Context, h pagekit.Host, itemKey string, vid mobileThreadVideo, idx int) {
@@ -821,73 +819,15 @@ func (p *Page) renderPostTextWithVideo(c *ui.Context, h pagekit.Host, item compa
 	}
 	// Avoid duplicating title when video card already displays it, or when body equals title.
 	if title != "" && title != body && !(hasVideo && item.Kind == "video") {
-		ui.Text(c, title).FontSize(15).FontWeight(600).LineHeight(theme.LineHeightHeading).TextColor(theme.ColorTextMain).MaxLines(3)
-	}
-
-	if body != "" {
-		key := firstNonEmpty(item.FeedKey, item.ItemKey)
-		p.mu.Lock()
-		expanded := p.expandedPosts[key]
-		p.mu.Unlock()
-
-		isLong := utf8.RuneCountInString(body) > 180 || strings.Count(body, "\n") >= 6
-		el := ui.Text(c, body).FontSize(14).LineHeight(theme.LineHeightBody).TextColor(theme.ColorTextMain)
-		if isLong && !expanded {
-			el.MaxLines(6)
+		var titleLinks []companionapi.TextLink
+		if body == "" {
+			titleLinks = item.Links
 		}
-		if isLong {
-			lbl := "展开"
-			if expanded {
-				lbl = "收起"
-			}
-			toggleBtn := ui.ButtonBase(c).
-				Label(lbl+"正文").
-				Padding(2, 0).
-				AlignSelf(ui.Start)
-			toggleBtn.Children(func() {
-				ui.Text(c, lbl).FontSize(13).FontWeight(500).TextColor(theme.ColorAccent)
-			})
-			if toggleBtn.Clicked() {
-				p.mu.Lock()
-				p.expandedPosts[key] = !expanded
-				p.mu.Unlock()
-			}
-		}
+		mediaview.LinkedPreview(c, h, item.Site, title, titleLinks, "", 3).FontSize(15).FontWeight(600).LineHeight(theme.LineHeightHeading).TextColor(theme.ColorTextMain)
 	}
-
-	linkText := body
-	if linkText == "" {
-		linkText = title
+	if body != "" || (title == "" || hasVideo && item.Kind == "video") && len(item.Links) > 0 {
+		p.renderSegmentText(c, h, item.Site, firstNonEmpty(item.FeedKey, item.ItemKey), body, item.Links)
 	}
-	links := mediaview.ExtractLinksForSite(item.Site, linkText, item.Links)
-	if len(links) > 0 {
-		p.renderExternalLinks(c, h, links)
-	}
-}
-
-func (p *Page) renderExternalLinks(c *ui.Context, h pagekit.Host, links []companionapi.TextLink) {
-	ui.Row(c).FillWidth().Wrap().Gap(6).Children(func() {
-		for i, lnk := range links {
-			u := lnk.URL
-			btn := ui.ButtonBase(c.Key(i)).
-				Label("打开链接 "+lnk.Label).
-				MinHeight(32).
-				Padding(4, 10).
-				Radius(999).
-				Background(theme.ColorAccentBg).
-				Justify(ui.Center).
-				AlignItems(ui.Center)
-			btn.Children(func() {
-				ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
-					mediaview.DrawIcon(c, "external-link", 12, theme.ColorAccent, 1.8)
-					ui.Text(c, lnk.Label).FontSize(12).FontWeight(500).TextColor(theme.ColorAccent).SingleLine()
-				})
-			})
-			if btn.Clicked() {
-				_ = h.OpenExternal(u)
-			}
-		}
-	})
 }
 
 func (p *Page) renderPostImages(c *ui.Context, h pagekit.Host, images []mediaview.ImageItem) {
@@ -1365,15 +1305,12 @@ func (p *Page) renderOriginBoxDepth(c *ui.Context, h pagekit.Host, itemKey, fall
 		if orig.Title != "" && orig.Title != orig.Text {
 			ui.Text(c, orig.Title).FontSize(13).FontWeight(600).TextColor(theme.ColorTextMain).MaxLines(2)
 		}
-		if orig.Text != "" {
+		if orig.Text != "" || len(orig.Links) > 0 {
 			maxLines := 6
 			if depth > 0 {
 				maxLines = 4
 			}
-			ui.Text(c, orig.Text).FontSize(13).LineHeight(theme.LineHeightBody).TextColor(theme.ColorTextMain).MaxLines(maxLines)
-		}
-		if links := mediaview.ExtractLinksForSite(origSite, orig.Text, orig.Links); len(links) > 0 {
-			p.renderExternalLinks(c, h, links)
+			mediaview.LinkedPreview(c, h, origSite, orig.Text, orig.Links, "", maxLines).FontSize(13).LineHeight(theme.LineHeightBody).TextColor(theme.ColorTextMain)
 		}
 		if len(media.Images) > 0 {
 			p.renderPostImages(c, h, media.Images)

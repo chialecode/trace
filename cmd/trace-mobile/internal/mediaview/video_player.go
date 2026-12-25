@@ -1650,7 +1650,7 @@ func (vp *VideoPlayer) renderOptionsSheet(
 		Background: &bg,
 		Label:      "弹幕与字幕设置面板",
 	}, func() {
-		ui.Scroll(c).Fill().Children(func() {
+		theme.Scroll(c).Fill().Children(func() {
 			ui.Column(c).FillWidth().Padding(10, 16, 24, 16).Gap(14).ClipX().Children(func() {
 				ui.Text(c, "弹幕与字幕").FontSize(16).FontWeight(600).TextColor(theme.ColorTextMain)
 
@@ -1786,7 +1786,7 @@ func (vp *VideoPlayer) renderTrackPickerSheet(c *ui.Context, idx int) {
 	}, func() {
 		ui.Column(c).Fill().Padding(8, 16).Gap(8).Children(func() {
 			ui.Text(c, sheetTitle).FontSize(16).FontWeight(600).TextColor(theme.ColorTextMain)
-			ui.Scroll(c).Grow(1).Basis(0).FillWidth().Children(func() {
+			theme.Scroll(c).Grow(1).Basis(0).FillWidth().Children(func() {
 				ui.Column(c).FillWidth().Gap(6).Children(func() {
 					for i, tr := range vp.req.Tracks {
 						selected := i == idx

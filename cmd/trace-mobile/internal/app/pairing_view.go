@@ -74,7 +74,7 @@ func (a *App) renderPairingGate(c *ui.Context) {
 			})
 		}
 
-		ui.Scroll(c).Grow(1).Basis(0).FillWidth().Children(func() {
+		theme.Scroll(c).Grow(1).Basis(0).FillWidth().Children(func() {
 			ui.Column(c).
 				FillWidth().
 				Padding(26, 20, 36, 20).

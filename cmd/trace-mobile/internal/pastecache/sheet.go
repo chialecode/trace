@@ -203,7 +203,7 @@ func (s *Sheet) View(c *ui.Context, h pagekit.Host) {
 		Background: &bg,
 		Label:      title,
 	}, func() {
-		ui.Scroll(c).Fill().Children(func() {
+		theme.Scroll(c).Fill().Children(func() {
 			ui.Column(c).FillWidth().Padding(10, 16, 28, 16).Gap(14).ClipX().Children(func() {
 				ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(8).Children(func() {
 					ui.Text(c, title).FontSize(18).FontWeight(700).TextColor(theme.ColorTextMain).SingleLine().Grow(1).Shrink(1)

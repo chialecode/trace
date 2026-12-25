@@ -180,7 +180,7 @@ func (p *Page) renderDetailContentTab(c *ui.Context, h pagekit.Host, sub compani
 	}
 	if len(p.detailFeed) == 0 {
 		sc := ui.Scroll(c).Grow(1).Basis(0).FillWidth().ClipX()
-		if sc.PullToRefresh(&p.detailFeedRefresh) {
+		if theme.VerticalScroll(c, sc, &p.detailFeedRefresh) {
 			p.loadDetailFeed(h, sub.ID, nil, false)
 		}
 		sc.Children(func() {
@@ -225,7 +225,7 @@ func (p *Page) renderDetailContentTab(c *ui.Context, h pagekit.Host, sub compani
 			p.renderFeedItemCard(c, h, p.detailFeed[i])
 		})
 	}).Label("订阅已缓存内容列表").Grow(1).Basis(0).FillWidth()
-	if list.PullToRefresh(&p.detailFeedRefresh) {
+	if theme.VerticalScroll(c, list, &p.detailFeedRefresh) {
 		p.loadDetailFeed(h, sub.ID, nil, false)
 	}
 }
@@ -260,41 +260,19 @@ func (p *Page) renderFeedItemCard(c *ui.Context, h pagekit.Host, item companiona
 				})
 			})
 
-			// Title & body text.
-			if item.Title != "" {
-				ui.Text(c, item.Title).
-					FontSize(15).FontWeight(600).LineHeight(theme.LineHeightHeading).TextColor(theme.ColorTextMain).MaxLines(3)
-			}
 			body := firstNonEmpty(item.Text, item.Desc)
-			if body != "" && body != item.Title {
-				ui.Text(c, body).
-					FontSize(14).LineHeight(theme.LineHeightBody).TextColor(theme.ColorTextMain).MaxLines(6)
+			if body == item.Title {
+				body = ""
 			}
-
-			// Text links -> system browser.
-			linkSource := body
-			if item.Title != "" && item.Title != body {
-				if linkSource != "" {
-					linkSource = item.Title + "\n" + linkSource
-				} else {
-					linkSource = item.Title
+			if item.Title != "" {
+				var titleLinks []companionapi.TextLink
+				if body == "" {
+					titleLinks = item.Links
 				}
+				mediaview.LinkedPreview(c, h, item.Site, item.Title, titleLinks, "打开正文链接：", 3).FontSize(15).FontWeight(600).LineHeight(theme.LineHeightHeading).TextColor(theme.ColorTextMain)
 			}
-			if links := mediaview.ExtractLinksForSite(item.Site, linkSource, item.Links); len(links) > 0 {
-				ui.Row(c).FillWidth().Gap(6).Wrap().ClipX().Children(func() {
-					for idx, lnk := range links {
-						l := lnk
-						btn := ui.ButtonBase(c.Key("item-link-"+fmt.Sprint(idx))).
-							Label("打开正文链接："+firstNonEmpty(l.Label, l.URL)).
-							Padding(4, 8).Radius(6).Background(theme.ColorAccentBg)
-						btn.Children(func() {
-							ui.Text(c, "↗ "+firstNonEmpty(l.Label, l.URL)).FontSize(12).TextColor(theme.ColorAccent).SingleLine()
-						})
-						if btn.Clicked() {
-							_ = h.OpenExternal(l.URL)
-						}
-					}
-				})
+			if body != "" || item.Title == "" && len(item.Links) > 0 {
+				mediaview.LinkedPreview(c, h, item.Site, body, item.Links, "打开正文链接：", 6).FontSize(14).LineHeight(theme.LineHeightBody).TextColor(theme.ColorTextMain)
 			}
 
 			// Layer-attributed media splitting (outer / origin / nested origin).
@@ -329,11 +307,11 @@ func (p *Page) renderSubOriginBoxDepth(
 		return
 	}
 	boxLabel := "原内容卡片 " + firstNonEmpty(orig.ID, orig.AuthorName, "origin")
-	linkPrefix := "orig-link-"
+
 	linkLabelPrefix := "打开原内容链接："
 	if depth > 0 {
 		boxLabel = "内层引用卡片 " + firstNonEmpty(orig.ID, orig.AuthorName, "nested")
-		linkPrefix = "nested-orig-link-"
+
 		linkLabelPrefix = "打开内层原内容链接："
 	}
 	theme.QuoteSection(c, boxLabel, depth > 0).Children(func() {
@@ -363,32 +341,8 @@ func (p *Page) renderSubOriginBoxDepth(
 			return
 		}
 		origTxt := firstNonEmpty(orig.Text, orig.Title)
-		if origTxt != "" {
-			ui.Text(c, origTxt).FontSize(13).LineHeight(theme.LineHeightCompact).TextColor(theme.ColorTextMain).MaxLines(4)
-		}
-		origLinkSource := origTxt
-		if orig.Title != "" && orig.Title != origTxt {
-			if origLinkSource != "" {
-				origLinkSource = orig.Title + "\n" + origLinkSource
-			} else {
-				origLinkSource = orig.Title
-			}
-		}
-		if origLinks := mediaview.ExtractLinksForSite(origSite, origLinkSource, orig.Links); len(origLinks) > 0 {
-			ui.Row(c).FillWidth().Gap(6).Wrap().ClipX().Children(func() {
-				for idx, lnk := range origLinks {
-					l := lnk
-					btn := ui.ButtonBase(c.Key(linkPrefix+fmt.Sprint(idx))).
-						Label(linkLabelPrefix+firstNonEmpty(l.Label, l.URL)).
-						Padding(4, 8).Radius(6).Background(theme.ColorAccentBg)
-					btn.Children(func() {
-						ui.Text(c, "↗ "+firstNonEmpty(l.Label, l.URL)).FontSize(12).TextColor(theme.ColorAccent).SingleLine()
-					})
-					if btn.Clicked() {
-						_ = h.OpenExternal(l.URL)
-					}
-				}
-			})
+		if origTxt != "" || len(orig.Links) > 0 {
+			mediaview.LinkedPreview(c, h, origSite, origTxt, orig.Links, linkLabelPrefix, 4).FontSize(13).LineHeight(theme.LineHeightCompact).TextColor(theme.ColorTextMain)
 		}
 		if len(media.Videos) > 0 {
 			p.renderVideoPreviewCardSized(c, h, item, media.Videos, true, depth > 0)
@@ -590,7 +544,7 @@ func (p *Page) renderDetailAccountsTab(c *ui.Context, h pagekit.Host, sub compan
 		return
 	}
 
-	ui.Scroll(c).Grow(1).Basis(0).FillWidth().Background(theme.ColorBgPanel).ClipX().Children(func() {
+	theme.Scroll(c).Grow(1).Basis(0).FillWidth().Background(theme.ColorBgPanel).ClipX().Children(func() {
 		ui.Column(c).FillWidth().Padding(12, 14, 24, 14).Gap(10).ClipX().Children(func() {
 			ui.Text(c, "开播状态为电脑端最近一次记录，不额外向站点发请求。").
 				FontSize(12).TextColor(theme.ColorTextMuted).Padding(0, 2)

@@ -647,7 +647,7 @@ func (p *Page) renderMainRoute(c *ui.Context, h pagekit.Host, r *ui.Router, rout
 	if h.Client() == nil {
 		ui.Column(c).Fill().Background(theme.ColorCanvas).Children(func() {
 			theme.GlassTopBar(c, theme.GlassTopBarOptions{Title: p.Title()})
-			ui.Scroll(c).Grow(1).Basis(0).FillWidth().Children(func() {
+			theme.Scroll(c).Grow(1).Basis(0).FillWidth().Children(func() {
 				ui.Column(c).FillWidth().Padding(24, 16, theme.FloatingTabBarClearance+16, 16).AlignItems(ui.Center).Children(func() {
 					theme.GlassCard(c).Padding(28, 20).Gap(10).AlignItems(ui.Center).Children(func() {
 						ui.Box(c).Size(52, 52).Radius(16).Background(theme.ColorAccentBg).Center().Children(func() {
@@ -1038,7 +1038,7 @@ func (p *Page) renderFeedList(c *ui.Context, h pagekit.Host, site string, st *fe
 		})
 	}).Grow(1).Basis(0).FillWidth()
 
-	if listEl.PullToRefresh(&st.refreshState) {
+	if theme.VerticalScroll(c, listEl, &st.refreshState) {
 		st.refreshState.Refreshing = true
 		if isSub {
 			p.loadSubFeedPage(h, subID, site, gen, true)

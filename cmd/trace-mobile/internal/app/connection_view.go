@@ -27,7 +27,7 @@ func (a *App) renderConnectionGate(c *ui.Context) {
 		lastErr.Kind == companionclient.KindProtocolMismatch &&
 		(lastErr.UpdateSide == "mobile" || lastErr.UpdateSide == "")
 
-	ui.Scroll(c).Fill().Gradient(theme.ColorCanvasTop, theme.ColorCanvas, 165).Children(func() {
+	theme.Scroll(c).Fill().Gradient(theme.ColorCanvasTop, theme.ColorCanvas, 165).Children(func() {
 		ui.Column(c).
 			FillWidth().
 			Padding(28, 22).

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -17,7 +18,7 @@ import (
 	"trace.invalid/trace/cmd/trace-mobile/internal/theme"
 	"trace.invalid/trace/internal/companionapi"
 	"trace.invalid/trace/internal/companionclient"
-	"github.com/egoist/mygo/plugins/glass"
+
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/mobile"
 )
@@ -73,10 +74,15 @@ type Page struct {
 	transfersErr     string
 
 	// UI state.
-	activeRefresh  ui.RefreshState
-	liveRefresh    ui.RefreshState
-	pendingRefresh ui.RefreshState
-	historyRefresh ui.RefreshState
+	lists            [4]ui.ListState
+	finishedCount    int
+	retryable        []int
+	degradedCount    int
+	activeRecordings int
+	activeRefresh    ui.RefreshState
+	liveRefresh      ui.RefreshState
+	pendingRefresh   ui.RefreshState
+	historyRefresh   ui.RefreshState
 
 	expandedQueues         map[string]bool
 	expandedLiveIncs       map[string]bool
@@ -161,6 +167,11 @@ func (p *Page) OnDisconnected() {
 	p.pasteSheet.Reset()
 
 	p.downloads = nil
+	p.retryable = nil
+	p.finishedCount = 0
+	p.degradedCount = 0
+	p.activeRecordings = 0
+	p.lists = [4]ui.ListState{}
 	p.downloadsLoaded = false
 	p.downloadsLoading = false
 	p.downloadsErr = ""
@@ -423,9 +434,8 @@ func (p *Page) renderMainView(c *ui.Context, h pagekit.Host, r *ui.Router) {
 					MinHeight(42).
 					Padding(9, 14).
 					Radius(14).
-					Material(glass.Glass{Style: glass.Regular, Tint: theme.ColorAccentGlassTint(0.88), Interactive: true}).
+					Background(theme.ColorAccentBg).
 					Border(1, theme.ColorAccent.Alpha(0.24)).
-					Shadow(0, 2, 10, -2, theme.ColorAccent.Alpha(0.10)).
 					Justify(ui.SpaceBetween).
 					AlignItems(ui.Center)
 				pasteTrigger.Children(func() {
@@ -546,6 +556,24 @@ func (p *Page) loadAll(h pagekit.Host) {
 	p.loadTransfers(h)
 }
 
+// Compute counts and indices once when a snapshot arrives, not on each drag frame.
+func (p *Page) setDownloads(items []companionapi.DownloadTaskDTO) {
+	p.downloads = items
+	p.finishedCount, p.degradedCount = 0, 0
+	p.retryable = p.retryable[:0]
+	for i, task := range items {
+		if task.Status == "completed" || task.Status == "canceled" {
+			p.finishedCount++
+		}
+		if isRetryableDownloadTask(task) {
+			p.retryable = append(p.retryable, i)
+			if isDegradedDownloadTask(task) {
+				p.degradedCount++
+			}
+		}
+	}
+}
+
 func (p *Page) loadDownloads(h pagekit.Host) {
 	cli := h.Client()
 	if cli == nil {
@@ -570,7 +598,7 @@ func (p *Page) loadDownloads(h pagekit.Host) {
 				p.downloadsErr = formatActionError(err, "")
 				return
 			}
-			p.downloads = resp.Items
+			p.setDownloads(resp.Items)
 			p.downloadsLoaded = true
 			p.downloadsErr = ""
 			p.syncTasksBadge(h)
@@ -666,6 +694,21 @@ func (p *Page) loadLiveRecordings(h pagekit.Host) {
 				p.recordingsErr = formatActionError(err, "")
 				return
 			}
+			p.activeRecordings = 0
+			for _, rec := range resp.Items {
+				if rec.Recording {
+					p.activeRecordings++
+				}
+			}
+			slices.SortStableFunc(resp.Items, func(a, b companionapi.LiveRecordingDTO) int {
+				if a.Recording == b.Recording {
+					return 0
+				}
+				if a.Recording {
+					return -1
+				}
+				return 1
+			})
 			p.recordings = resp.Items
 			p.recordingsLoaded = true
 			p.recordingsErr = ""

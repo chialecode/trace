@@ -468,7 +468,7 @@ func (p *Page) renderGridRoute(c *ui.Context, h pagekit.Host, r *ui.Router, rout
 	if h.Client() == nil {
 		ui.Column(c).Fill().Background(theme.ColorCanvas).Children(func() {
 			theme.GlassTopBar(c, theme.GlassTopBarOptions{Title: p.Title()})
-			ui.Scroll(c).Grow(1).Basis(0).FillWidth().Children(func() {
+			theme.Scroll(c).Grow(1).Basis(0).FillWidth().Children(func() {
 				ui.Column(c).FillWidth().Padding(24, 16, theme.FloatingTabBarClearance+16, 16).AlignItems(ui.Center).Children(func() {
 					theme.GlassCard(c).Padding(28, 20).Gap(10).AlignItems(ui.Center).Children(func() {
 						ui.Box(c).Size(52, 52).Radius(16).Background(theme.ColorAccentBg).Center().Children(func() {
@@ -681,7 +681,7 @@ func (p *Page) renderVirtualizedGrid(
 		})
 	}).Grow(1).Basis(0).FillWidth()
 
-	if listEl.PullToRefresh(&p.refreshState) {
+	if theme.VerticalScroll(c, listEl, &p.refreshState) {
 		p.refreshState.Refreshing = true
 		p.loadPage(h, gen, true)
 	}
@@ -851,7 +851,7 @@ func (p *Page) renderFilterSheet(
 				}
 			})
 
-			ui.Scroll(c).Grow(1).Basis(0).FillWidth().Children(func() {
+			theme.Scroll(c).Grow(1).Basis(0).FillWidth().Children(func() {
 				ui.Column(c).FillWidth().Gap(16).Padding(0, 0).Children(func() {
 					// Type filter chips.
 					ui.Column(c).FillWidth().Gap(8).Children(func() {

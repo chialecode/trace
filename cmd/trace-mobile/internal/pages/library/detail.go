@@ -77,7 +77,7 @@ func (p *Page) renderDetailBody(c *ui.Context, h pagekit.Host, det companionapi.
 
 	outerMedia, origMedia, nestedMedia, vidReq, indexMap, hasVideo := splitDetailMediaByOrigin(det)
 
-	ui.Scroll(c).Grow(1).Basis(0).FillWidth().Children(func() {
+	theme.Scroll(c).Grow(1).Basis(0).FillWidth().Children(func() {
 		ui.Column(c).FillWidth().Padding(14, 14, 32, 14).Gap(14).Children(func() {
 			theme.GlassCard(c).Padding(16, 16).Gap(14).Children(func() {
 				// Read-only offline badge + forward attribution.
@@ -140,27 +140,27 @@ func (p *Page) renderDetailBody(c *ui.Context, h pagekit.Host, det companionapi.
 				if hasArticle {
 					p.renderDetailArticleSection(c, h, det)
 				} else {
-					// Title.
-					if title := strings.TrimSpace(det.Title); title != "" {
-						ui.Text(c, title).FontSize(18).FontWeight(600).LineHeight(theme.LineHeightHeading).TextColor(theme.ColorTextMain)
+					title, body, desc := strings.TrimSpace(det.Title), strings.TrimSpace(det.Text), strings.TrimSpace(det.Desc)
+					if body == title {
+						body = ""
 					}
-
-					// Body text & description.
-					body := strings.TrimSpace(det.Text)
-					if body != "" && body != strings.TrimSpace(det.Title) {
-						ui.Text(c, body).FontSize(14).LineHeight(theme.LineHeightBody).TextColor(theme.ColorTextMain)
+					if desc == title || desc == body {
+						desc = ""
 					}
-					if desc := strings.TrimSpace(det.Desc); desc != "" && desc != body && desc != strings.TrimSpace(det.Title) {
-						ui.Text(c, desc).FontSize(13).LineHeight(theme.LineHeightBody).TextColor(theme.ColorTextMuted)
+					links := det.Links
+					if title != "" {
+						var titleLinks []companionapi.TextLink
+						if body == "" && desc == "" {
+							titleLinks, links = links, nil
+						}
+						mediaview.LinkedText(c, h, det.Site, title, titleLinks, "").FontSize(18).FontWeight(600).LineHeight(theme.LineHeightHeading).TextColor(theme.ColorTextMain)
 					}
-
-					// Clickable http(s) links (plus X @handle mentions and #hashtag topics).
-					linkSource := body + "\n" + det.Desc
-					if body == "" && strings.TrimSpace(det.Desc) == "" {
-						linkSource = det.Title
+					if body != "" || desc == "" && len(links) > 0 {
+						mediaview.LinkedText(c, h, det.Site, body, links, "").FontSize(14).LineHeight(theme.LineHeightBody).TextColor(theme.ColorTextMain)
+						links = nil
 					}
-					if links := mediaview.ExtractLinksForSite(det.Site, linkSource, det.Links); len(links) > 0 {
-						p.renderDetailLinks(c, h, links)
+					if desc != "" {
+						mediaview.LinkedText(c, h, det.Site, desc, links, "").FontSize(13).LineHeight(theme.LineHeightBody).TextColor(theme.ColorTextMuted)
 					}
 				}
 
@@ -355,7 +355,7 @@ func (p *Page) renderDetailThreadBody(
 		}
 	}
 
-	ui.Scroll(c).Grow(1).Basis(0).FillWidth().Children(func() {
+	theme.Scroll(c).Grow(1).Basis(0).FillWidth().Children(func() {
 		ui.Column(c).FillWidth().Padding(14, 14).Gap(12).ClipX().Children(func() {
 			if det.IsForward && det.Via != nil && det.Via.Name != "" && det.Via.UID != det.AuthorUID {
 				ui.Row(c).FillWidth().Padding(6, 10).Radius(8).Background(theme.ColorBgPanel).Children(func() {
@@ -450,10 +450,7 @@ func (p *Page) renderDetailThreadBody(
 									p.renderDetailReplyHint(c, h, det.InReplyTo, threadIDs, 12)
 								}
 								if body := strings.TrimSpace(tp.Text); body != "" {
-									ui.Text(c, body).FontSize(14).LineHeight(theme.LineHeightBody).TextColor(theme.ColorTextMain)
-									if links := mediaview.ExtractLinksForSite(det.Site, body, tp.Links); len(links) > 0 {
-										p.renderDetailLinks(c, h, links)
-									}
+									mediaview.LinkedText(c, h, det.Site, body, tp.Links, "").FontSize(14).LineHeight(theme.LineHeightBody).TextColor(theme.ColorTextMain)
 								}
 								if len(tp.Images) > 0 {
 									p.renderDetailImageGrid(c, h, tp.Images)
@@ -571,7 +568,7 @@ func (p *Page) renderDetailArticleSection(c *ui.Context, h pagekit.Host, det com
 		}
 		if len(art.Blocks) == 0 {
 			if plain := firstNonEmptyDetail(art.PlainText, det.Text); plain != "" {
-				ui.Text(c, plain).FontSize(14).LineHeight(theme.LineHeightBody).TextColor(theme.ColorTextMain)
+				mediaview.LinkedText(c, h, det.Site, plain, det.Links, "").FontSize(14).LineHeight(theme.LineHeightBody).TextColor(theme.ColorTextMain)
 			}
 			return
 		}
@@ -584,19 +581,16 @@ func (p *Page) renderDetailArticleSection(c *ui.Context, h pagekit.Host, det com
 			switch blk.Type {
 			case "header-one":
 				if txt := strings.TrimSpace(blk.Text); txt != "" {
-					ui.Text(c, txt).FontSize(17).FontWeight(700).LineHeight(theme.LineHeightHeading).TextColor(theme.ColorTextMain)
+					mediaview.LinkedText(c, h, det.Site, txt, blk.Links, "").FontSize(17).FontWeight(700).LineHeight(theme.LineHeightHeading).TextColor(theme.ColorTextMain)
 				}
 			case "header-two":
 				if txt := strings.TrimSpace(blk.Text); txt != "" {
-					ui.Text(c, txt).FontSize(15).FontWeight(600).LineHeight(theme.LineHeightHeading).TextColor(theme.ColorTextMain)
+					mediaview.LinkedText(c, h, det.Site, txt, blk.Links, "").FontSize(15).FontWeight(600).LineHeight(theme.LineHeightHeading).TextColor(theme.ColorTextMain)
 				}
 			case "blockquote":
 				if txt := strings.TrimSpace(blk.Text); txt != "" {
 					ui.Column(c).FillWidth().Padding(8, 12).Radius(6).Background(theme.ColorBgSecondary).BorderWidth(0, 0, 0, 3).BorderColor(theme.ColorAccent).Gap(6).Children(func() {
-						ui.Text(c, txt).FontSize(14).LineHeight(theme.LineHeightBody).TextColor(theme.ColorTextMuted)
-						if links := mediaview.ExtractLinksForSite(det.Site, txt, blk.Links); len(links) > 0 {
-							p.renderDetailLinks(c, h, links)
-						}
+						mediaview.LinkedText(c, h, det.Site, txt, blk.Links, "").FontSize(14).LineHeight(theme.LineHeightBody).TextColor(theme.ColorTextMuted)
 					})
 				}
 			case "ordered-list-item":
@@ -605,10 +599,7 @@ func (p *Page) renderDetailArticleSection(c *ui.Context, h pagekit.Host, det com
 					ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Start).Children(func() {
 						ui.Text(c, fmt.Sprintf("%d.", ord)).FontSize(14).FontWeight(600).LineHeight(theme.LineHeightBody).TextColor(theme.ColorTextMuted).SingleLine().Shrink(0)
 						ui.Column(c).Grow(1).Basis(0).Gap(4).Children(func() {
-							ui.Text(c, txt).FontSize(14).LineHeight(theme.LineHeightBody).TextColor(theme.ColorTextMain)
-							if links := mediaview.ExtractLinksForSite(det.Site, txt, blk.Links); len(links) > 0 {
-								p.renderDetailLinks(c, h, links)
-							}
+							mediaview.LinkedText(c, h, det.Site, txt, blk.Links, "").FontSize(14).LineHeight(theme.LineHeightBody).TextColor(theme.ColorTextMain)
 						})
 					})
 				}
@@ -617,10 +608,7 @@ func (p *Page) renderDetailArticleSection(c *ui.Context, h pagekit.Host, det com
 					ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Start).Children(func() {
 						ui.Text(c, "•").FontSize(14).FontWeight(700).LineHeight(theme.LineHeightBody).TextColor(theme.ColorTextMuted).SingleLine().Shrink(0)
 						ui.Column(c).Grow(1).Basis(0).Gap(4).Children(func() {
-							ui.Text(c, txt).FontSize(14).LineHeight(theme.LineHeightBody).TextColor(theme.ColorTextMain)
-							if links := mediaview.ExtractLinksForSite(det.Site, txt, blk.Links); len(links) > 0 {
-								p.renderDetailLinks(c, h, links)
-							}
+							mediaview.LinkedText(c, h, det.Site, txt, blk.Links, "").FontSize(14).LineHeight(theme.LineHeightBody).TextColor(theme.ColorTextMain)
 						})
 					})
 				}
@@ -647,10 +635,7 @@ func (p *Page) renderDetailArticleSection(c *ui.Context, h pagekit.Host, det com
 			default:
 				if txt := strings.TrimSpace(blk.Text); txt != "" {
 					ui.Column(c).FillWidth().Gap(6).Children(func() {
-						ui.Text(c, txt).FontSize(14).LineHeight(theme.LineHeightBody).TextColor(theme.ColorTextMain)
-						if links := mediaview.ExtractLinksForSite(det.Site, txt, blk.Links); len(links) > 0 {
-							p.renderDetailLinks(c, h, links)
-						}
+						mediaview.LinkedText(c, h, det.Site, txt, blk.Links, "").FontSize(14).LineHeight(theme.LineHeightBody).TextColor(theme.ColorTextMain)
 					})
 				}
 			}
@@ -1084,14 +1069,12 @@ func (p *Page) renderDetailOriginBoxDepth(c *ui.Context, h pagekit.Host, itemKey
 				})
 			}
 			p.renderDetailReplyHint(c, h, orig.InReplyTo, nil, 11)
-			if orig.Text != "" {
-				el := ui.Text(c, orig.Text).FontSize(13).LineHeight(theme.LineHeightBody).TextColor(theme.ColorTextMain)
+			if orig.Text != "" || len(orig.Links) > 0 {
+				lines := 0
 				if depth > 0 {
-					el.MaxLines(4)
+					lines = 4
 				}
-			}
-			if origLinks := mediaview.ExtractLinksForSite(origSite, orig.Text, orig.Links); len(origLinks) > 0 {
-				p.renderDetailLinks(c, h, origLinks)
+				mediaview.LinkedPreview(c, h, origSite, orig.Text, orig.Links, "", lines).FontSize(13).LineHeight(theme.LineHeightBody).TextColor(theme.ColorTextMain)
 			}
 			if len(media.Images) > 0 {
 				p.renderDetailImageGrid(c, h, media.Images)
@@ -1174,11 +1157,8 @@ func (p *Page) renderDetailEditHistorySection(c *ui.Context, h pagekit.Host, det
 							ui.Text(c, ts).FontSize(11).TextColor(theme.ColorTextMuted).SingleLine()
 						}
 					})
-					if txt := strings.TrimSpace(rev.Text); txt != "" {
-						ui.Text(c, txt).FontSize(13).LineHeight(theme.LineHeightBody).TextColor(theme.ColorTextMain)
-					}
-					if links := mediaview.ExtractLinksForSite(det.Site, rev.Text, rev.Links); len(links) > 0 {
-						p.renderDetailLinks(c, h, links)
+					if txt := strings.TrimSpace(rev.Text); txt != "" || len(rev.Links) > 0 {
+						mediaview.LinkedText(c, h, det.Site, txt, rev.Links, "").FontSize(13).LineHeight(theme.LineHeightBody).TextColor(theme.ColorTextMain)
 					}
 					if len(rev.MediaPaths) > 0 {
 						revImgs := make([]mediaview.ImageItem, 0, len(rev.MediaPaths))
