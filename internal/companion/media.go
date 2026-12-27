@@ -15,6 +15,16 @@ import (
 	"trace.invalid/trace/internal/site"
 )
 
+func markMediaFailure(w http.ResponseWriter, stage string, err error) {
+	switch {
+	case os.IsNotExist(err):
+		stage = "missing"
+	case os.IsPermission(err):
+		stage = "permission"
+	}
+	w.Header().Set(companionapi.HeaderMediaFailure, stage)
+}
+
 func (s *Server) handleMedia(w http.ResponseWriter, r *http.Request, rest string) {
 	if !s.requireAnyLogin(w) {
 		return
@@ -55,7 +65,7 @@ func (s *Server) handleMedia(w http.ResponseWriter, r *http.Request, rest string
 	fullPath, err := s.backend.MediaPath(itemKey, relPath)
 	if err != nil {
 		// Never leak full local filesystem paths in errors (NFR-MOB-SEC-003).
-		s.logf("media denied: key=%s err_kind=%s", itemKey, site.KindOf(err))
+		markMediaFailure(w, "lookup", err)
 		writeError(w, http.StatusNotFound, companionapi.CodeNotFound, "媒体文件不可访问或不存在", nil)
 		return
 	}
@@ -77,12 +87,14 @@ func (s *Server) handleMedia(w http.ResponseWriter, r *http.Request, rest string
 
 	f, err := os.Open(fullPath)
 	if err != nil {
+		markMediaFailure(w, "open", err)
 		writeError(w, http.StatusNotFound, companionapi.CodeNotFound, "媒体文件不可读取", nil)
 		return
 	}
 	defer f.Close()
 	info, err := f.Stat()
 	if err != nil || !info.Mode().IsRegular() {
+		markMediaFailure(w, "stat", err)
 		writeError(w, http.StatusNotFound, companionapi.CodeNotFound, "媒体文件不可读取", nil)
 		return
 	}
@@ -129,6 +141,7 @@ func (s *Server) servePreview(w http.ResponseWriter, r *http.Request, key, rel, 
 	if edge > 480 {
 		return false
 	}
+	markMediaFailure(w, "resize", nil)
 	writeError(w, http.StatusUnprocessableEntity, companionapi.CodeBadRequest, "无法生成缩略图", nil)
 	return true
 }
@@ -154,6 +167,7 @@ func (s *Server) handleAvatar(w http.ResponseWriter, r *http.Request, rest strin
 	}
 	avatarPath := s.backend.AccountAvatarPath(strings.ToLower(strings.TrimSpace(siteID)), strings.TrimSpace(uid))
 	if strings.TrimSpace(avatarPath) == "" {
+		markMediaFailure(w, "lookup", nil)
 		writeError(w, http.StatusNotFound, companionapi.CodeNotFound, "头像不存在", nil)
 		return
 	}
@@ -165,12 +179,14 @@ func (s *Server) handleAvatar(w http.ResponseWriter, r *http.Request, rest strin
 	}
 	f, err := os.Open(avatarPath)
 	if err != nil {
+		markMediaFailure(w, "open", err)
 		writeError(w, http.StatusNotFound, companionapi.CodeNotFound, "头像不存在", nil)
 		return
 	}
 	defer f.Close()
 	info, err := f.Stat()
 	if err != nil || !info.Mode().IsRegular() {
+		markMediaFailure(w, "stat", err)
 		writeError(w, http.StatusNotFound, companionapi.CodeNotFound, "头像不存在", nil)
 		return
 	}

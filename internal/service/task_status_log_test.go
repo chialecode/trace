@@ -64,8 +64,8 @@ func TestFormatDownloadTaskTransitionLog(t *testing.T) {
 		},
 		{
 			name: "failed_falls_back_to_last_error",
-			task: download.Task{TaskID: "dl-4", TargetID: "BV1SYNTH04", Status: "failed", ErrorKind: "storage", LastError: "bilibili [storage]: 目标文件已存在且未由本任务登记"},
-			want: "download task dl-4 (BV1SYNTH04) -> failed kind=storage err=bilibili [storage]: 目标文件已存在且未由本任务登记",
+			task: download.Task{TaskID: "dl-4", TargetID: "BV1SYNTH04", Status: "failed", Site: "bilibili", Source: "auto", Files: []download.TaskFileProgress{{Role: "video", Status: "failed"}}, Attempts: []download.TaskAttempt{{Attempt: 2, HTTPStatus: 416, Offset: 5}}, ErrorKind: "storage", LastError: "bilibili [storage]: 目标文件已存在且未由本任务登记"},
+			want: "download task dl-4 (BV1SYNTH04) -> failed source=auto batch_retryable=false site=bilibili failed_role=video last_attempt=2 last_http=416 range=true kind=storage err=bilibili [storage]: 目标文件已存在且未由本任务登记",
 		},
 		{
 			name: "paused_network_includes_kind_pause_reason_and_error",
@@ -281,8 +281,8 @@ func TestBackendDownloadCallbackLogsTransitionDetailsToTraceLog(t *testing.T) {
 	}
 	logText := string(raw)
 	for _, want := range []string{
-		"download task dl-cb-1 (BV1CBTEST1) -> paused pause_reason=user",
-		"download task dl-cb-2 (BV1CBTEST2) -> paused kind=backoff pause_reason=backoff err=站点处于退避期，等待退避结束",
+		"download task dl-cb-1 (BV1CBTEST1) -> paused source=manual batch_retryable=false site=bilibili pause_reason=user",
+		"download task dl-cb-2 (BV1CBTEST2) -> paused source=manual batch_retryable=true site=bilibili kind=backoff pause_reason=backoff err=站点处于退避期，等待退避结束",
 	} {
 		if !strings.Contains(logText, want) {
 			t.Fatalf("trace.log missing %q:\n%s", want, logText)

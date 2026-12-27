@@ -694,8 +694,7 @@ func (m *Manager) SetDispatchYieldChecker(fn func(t Task) (yield bool, retryAfte
 
 // SetAutomaticRequestSource overrides the automatic request source label tagged
 // onto site.WithAutomaticRequests contexts for auto/queue tasks (default "download").
-// Isolated low-priority managers (e.g. Watch-Later) set "watchlater" so every
-// site API request obeys their dedicated quota sub-budget and subscription reserve.
+// Watch-Later tags its own requests while sharing the same site budget.
 func (m *Manager) SetAutomaticRequestSource(source string) {
 	m.mu.Lock()
 	m.autoReqSource = strings.TrimSpace(source)
@@ -1140,7 +1139,7 @@ func (m *Manager) EnqueueVideo(ctx context.Context, req VideoEnqueueRequest) ([]
 		source = "manual"
 	}
 	if source == "manual" {
-		ctx = site.WithManualProbe(ctx)
+		ctx = site.WithManualTask(ctx)
 	} else if (source == "auto" || source == "queue") && !site.IsManualProbe(ctx) && site.AutomaticRequestSource(ctx) == "" {
 		ctx = site.WithAutomaticRequests(ctx, m.autoRequestSource())
 	}
@@ -1288,7 +1287,7 @@ func (m *Manager) EnqueueDynamic(ctx context.Context, req DynamicEnqueueRequest)
 		source = "manual"
 	}
 	if source == "manual" {
-		ctx = site.WithManualProbe(ctx)
+		ctx = site.WithManualTask(ctx)
 	} else if (source == "auto" || source == "queue") && !site.IsManualProbe(ctx) && site.AutomaticRequestSource(ctx) == "" {
 		ctx = site.WithAutomaticRequests(ctx, m.autoRequestSource())
 	}
@@ -2047,8 +2046,12 @@ func IsBatchRetryableTask(t Task) bool {
 	// not become valid by being retried in a tight background loop. Keep the
 	// task visible for an explicit retry after the source or local file has
 	// been reviewed.
-	if t.Status == "failed" && (strings.Contains(t.ErrorMessage, "DASH 音视频源流时长不一致") ||
-		strings.Contains(t.ErrorMessage, "目标文件已存在且未由本任务登记")) {
+	msg := t.ErrorMessage
+	if msg == "" {
+		msg = t.LastError
+	}
+	if t.Status == "failed" && (strings.Contains(msg, "DASH 音视频源流时长不一致") ||
+		strings.Contains(msg, "目标文件已存在且未由本任务登记")) {
 		return false
 	}
 	return true
@@ -2722,6 +2725,7 @@ func (m *Manager) launchAvailableWorkers() time.Time {
 	for {
 		m.mu.Lock()
 		if m.ctx == nil || m.ctx.Err() != nil || m.migrationBlocked {
+			m.slots.idle(m)
 			m.mu.Unlock()
 			return time.Time{}
 		}
@@ -2730,6 +2734,7 @@ func (m *Manager) launchAvailableWorkers() time.Time {
 			maxConc = 2
 		}
 		if len(m.activeRun) >= maxConc {
+			m.slots.idle(m)
 			m.mu.Unlock()
 			return earliestBackoffWake
 		}
@@ -2834,7 +2839,7 @@ func (m *Manager) notifyManualProbeResult(siteID site.ID, err error) {
 
 func (m *Manager) runTask(ctx context.Context, t Task, isManualProbe bool) {
 	if isManualProbe || t.Source == "manual" {
-		ctx = site.WithManualProbe(ctx)
+		ctx = site.WithManualTask(ctx)
 	} else if t.Source == "auto" || t.Source == "queue" {
 		if m.skipTextMedia(t.ItemKey) {
 			_, _ = m.Cancel(t.TaskID)
@@ -2938,10 +2943,10 @@ func (m *Manager) runTask(ctx context.Context, t Task, isManualProbe bool) {
 			// consume the next window repeatedly from segment one.
 			if t.quotaDeferred {
 				t.Status = "failed"
-				t.ErrorMessage = "自动请求额度再次用尽，请手动重试"
+				t.ErrorMessage = "共享请求额度再次用尽，请手动重试"
 				if meta, ok, _ := m.lib.GetItemMetaOnly(t.TargetID); ok && library.CanKeepLocalOnDisk(meta, t.Kind) {
 					t.Status = "partial"
-					t.ErrorMessage = "自动请求额度再次用尽，可手动补全或保留已下载内容"
+					t.ErrorMessage = "共享请求额度再次用尽，可手动补全或保留已下载内容"
 				}
 				sanitizeAndRecomputeTerminalTask(&t)
 				m.capTerminalPartialProgress(&t)
@@ -2959,7 +2964,7 @@ func (m *Manager) runTask(ctx context.Context, t Task, isManualProbe bool) {
 			peerMsg := strings.TrimSpace(err.Error())
 			if peerMsg == "" {
 				if errKind == site.ErrKindQuota {
-					peerMsg = "本小时自动请求额度已用尽，已暂停同站点排队中的自动任务"
+					peerMsg = "本小时共享请求额度已用尽，已暂停同站点排队中的自动任务"
 				} else {
 					peerMsg = "站点处于退避期，等待退避结束"
 				}

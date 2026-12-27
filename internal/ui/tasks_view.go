@@ -108,18 +108,27 @@ func (a *App) effectiveSelectedQueueID() string {
 	return ""
 }
 
+func (a *App) clearTaskFocus() {
+	if a.taskFocusKey != "" {
+		a.taskFocusKey, a.taskSource = "", ""
+	}
+}
+
 func (a *App) selectTasksActive() {
+	a.clearTaskFocus()
 	a.TasksSection = TasksSectionActive
 	a.closeLivePreview()
 }
 
 func (a *App) selectTasksDownloads() {
+	a.clearTaskFocus()
 	a.TasksSection = TasksSectionActive
 	a.TasksActiveTab = "downloads"
 	a.closeLivePreview()
 }
 
 func (a *App) selectTasksQueue(queueID string) {
+	a.clearTaskFocus()
 	a.TasksSection = TasksSectionActive
 	a.TasksActiveTab = "queue"
 	if queueID != "" {
@@ -137,10 +146,12 @@ func (a *App) selectTasksQueue(queueID string) {
 }
 
 func (a *App) selectTasksLive() {
+	a.clearTaskFocus()
 	a.TasksSection = TasksSectionLive
 }
 
 func (a *App) selectTasksAttention() {
+	a.clearTaskFocus()
 	a.TasksSection = TasksSectionAttention
 	a.closeLivePreview()
 	a.clearTaskInlineConfirms()
@@ -174,6 +185,7 @@ func (a *App) selectTasksAttention() {
 }
 
 func (a *App) selectTasksAttentionTab(tab string) {
+	a.clearTaskFocus()
 	a.TasksSection = TasksSectionAttention
 	a.closeLivePreview()
 	a.clearTaskInlineConfirms()
@@ -202,6 +214,7 @@ func (a *App) selectTasksIncidents(focusKey string) {
 }
 
 func (a *App) selectTasksRecords() {
+	a.clearTaskFocus()
 	a.TasksSection = TasksSectionRecords
 	a.closeLivePreview()
 	a.refreshTransferJobs()

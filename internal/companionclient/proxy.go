@@ -404,7 +404,11 @@ func (p *MediaProxy) serveHTTP(w http.ResponseWriter, r *http.Request) {
 
 	// Stream response directly over dedicated pooled transport; retry transient
 	// pre-header transport drops (e.g. stale idle socket or brief Wi-Fi blip).
-	resp, err := p.doUpstreamWithRetry(upCtx, func() (*http.Request, error) {
+	event := companionapi.MobileLogEvent{Area: "media", Resource: "file", Range: reqRange != ""}
+	if mt.kind != ticketKindMedia && mt.kind != "" {
+		event.Resource = "live"
+	}
+	resp, err := p.doUpstreamWithRetry(upCtx, event, func() (*http.Request, error) {
 		return buildUpstreamReq(reqRange, reqIfRange)
 	})
 	if err != nil {
@@ -534,10 +538,12 @@ func (p *MediaProxy) serveHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		// Only attempt mid-stream Range resume for static media with known byte bounds.
-		if !resumable || totalForwarded >= win.expectedLen || upCtx.Err() != nil || resumes >= maxProxyMidStreamResumes {
-			return
-		}
-		if readErr != io.EOF && !isRetryableTransportError(readErr) {
+		if !resumable || totalForwarded >= win.expectedLen || upCtx.Err() != nil || resumes >= maxProxyMidStreamResumes || (readErr != io.EOF && !isRetryableTransportError(readErr)) {
+			if !resumable || totalForwarded < win.expectedLen {
+				event.Stage = "read"
+				event.Status = curResp.StatusCode
+				p.stats.logTransferFailure(upCtx, event, ClassifyTransportError(readErr))
+			}
 			return
 		}
 
@@ -548,18 +554,24 @@ func (p *MediaProxy) serveHTTP(w http.ResponseWriter, r *http.Request) {
 
 		nextStart := win.start + totalForwarded
 		nextRange := fmt.Sprintf("bytes=%d-%d", nextStart, win.end)
-		resumedResp, rErr := p.doUpstreamWithRetry(upCtx, func() (*http.Request, error) {
+		event.Range = true
+		event.Stage = "resume"
+		resumedResp, rErr := p.doUpstreamWithRetry(upCtx, event, func() (*http.Request, error) {
 			return buildUpstreamReq(nextRange, ifRangeVal)
 		})
 		if rErr != nil {
 			return
 		}
 		if resumedResp.StatusCode != http.StatusPartialContent {
+			if resumedResp.StatusCode < 400 {
+				p.stats.logTransferFailure(upCtx, event, &Error{Kind: KindServerError, Status: resumedResp.StatusCode})
+			}
 			_ = resumedResp.Body.Close()
 			return
 		}
 		rWin, ok := parseContentRangeHeader(resumedResp.Header.Get("Content-Range"))
 		if !ok || rWin.start != nextStart || (win.total > 0 && rWin.total > 0 && rWin.total != win.total) {
+			p.stats.logTransferFailure(upCtx, event, &Error{Kind: KindServerError, Status: resumedResp.StatusCode})
 			_ = resumedResp.Body.Close()
 			return
 		}
@@ -568,13 +580,18 @@ func (p *MediaProxy) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (p *MediaProxy) doUpstreamWithRetry(ctx context.Context, makeReq func() (*http.Request, error)) (response *http.Response, result error) {
+func (p *MediaProxy) doUpstreamWithRetry(ctx context.Context, event companionapi.MobileLogEvent, makeReq func() (*http.Request, error)) (response *http.Response, result error) {
 	defer func() {
 		if response != nil && response.StatusCode >= 400 {
-			p.stats.logFailure(ctx, "media", &Error{Kind: KindServerError})
+			if event.Stage == "" {
+				event.Stage = mediaFailureStage(response.Header)
+			}
+			p.stats.logTransferFailure(ctx, event, classifyHTTPStatus(response.StatusCode, response.Header, nil, ""))
 			return
 		}
-		p.stats.logFailure(ctx, "media", result)
+		if result != nil {
+			p.stats.logTransferFailure(ctx, event, ClassifyTransportError(result))
+		}
 	}()
 	cli := p.streamClient
 	if cli == nil {

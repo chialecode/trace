@@ -699,7 +699,7 @@ func (b *Backend) executeConflictStage(ctx context.Context, rec cacheConflictRec
 	stageCtx := runCtx
 	source := "auto"
 	if manual {
-		stageCtx = site.WithManualProbe(stageCtx)
+		stageCtx = site.WithManualTask(stageCtx)
 		source = "manual"
 	} else {
 		stageCtx = site.WithAutomaticRequests(stageCtx, "conflict_precache")

@@ -364,6 +364,24 @@ func (b *Backend) formatDownloadTaskTransitionLog(t download.Task) string {
 	}
 	var sb strings.Builder
 	sb.WriteString(base)
+	if source := b.sanitizeDownloadTaskLogToken("source", t.Source); source != "" {
+		fmt.Fprintf(&sb, " source=%s batch_retryable=%t", source, download.IsBatchRetryableTask(t))
+	}
+	if sid := b.sanitizeDownloadTaskLogToken("site", t.Site); sid != "" {
+		fmt.Fprintf(&sb, " site=%s", sid)
+	}
+	for _, file := range t.Files {
+		if file.Status == "failed" {
+			if role := b.sanitizeDownloadTaskLogToken("role", file.Role); role != "" {
+				fmt.Fprintf(&sb, " failed_role=%s", role)
+			}
+			break
+		}
+	}
+	if len(t.Attempts) > 0 {
+		last := t.Attempts[len(t.Attempts)-1]
+		fmt.Fprintf(&sb, " last_attempt=%d last_http=%d range=%t", last.Attempt, last.HTTPStatus, last.Offset > 0)
+	}
 	if kind := b.sanitizeDownloadTaskLogToken("kind", t.ErrorKind); kind != "" {
 		sb.WriteString(" kind=")
 		sb.WriteString(kind)

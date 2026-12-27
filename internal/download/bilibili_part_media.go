@@ -359,6 +359,11 @@ func (m *Manager) downloadBilibiliPartMedia(
 			err = validateVideoOutput(summary, req.Duration, aPath != "")
 		}
 		if err != nil {
+			var validation *MP4ValidationError
+			if errors.As(err, &validation) {
+				v := res.PartVideo
+				m.logf("WARN", "download DASH validation: task=%s page=P%02d expected_s=%d video_s=%.2f audio_s=%.2f qn=%d codec=%d size=%dx%d audio_qn=%d", taskLogID(req.logTask()), req.logPage(), req.Duration, max(validation.videoSec, summary.VideoDurSec), max(validation.audioSec, summary.AudioDurSec), v.Quality, v.CodecID, v.Width, v.Height, res.PartAudio.Quality)
+			}
 			if req.Staged {
 				_ = os.Remove(muxOut)
 			} else {

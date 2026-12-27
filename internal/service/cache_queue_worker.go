@@ -63,7 +63,7 @@ func (m *cacheQueueManager) onSiteBackoffCleared(siteID site.ID) {
 		if e.rec.Site != string(siteID) || e.rec.Status != CacheQueueWaitingBackoff {
 			continue
 		}
-		if quotaStillBlocked && e.rec.StopReason == backoffReasonText(site.ErrKindQuota) {
+		if quotaStillBlocked && isQuotaWait(e.rec.StopReason) {
 			continue
 		}
 		e.rec.Status = CacheQueueQueued
@@ -96,14 +96,14 @@ func (m *cacheQueueManager) onSiteQuotaAvailable(siteID site.ID) {
 	}
 	m.mu.Lock()
 	now := m.nowRFC3339()
-	quotaReason := backoffReasonText(site.ErrKindQuota)
+
 	var notify []cacheQueueRecord
 	changed := false
 	for _, e := range m.tasks {
 		if e.rec.Site != string(siteID) || e.rec.Status != CacheQueueWaitingBackoff {
 			continue
 		}
-		if e.rec.StopReason != quotaReason {
+		if !isQuotaWait(e.rec.StopReason) {
 			continue
 		}
 		e.rec.Status = CacheQueueQueued
@@ -565,6 +565,11 @@ func (m *cacheQueueManager) backoffResumeTimeForErrLocked(siteID site.ID, kind s
 	return baseEnd.Add(cool)
 }
 
+// Older journals persisted the display string as the wake-up reason.
+func isQuotaWait(reason string) bool {
+	return reason == backoffReasonText(site.ErrKindQuota) || reason == "本小时自动请求额度已用完，等待额度恢复"
+}
+
 func backoffReasonText(kind string) string {
 	switch kind {
 	case site.ErrKindRiskControl:
@@ -572,7 +577,7 @@ func backoffReasonText(kind string) string {
 	case site.ErrKindRateLimited:
 		return "遇到站点限流，等待退避结束"
 	case site.ErrKindQuota:
-		return "本小时自动请求额度已用完，等待额度恢复"
+		return "本小时共享请求额度已用完，等待额度恢复"
 	default:
 		return "站点处于退避期，等待退避结束"
 	}

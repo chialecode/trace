@@ -20,7 +20,7 @@ const (
 	xLinkTransientFailureTTL = 10 * time.Minute
 	xLinkPermanentFailureTTL = 6 * time.Hour
 	// xLinkSubBudgetDivisor caps body short-link expansion at 1/10 of the X
-	// hourly automatic quota (and never below the scheduled-check reserve).
+	// shared hourly quota.
 	xLinkSubBudgetDivisor = 10
 )
 
@@ -86,7 +86,7 @@ func (b *Backend) CachedXShortLink(shortURL string) (string, bool) {
 // ExpandXShortLink resolves a body t.co link the payload left unexpanded. It
 // never contacts the destination site, only t.co (cookieless, see
 // x.Client.ExpandTCoTarget), and the request is charged as automatic source
-// "link_expand": X backoff, the scheduled-check reserve, the X hourly quota and
+// "link_expand": X backoff, the X hourly quota and
 // a 1/10 sub-budget all apply, and 401/403/429 trip the X automatic breaker.
 // Concurrent callers for the same link share one request.
 func (b *Backend) ExpandXShortLink(ctx context.Context, shortURL string) (string, error) {
@@ -181,7 +181,7 @@ func xLinkFailureTTL(err error) time.Duration {
 
 // consumeXLinkSubBudget enforces the link_expand share of the X automatic
 // quota before the shared hourly token is taken (same shape as Watch Later's
-// sub-budget): it yields to backoff and to the scheduled-check reserve.
+// sub-budget): it yields to backoff and the shared quota.
 func (b *Backend) consumeXLinkSubBudget(sid site.ID) error {
 	if b == nil || b.subs == nil {
 		return nil
@@ -191,7 +191,7 @@ func (b *Backend) consumeXLinkSubBudget(sid site.ID) error {
 		return &site.Error{Site: sid, Kind: site.ErrKindBackoff, Message: "自动请求仍在退避期"}
 	}
 	if allowed, _ := b.subs.SiteBackgroundQuotaStatus(siteName, 1); !allowed {
-		return &site.Error{Site: sid, Kind: site.ErrKindQuota, Message: "已触及订阅定时检查额度预留线，短链展开已让步"}
+		return &site.Error{Site: sid, Kind: site.ErrKindQuota, Message: "站点请求额度已用尽，短链展开已让步"}
 	}
 	subBudget := b.subs.SiteHourlyQuota(siteName) / xLinkSubBudgetDivisor
 	if subBudget < 1 {

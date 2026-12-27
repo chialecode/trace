@@ -201,7 +201,7 @@ func (c *Client) ensureWebTicket(ctx context.Context) error {
 	// with CheckAndRefreshCookie holding sequenceMu.Lock()).
 	ctx, unlock := c.beginSequence(ctx, false)
 	defer unlock()
-	autoSource := AutomaticRequestSource(ctx)
+	autoSource := site.RequestBudgetSource(ctx)
 	for {
 		credHash := c.currentCredHash()
 		if credHash == "" {

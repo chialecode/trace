@@ -3,6 +3,7 @@ package ui
 import (
 	"context"
 	"fmt"
+	"iter"
 	"strings"
 	"time"
 
@@ -17,6 +18,7 @@ import (
 // can retry or skip them. Their display IDs never reach the downloader.
 type taskCard struct {
 	task      download.Task
+	later     *service.WatchLaterTaskEntry
 	queue     *service.CacheQueueTask
 	issue     service.BackfillIssue
 	authorUID string
@@ -77,6 +79,10 @@ func (card taskCard) metadata(local library.ItemMetadata) string {
 		parts = append(parts, name)
 	}
 	switch {
+	case card.later != nil:
+		if card.later.RescuedOffline {
+			parts = append(parts, "源站已失效 · 仅本地可用")
+		}
 	case card.queue != nil:
 		parts = append(parts, "历史补全")
 	case card.task.Source == "auto":
@@ -287,4 +293,136 @@ func (card taskCard) advice(keep bool) string {
 		return "可重试，或在更多菜单保留本地缓存并移除失败记录。"
 	}
 	return ""
+}
+
+func (card taskCard) sourceLabel() string {
+	if card.later != nil {
+		return "稍后再看"
+	}
+	if card.queue != nil || card.task.Source == "auto" || card.task.Source == "queue" {
+		return "自动缓存"
+	}
+	return "手动下载"
+}
+
+func watchLaterCard(e *service.WatchLaterTaskEntry) taskCard {
+	return taskCard{later: e, task: download.Task{
+		TaskID: "wl:" + firstNonEmptyStrUI(e.TaskID, e.ItemKey), ItemKey: e.ItemKey, Site: e.Site, Kind: e.Kind,
+		Title: formatWatchLaterTaskDisplayTitle(*e), AuthorName: e.AuthorName, Status: e.Status, Source: e.Source,
+		Progress: e.Progress, BytesDownloaded: e.Bytes, TotalBytes: e.TotalBytes, SpeedBps: e.SpeedBps,
+		PhaseHint: e.PhaseHint, QualityHint: e.QualityHint, PauseReason: e.PauseReason,
+		ErrorKind: e.ErrorKind, ErrorMessage: e.ErrorMessage, UpdatedAt: e.UpdatedAt,
+	}}
+}
+
+func (a *App) openWatchLaterTask(item service.WatchLaterItemDTO) {
+	a.Navigate(RouteTasks)
+
+	a.TasksListState = ui.ListState{}
+	a.attentionDownloadsScroll = ui.ScrollState{}
+	if item.CacheState == service.WatchLaterCacheFailed || item.CacheState == service.WatchLaterCachePartial {
+		a.selectTasksAttentionDownloads()
+	} else {
+		a.selectTasksDownloads()
+	}
+	a.taskFocusKey = item.ItemKey
+	a.taskSource = "稍后再看"
+	a.followWatchLaterTask()
+}
+
+func (a *App) followWatchLaterTask() {
+	if a.taskFocusKey == "" || a.CurrentRoute != RouteTasks {
+		return
+	}
+	for _, entries := range [][]service.WatchLaterTaskEntry{a.WatchLater.TasksSnapshot.Active, a.WatchLater.TasksSnapshot.Failed} {
+		for _, e := range entries {
+			if e.ItemKey != a.taskFocusKey {
+				continue
+			}
+			key := a.taskFocusKey
+			if laterNeedsAttention(e) {
+				if a.TasksSection != TasksSectionAttention {
+					a.selectTasksAttentionDownloads()
+				}
+			} else if a.TasksSection != TasksSectionActive {
+				a.selectTasksDownloads()
+			}
+			a.taskFocusKey, a.taskSource = key, "稍后再看"
+			return
+		}
+	}
+}
+
+func (a *App) matchesTaskSource(card taskCard) bool {
+	if a.taskFocusKey != "" {
+		return card.later != nil && card.task.ItemKey == a.taskFocusKey
+	}
+	return a.taskSource == "" || a.taskSource == card.sourceLabel()
+}
+
+func (a *App) renderTaskSourceFilter(c *ui.Context) {
+	if a.taskFocusKey != "" {
+		if OutlinePillButton(c, "查看全部任务", "清除条目筛选").Clicked() {
+			a.taskFocusKey, a.taskSource = "", ""
+		}
+		return
+	}
+	if a.effectiveTasksSection() == TasksSectionAttention {
+		source := firstNonEmptyStrUI(a.taskSource, "全部来源")
+		if ui.Select(c, &source, []string{"全部来源", "稍后再看", "手动下载", "自动缓存"}).Label("失败下载来源").Changed() {
+			if source == "全部来源" {
+				source = ""
+			}
+			a.taskSource = source
+			a.TasksListState = ui.ListState{}
+			a.attentionDownloadsScroll = ui.ScrollState{}
+		}
+		return
+	}
+	renderSegmentedPills(c, a.taskSource, []segmentedChoice{
+		{Key: "", Text: "全部", Label: "下载来源：全部"},
+		{Key: "稍后再看", Text: "稍后再看", Label: "下载来源：稍后再看"},
+		{Key: "手动下载", Text: "手动下载", Label: "下载来源：手动下载"},
+		{Key: "自动缓存", Text: "自动缓存", Label: "下载来源：自动缓存"},
+	}, func(next string) {
+		a.taskSource = next
+		a.TasksListState = ui.ListState{}
+		a.attentionDownloadsScroll = ui.ScrollState{}
+	})
+}
+
+func laterNeedsAttention(e service.WatchLaterTaskEntry) bool {
+	return download.IsAttentionTask(download.Task{Status: e.Status, PauseReason: e.PauseReason})
+}
+
+func (a *App) laterTasks(attention bool) iter.Seq[*service.WatchLaterTaskEntry] {
+	return func(yield func(*service.WatchLaterTaskEntry) bool) {
+		snap := a.WatchLater.TasksSnapshot
+		for _, entries := range [][]service.WatchLaterTaskEntry{snap.Active, snap.Failed} {
+			for i := range entries {
+				if laterNeedsAttention(entries[i]) == attention && !yield(&entries[i]) {
+					return
+				}
+			}
+		}
+	}
+}
+
+func (a *App) renderWatchLaterTaskStatus(c *ui.Context) bool {
+	if a.taskSource != "" && a.taskSource != "稍后再看" {
+		return false
+	}
+	if a.WatchLater.TasksLoading {
+		ui.Text(c, "正在加载稍后再看任务…").Padding(12).TextColor(ColorTextMuted)
+		return true
+	}
+	if msg := a.WatchLater.TasksLoadError; msg != "" {
+		renderErrorBanner(c, "稍后再看任务加载失败", "稍后再看任务加载失败："+msg, func() {
+			if OutlinePillButton(c, "重新加载", "重新加载稍后再看任务").Clicked() {
+				a.scheduleWatchLaterTasksRefresh()
+			}
+		})
+		return true
+	}
+	return false
 }

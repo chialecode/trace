@@ -3943,7 +3943,7 @@ func buildCoreScenes(env *fixtureEnv, app *ui.App, clickAt1280 func(labels ...st
 			},
 			RequiredTexts: []string{
 				"站点请求额度与策略",
-				"X 当前自动请求额度：已用 12 / 150 次",
+				"X 当前共享请求额度：已用 12 / 150 次",
 			},
 		},
 		{

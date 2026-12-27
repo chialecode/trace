@@ -179,9 +179,9 @@ func checkSummaryMessage(sum subscription.CheckSummary) string {
 	}
 	if sum.DeferredByQuota {
 		if sum.CheckedCreators > 0 {
-			return fmt.Sprintf("检查在 %d/%d 处停止：本小时自动请求额度已用尽", sum.CheckedCreators, sum.TotalCreators)
+			return fmt.Sprintf("检查在 %d/%d 处停止：本小时共享请求额度已用尽", sum.CheckedCreators, sum.TotalCreators)
 		}
-		return "本小时自动请求额度已用尽，检查未开始"
+		return "本小时共享请求额度已用尽，检查未开始"
 	}
 	if sum.DeferredByBackoff {
 		if sum.CheckedCreators > 0 {

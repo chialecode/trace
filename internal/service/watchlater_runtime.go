@@ -45,18 +45,15 @@ type watchLaterRuntime struct {
 	rand         CacheQueueRand
 	verifyPacing *WatchLaterVerifyPacing
 
-	autoQuotaMu     sync.Mutex
-	autoQuotaStamps map[string][]int64
-
-	syncMu  sync.Mutex
-	syncing map[string]bool
+	syncMu     sync.Mutex
+	syncing    map[string]bool
+	lastRepair map[string]string // owned by the single auto-sync loop
 
 	promoteMu sync.Mutex
 	promoting int
 
 	// forceContinue is the user's session-only "全部继续缓存" override: while set,
-	// Watch-Later automatic work no longer yields to same-site live recordings or
-	// main-queue downloads. Migration, backoff and quota guards still apply.
+	// Watch-Later automatic work no longer yields to same-site live recordings only. Migration, backoff and quota guards still apply.
 	forceContinue atomic.Bool
 	// primaryWorkFn optionally overrides same-site primary-work detection (tests only).
 	primaryWorkFn func(site.ID) string
@@ -173,7 +170,6 @@ func newWatchLaterRuntime(b *Backend, opts Options) (*watchLaterRuntime, []strin
 		clock:           clock,
 		rand:            opts.CacheQueueRand,
 		verifyPacing:    opts.WatchLaterVerifyPacing,
-		autoQuotaStamps: make(map[string][]int64, 4),
 		syncing:         make(map[string]bool, 4),
 		liveProgress:    make(map[string]float64),
 		liveTelemetry:   make(map[string]wlLiveTaskTelemetry),
@@ -196,6 +192,7 @@ func newWatchLaterRuntime(b *Backend, opts Options) (*watchLaterRuntime, []strin
 	wlDL.RegisterWorkPlanner(&weiboWorkPlanner{backend: b})
 	wlDL.RegisterWorkPlanner(&xWorkPlanner{backend: b})
 	wlDL.SetNowFunc(clock.Now)
+	wlDL.SetManualProbeResultHandler(b.onDownloadProbeResult)
 	wlDL.SetSiteBackoffChecker(func(siteID site.ID) (bool, time.Time) {
 		if b.subs == nil {
 			return false, time.Time{}
@@ -394,7 +391,7 @@ func (rt *watchLaterRuntime) isPrimaryWorkBusyForSite(sid site.ID) bool {
 	return rt.primaryWorkReasonForSite(sid) == "live"
 }
 
-// primaryWorkReasonForSite returns "live" or "main" when same-site primary work
+// primaryWorkReasonForSite returns "live" when same-site primary work
 // is active (ignoring the force-continue override), or "".
 func (rt *watchLaterRuntime) primaryWorkReasonForSite(sid site.ID) string {
 	if rt == nil || rt.b == nil {
@@ -437,7 +434,7 @@ func (rt *watchLaterRuntime) shouldYieldDownloadTask(t download.Task) (bool, tim
 			return true, 5 * time.Second
 		}
 		if sid := site.ID(strings.ToLower(strings.TrimSpace(t.Site))); sid.Valid() {
-			if allowed, _ := rt.canUseAutoQuotaSubBudget(sid); !allowed {
+			if allowed, _ := rt.canDispatch(sid); !allowed {
 				return true, 60 * time.Second
 			}
 		}
@@ -701,6 +698,9 @@ func (rt *watchLaterRuntime) onDownloadTaskUpdated(t download.Task) {
 		rt.lastTaskEventAt[t.TaskID] = now
 	}
 	rt.liveProgressMu.Unlock()
+	if rt.b != nil && prevStatus != t.Status && (download.IsAttentionTask(t) || t.Status == "paused") {
+		rt.b.logInfo("[watchlater] " + rt.b.formatDownloadTaskTransitionLog(t))
+	}
 
 	// Repeated "running" byte-progress ticks skip redundant SQLite UPDATEs on wl_items
 	// and broadcast a throttled task-progress event so the UI animates smoothly.
@@ -712,7 +712,7 @@ func (rt *watchLaterRuntime) onDownloadTaskUpdated(t download.Task) {
 	}
 
 	var wlMeta *library.ItemMetadata
-	if (t.Status == "completed" || t.Status == "partial") && rt.libStore != nil {
+	if (t.Status == "completed" || t.Status == "partial" || t.Status == "failed" || t.Status == "paused" || t.Status == "canceled") && rt.libStore != nil {
 		if m, ok, err := rt.libStore.GetItemMetaOnly(itemKey); err == nil && ok {
 			wlMeta = &m
 		}
@@ -722,6 +722,9 @@ func (rt *watchLaterRuntime) onDownloadTaskUpdated(t download.Task) {
 		if it.CacheState == WatchLaterCacheLibraryRef || it.InboxState == WatchLaterInboxDismissed || it.InboxState == WatchLaterInboxPromoted {
 			return nil
 		}
+		if wlMeta != nil {
+			it.restoreLocalCache(*wlMeta)
+		}
 		switch t.Status {
 		case "queued":
 			if it.CacheState != WatchLaterCacheCached && it.CacheState != WatchLaterCachePartial {
@@ -729,7 +732,7 @@ func (rt *watchLaterRuntime) onDownloadTaskUpdated(t download.Task) {
 			}
 			it.LastError = ""
 		case "running":
-			if it.CacheState != WatchLaterCacheCached {
+			if it.CacheState != WatchLaterCacheCached && it.CacheState != WatchLaterCachePartial {
 				it.CacheState = WatchLaterCacheDownloading
 			}
 			it.LastError = ""
@@ -759,11 +762,6 @@ func (rt *watchLaterRuntime) onDownloadTaskUpdated(t download.Task) {
 			}
 		case "failed":
 			hasLocalCache := it.CacheState == WatchLaterCacheCached || it.CacheState == WatchLaterCachePartial
-			if !hasLocalCache && wlMeta == nil && rt.libStore != nil {
-				if m, ok, mErr := rt.libStore.GetItemMetaOnly(itemKey); mErr == nil && ok && (m.Status == "complete" || m.Status == "partial") {
-					hasLocalCache = true
-				}
-			}
 			if isWatchLaterUnderReviewMsg(t.ErrorMessage) {
 				if !hasLocalCache {
 					it.CacheState = WatchLaterCacheFailed
@@ -877,7 +875,7 @@ func (rt *watchLaterRuntime) computeSchedulerHint(active []WatchLaterTaskEntry) 
 		}
 	}
 	if rt.b.subs != nil && len(autoQueuedSites) > 0 {
-		var backoffSites, reserveSites, budgetSites []string
+		var backoffSites, budgetSites []string
 		for _, sid := range autoQueuedSites {
 			siteName := string(sid)
 			label := site.DisplayName(siteName)
@@ -888,22 +886,15 @@ func (rt *watchLaterRuntime) computeSchedulerHint(active []WatchLaterTaskEntry) 
 				backoffSites = append(backoffSites, label)
 				continue
 			}
-			if allowed, _ := rt.b.subs.SiteBackgroundQuotaStatus(siteName, 1); !allowed {
-				reserveSites = append(reserveSites, label)
-				continue
-			}
-			if allowed, _ := rt.canUseAutoQuotaSubBudget(sid); !allowed {
+			if allowed, _ := rt.canDispatch(sid); !allowed {
 				budgetSites = append(budgetSites, label)
 			}
 		}
 		if len(backoffSites) > 0 {
 			return fmt.Sprintf("%s正处于限流或风控退避期，稍后再看自动缓存已让步等待恢复", strings.Join(backoffSites, "、"))
 		}
-		if len(reserveSites) > 0 {
-			return fmt.Sprintf("%s已触及订阅定时检查 25%% 额度预留线，稍后再看自动缓存已让步", strings.Join(reserveSites, "、"))
-		}
 		if len(budgetSites) > 0 {
-			return fmt.Sprintf("%s本小时稍后再看自动缓存已达 20%% 子预算上限，额度窗口恢复后自动继续", strings.Join(budgetSites, "、"))
+			return fmt.Sprintf("%s本小时共享请求额度已用尽，额度窗口恢复后自动继续", strings.Join(budgetSites, "、"))
 		}
 	}
 	return ""
@@ -1051,91 +1042,23 @@ func (rt *watchLaterRuntime) liveTelemetryFor(taskID string) wlLiveTaskTelemetry
 	return tel
 }
 
-// canUseAutoQuotaSubBudget enforces Watch-Later's strict 20% rolling-hour automatic
-// quota sub-budget per site AND yields whenever remaining site quota hits the
-// subscription scheduler's 25% scheduled-check reserve.
-func (rt *watchLaterRuntime) canUseAutoQuotaSubBudget(sid site.ID) (bool, string) {
-	if rt == nil || rt.b == nil || rt.b.subs == nil {
+// Check before dispatch. Only the site client charges the actual request.
+func (rt *watchLaterRuntime) canDispatch(sid site.ID) (bool, string) {
+	if rt.b.subs == nil {
 		return true, ""
 	}
-	siteName := string(sid)
-	if active, _ := rt.b.subs.IsSiteInBackoff(siteName); active {
+	if active, _ := rt.b.subs.IsSiteInBackoff(string(sid)); active {
 		return false, WatchLaterSyncPausedBackoff
 	}
-	// Check 25% scheduled-check reserve first.
-	if allowed, _ := rt.b.subs.SiteBackgroundQuotaStatus(siteName, 1); !allowed {
-		return false, WatchLaterSyncPausedQuota
-	}
-	// Enforce strict 20% hourly sub-budget for Watch-Later automatic requests.
-	hourlyLimit := rt.b.subs.SiteHourlyQuota(siteName)
-	subBudget := hourlyLimit / 5
-	if subBudget < 1 {
-		subBudget = 1
-	}
-	now := rt.clock.Now().UTC()
-	cutoff := now.Add(-time.Hour).Unix()
-
-	rt.autoQuotaMu.Lock()
-	defer rt.autoQuotaMu.Unlock()
-	stamps := rt.autoQuotaStamps[siteName]
-	kept := stamps[:0]
-	for _, ts := range stamps {
-		if ts > cutoff {
-			kept = append(kept, ts)
-		}
-	}
-	rt.autoQuotaStamps[siteName] = kept
-	if len(kept) >= subBudget {
+	if !rt.b.subs.CanUseSiteQuotaTokens(string(sid), 1) {
 		return false, WatchLaterSyncPausedQuota
 	}
 	return true, ""
 }
 
-func (rt *watchLaterRuntime) consumeAutoQuotaSubBudget(sid site.ID) error {
-	if rt == nil || rt.b == nil || rt.b.subs == nil {
-		return nil
-	}
-	siteName := string(sid)
-	if active, _ := rt.b.subs.IsSiteInBackoff(siteName); active {
-		return &site.Error{Site: sid, Kind: site.ErrKindBackoff, Message: "自动请求仍在退避期"}
-	}
-	if allowed, _ := rt.b.subs.SiteBackgroundQuotaStatus(siteName, 1); !allowed {
-		return &site.Error{Site: sid, Kind: site.ErrKindQuota, Message: "已触及订阅定时检查 25% 额度预留线，稍后再看自动请求已让步"}
-	}
-	hourlyLimit := rt.b.subs.SiteHourlyQuota(siteName)
-	subBudget := hourlyLimit / 5
-	if subBudget < 1 {
-		subBudget = 1
-	}
-	now := rt.clock.Now().UTC()
-	cutoff := now.Add(-time.Hour).Unix()
-
-	rt.autoQuotaMu.Lock()
-	defer rt.autoQuotaMu.Unlock()
-	stamps := rt.autoQuotaStamps[siteName]
-	kept := stamps[:0]
-	for _, ts := range stamps {
-		if ts > cutoff {
-			kept = append(kept, ts)
-		}
-	}
-	if len(kept) >= subBudget {
-		rt.autoQuotaStamps[siteName] = kept
-		return &site.Error{Site: sid, Kind: site.ErrKindQuota, Message: "稍后再看本小时自动请求已达 20% 子预算上限"}
-	}
-	kept = append(kept, now.Unix())
-	rt.autoQuotaStamps[siteName] = kept
-	return nil
-}
-
 func (b *Backend) siteAutomaticRequestAllowedFor(sid site.ID, source string) error {
 	if b == nil || b.subs == nil {
 		return nil
-	}
-	if source == "watchlater" && b.wl != nil {
-		if err := b.wl.consumeAutoQuotaSubBudget(sid); err != nil {
-			return err
-		}
 	}
 	if source == x.AutomaticSourceLinkExpand {
 		if err := b.consumeXLinkSubBudget(sid); err != nil {
@@ -1232,26 +1155,6 @@ func isWatchLaterUnderReviewMsg(msg string) bool {
 		return false
 	}
 	return strings.Contains(s, "审核中") || strings.Contains(s, "62004")
-}
-
-func (rt *watchLaterRuntime) recordAutoQuotaToken(sid site.ID) {
-	if rt == nil {
-		return
-	}
-	siteName := string(sid)
-	now := rt.clock.Now().UTC()
-	cutoff := now.Add(-time.Hour).Unix()
-	rt.autoQuotaMu.Lock()
-	stamps := rt.autoQuotaStamps[siteName]
-	kept := stamps[:0]
-	for _, ts := range stamps {
-		if ts > cutoff {
-			kept = append(kept, ts)
-		}
-	}
-	kept = append(kept, now.Unix())
-	rt.autoQuotaStamps[siteName] = kept
-	rt.autoQuotaMu.Unlock()
 }
 
 func (rt *watchLaterRuntime) distinctAuthorRefs() []library.AuthorRef {

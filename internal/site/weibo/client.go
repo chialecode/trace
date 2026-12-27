@@ -478,7 +478,7 @@ func (c *Client) Pacing() (time.Duration, time.Duration) {
 }
 
 func (c *Client) checkAutomaticBudget(ctx context.Context, endpoint string) error {
-	source := site.AutomaticRequestSource(ctx)
+	source := site.RequestBudgetSource(ctx)
 	if source == "" {
 		return nil
 	}

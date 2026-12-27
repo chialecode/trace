@@ -87,15 +87,12 @@ type WatchLaterUIState struct {
 	VerifyStatus          service.WatchLaterVerifyStatusDTO
 	VerifyDismissedTaskID string
 
-	SelectedKey       string
-	ItemMenuKey       string
-	HeaderMenuOpen    bool
-	ListState         *ui.ListState
-	AuthorsListState  *ui.ListState
-	ProgressTab       string
-	ProgressListState *ui.ListState
+	SelectedKey      string
+	ItemMenuKey      string
+	HeaderMenuOpen   bool
+	ListState        *ui.ListState
+	AuthorsListState *ui.ListState
 
-	// Dedicated Watch-Later caching progress view ("缓存中 / 失败") state.
 	TasksSnapshot     service.WatchLaterTasksSnapshot
 	TasksLoading      bool
 	TasksLoadError    string
@@ -127,13 +124,12 @@ type WatchLaterUIState struct {
 
 func defaultWatchLaterUIState(dir string) WatchLaterUIState {
 	return WatchLaterUIState{
-		Group:             service.WatchLaterGroupTodo,
-		SiteFilter:        "all",
-		Sort:              "bookmarked_desc",
-		DirInput:          strings.TrimSpace(dir),
-		ListState:         &ui.ListState{},
-		AuthorsListState:  &ui.ListState{},
-		ProgressListState: &ui.ListState{},
+		Group:            service.WatchLaterGroupTodo,
+		SiteFilter:       "all",
+		Sort:             "bookmarked_desc",
+		DirInput:         strings.TrimSpace(dir),
+		ListState:        &ui.ListState{},
+		AuthorsListState: &ui.ListState{},
 	}
 }
 
@@ -151,20 +147,12 @@ func (s *WatchLaterUIState) ensureAuthorsListState() *ui.ListState {
 	return s.AuthorsListState
 }
 
-func (s *WatchLaterUIState) ensureProgressListState() *ui.ListState {
-	if s.ProgressListState == nil {
-		s.ProgressListState = &ui.ListState{}
-	}
-	return s.ProgressListState
-}
-
 func normalizeWatchLaterGroup(v string) string {
 	switch strings.ToLower(strings.TrimSpace(v)) {
 	case service.WatchLaterGroupAll,
 		service.WatchLaterGroupTodo,
 		service.WatchLaterGroupRescued,
-		service.WatchLaterGroupRemoved,
-		service.WatchLaterGroupCaching:
+		service.WatchLaterGroupRemoved:
 		return strings.ToLower(strings.TrimSpace(v))
 	default:
 		return service.WatchLaterGroupTodo

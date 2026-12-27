@@ -1047,24 +1047,14 @@ func TestParallelSiteChecksPerSiteAutoCacheCapDouyinLiveExclusionAndQuotaReserve
 		t.Fatalf("Create multi-site sub: %v", err)
 	}
 
-	// Verify scheduled check quota reserve protects 25% capped by active accounts' need.
-	if res := mgr.SiteScheduledCheckQuotaReserve("weibo"); res <= 0 {
-		t.Fatalf("expected positive scheduled check reserve for Weibo, got %d", res)
+	if !mgr.ConsumeSiteQuotaTokens("weibo", mgr.SiteHourlyQuota("weibo")-1) {
+		t.Fatal("consume tokens")
 	}
-	if res := mgr.SiteScheduledCheckQuotaReserve("bilibili"); res != 0 {
-		t.Fatalf("expected 0 reserve for Bilibili with 0 scheduled accounts, got %d", res)
+	if ok, _ := mgr.SiteBackgroundQuotaStatus("weibo", 1); !ok || !mgr.ConsumeSiteQuotaTokens("weibo", 1) {
+		t.Fatal("last token unavailable")
 	}
-	// Background quota status yields before consuming into reserve, while scheduled checks can use full quota.
-	wbReserve := mgr.SiteScheduledCheckQuotaReserve("weibo")
-	wbLimit := mgr.SiteHourlyQuota("weibo")
-	if !mgr.ConsumeSiteQuotaTokens("weibo", wbLimit-wbReserve) {
-		t.Fatal("consume up to background effective limit failed")
-	}
-	if ok, recoverAt := mgr.SiteBackgroundQuotaStatus("weibo", 1); ok || recoverAt.IsZero() {
-		t.Fatalf("expected background quota blocked at reserve boundary, got ok=%v recoverAt=%v", ok, recoverAt)
-	}
-	if !mgr.CanUseSiteQuotaTokens("weibo", wbReserve) {
-		t.Fatalf("expected scheduled checks still able to use reserved %d tokens", wbReserve)
+	if ok, at := mgr.SiteBackgroundQuotaStatus("weibo", 1); ok || at.IsZero() || mgr.CanUseSiteQuotaTokens("weibo", 1) {
+		t.Fatal("inconsistent shared budget")
 	}
 	now = now.Add(2 * time.Hour) // expire previous tokens
 

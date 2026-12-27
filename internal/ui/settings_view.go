@@ -867,7 +867,7 @@ func (a *App) renderSubscriptionSettings(c *ui.Context) {
 				xP := a.DraftSettings.SitePolicy(site.X)
 				ui.Column(c).Grow(1).Shrink(1).Gap(2).ClipX().Children(func() {
 					ui.Text(c, "站点请求额度与策略").FontSize(14).FontWeight(500).TextColor(ColorTextMain).SingleLine()
-					ui.Text(c, fmt.Sprintf("每小时自动额度：B 站 %d · 抖音 %d · 微博 %d · X %d 次",
+					ui.Text(c, fmt.Sprintf("每小时共享额度：B 站 %d · 抖音 %d · 微博 %d · X %d 次",
 						biliP.HourlyQuota, dyP.HourlyQuota, wbP.HourlyQuota, xP.HourlyQuota)).
 						FontSize(12).TextColor(ColorTextMuted).MaxLines(2)
 				})

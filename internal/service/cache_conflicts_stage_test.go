@@ -218,6 +218,16 @@ func TestConflictStageAutoPreCacheOfflineDiffAndCommitAfterSourceDeletedAndLogou
 
 	// Simulate remote source deleted (404) AND user logged out!
 	remoteDeleted.Store(true)
+	expired, err := b.RefreshCacheConflictDiff(ctx, cf.ID)
+	if err != nil || !expired.UsingStagedSnapshot || !expired.LiveExpiredFallback {
+		t.Fatalf("missing expired fallback: %+v %v", expired, err)
+	}
+	for b.subs.ConsumeSiteQuotaTokens("bilibili", 1) {
+	}
+	limited, err := b.RefreshCacheConflictDiff(ctx, cf.ID)
+	if err != nil || !limited.UsingStagedSnapshot || limited.LiveExpiredFallback || !strings.Contains(limited.RemoteError, "额度") {
+		t.Fatalf("missing quota fallback: %+v %v", limited, err)
+	}
 	if _, err := b.Logout(); err != nil {
 		t.Fatal(err)
 	}
@@ -248,8 +258,8 @@ func TestConflictStageAutoPreCacheOfflineDiffAndCommitAfterSourceDeletedAndLogou
 	if err != nil {
 		t.Fatalf("RefreshCacheConflictDiff failed: %v", err)
 	}
-	if !refreshed.UsingStagedSnapshot || !refreshed.LiveExpiredFallback {
-		t.Fatalf("expected LiveExpiredFallback=true on RefreshCacheConflictDiff, got using=%v fallback=%v", refreshed.UsingStagedSnapshot, refreshed.LiveExpiredFallback)
+	if !refreshed.UsingStagedSnapshot || refreshed.LiveExpiredFallback || !strings.Contains(refreshed.Remote.Note, "未登录") {
+		t.Fatalf("expected logged-out fallback on RefreshCacheConflictDiff, got using=%v fallback=%v", refreshed.UsingStagedSnapshot, refreshed.LiveExpiredFallback)
 	}
 
 	// 3. ResolveCacheConflict(keep_both) while STILL logged out and remote deleted MUST succeed 100% offline!

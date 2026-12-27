@@ -20,7 +20,6 @@ var watchLaterGroups = []watchLaterGroupSpec{
 	{Key: service.WatchLaterGroupTodo, Icon: "inbox", Label: "待整理"},
 	{Key: service.WatchLaterGroupRescued, Icon: "shield", Label: "仅本地可用"},
 	{Key: service.WatchLaterGroupRemoved, Icon: "alert-circle", Label: "已取消收藏"},
-	{Key: service.WatchLaterGroupCaching, Icon: "download", Label: "缓存中 / 失败"},
 }
 
 var (
@@ -52,8 +51,6 @@ func watchLaterGroupCount(stats service.WatchLaterStatsDTO, group string) int {
 		return stats.RescuedOrphanCount
 	case service.WatchLaterGroupRemoved:
 		return stats.RemovedFromAccountCount
-	case service.WatchLaterGroupCaching:
-		return stats.CachingCount + stats.FailedCount
 	default:
 		return stats.TotalActive
 	}
@@ -211,12 +208,6 @@ func (a *App) renderWatchLaterRoute(c *ui.Context, width float32) {
 					}
 				})
 			})
-		}
-
-		// Dedicated caching progress view for "缓存中 / 失败" (no time/author/duration/media/sort toolbar).
-		if a.isWatchLaterCachingView() {
-			a.renderWatchLaterProgressView(c, width)
-			return
 		}
 
 		// Sort, filters and search.
@@ -666,8 +657,6 @@ func watchLaterEmptyStateCopy(group string, filtered bool) (string, string) {
 		return "暂无仅本地可用的内容", "原平台已删除或设为私密、但本机仍有缓存的收藏会显示在这里。"
 	case service.WatchLaterGroupRemoved:
 		return "暂无已取消收藏的条目", "点击右上角「同步最新状态」进行全量对账后，在原平台取消收藏的条目会出现在这里方便批量清理。"
-	case service.WatchLaterGroupCaching:
-		return "当前没有缓存中或失败的条目", "新同步或手动添加的收藏会在后台低优先级自动缓存到本地。"
 	default:
 		return "待整理的稍后再看收件箱是空的", "可点击「拉取新收藏」同步四站只读收藏源（B 站默认收藏夹 / 抖音收藏 / 微博收藏 / X 书签），或点「添加链接」手动加入。"
 	}
@@ -871,6 +860,7 @@ func (a *App) renderWatchLaterItemBadges(c *ui.Context, item service.WatchLaterI
 		item.RemoteState == service.WatchLaterRemoteMissingUnconfirmed ||
 		item.RemoteState == service.WatchLaterRemoteBeyondWindow ||
 		item.CacheState == service.WatchLaterCacheLibraryRef ||
+		item.CacheState == service.WatchLaterCacheCached ||
 		item.CacheState == service.WatchLaterCacheQueued ||
 		item.CacheState == service.WatchLaterCacheDownloading ||
 		item.CacheState == service.WatchLaterCachePartial ||
@@ -907,15 +897,23 @@ func (a *App) renderWatchLaterItemBadges(c *ui.Context, item service.WatchLaterI
 		switch item.CacheState {
 		case service.WatchLaterCacheLibraryRef:
 			renderWatchLaterPillBadge(c, "已在媒体库", ColorSuccessBg, ColorSuccessBorder, ColorSuccessText)
-		case service.WatchLaterCacheDownloading:
-			pct := int(math.Round(item.CacheProgress * 100))
-			renderWatchLaterPillBadge(c, fmt.Sprintf("缓存中 %d%%", pct), ColorInfoBlueBg, ColorAccent.Alpha(0.25), ColorAccent)
-		case service.WatchLaterCacheQueued:
-			renderWatchLaterPillBadge(c, "排队缓存", ColorBgSecondary, ColorBorder, ColorTextMuted)
-		case service.WatchLaterCachePartial:
-			renderWatchLaterPillBadge(c, "部分缓存", ColorWarnBg, ColorWarnBorder, ColorWarnText)
-		case service.WatchLaterCacheFailed:
-			renderWatchLaterPillBadge(c, "缓存失败", ColorErrorBg, ColorErrorBorder, ColorError)
+		case service.WatchLaterCacheCached:
+			renderWatchLaterPillBadge(c, "已缓存", ColorSuccessBg, ColorSuccessBorder, ColorSuccessText)
+		case service.WatchLaterCacheQueued, service.WatchLaterCacheDownloading, service.WatchLaterCachePartial, service.WatchLaterCacheFailed:
+			label, color := "排队缓存", ColorAccent
+			switch item.CacheState {
+			case service.WatchLaterCacheDownloading:
+				label = fmt.Sprintf("缓存中 %d%%", int(math.Round(item.CacheProgress*100)))
+			case service.WatchLaterCachePartial:
+				label, color = "部分缓存", ColorWarnText
+			case service.WatchLaterCacheFailed:
+				label, color = "缓存失败", ColorError
+			}
+			btn := ui.ButtonBase(c).Label("查看稍后再看任务："+item.ItemKey).Tooltip("在任务页查看").Padding(2, 8).Radius(999).Background(color.Alpha(0.09)).Shrink(0)
+			btn.Children(func() { ui.Text(c, label).FontSize(11).FontWeight(600).TextColor(color).SingleLine() })
+			if btn.Clicked() {
+				a.openWatchLaterTask(item)
+			}
 		case service.WatchLaterCacheNeverCachedDead:
 			renderWatchLaterPillBadge(c, "源站已失效（未缓存）", ColorErrorBg, ColorErrorBorder, ColorError)
 		}

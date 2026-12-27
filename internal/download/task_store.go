@@ -1451,10 +1451,14 @@ func (m *Manager) claimTaskFile(t *Task, root, rel, finalPath string) error {
 	}
 
 	owned := t.fileLedger().ownsFileOrBase(root, rel, baseRel)
+	manifest := "absent"
 	if m.lib != nil {
 		if meta, ok, err := m.lib.GetItem(t.ItemKey); err != nil {
 			return err
-		} else if ok && sameTaskDir(meta.ItemDir, root) {
+		} else if ok && !sameTaskDir(meta.ItemDir, root) {
+			manifest = "different_root"
+		} else if ok {
+			manifest = "file_unlisted"
 			for _, file := range meta.Media {
 				id := taskFileIdentity(file.Path)
 				if id == relID || (baseID != "" && id == baseID) {
@@ -1469,16 +1473,16 @@ func (m *Manager) claimTaskFile(t *Task, root, rel, finalPath string) error {
 				if sib, ok, sErr := m.findSiblingTaskOwningFile(t, root, rel, baseRel); sErr != nil {
 					return sErr
 				} else if ok {
+					m.logf("WARN", "download ownership: task=%s partial=%t ledger=false manifest=%s sibling=true decision=preserve", taskLogID(t), p != finalPath, manifest)
 					return &siblingTaskFileOwnedError{
 						TaskID: sib.TaskID,
 						Status: sib.Status,
 						Path:   rel,
 					}
 				}
+				m.logf("WARN", "download ownership: task=%s partial=%t ledger=false manifest=%s sibling=false decision=preserve", taskLogID(t), p != finalPath, manifest)
 				return &site.Error{
-					Site:    normalizeDownloadSite(t.Site),
-					Kind:    site.ErrKindStorage,
-					Message: "目标文件已存在且未由本任务登记，已保留原文件",
+					Site: normalizeDownloadSite(t.Site), Kind: site.ErrKindStorage, Message: "目标文件已存在且未由本任务登记，已保留原文件",
 				}
 			} else if !os.IsNotExist(err) {
 				return err

@@ -761,6 +761,8 @@ type App struct {
 	ConflictDiff                 ConflictDiffModalState
 	Tasks                        []download.Task
 	TasksListState               ui.ListState
+	taskSource                   string
+	taskFocusKey                 string
 	ExpandedTaskID               string
 	taskResponseID               string
 	backfillAuthorStatus         map[string]authorCheck
@@ -1126,16 +1128,15 @@ func (a *App) handleBackendEvent(ev service.Event) {
 		a.ensureBackfillSummaryFresh()
 		a.markWatchLaterDirty()
 		a.ensureWatchLaterFresh()
+		a.scheduleWatchLaterTasksRefresh()
 	case service.EventWatchLaterUpdated:
+		a.scheduleWatchLaterTasksRefresh()
 		a.invalidateWatchLaterCache()
 		a.purgeMissingImages()
 		a.scheduleWatchLaterRefresh()
 	case service.EventWatchLaterTasksUpdated:
-		if a.CurrentRoute == RouteTasks || a.CurrentRoute == RouteWatchLater && a.isWatchLaterCachingView() {
+		if a.CurrentRoute == RouteTasks || !strings.HasPrefix(ev.Message, "progress:") {
 			a.scheduleWatchLaterTasksRefresh()
-		}
-		if a.CurrentRoute == RouteTasks {
-			a.scheduleTasksRefresh()
 		}
 	case service.EventAccountChanged:
 		a.cacheStateRev++ // dots read "登录后查看" while signed out
@@ -1144,6 +1145,7 @@ func (a *App) handleBackendEvent(ev service.Event) {
 		a.invalidateWatchLaterCache()
 		a.markWatchLaterDirty()
 		a.ensureWatchLaterFresh()
+		a.scheduleWatchLaterTasksRefresh()
 		evSite := strings.ToLower(strings.TrimSpace(ev.Site))
 		// 我的 keeps nothing across a sign-out, an expiry or another account.
 		a.mineOnAccountChanged(evSite)
@@ -1221,8 +1223,7 @@ func (a *App) handleBackendEvent(ev service.Event) {
 			a.syncLiveAccountsFromBackend()
 			a.syncLivePreviewState()
 		}
-		if (ev.Type == service.EventTaskUpdated || ev.Type == service.EventLiveUpdated) &&
-			a.CurrentRoute == RouteWatchLater && a.isWatchLaterCachingView() {
+		if ev.Type == service.EventLiveUpdated && a.CurrentRoute == RouteTasks {
 			a.scheduleWatchLaterTasksRefresh()
 		}
 	}

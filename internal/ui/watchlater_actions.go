@@ -2,6 +2,7 @@ package ui
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"os"
@@ -14,6 +15,7 @@ import (
 	"trace.invalid/trace/internal/library"
 	"trace.invalid/trace/internal/player"
 	"trace.invalid/trace/internal/service"
+	"trace.invalid/trace/internal/site"
 	"trace.invalid/trace/internal/subscription"
 	"github.com/egoist/mygo/ui"
 )
@@ -68,10 +70,6 @@ func watchLaterListFilterEqual(x, y service.WatchLaterListFilter) bool {
 		x.Offset == y.Offset
 }
 
-func (a *App) isWatchLaterCachingView() bool {
-	return normalizeWatchLaterGroup(a.WatchLater.Group) == service.WatchLaterGroupCaching
-}
-
 func watchLaterSnapshotHasTaskID(snap service.WatchLaterTasksSnapshot, taskID string) bool {
 	taskID = strings.TrimSpace(taskID)
 	if taskID == "" {
@@ -92,11 +90,15 @@ func watchLaterSnapshotHasTaskID(snap service.WatchLaterTasksSnapshot, taskID st
 
 func (a *App) applyWatchLaterTasksBgRefreshResult(res bgRefreshResult) {
 	a.WatchLater.TasksLoading = false
+	if errors.Is(res.wlTasksErr, service.ErrRemoteUnsupported) {
+		return
+	}
 	if res.wlTasksErr != nil {
 		a.WatchLater.TasksLoadError = userErrorText(res.wlTasksErr)
 	} else {
 		a.WatchLater.TasksLoadError = ""
 		a.WatchLater.TasksSnapshot = res.wlTasks
+		a.followWatchLaterTask()
 		if a.WatchLater.ExpandedTaskID != "" && !watchLaterSnapshotHasTaskID(res.wlTasks, a.WatchLater.ExpandedTaskID) {
 			a.WatchLater.ExpandedTaskID = ""
 			a.WatchLater.TaskDetailID = ""
@@ -124,33 +126,12 @@ func (a *App) refreshWatchLaterTasksSync() {
 	if a.backend == nil {
 		return
 	}
-	a.WatchLater.TasksLoading = false
-	snap, err := a.backend.ListWatchLaterTasks(context.Background())
-	if err != nil {
-		a.WatchLater.TasksLoadError = userErrorText(err)
-	} else {
-		a.WatchLater.TasksLoadError = ""
-		a.WatchLater.TasksSnapshot = snap
-		if a.WatchLater.ExpandedTaskID != "" && !watchLaterSnapshotHasTaskID(snap, a.WatchLater.ExpandedTaskID) {
-			a.WatchLater.ExpandedTaskID = ""
-			a.WatchLater.TaskDetailID = ""
-			a.WatchLater.TaskDetail = nil
-			a.WatchLater.TaskDetailLoading = false
-			a.WatchLater.TaskDetailError = ""
-		}
+	res := bgRefreshResult{wlTasksDirtyGen: a.watchLaterTasksDirtyGen, wlExpandedTaskID: a.WatchLater.ExpandedTaskID}
+	res.wlTasks, res.wlTasksErr = a.backend.ListWatchLaterTasks(context.Background())
+	if res.wlExpandedTaskID != "" {
+		res.wlTaskDetail, res.wlTaskDetailErr = a.backend.GetWatchLaterTaskDetail(context.Background(), res.wlExpandedTaskID)
 	}
-	if taskID := a.WatchLater.ExpandedTaskID; taskID != "" {
-		a.WatchLater.TaskDetailLoading = false
-		det, dErr := a.backend.GetWatchLaterTaskDetail(context.Background(), taskID)
-		if dErr != nil {
-			a.WatchLater.TaskDetailError = userErrorText(dErr)
-		} else {
-			a.WatchLater.TaskDetailError = ""
-			a.WatchLater.TaskDetailID = taskID
-			a.WatchLater.TaskDetail = det
-		}
-	}
-	a.watchLaterTasksDirty = false
+	a.applyWatchLaterTasksBgRefreshResult(res)
 }
 
 func (a *App) applyWatchLaterBgRefreshResult(res bgRefreshResult) {
@@ -181,9 +162,6 @@ func (a *App) applyWatchLaterLists(res bgRefreshResult) {
 		a.WatchLater.LoadError = "来源加载失败：" + userErrorText(res.wlAuthorsErr)
 	} else {
 		a.WatchLater.Authors = res.wlAuthors
-	}
-	if a.isWatchLaterCachingView() {
-		return
 	}
 	if res.wlItemsErr != nil {
 		a.WatchLater.LoadError = userErrorText(res.wlItemsErr)
@@ -263,8 +241,6 @@ func (a *App) reloadWatchLaterForFilterChange() {
 	// handlers inside ui.List (e.g. author filter buttons) execute while
 	// mygo/ui.buildList still holds f := &s.frame for remaining rows and layout.
 	a.WatchLater.ListState = &ui.ListState{}
-	a.WatchLater.ProgressTab = ""
-	a.WatchLater.ProgressListState = &ui.ListState{}
 	a.WatchLater.SelectedKey = ""
 	a.scheduleWatchLaterRefresh()
 }
@@ -459,6 +435,19 @@ func (a *App) syncWatchLaterNow(full bool) {
 		} else {
 			msg = fmt.Sprintf("拉取新收藏完成：新增 %d 条", res.TotalNew)
 		}
+		var failures []string
+		for _, result := range res.Sites {
+			if result.Error != "" {
+				failures = append(failures, site.DisplayName(result.Site)+"："+result.Error)
+			}
+		}
+		if len(failures) > 0 {
+			status := "部分完成"
+			if len(failures) == len(res.Sites) {
+				status = "未完成"
+			}
+			msg = strings.Replace(msg, "完成", status, 1) + " · " + strings.Join(failures, "，")
+		}
 		a.WatchLater.LastSyncNote = msg
 		a.WatchLater.LastSyncAt = time.Now()
 		a.notifyInfo(msg)
@@ -610,6 +599,7 @@ func (a *App) retryWatchLaterCache(keys []string) {
 		return backend.RetryWatchLaterCache(ctx, clean)
 	}, func(n int) {
 		a.scheduleWatchLaterRefresh()
+		a.scheduleWatchLaterTasksRefresh()
 		if n > 0 {
 			a.notifyInfo(fmt.Sprintf("已重新排队缓存 %d 条稍后再看内容", n))
 		} else {
@@ -647,8 +637,7 @@ func (a *App) fetchWatchLaterTaskDetail(taskID string) {
 	}
 	backend := a.backend
 	current := func() bool {
-		return a.CurrentRoute == RouteWatchLater &&
-			a.isWatchLaterCachingView() &&
+		return a.CurrentRoute == RouteTasks &&
 			a.WatchLater.ExpandedTaskID == taskID
 	}
 	requestGuarded(a, "wl-task-detail:"+taskID, current, func(ctx context.Context) (*download.Task, error) {
@@ -675,6 +664,7 @@ func (a *App) pauseWatchLaterTask(taskID string) {
 	}, func(struct{}) {
 		a.notifyInfo("已暂停该稍后再看缓存任务")
 		a.scheduleWatchLaterRefresh()
+		a.scheduleWatchLaterTasksRefresh()
 	}, func(err error) {
 		a.showError(err)
 		a.scheduleWatchLaterTasksRefresh()
@@ -692,6 +682,7 @@ func (a *App) resumeWatchLaterTask(taskID string) {
 	}, func(struct{}) {
 		a.notifyInfo("已继续该稍后再看缓存任务")
 		a.scheduleWatchLaterRefresh()
+		a.scheduleWatchLaterTasksRefresh()
 	}, func(err error) {
 		a.showError(err)
 		a.scheduleWatchLaterTasksRefresh()
@@ -716,6 +707,7 @@ func (a *App) cancelWatchLaterTask(taskID string) {
 		}
 		a.notifyInfo("已取消该稍后再看缓存任务")
 		a.scheduleWatchLaterRefresh()
+		a.scheduleWatchLaterTasksRefresh()
 	}, func(err error) {
 		a.showError(err)
 		a.scheduleWatchLaterTasksRefresh()
@@ -755,12 +747,12 @@ func (a *App) retryAllFailedWatchLater() {
 	if a.backend == nil || a.isPending("wl-retry-all-failed") {
 		return
 	}
-	siteParam := watchLaterSiteParam(a.WatchLater.SiteFilter)
 	backend := a.backend
 	requestGuarded(a, "wl-retry-all-failed", nil, func(ctx context.Context) (int, error) {
-		return backend.RetryAllFailedWatchLater(ctx, siteParam)
+		return backend.RetryAllFailedWatchLater(ctx, "")
 	}, func(n int) {
 		a.scheduleWatchLaterRefresh()
+		a.scheduleWatchLaterTasksRefresh()
 		if n > 0 {
 			a.notifyInfo(fmt.Sprintf("已重新排队 %d 条失败/部分完成的稍后再看条目", n))
 		} else {
@@ -776,10 +768,9 @@ func (a *App) resumeAllPausedWatchLater() {
 	if a.backend == nil || a.isPending("wl-resume-all-paused") {
 		return
 	}
-	siteParam := watchLaterSiteParam(a.WatchLater.SiteFilter)
 	backend := a.backend
 	requestGuarded(a, "wl-resume-all-paused", nil, func(ctx context.Context) (int, error) {
-		return backend.ResumeAllPausedWatchLater(ctx, siteParam)
+		return backend.ResumeAllPausedWatchLater(ctx, "")
 	}, func(n int) {
 		a.scheduleWatchLaterTasksRefresh()
 		if n > 0 {
@@ -805,16 +796,12 @@ func (a *App) setWatchLaterForceContinue(on bool) {
 		if on {
 			a.notifyInfo("稍后再看已全部继续缓存，包括正在直播的站点")
 		} else {
-			a.notifyInfo("稍后再看已恢复自动让步：同站点直播或主队列运行时暂缓")
+			a.notifyInfo("稍后再看已恢复自动让步：同站点录制直播时暂缓")
 		}
 	}, func(err error) {
 		a.showError(err)
 		a.scheduleWatchLaterTasksRefresh()
 	})
-}
-
-func (a *App) refreshWatchLaterProgressNow() {
-	a.scheduleWatchLaterRefresh()
 }
 
 func (a *App) requestDeleteWatchLaterTaskEntry(entry service.WatchLaterTaskEntry) {

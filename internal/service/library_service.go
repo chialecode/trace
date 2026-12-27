@@ -29,7 +29,7 @@ func (b *Backend) EnqueueVideoCache(ctx context.Context, req download.VideoEnque
 	}
 	isManual := strings.TrimSpace(req.Source) == "" || strings.EqualFold(strings.TrimSpace(req.Source), "manual")
 	if isManual {
-		ctx = site.WithManualProbe(ctx)
+		ctx = site.WithManualTask(ctx)
 	}
 	tasks, err := b.dl.EnqueueVideo(ctx, req)
 	if err != nil {
@@ -72,7 +72,7 @@ func (b *Backend) EnqueueDynamicCache(ctx context.Context, req download.DynamicE
 	}
 	isManual := strings.TrimSpace(req.Source) == "" || strings.EqualFold(strings.TrimSpace(req.Source), "manual")
 	if isManual {
-		ctx = site.WithManualProbe(ctx)
+		ctx = site.WithManualTask(ctx)
 	}
 	task, err := b.dl.EnqueueDynamic(ctx, req)
 	if err != nil {
@@ -143,7 +143,7 @@ func (b *Backend) enqueueDouyinWorkWithPlanInfo(
 	}
 	isManual := strings.TrimSpace(source) == "" || strings.EqualFold(strings.TrimSpace(source), "manual")
 	if isManual {
-		ctx = site.WithManualProbe(ctx)
+		ctx = site.WithManualTask(ctx)
 	}
 	cleanID := strings.TrimSpace(awemeID)
 	mode := download.ConflictResolutionFromContext(ctx)
@@ -236,7 +236,7 @@ func (b *Backend) enqueueWeiboVideoWithPlan(ctx context.Context, oid string, exp
 	if strings.HasPrefix(cleanOID, "1034_") {
 		cleanOID = "1034:" + strings.TrimPrefix(cleanOID, "1034_")
 	}
-	probeCtx := site.WithManualProbe(ctx)
+	probeCtx := site.WithManualTask(ctx)
 	t, err := b.dl.EnqueueWeiboWork(probeCtx, download.WeiboWorkEnqueueRequest{
 		TargetID: cleanOID,
 		Kind:     "video",
@@ -284,7 +284,7 @@ func (b *Backend) enqueueWeiboPostWithSourceInfo(
 		if b.subs != nil {
 			wasBackedOff, _ = b.subs.IsSiteInBackoff(string(site.Weibo))
 		}
-		ctx = site.WithManualProbe(ctx)
+		ctx = site.WithManualTask(ctx)
 		ctx, ehTracker = withWeiboEditHistoryPlanTracker(ctx)
 	} else {
 		ctx = withStrictWeiboEditHistoryStop(ctx)
@@ -612,7 +612,7 @@ func (b *Backend) enqueueXPostWithSourceInfo(
 	}
 	isManual := strings.TrimSpace(source) == "" || strings.EqualFold(strings.TrimSpace(source), "manual")
 	if isManual {
-		ctx = site.WithManualProbe(ctx)
+		ctx = site.WithManualTask(ctx)
 	}
 	cleanID := strings.TrimSpace(statusID)
 	mode := download.ConflictResolutionFromContext(ctx)
@@ -701,7 +701,7 @@ func (b *Backend) ForceRecacheItem(ctx context.Context, itemKey string) (downloa
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	forceCtx := download.WithForceOverwrite(site.WithManualProbe(ctx))
+	forceCtx := download.WithForceOverwrite(site.WithManualTask(ctx))
 	localHadMedia := hasValidLocalMedia(meta)
 	recordForceFetch := func(fetchErr error) {
 		if fetchErr == nil {
@@ -1419,6 +1419,11 @@ func (b *Backend) CheckUpgradeKeys(ctx context.Context, keys []string, force boo
 		PreferLosslessAudio: dlCfg.PreferLosslessAudio,
 		PreferDolbyAudio:    dlCfg.PreferDolbyAudio,
 		TargetQn:            bilibili.TargetQnForSetting(dlCfg.VideoQuality),
+	}
+	if force {
+		ctx = site.WithManualTask(ctx)
+	} else {
+		ctx = site.WithAutomaticRequests(ctx, "quality_recheck")
 	}
 	items, err := b.lib.CheckUpgradeKeys(ctx, b.bili, keys, force, opts)
 	if err != nil {

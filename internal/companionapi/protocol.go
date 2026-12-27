@@ -469,16 +469,43 @@ type MobileLogBatch struct {
 	RangeResumes int64            `json:"rangeResumes"`
 }
 
+// All fields are bounded or enumerated. No URLs, headers, or error strings.
 type MobileLogEvent struct {
-	Unix int64  `json:"unix"`
-	Area string `json:"area"`
-	Kind string `json:"kind"`
+	Resource string `json:"resource,omitempty"`
+	Stage    string `json:"stage,omitempty"`
+	Status   int    `json:"status,omitempty"`
+	Range    bool   `json:"range,omitempty"`
+	Count    int    `json:"count,omitempty"`
+	Unix     int64  `json:"unix"`
+	Area     string `json:"area"`
+	Kind     string `json:"kind"`
 }
 
 const MaxMobileLogEvents = 32
+const HeaderMediaFailure = "X-Trace-Media-Failure"
+
+func ValidMobileLogStage(stage string) bool {
+	switch stage {
+	case "", "request", "response", "read", "resume", "lookup", "open", "stat", "resize", "missing", "permission":
+		return true
+	default:
+		return false
+	}
+}
 
 func ValidMobileLogEvents(events []MobileLogEvent) bool {
 	for _, event := range events {
+		if (event.Status != 0 && (event.Status < 100 || event.Status > 599)) || event.Count < 0 || event.Count > 9999 {
+			return false
+		}
+		switch event.Resource {
+		case "", "avatar", "thumbnail", "image", "file", "live", "danmaku", "subtitle":
+		default:
+			return false
+		}
+		if !ValidMobileLogStage(event.Stage) {
+			return false
+		}
 		switch event.Area {
 		case "session", "api", "image", "media":
 		default:

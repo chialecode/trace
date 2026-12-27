@@ -402,7 +402,7 @@ func (c *Client) DoJSON(ctx context.Context, method, path string, reqBody any, r
 // Concurrent requests for the same path are coalesced via context-aware singleflight
 // and automatically retry transient transport drops.
 func (c *Client) FetchBytes(ctx context.Context, path string) ([]byte, error) {
-	return c.fetchBytesWithLimit(ctx, path, 32<<20)
+	return c.fetchBytesWithLimit(ctx, path, 32<<20, "image")
 }
 
 // FetchDanmaku downloads a cached danmaku XML file via the desktop MediaPath whitelist.
@@ -410,7 +410,7 @@ func (c *Client) FetchDanmaku(ctx context.Context, itemKey, relPath string) ([]b
 	if strings.TrimSpace(itemKey) == "" || strings.TrimSpace(relPath) == "" {
 		return nil, &Error{Kind: KindServerError, Message: "缺少弹幕路径"}
 	}
-	return c.fetchBytesWithLimit(ctx, companionapi.MediaPath(itemKey, relPath), 16<<20)
+	return c.fetchBytesWithLimit(ctx, companionapi.MediaPath(itemKey, relPath), 16<<20, "danmaku")
 }
 
 // FetchSubtitle downloads a cached subtitle track (WebVTT/SRT) via the desktop MediaPath whitelist.
@@ -418,10 +418,10 @@ func (c *Client) FetchSubtitle(ctx context.Context, itemKey, relPath string) ([]
 	if strings.TrimSpace(itemKey) == "" || strings.TrimSpace(relPath) == "" {
 		return nil, &Error{Kind: KindServerError, Message: "缺少字幕路径"}
 	}
-	return c.fetchBytesWithLimit(ctx, companionapi.MediaPath(itemKey, relPath), 4<<20)
+	return c.fetchBytesWithLimit(ctx, companionapi.MediaPath(itemKey, relPath), 4<<20, "subtitle")
 }
 
-func (c *Client) fetchBytesWithLimit(ctx context.Context, path string, maxBytes int64) ([]byte, error) {
+func (c *Client) fetchBytesWithLimit(ctx context.Context, path string, maxBytes int64, resource string) ([]byte, error) {
 	if ctx.Err() != nil {
 		return nil, &Error{Kind: KindCanceled, Cause: ctx.Err()}
 	}
@@ -463,7 +463,7 @@ func (c *Client) fetchBytesWithLimit(ctx context.Context, path string, maxBytes 
 
 		go func() {
 			defer upCancel()
-			data, err := c.fetchBytesWithRetry(upCtx, addr, path, maxBytes)
+			data, err := c.fetchBytesWithRetry(upCtx, addr, path, maxBytes, resource)
 			call.data = data
 			call.err = err
 			c.inflightMu.Lock()
@@ -507,12 +507,22 @@ func (c *Client) fetchBytesWithLimit(ctx context.Context, path string, maxBytes 
 	}
 }
 
-func (c *Client) fetchBytesWithRetry(ctx context.Context, addr, path string, maxBytes int64) (data []byte, result error) {
-	defer func() { c.stats.logFailure(ctx, "image", result) }()
+func (c *Client) fetchBytesWithRetry(ctx context.Context, addr, path string, maxBytes int64, resource string) (data []byte, result error) {
+	event := companionapi.MobileLogEvent{Area: "image", Resource: resource}
+	category := transferCatImage
+	if resource != "image" {
+		event.Area = "media"
+		category = transferCatMedia
+	} else if strings.HasPrefix(path, companionapi.PathAvatarPrefix) {
+		event.Resource = "avatar"
+	} else if strings.Contains(path, "?w=") {
+		event.Resource = "thumbnail"
+	}
+	defer func() { c.stats.logTransferFailure(ctx, event, result) }()
 	start := c.stats.begin()
 	var finalBytes int64
 	defer func() {
-		c.stats.end(start, transferCatImage, finalBytes)
+		c.stats.end(start, category, finalBytes)
 	}()
 
 	var lastErr error
@@ -544,9 +554,12 @@ func (c *Client) fetchBytesWithRetry(ctx context.Context, addr, path string, max
 				lastErr = readErr
 				continue
 			}
+			event.Stage = "read"
+			event.Status = resp.StatusCode
 			return nil, ClassifyTransportError(readErr)
 		}
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			event.Stage = mediaFailureStage(resp.Header)
 			return nil, classifyHTTPStatus(resp.StatusCode, resp.Header, raw, c.appVersion)
 		}
 		finalBytes = int64(len(raw))

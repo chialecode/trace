@@ -272,6 +272,7 @@ func muxDASH(ctx context.Context, videoPath, audioPath, outPath string, audioTai
 		if video.actualSec-audio.actualSec > durationTolerance(video.actualSec) && !expect.allowShortAudio {
 			tol := durationTolerance(video.actualSec)
 			return MuxTrackSummary{}, &MP4ValidationError{
+				videoSec: video.actualSec, audioSec: audio.actualSec,
 				Reason: fmt.Sprintf("DASH 音视频源流时长不一致：视频 %.1f 秒，音频 %.1f 秒，相差 %.1f 秒，超过允许容差 %.1f 秒（音频源流缺少可证实完整性的容器时长声明）",
 					video.actualSec, audio.actualSec, video.actualSec-audio.actualSec, tol),
 			}

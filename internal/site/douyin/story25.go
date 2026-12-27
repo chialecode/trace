@@ -362,7 +362,7 @@ func (c *Client) ensureAppDevice(ctx context.Context) (appDeviceIdentity, error)
 						continue
 					}
 					if (site.IsKind(call.err, site.ErrKindQuota) || site.IsKind(call.err, site.ErrKindBackoff)) &&
-						call.autoSource != site.AutomaticRequestSource(ctx) {
+						call.autoSource != site.RequestBudgetSource(ctx) {
 						continue
 					}
 					return appDeviceIdentity{}, call.err
@@ -373,7 +373,7 @@ func (c *Client) ensureAppDevice(ctx context.Context) (appDeviceIdentity, error)
 
 		call := &appDeviceRegisterCall{
 			done:       make(chan struct{}),
-			autoSource: site.AutomaticRequestSource(ctx),
+			autoSource: site.RequestBudgetSource(ctx),
 		}
 		c.appRegCall = call
 		c.appDevMu.Unlock()

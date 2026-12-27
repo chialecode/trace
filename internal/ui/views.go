@@ -31,7 +31,12 @@ func (a *App) activeWorkCount() int {
 			n++
 		}
 	}
-	return n + len(a.WatchLater.TasksSnapshot.Active)
+	for _, e := range a.WatchLater.TasksSnapshot.Active {
+		if e.Status == "running" || e.Status == "queued" {
+			n++
+		}
+	}
+	return n
 }
 
 // renderCenterColumn draws the page: a top bar (back, title, and the

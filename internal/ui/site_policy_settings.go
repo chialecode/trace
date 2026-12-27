@@ -136,7 +136,7 @@ func parseSitePolicyInt(name, raw string, minVal, maxVal int) (int, error) {
 }
 
 func (a *App) parseSitePolicyDraft(sid site.ID) (settings.SiteRequestPolicy, error) {
-	hourlyQuota, err := parseSitePolicyInt("每小时自动请求额度", a.SitePolicy.HourlyQuota, settings.MinSiteHourlyQuota, settings.MaxSiteHourlyQuota)
+	hourlyQuota, err := parseSitePolicyInt("每小时共享请求额度", a.SitePolicy.HourlyQuota, settings.MinSiteHourlyQuota, settings.MaxSiteHourlyQuota)
 	if err != nil {
 		return settings.SiteRequestPolicy{}, err
 	}
@@ -422,7 +422,7 @@ func (a *App) renderSitePolicySettings(c *ui.Context) {
 			ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(8).Wrap().ClipX().Children(func() {
 				ui.Column(c).Grow(1).Shrink(1).Gap(2).ClipX().Children(func() {
 					ui.Text(c, "站点请求额度与策略").FontSize(15).FontWeight(600).TextColor(ColorTextMain).SingleLine()
-					ui.Text(c, "为各站点分别设置自动请求额度、定时检查与 API 节奏、风控退避策略及后台缓存队列节奏，改动立即生效。").
+					ui.Text(c, "为各站点分别设置共享请求额度、定时检查与 API 节奏、风控退避策略及后台缓存队列节奏，改动立即生效。").
 						FontSize(12).TextColor(ColorTextMuted).MaxLines(2)
 				})
 				if OutlinePillButton(c, "恢复全部默认", "恢复全部站点默认策略").Shrink(0).Disabled(allDefault).Clicked() && !allDefault {
@@ -483,7 +483,7 @@ func (a *App) renderSitePolicySettings(c *ui.Context) {
 				Gap(3).
 				ClipX().
 				Children(func() {
-					ui.Text(c, fmt.Sprintf("%s 当前自动请求额度：已用 %d / %d 次（滚动 1 小时） · 当前策略：%s",
+					ui.Text(c, fmt.Sprintf("%s 当前共享请求额度：已用 %d / %d 次（滚动 1 小时） · 当前策略：%s",
 						sid.DisplayName(), quotaUsed, quotaLimit, sitePolicyPresetDisplayName(savedPolicy.Preset))).
 						FontSize(12).FontWeight(500).TextColor(ColorTextMain).MaxLines(2)
 					if st.BackingOff && strings.TrimSpace(st.BackoffSummary) != "" {
@@ -535,8 +535,8 @@ func (a *App) renderSitePolicySettings(c *ui.Context) {
 
 			// Core numeric controls
 			submitted := false
-			if a.renderSitePolicyIntRow(c, "hourly_quota", "每小时自动请求额度",
-				fmt.Sprintf("定时检查与后台缓存队列共享，手动操作不扣减（%d–%d）", settings.MinSiteHourlyQuota, settings.MaxSiteHourlyQuota),
+			if a.renderSitePolicyIntRow(c, "hourly_quota", "每小时共享请求额度",
+				fmt.Sprintf("检查、下载、补全与稍后再看共享，直播除外（%d–%d）", settings.MinSiteHourlyQuota, settings.MaxSiteHourlyQuota),
 				"站点每小时额度输入："+siteKey, "次/小时", &a.SitePolicy.HourlyQuota) {
 				submitted = true
 			}

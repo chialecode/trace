@@ -405,7 +405,7 @@ func TestFirstCheckBaselineFeedbackMessages(t *testing.T) {
 	}
 
 	// 5. Stopped, canceled, backoff, and error states.
-	if got := checkSummaryMessage(subscription.CheckSummary{DeferredByQuota: true}); !strings.Contains(got, "本小时自动请求额度已用尽") {
+	if got := checkSummaryMessage(subscription.CheckSummary{DeferredByQuota: true}); !strings.Contains(got, "本小时共享请求额度已用尽") {
 		t.Fatalf("quota message unexpected: %q", got)
 	}
 	if got := checkSummaryMessage(subscription.CheckSummary{DeferredByBackoff: true}); !strings.Contains(got, "自动请求仍在退避期") {

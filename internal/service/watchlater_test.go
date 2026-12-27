@@ -543,7 +543,7 @@ func TestWatchLaterSyncWeiboFavoritesAndSuddenEmptyGuard(t *testing.T) {
 	}
 }
 
-func TestWatchLaterAutoSyncQuotaSubBudgetAndUnlimitedStorage(t *testing.T) {
+func TestWatchLaterUnlimitedStorage(t *testing.T) {
 	t.Parallel()
 	clk := newFakeQueueClock(time.Date(2026, 12, 16, 10, 0, 0, 0, time.UTC))
 	b, err := NewBackend(Options{
@@ -555,26 +555,6 @@ func TestWatchLaterAutoSyncQuotaSubBudgetAndUnlimitedStorage(t *testing.T) {
 	testutil.NoError(t, err)
 	defer b.Close()
 	seedBiliLogin(t, b)
-
-	// Verify 20% rolling-hour sub-budget cap for automatic Watch-Later requests.
-	hourly := b.subs.SiteHourlyQuota("bilibili")
-	wantSubBudget := max(1, hourly/5)
-	for i := 0; i < wantSubBudget; i++ {
-		ok, reason := b.wl.canUseAutoQuotaSubBudget(site.Bilibili)
-		if !ok {
-			t.Fatalf("token %d/%d unexpectedly blocked: %q", i+1, wantSubBudget, reason)
-		}
-		b.wl.recordAutoQuotaToken(site.Bilibili)
-	}
-	if ok, reason := b.wl.canUseAutoQuotaSubBudget(site.Bilibili); ok || reason != WatchLaterSyncPausedQuota {
-		t.Fatalf("after consuming 20%% sub-budget: ok=%v reason=%q, want (false, paused_quota)", ok, reason)
-	}
-
-	// Advance clock by 61 minutes -> rolling window clears and budget recovers!
-	clk.Advance(61 * time.Minute)
-	if ok, reason := b.wl.canUseAutoQuotaSubBudget(site.Bilibili); !ok {
-		t.Fatalf("after rolling hour expires: ok=%v reason=%q, want (true, '')", ok, reason)
-	}
 
 	// Large independent caches still participate in automatic downloads.
 	_, _, err = b.wl.store.UpsertDiscovered(WatchLaterItemDTO{
@@ -776,6 +756,21 @@ func TestWatchLaterOrphanDeleteGuardAndBatchClean(t *testing.T) {
 		WatchLaterRemoteRemovedFromAccount, WatchLaterInboxUnread, []byte("removed-bytes"),
 	)
 
+	// Partial media remains protected through every retry phase, including old
+	// rows that lost the partial marker before the previous process exited.
+	orphanMeta.Status = "partial"
+	_, err = b.wl.libStore.SaveItem(orphanMeta.ItemDir, orphanMeta)
+	testutil.NoError(t, err)
+	b.wl.onWatchLaterItemSaved(orphanMeta)
+	for _, status := range []string{"running", "paused", "failed"} {
+		b.wl.onDownloadTaskUpdated(download.Task{TaskID: "retry", ItemKey: orphanItem.ItemKey, Site: "bilibili", Status: status, ErrorKind: site.ErrKindQuota})
+		it, _, err := b.wl.store.GetItem(orphanItem.ItemKey)
+		if err != nil || it.CacheState != WatchLaterCachePartial || !it.RescuedOffline {
+			t.Fatalf("lost partial protection during %s: %+v %v", status, it, err)
+		}
+	}
+	_, _, err = b.wl.store.UpdateItem(orphanItem.ItemKey, func(it *WatchLaterItemDTO) error { it.CacheState = WatchLaterCacheQueued; return nil })
+	testutil.NoError(t, err)
 	// 1. DeleteWatchLaterItems with allowDeleteOrphans=false MUST block entire batch!
 	delRes, err := b.DeleteWatchLaterItems([]string{normalItem.ItemKey, orphanItem.ItemKey}, false)
 	if !site.IsKind(err, site.ErrKindConflict) {
@@ -1569,10 +1564,16 @@ func TestWatchLaterInlineTombstonesDouyinWeiboAndX(t *testing.T) {
 	})
 }
 
-func TestWatchLaterAutoDownloadYieldsAndEnforcesSubBudgetAndReserve(t *testing.T) {
+func TestWatchLaterSharesSiteQuotaExceptLive(t *testing.T) {
 	t.Parallel()
 	clk := newFakeQueueClock(time.Date(2026, 12, 16, 14, 0, 0, 0, time.UTC))
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Error("request sent after exhausting budget")
+		w.WriteHeader(http.StatusBadRequest)
+	}))
+	defer srv.Close()
 	b, err := NewBackend(Options{
+		BilibiliOpts:     bilibili.ClientOptions{Endpoints: bilibili.Endpoints{APIBase: srv.URL, PassportBase: srv.URL, WWWBase: srv.URL, SpaceBase: srv.URL, DynamicBase: srv.URL, LiveAPIBase: srv.URL, LiveWebBase: srv.URL}, PacingInterval: -1, AllowLocalhost: true},
 		Locations:        testLocations(t),
 		Desktop:          NewMockDesktop(),
 		DisableBgWorkers: true,
@@ -1582,31 +1583,6 @@ func TestWatchLaterAutoDownloadYieldsAndEnforcesSubBudgetAndReserve(t *testing.T
 	defer b.Close()
 	seedBiliLogin(t, b)
 
-	// 1. Exhaust Watch-Later's 20% hourly sub-budget via siteAutomaticRequestAllowedFor("watchlater").
-	hourly := b.subs.SiteHourlyQuota("bilibili")
-	wantSubBudget := max(1, hourly/5)
-	for i := 0; i < wantSubBudget; i++ {
-		if err := b.siteAutomaticRequestAllowedFor(site.Bilibili, "watchlater"); err != nil {
-			t.Fatalf("watchlater auto req %d/%d unexpectedly rejected: %v", i+1, wantSubBudget, err)
-		}
-	}
-	// Next watchlater automatic API request MUST be rejected with ErrKindQuota (never crossing 20%!).
-	if err := b.siteAutomaticRequestAllowedFor(site.Bilibili, "watchlater"); !site.IsKind(err, site.ErrKindQuota) {
-		t.Fatalf("watchlater req past 20%% sub-budget = %v, want ErrKindQuota", err)
-	}
-	// wlDL shouldYieldDownloadTask MUST yield Source="auto" tasks while allowing Source="manual".
-	autoTask := download.Task{TaskID: "t-auto", Site: "bilibili", Source: "auto"}
-	manualTask := download.Task{TaskID: "t-manual", Site: "bilibili", Source: "manual"}
-	if yield, retry := b.wl.shouldYieldDownloadTask(autoTask); !yield || retry <= 0 {
-		t.Fatalf("shouldYieldDownloadTask(auto) at 20%% cap = (%v, %v), want (true, >0)", yield, retry)
-	}
-	if yield, _ := b.wl.shouldYieldDownloadTask(manualTask); yield {
-		t.Fatal("shouldYieldDownloadTask(manual) must NOT yield on auto sub-budget")
-	}
-
-	// 2. Advance past the rolling hour so 20% sub-budget clears, enable scheduled-check subscription
-	//    so the 25% scheduled-check reserve is active, consume global quota down to the reserve,
-	//    and verify BOTH watchlater requests AND wlDL yield!
 	b.subs.SetNowFunc(clk.Now)
 	cfg := b.GetSettings()
 	cfg.ScheduledCheck = true
@@ -1619,30 +1595,33 @@ func TestWatchLaterAutoDownloadYieldsAndEnforcesSubBudgetAndReserve(t *testing.T
 	}, subscription.SubRules{ScheduledCheck: true}); err != nil {
 		t.Fatal(err)
 	}
-	clk.Advance(61 * time.Minute)
-	if yield, _ := b.wl.shouldYieldDownloadTask(autoTask); yield {
-		t.Fatal("expected autoTask not yielded after rolling hour reset")
-	}
-	// Consume tokens until SiteBackgroundQuotaStatus reports the 25% reserve is reached.
-	consumed := 0
+	hourly := b.subs.SiteHourlyQuota("bilibili")
 	for i := 0; i < hourly; i++ {
-		if allowed, _ := b.subs.SiteBackgroundQuotaStatus("bilibili", 1); !allowed {
-			break
+		source := []string{"watchlater", "manual_task", "subscription", "cache_queue"}[i%4]
+		if ok, _ := b.wl.canDispatch(site.Bilibili); !ok {
+			t.Fatalf("early block at %d", i)
 		}
-		if !b.subs.ConsumeSiteQuotaTokens("bilibili", 1) {
-			break
+		testutil.NoError(t, b.siteAutomaticRequestAllowedFor(site.Bilibili, source))
+	}
+	for _, source := range []string{"watchlater", "manual_task", "subscription", "cache_queue"} {
+		if err := b.siteAutomaticRequestAllowedFor(site.Bilibili, source); !site.IsKind(err, site.ErrKindQuota) {
+			t.Fatalf("%s exceeded shared budget: %v", source, err)
 		}
-		consumed++
 	}
-	if consumed >= hourly {
-		t.Fatalf("expected 25%% subscription reserve to trigger strictly before 100%% quota (consumed=%d hourly=%d)", consumed, hourly)
+	testutil.NoError(t, b.siteAutomaticRequestAllowedFor(site.Bilibili, "live"))
+	testutil.NoError(t, b.siteAutomaticRequestAllowedFor(site.Weibo, "watchlater"))
+	nested := b.manualProbeContext(site.WithManualTask(context.Background()))
+	if !site.IsManualProbe(nested) || site.RequestBudgetSource(nested) != "manual_task" || site.AutomaticRequestSource(nested) != "" {
+		t.Fatal("nested manual task lost its budget source")
 	}
-	if yield, retry := b.wl.shouldYieldDownloadTask(autoTask); !yield || retry <= 0 {
-		t.Fatalf("shouldYieldDownloadTask(auto) at 25%% subscription reserve = (%v, %v), want (true, >0)", yield, retry)
+	if _, err := b.ParseAndCache(context.Background(), "https://www.bilibili.com/video/BV17x411w7PC"); !site.IsKind(err, site.ErrKindQuota) {
+		t.Fatalf("mobile cache bypassed quota: %v", err)
 	}
-	if err := b.siteAutomaticRequestAllowedFor(site.Bilibili, "watchlater"); !site.IsKind(err, site.ErrKindQuota) {
-		t.Fatalf("watchlater req at 25%% subscription reserve = %v, want ErrKindQuota", err)
+	if ok, reason := b.wl.canDispatch(site.Bilibili); ok || reason != WatchLaterSyncPausedQuota {
+		t.Fatal("expected quota wait")
 	}
+	clk.Advance(61 * time.Minute)
+	testutil.NoError(t, b.siteAutomaticRequestAllowedFor(site.Bilibili, "watchlater"))
 }
 
 func TestWatchLaterDBCorruptionRebuildRestoresDiskOrphansAndPromotes(t *testing.T) {
@@ -2283,7 +2262,7 @@ func TestWatchLaterTaskControlsPauseResumeCancelAndRetryAllFailed(t *testing.T) 
 		Title: "微博失败项（被筛选排除）", Status: "failed", ErrorMessage: "微博限流",
 	})
 
-	// Remove item1 first so RetryAllFailedWatchLater exercises the zero-network ResumeManualProbe path on dl-ctl-2 & dl-ctl-3.
+	// Remove item1 first so RetryAllFailedWatchLater exercises the zero-network Resume path on dl-ctl-2 & dl-ctl-3.
 	if _, err := b.DeleteWatchLaterItems([]string{"bilibili:video:BV1wlCtl0001"}, false); err != nil {
 		t.Fatal(err)
 	}
@@ -2332,16 +2311,14 @@ func TestWatchLaterSchedulerHintAndThrottledProgressEvents(t *testing.T) {
 		t.Fatalf("expected empty SchedulerHint when nothing is yielding, got %q", snap.SchedulerHint)
 	}
 
-	// Exhaust 20% Watch-Later hourly sub-budget -> SchedulerHint explains 20% sub-budget yield.
-	hourly := b.subs.SiteHourlyQuota("bilibili")
-	subBudget := max(1, hourly/5)
-	for i := 0; i < subBudget; i++ {
-		b.wl.recordAutoQuotaToken(site.Bilibili)
+	b.subs.SetNowFunc(clk.Now)
+	if !b.subs.ConsumeSiteQuotaTokens("bilibili", b.subs.SiteHourlyQuota("bilibili")) {
+		t.Fatal("consume shared budget")
 	}
 	snap, err = b.ListWatchLaterTasks(context.Background())
 	testutil.NoError(t, err)
-	if !strings.Contains(snap.SchedulerHint, "20%") {
-		t.Fatalf("expected 20%% sub-budget SchedulerHint, got %q", snap.SchedulerHint)
+	if !strings.Contains(snap.SchedulerHint, "共享请求额度") {
+		t.Fatalf("expected shared quota SchedulerHint, got %q", snap.SchedulerHint)
 	}
 
 	// Recover quota window -> hint clears again.

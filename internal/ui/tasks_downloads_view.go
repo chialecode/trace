@@ -3,6 +3,7 @@ package ui
 import (
 	"context"
 	"fmt"
+	"sort"
 	"strings"
 
 	"trace.invalid/trace/internal/download"
@@ -474,6 +475,9 @@ func (a *App) activeDownloadTasks() []download.Task {
 
 func (a *App) attentionDownloadTaskCount() int {
 	n := a.backfillIssueCount()
+	for range a.laterTasks(true) {
+		n++
+	}
 	for _, t := range a.Tasks {
 		if download.IsAttentionTask(t) {
 			n++
@@ -484,22 +488,62 @@ func (a *App) attentionDownloadTaskCount() int {
 
 func (a *App) renderTasksDownloadsView(c *ui.Context) {
 	ui.Column(c).Grow(1).FillWidth().ClipX().Children(func() {
-		visibleTasks := a.activeDownloadTasks()
-		if len(a.WatchLater.TasksSnapshot.Active) > 0 {
-			ui.Scroll(c).Label("下载页稍后再看任务").FillWidth().MaxHeight(300).Children(func() {
-				ui.Column(c).FillWidth().Children(func() {
-					ui.Text(c, "稍后再看 · 优先缓存").FontSize(14).FontWeight(600).TextColor(ColorTextMain).Padding(12, 16)
-					if hint := a.WatchLater.TasksSnapshot.SchedulerHint; hint != "" {
-						ui.Text(c, hint).FontSize(12).TextColor(ColorTextMuted)
+		var tasks []taskCard
+		snap := a.WatchLater.TasksSnapshot
+		for e := range a.laterTasks(false) {
+			card := watchLaterCard(e)
+			if a.matchesTaskSource(card) {
+				tasks = append(tasks, card)
+			}
+		}
+		for _, t := range a.activeDownloadTasks() {
+			card := taskCard{task: t}
+			if a.matchesTaskSource(card) {
+				tasks = append(tasks, card)
+			}
+		}
+		rank := func(t download.Task) int {
+			switch t.Status {
+			case "running":
+				return 0
+			case "queued":
+				return 1
+			case "paused":
+				return 2
+			default:
+				return 3
+			}
+		}
+		sort.SliceStable(tasks, func(i, j int) bool { return rank(tasks[i].task) < rank(tasks[j].task) })
+		ui.Row(c).FillWidth().Padding(10, 16, 4, 16).Gap(8).AlignItems(ui.Center).Wrap().ClipX().Children(func() {
+			a.renderTaskSourceFilter(c)
+			if a.taskFocusKey != "" || (a.taskSource != "" && a.taskSource != "稍后再看") {
+				return
+			}
+			for _, entry := range snap.Active {
+				if entry.Status == "paused" {
+					if OutlinePillButton(c, "继续所有暂停的稍后再看", "全部继续已暂停的稍后再看").Disabled(a.isPending("wl-resume-all-paused")).Clicked() {
+						a.resumeAllPausedWatchLater()
 					}
-					for _, entry := range a.WatchLater.TasksSnapshot.Active {
-						a.renderWatchLaterActiveTaskCard(c, entry, true)
-					}
-				})
-			})
+					break
+				}
+			}
+			if snap.ForceContinue {
+				if OutlinePillButton(c, "恢复自动让步", "恢复稍后再看自动让步").Clicked() {
+					a.setWatchLaterForceContinue(false)
+				}
+			} else if strings.Contains(snap.SchedulerHint, "录制直播") {
+				if OutlinePillButton(c, "录制时继续缓存", "全部继续缓存稍后再看（包括正在直播的站点）").Clicked() {
+					a.WatchLater.ForceContinueConfirmOpen = true
+				}
+			}
+		})
+		if snap.SchedulerHint != "" && (a.taskSource == "" || a.taskSource == "稍后再看") {
+			ui.Box(c).Label("稍后再看调度让步提示").FillWidth().Padding(6, 16).ClipX().Children(func() { ui.Text(c, snap.SchedulerHint).FontSize(12).TextColor(ColorTextMuted).MaxLines(3).Shrink(1) })
 		}
 		finished := 0
-		for _, t := range visibleTasks {
+		for _, card := range tasks {
+			t := card.task
 			if t.Status == "completed" || t.Status == "canceled" {
 				finished++
 			}
@@ -534,7 +578,7 @@ func (a *App) renderTasksDownloadsView(c *ui.Context) {
 				if a.TaskActionError != "" {
 					renderErrorBanner(c, "", a.TaskActionError, nil)
 				}
-				if finished > 0 {
+				if finished > 0 && a.taskSource == "" {
 					ui.Row(c).FillWidth().Justify(ui.End).AlignItems(ui.Center).Gap(8).Wrap().ClipX().Children(func() {
 						if OutlinePillButton(c, fmt.Sprintf("清除已结束（%d）", finished), "清除已结束的任务").Clicked() {
 							a.clearTaskInlineConfirms()
@@ -546,10 +590,14 @@ func (a *App) renderTasksDownloadsView(c *ui.Context) {
 			})
 		}
 
-		if len(visibleTasks) == 0 && len(a.WatchLater.TasksSnapshot.Active) > 0 {
+		if a.renderWatchLaterTaskStatus(c) && len(tasks) == 0 {
 			return
 		}
-		if len(visibleTasks) == 0 {
+		if len(tasks) == 0 && a.taskSource != "" {
+			ui.Text(c, "当前筛选下没有下载任务").Padding(16).TextColor(ColorTextMuted)
+			return
+		}
+		if len(tasks) == 0 {
 			attentionDL := a.attentionDownloadTaskCount()
 			emptyTitle := "当前没有进行中的下载任务"
 			if attentionDL == 0 && len(a.CacheQueue) == 0 {
@@ -580,18 +628,18 @@ func (a *App) renderTasksDownloadsView(c *ui.Context) {
 			return
 		}
 
-		tasks := visibleTasks
 		queuedOrderPos := make(map[string]int)
 		queuedTotal := 0
-		for _, tk := range tasks {
-			if tk.Status == "queued" {
+		for _, card := range tasks {
+			tk := card.task
+			if tk.Status == "queued" && card.later == nil && a.taskSource == "" {
 				queuedOrderPos[tk.TaskID] = queuedTotal
 				queuedTotal++
 			}
 		}
 		a.TasksListState.Key = func(i int) any {
 			if i >= 0 && i < len(tasks) {
-				return tasks[i].TaskID
+				return tasks[i].task.TaskID
 			}
 			return i
 		}
@@ -603,7 +651,7 @@ func (a *App) renderTasksDownloadsView(c *ui.Context) {
 			if i < 0 || i >= len(tasks) {
 				return
 			}
-			task := tasks[i]
+			card := tasks[i]
 			padTop := float32(0)
 			if i == 0 {
 				padTop = topPad
@@ -613,11 +661,11 @@ func (a *App) renderTasksDownloadsView(c *ui.Context) {
 				padBottom = 16
 			}
 			qPos := -1
-			if p, ok := queuedOrderPos[task.TaskID]; ok {
+			if p, ok := queuedOrderPos[card.task.TaskID]; ok {
 				qPos = p
 			}
 			ui.Column(c).FillWidth().Padding(padTop, 16, padBottom, 16).ClipX().Children(func() {
-				a.renderTaskCard(c, taskCard{task: task}, qPos, queuedTotal)
+				a.renderTaskCard(c, card, qPos, queuedTotal)
 			})
 		}).Label("下载任务列表").Grow(1).FillWidth()
 	})
@@ -656,7 +704,11 @@ func formatBatchRetryInfo(res download.BatchRetryResult) string {
 }
 
 func (a *App) renderTaskCard(c *ui.Context, card taskCard, queuedPos, queuedTotal int) {
-	localMeta, hasLocal := a.lookupTaskLocalItemMeta(card.task)
+	var localMeta library.ItemMetadata
+	hasLocal := false
+	if card.later == nil {
+		localMeta, hasLocal = a.lookupTaskLocalItemMeta(card.task)
+	}
 	if card.queue != nil && hasLocal {
 		card.addAuthorCheck(a, localMeta)
 	}
@@ -689,6 +741,10 @@ func (a *App) renderTaskCard(c *ui.Context, card taskCard, queuedPos, queuedTota
 		barCol = ColorDotRed
 	}
 	isExpanded := a.ExpandedTaskID == task.TaskID
+	if card.later != nil {
+		isExpanded = card.later.TaskID != "" && a.WatchLater.ExpandedTaskID == card.later.TaskID
+	}
+
 	coverLookupKey := task.ItemKey
 	if hasLocal && localMeta.ItemKey != "" {
 		coverLookupKey = localMeta.ItemKey
@@ -704,27 +760,35 @@ func (a *App) renderTaskCard(c *ui.Context, card taskCard, queuedPos, queuedTota
 		ClipX().
 		Children(func() {
 			ui.Row(c).FillWidth().AlignItems(ui.Start).Gap(12).ClipX().Children(func() {
-				coverKey, coverRel := a.queueRecentCover(coverLookupKey)
-				if hasLocal {
-					thumbBtn := ui.ButtonBase(c).
-						Label("查看任务本地缩略图：" + task.TaskID).
-						Tooltip("查看本地详情").
-						Padding(0).
-						Radius(10).
-						Shrink(0).
-						Clip()
-					thumbBtn.Children(func() {
-						a.renderMediaThumbEdge(c, coverKey, coverRel, avatarThumbEdge, task.Title, "", task.Status, false, 96, 58)
-					})
-					if thumbBtn.Clicked() {
-						a.openTaskLocalItem(localMeta.ItemKey)
-					}
+				if card.later != nil {
+					a.renderWatchLaterTaskThumb(c, *card.later, 96, 58)
 				} else {
-					a.renderMediaThumbEdge(c, coverKey, coverRel, avatarThumbEdge, task.Title, "", task.Status, false, 96, 58)
-				}
+					coverKey, coverRel := a.queueRecentCover(coverLookupKey)
+					if hasLocal {
+						thumbBtn := ui.ButtonBase(c).
+							Label("查看任务本地缩略图：" + task.TaskID).
+							Tooltip("查看本地详情").
+							Padding(0).
+							Radius(10).
+							Shrink(0).
+							Clip()
+						thumbBtn.Children(func() {
+							a.renderMediaThumbEdge(c, coverKey, coverRel, avatarThumbEdge, task.Title, "", task.Status, false, 96, 58)
+						})
+						if thumbBtn.Clicked() {
+							a.openTaskLocalItem(localMeta.ItemKey)
+						}
+					} else {
+						a.renderMediaThumbEdge(c, coverKey, coverRel, avatarThumbEdge, task.Title, "", task.Status, false, 96, 58)
+					}
 
-				ui.Column(c).Grow(1).Shrink(1).Gap(6).ClipX().Children(func() {
-					ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(8).ClipX().Children(func() {
+				}
+				ui.Column(c).Grow(1).Shrink(1).Basis(0).Gap(6).ClipX().Children(func() {
+					header := ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(8).ClipX()
+					if !attention {
+						header = header.Wrap()
+					}
+					header.Children(func() {
 						ui.Row(c).AlignItems(ui.Center).Gap(6).Grow(1).Shrink(1).ClipX().Children(func() {
 							DrawStatusDotFull(c, task.Status, task.Progress, isPaused, "任务状态："+statusLabel)
 							titleText := task.Title
@@ -754,9 +818,9 @@ func (a *App) renderTaskCard(c *ui.Context, card taskCard, queuedPos, queuedTota
 									FontSize(14).FontWeight(600).TextColor(ColorTextMain).SingleLine().Shrink(1)
 							}
 							renderSiteSmallBadgeWithDot(c, taskSite, "任务站点："+task.TaskID)
-							if !attention && task.Source == "auto" {
+							if !attention || card.later != nil {
 								ui.Box(c).Shrink(0).Padding(1, 6).Radius(4).Background(ColorBgMain).Border(1, ColorBorder).Children(func() {
-									ui.Text(c, "自动").FontSize(11).FontWeight(600).TextColor(ColorTextMuted).SingleLine()
+									ui.Text(c, card.sourceLabel()).FontSize(11).FontWeight(600).TextColor(ColorTextMuted).SingleLine()
 								})
 							}
 							if task.Status == "queued" && queuedPos >= 0 && queuedTotal >= 2 {
@@ -769,8 +833,14 @@ func (a *App) renderTaskCard(c *ui.Context, card taskCard, queuedPos, queuedTota
 						if task.Status == "running" && strings.TrimSpace(task.PhaseHint) != "" {
 							headerStatus = strings.TrimSpace(task.PhaseHint)
 						}
-						if !showProgress {
-							ui.Text(c, headerStatus).FontSize(12).FontWeight(600).TextColor(ColorTextMuted).SingleLine().Shrink(0)
+						if card.later != nil && card.later.TaskID == "" && task.Status == "queued" {
+							headerStatus = firstNonEmptyStrUI(task.PhaseHint, "等待入队")
+						}
+						if task.TotalBytes <= 0 && task.BytesDownloaded > 0 {
+							headerStatus += " · 已下载 " + FormatBytes(task.BytesDownloaded)
+						}
+						if !showProgress || task.TotalBytes <= 0 && task.Progress == 0 {
+							ui.Text(c, headerStatus).FontSize(12).FontWeight(600).TextColor(ColorTextMuted).SingleLine().Shrink(1)
 							return
 						}
 						progressSummary := fmt.Sprintf("%s · %.0f%% (%s / %s)",
@@ -781,8 +851,7 @@ func (a *App) renderTaskCard(c *ui.Context, card taskCard, queuedPos, queuedTota
 						if task.Status == "running" && task.SpeedBps > 0 {
 							progressSummary += " · " + FormatBytes(task.SpeedBps) + "/s"
 						}
-						ui.Text(c, progressSummary).
-							FontSize(12).FontWeight(600).TextColor(ColorTextMuted).SingleLine().Shrink(0)
+						ui.Text(c, progressSummary).FontSize(12).FontWeight(600).TextColor(ColorTextMuted).SingleLine().Shrink(1)
 					})
 
 					if attention {
@@ -840,6 +909,10 @@ func (a *App) renderTaskCard(c *ui.Context, card taskCard, queuedPos, queuedTota
 						})
 					}
 
+					if card.later != nil {
+						a.renderWatchLaterTaskActions(c, *card.later)
+						return
+					}
 					if a.TaskRemoveConfirmID == task.TaskID {
 						ui.Row(c).
 							Label("确认移除任务栏："+task.TaskID).
@@ -1012,7 +1085,9 @@ func (a *App) renderTaskCard(c *ui.Context, card taskCard, queuedPos, queuedTota
 				})
 			})
 
-			if isExpanded {
+			if isExpanded && card.later != nil {
+				a.renderWatchLaterTaskDetailPanel(c, *card.later)
+			} else if isExpanded {
 				a.renderDownloadTaskDetail(c, card, localMeta, hasLocal)
 			}
 		})

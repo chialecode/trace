@@ -184,19 +184,23 @@ func TestXShortLinkBudgetRefusalPausesQueue(t *testing.T) {
 	fake.fail = &site.Error{Site: site.X, Kind: site.ErrKindQuota, Message: "synthetic quota"}
 	app.backend = fake
 	app.mu.Lock()
-	app.dispatch = func(f func()) { f() }
+	done := make(chan struct{}, 1)
+	app.dispatch = func(f func()) { f(); done <- struct{}{} }
 	app.mu.Unlock()
 
 	paras, _ := parseRichTextParagraphsForSite("x", xShortLinkSampleText, nil)
 	app.resolveXShortLinkSpans(paras)
 	waitShortLinkCall(t, fake)
-	deadline := time.Now().Add(5 * time.Second)
-	for app.isPending(xShortLinkPendingKey) && time.Now().Before(deadline) {
-		time.Sleep(5 * time.Millisecond)
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("quota handler did not finish")
 	}
 	paras, _ = parseRichTextParagraphsForSite("x", xShortLinkSampleText, nil)
 	app.resolveXShortLinkSpans(paras)
-	time.Sleep(50 * time.Millisecond)
+	if app.isPending(xShortLinkPendingKey) {
+		t.Fatal("restarted refused queue")
+	}
 	if fake.callCount() != 1 {
 		t.Fatalf("calls after quota refusal = %d, want 1", fake.callCount())
 	}

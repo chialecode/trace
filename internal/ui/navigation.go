@@ -454,6 +454,7 @@ func (a *App) navigate(rawRoute string, fromBack bool) {
 		route = RouteLogin
 	}
 	if route != RouteTasks {
+		a.taskSource, a.taskFocusKey = "", ""
 		a.closeLivePreview()
 		a.clearTaskInlineConfirms()
 	}
@@ -461,6 +462,9 @@ func (a *App) navigate(rawRoute string, fromBack bool) {
 		a.pushPreviousRoute(from)
 	}
 	a.CurrentRoute = route
+	if route == RouteTasks {
+		a.markWatchLaterTasksDirty()
+	}
 	if !a.deferInitialRefresh {
 		if route == RouteWatchLater && a.backend.HasAnyLogin() {
 			a.markWatchLaterDirty()
@@ -683,9 +687,6 @@ func (a *App) refreshTasks() {
 		return
 	}
 	a.Tasks = tasks
-	if a.CurrentRoute == RouteTasks {
-		a.scheduleWatchLaterTasksRefresh()
-	}
 	a.tasksDirty = false
 	a.tasksRequestedGen = a.tasksDirtyGen
 }

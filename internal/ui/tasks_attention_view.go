@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"trace.invalid/trace/internal/download"
@@ -50,7 +51,7 @@ func (a *App) renderTasksAttentionView(c *ui.Context) {
 	recentIncidents := a.recentLiveIncidentSessions()
 	quarantineNotices := a.QuarantineNotices
 
-	dlN := len(retryable) + a.backfillIssueCount()
+	dlN := a.attentionDownloadTaskCount()
 	confN := len(conflicts)
 	incN := len(recentIncidents)
 	qN := len(quarantineNotices)
@@ -87,6 +88,9 @@ func (a *App) renderTasksAttentionView(c *ui.Context) {
 				}, func(next string) {
 					a.selectTasksAttentionTab(next)
 				})
+				if activeTab == TasksAttentionTabDownloads {
+					a.renderTaskSourceFilter(c)
+				}
 			})
 
 		ui.Scroll(c).Label("待处理列表").TrackScroll(scrollState).Grow(1).FillWidth().ClipX().Children(func() {
@@ -109,6 +113,9 @@ func (a *App) renderTasksAttentionView(c *ui.Context) {
 					})
 				}
 
+				if activeTab == TasksAttentionTabDownloads && a.renderWatchLaterTaskStatus(c) && !hasAny {
+					return
+				}
 				if !hasAny {
 					ui.Column(c).Label("待处理空状态").FillWidth().Padding(48, 16).AlignItems(ui.Center).Gap(8).Children(func() {
 						ui.Text(c, "目前没有需要处理的事项").FontSize(15).FontWeight(600).TextColor(ColorTextMain).SingleLine()
@@ -231,6 +238,14 @@ func (a *App) renderAttentionFailedTasksGroup(c *ui.Context, retryable []downloa
 					TextColor(ColorTextMain).
 					SingleLine()
 				ui.Row(c).AlignItems(ui.Center).Gap(8).Wrap().ClipX().Children(func() {
+					if a.taskFocusKey == "" && (a.taskSource == "" || a.taskSource == "稍后再看") && slices.ContainsFunc(a.WatchLater.TasksSnapshot.Failed, service.WatchLaterTaskEntry.BatchRetryable) {
+						if OutlinePillButton(c, "重试全部稍后再看", "全部重试失败的稍后再看").Disabled(a.isPending("wl-retry-all-failed")).Clicked() {
+							a.retryAllFailedWatchLater()
+						}
+					}
+					if a.taskSource != "" {
+						return
+					}
 					if degradedLocalCount > 0 {
 						if OutlinePillButton(c, fmt.Sprintf("全部保留本地（%d）", degradedLocalCount), "待处理：全部保留本地").Clicked() {
 							a.keepLocalAllDegradedTasksAction()
@@ -244,10 +259,18 @@ func (a *App) renderAttentionFailedTasksGroup(c *ui.Context, retryable []downloa
 			})
 
 		ui.Column(c).Label("待处理失败任务列表").FillWidth().Gap(10).ClipX().Children(func() {
+			shown := 0
 			render := func(card taskCard) {
+				if !a.matchesTaskSource(card) {
+					return
+				}
+				shown++
 				ui.Box(c).Label("待处理下载卡片：" + card.task.TaskID).FillWidth().ClipX().Children(func() {
 					a.renderTaskCard(c, card, -1, 0)
 				})
+			}
+			for e := range a.laterTasks(true) {
+				render(watchLaterCard(e))
 			}
 			for _, q := range a.CacheQueue {
 				if isUnfinishedCacheQueueStatus(q.Status) {
@@ -258,6 +281,9 @@ func (a *App) renderAttentionFailedTasksGroup(c *ui.Context, retryable []downloa
 			}
 			for _, task := range retryable {
 				render(taskCard{task: task})
+			}
+			if shown == 0 {
+				ui.Text(c, "当前筛选下没有失败下载").TextColor(ColorTextMuted)
 			}
 		})
 	})

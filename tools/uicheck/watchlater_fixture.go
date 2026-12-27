@@ -504,7 +504,7 @@ func watchLaterShotScenes(env *fixtureEnv, app *ui.App) []sceneSpec {
 				"稍后再看分组：待整理",
 				"稍后再看分组：仅本地可用",
 				"稍后再看分组：已取消收藏",
-				"稍后再看分组：缓存中 / 失败",
+
 				"稍后再看全部来源",
 				"稍后再看来源列表",
 				"稍后再看占用空间",
@@ -562,7 +562,7 @@ func watchLaterShotScenes(env *fixtureEnv, app *ui.App) []sceneSpec {
 				"稍后再看分组：待整理",
 				"稍后再看分组：仅本地可用",
 				"稍后再看分组：已取消收藏",
-				"稍后再看分组：缓存中 / 失败",
+
 				"稍后再看全部来源",
 				"稍后再看来源列表",
 				"稍后再看占用空间",
@@ -597,58 +597,13 @@ func watchLaterShotScenes(env *fixtureEnv, app *ui.App) []sceneSpec {
 			Setup: func() {
 				fb.watchLater = buildWatchLaterShotFixture(env)
 				fb.watchLater.verifyStatus = service.WatchLaterVerifyStatusDTO{State: service.WatchLaterVerifyIdle}
-				app.WatchLater.Group = service.WatchLaterGroupCaching
-				app.WatchLater.SiteFilter = "all"
-				app.WatchLater.AuthorFilter = ""
-				app.WatchLater.ExpandedTaskID = ""
-				app.WatchLater.TaskDetailID = ""
-				app.WatchLater.TaskDetail = nil
-				app.WatchLater.OrphanDelete.Open = false
-				app.Navigate(ui.RouteWatchLater)
+				app.TasksSection = ui.TasksSectionActive
+				app.TasksActiveTab = "downloads"
+				app.Navigate(ui.RouteTasks)
 			},
-			RequiredLabels: []string{
-				"稍后再看",
-				"稍后再看缓存进度视图",
-				"稍后再看缓存进度汇总栏",
-				"稍后再看调度让步提示",
-				"全部重试失败的稍后再看",
-				"刷新稍后再看缓存进度",
-				"稍后再看子标签：进行中",
-				"稍后再看子标签：失败下载",
-				"稍后再看活跃任务卡片：dl-wl-shot-1",
-				"稍后再看活跃任务卡片：dl-wl-shot-2",
-				"稍后再看缓存进度列表",
-			},
-			PanelRequiredLabels: []string{
-				"稍后再看分组：待整理",
-				"稍后再看分组：缓存中 / 失败",
-				"稍后再看全部来源",
-				"稍后再看来源列表",
-				"稍后再看占用空间",
-			},
-			NarrowRequiredLabels: []string{
-				"稍后再看窄窗筛选区",
-				"稍后再看来源筛选",
-			},
-			ForbiddenLabels: []string{
-				"稍后再看工具栏",
-				"稍后再看视图切换",
-				"稍后再看切换：按作者", "稍后再看切换：时间线",
-				"稍后再看窄窗：按作者聚合",
-				"稍后再看侧栏：按作者聚合",
-				"稍后再看排序",
-				"稍后再看时长筛选",
-				"稍后再看类型筛选",
-				"稍后再看搜索框",
-				"稍后再看条目列表",
-			},
-			RequiredTexts: []string{
-				"下载中 1 · 排队中 0 · 已暂停 1", "进行中（2）", "失败下载（1）",
-				"抖音正在录制直播，这些站点的稍后再看自动缓存已让步",
-				"42% · 128 MB / 304 MB · 4.2 MB/s · 分片 120/616",
-				"已暂停",
-				"全部重试失败 (1)",
-			},
+			RequiredLabels:  []string{"下载任务列表", "稍后再看调度让步提示", "下载来源：稍后再看", "暂停稍后再看任务：dl-wl-shot-1"},
+			ForbiddenLabels: []string{"稍后再看缓存进度视图", "下载页稍后再看任务", "稍后再看分组：缓存中 / 失败"},
+			RequiredTexts:   []string{"42%", "分片 120/616", "抖音正在录制直播"},
 		},
 		{
 			Name: "watchlater-authors",

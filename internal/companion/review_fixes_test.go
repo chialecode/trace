@@ -822,6 +822,11 @@ func TestMobileLogsPairedAndBounded(t *testing.T) {
 	if send("invalid", events) != 401 || send(token, events) != 200 || !strings.Contains(logs.String(), "connected") {
 		t.Fatal("paired logs not handled")
 	}
+	events[0].Stage = "SENTINEL_PRIVATE"
+	if send(token, events) != 400 {
+		t.Fatal("free-form diagnostic accepted")
+	}
+	events[0].Stage = ""
 	events[0].Kind = "SENTINEL_PRIVATE"
 	if send(token, events) != 400 || strings.Contains(logs.String(), "SENTINEL_PRIVATE") || strings.Contains(logs.String(), token) {
 		t.Fatal("unexpected mobile log content")

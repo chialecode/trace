@@ -202,7 +202,7 @@ func (env *queueStepEnv) runUnlockedCancellable(
 ) (aborted bool) {
 	baseStepCtx := site.WithAutomaticRequests(ctx, "cache_queue")
 	if isProbe {
-		baseStepCtx = site.WithManualProbe(ctx)
+		baseStepCtx = site.WithManualTask(ctx)
 	}
 	return env.runUnlockedCancellableWithBase(ctx, baseStepCtx, beforeIO, fn)
 }

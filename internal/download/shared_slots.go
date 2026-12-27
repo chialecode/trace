@@ -63,18 +63,18 @@ func (s *sharedSlots) acquire(m *Manager, t Task) bool {
 	if len(s.active) >= s.limit {
 		return false
 	}
-	// After four consecutive priority starts, give the standard queue an
-	// opportunity to claim a released slot. It can retry if its queue is empty.
-	if priority && s.burst >= 4 {
-		s.burst = 0
-		s.priorityWaiting = false
-		s.priority.notifyWake()
-		s.normal.notifyWake()
+	// Decide under the slot lock, independent of which worker wakes first.
+	if s.priorityWaiting && s.normalWaiting && priority != (s.burst < 4) {
+		if priority {
+			s.normal.notifyWake()
+		} else {
+			s.priority.notifyWake()
+		}
 		return false
 	}
 	if priority {
 		s.priorityWaiting = false
-		s.burst++
+		s.burst = min(4, s.burst+1)
 	} else {
 		s.normalWaiting = false
 		s.burst = 0

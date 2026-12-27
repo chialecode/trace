@@ -844,78 +844,14 @@ func scheduledRoundTokensRequired(siteID site.ID, n int) int {
 	}
 }
 
-func (m *Manager) siteScheduledCheckQuotaReserveLocked(normSite string) int {
-	if normSite == "" {
-		return 0
-	}
-	if !m.subSettings.Enabled || strings.EqualFold(strings.TrimSpace(m.subSettings.Mode), "manual") {
-		return 0
-	}
-	limit := m.siteHourlyQuotaLocked(normSite)
-	if limit <= 1 {
-		return 0
-	}
-	subs, err := m.listSubsOnlyLocked()
-	if err != nil || len(subs) == 0 {
-		return 0
-	}
-	seen := make(map[string]struct{})
-	for _, s := range subs {
-		if !s.Rules.ScheduledCheck {
-			continue
-		}
-		for _, acc := range s.Accounts {
-			if normalizeLegacyAccountSite(acc.Site) != normSite {
-				continue
-			}
-			if uid := strings.TrimSpace(acc.UID); uid != "" {
-				seen[uid] = struct{}{}
-			}
-		}
-	}
-	activeAccounts := len(seen)
-	if activeAccounts == 0 {
-		return 0
-	}
-	if capN := m.siteRoundAccountCapLocked(normSite); capN > 0 && activeAccounts > capN {
-		activeAccounts = capN
-	}
-	pctReserve := limit / 4
-	needed := scheduledRoundTokensRequired(site.ID(normSite), activeAccounts)
-	reserve := min(pctReserve, needed)
-	if reserve >= limit {
-		reserve = limit - 1
-	}
-	if reserve < 0 {
-		return 0
-	}
-	return reserve
-}
-
-// SiteScheduledCheckQuotaReserve returns the number of hourly automatic request
-// tokens reserved for timely scheduled update checks on siteName so background
-// cache queues and backfill jobs cannot starve scheduled checks.
-func (m *Manager) SiteScheduledCheckQuotaReserve(siteName string) int {
-	normSite := normalizeSchedulerSite(siteName)
-	if normSite == "" {
-		return 0
-	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return m.siteScheduledCheckQuotaReserveLocked(normSite)
-}
-
-// SiteBackgroundQuotaStatus reports whether background cache-queue/backfill work
-// may consume n hourly tokens on siteName while keeping SiteScheduledCheckQuotaReserve
-// intact for scheduled update checks. When allowed is false, recoverAt is the
-// earliest timestamp at which enough tokens above the reserve will age out.
+// SiteBackgroundQuotaStatus checks the shared rolling site budget.
 func (m *Manager) SiteBackgroundQuotaStatus(siteName string, n int) (allowed bool, recoverAt time.Time) {
 	return m.siteBackgroundQuotaCheck(siteName, n, n)
 }
 
 // SiteBackgroundQuotaRecoveryAt checks whether background work can consume 1 token
-// right now (above the scheduled-check reserve), and if quota is exhausted returns
-// the earliest timestamp when at least min(batch, effectiveLimit) tokens will be
+// right now, and if quota is exhausted returns
+// the earliest timestamp when at least min(batch, limit) tokens will be
 // available again so background workers do not thrash waking every 1–2 minutes for
 // a single token.
 func (m *Manager) SiteBackgroundQuotaRecoveryAt(siteName string, batch int) (allowed bool, recoverAt time.Time) {
@@ -939,11 +875,6 @@ func (m *Manager) siteBackgroundQuotaCheck(siteName string, needNow int, recover
 	if limit <= 0 {
 		return false, time.Time{}
 	}
-	reserve := m.siteScheduledCheckQuotaReserveLocked(normSite)
-	effectiveLimit := limit - reserve
-	if effectiveLimit < 1 {
-		effectiveLimit = 1
-	}
 	st := m.getSiteSchedulerStateLocked(normSite)
 	now := m.nowFunc().UTC()
 	cutoff := now.Add(-time.Hour).Unix()
@@ -953,7 +884,7 @@ func (m *Manager) siteBackgroundQuotaCheck(siteName string, needNow int, recover
 			valid = append(valid, ts)
 		}
 	}
-	if len(valid)+needNow <= effectiveLimit {
+	if len(valid)+needNow <= limit {
 		return true, time.Time{}
 	}
 	if len(valid) == 0 {
@@ -964,10 +895,10 @@ func (m *Manager) siteBackgroundQuotaCheck(siteName string, needNow int, recover
 	if targetBatch < needNow {
 		targetBatch = needNow
 	}
-	if targetBatch > effectiveLimit {
-		targetBatch = effectiveLimit
+	if targetBatch > limit {
+		targetBatch = limit
 	}
-	drop := len(valid) + targetBatch - effectiveLimit
+	drop := len(valid) + targetBatch - limit
 	expireIdx := drop - 1
 	if expireIdx < 0 {
 		expireIdx = 0
@@ -1353,7 +1284,7 @@ func (m *Manager) SiteAutomaticRequestAllowed(siteName string) error {
 		return &site.Error{Site: site.ID(normSite), Kind: site.ErrKindBackoff, Message: "自动请求仍在退避期"}
 	}
 	if !m.ConsumeSiteQuotaTokens(normSite, 1) {
-		return &site.Error{Site: site.ID(normSite), Kind: site.ErrKindQuota, Message: "本小时自动请求额度已用尽"}
+		return &site.Error{Site: site.ID(normSite), Kind: site.ErrKindQuota, Message: "本小时共享请求额度已用尽"}
 	}
 	return nil
 }
@@ -1368,6 +1299,12 @@ func (m *Manager) SiteAutomaticRequestAllowedFor(siteName, source string) error 
 	normSite := normalizeSchedulerSite(siteName)
 	if normSite == "" {
 		return &site.Error{Site: site.ID(strings.TrimSpace(siteName)), Kind: site.ErrKindBadRequest, Message: fmt.Sprintf("不支持的站点 %q", siteName)}
+	}
+	if source == "manual_task" {
+		if !m.ConsumeSiteQuotaTokens(normSite, 1) {
+			return &site.Error{Site: site.ID(normSite), Kind: site.ErrKindQuota, Message: "本小时站点请求额度已用尽"}
+		}
+		return nil
 	}
 	if source != "live" {
 		return m.SiteAutomaticRequestAllowed(normSite)

@@ -797,14 +797,16 @@ func TestSessionLogUploadOverPairedConnection(t *testing.T) {
 	defer c.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	c.stats.logFailure(ctx, "api", &Error{Kind: KindRateLimited, Message: "private-sentinel"})
+	for range 2 {
+		c.stats.logTransferFailure(ctx, companionapi.MobileLogEvent{Area: "media", Resource: "file", Range: true, Stage: "resume"}, &Error{Kind: KindRateLimited, Status: 429, Message: "private-sentinel"})
+	}
 	done := make(chan struct{})
 	go func() { defer close(done); c.UploadSessionLogs(ctx, &MediaProxy{}) }()
 	select {
 	case raw := <-received:
 		var batch companionapi.MobileLogBatch
 		testutil.NoError(t, json.Unmarshal(raw, &batch))
-		if len(batch.Events) != 2 || batch.Events[1].Kind != "rate_limited" || bytes.Contains(raw, []byte("private-sentinel")) || bytes.Contains(raw, []byte("synthetic-token")) {
+		if len(batch.Events) != 2 || batch.Events[1].Kind != "rate_limited" || batch.Events[1].Status != 429 || batch.Events[1].Count != 2 || batch.Events[1].Stage != "resume" || !batch.Events[1].Range || bytes.Contains(raw, []byte("private-sentinel")) || bytes.Contains(raw, []byte("synthetic-token")) {
 			t.Fatal("unexpected session log")
 		}
 	case <-ctx.Done():

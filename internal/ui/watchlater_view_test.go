@@ -805,7 +805,6 @@ func TestWatchLaterRailIconZeroBadgeAndResponsive(t *testing.T) {
 		"稍后再看分组：待整理",
 		"稍后再看分组：仅本地可用",
 		"稍后再看分组：已取消收藏",
-		"稍后再看分组：缓存中 / 失败",
 		"稍后再看全部来源",
 		"稍后再看来源：bilibili:88001",
 		"稍后再看占用空间",
@@ -931,14 +930,6 @@ func TestWatchLaterSiteAndSourceFilters(t *testing.T) {
 		if app.WatchLater.AuthorFilter != "88001" || app.WatchLater.AuthorFilterSite != "bilibili" {
 			t.Fatal("source did not filter author")
 		}
-		click("稍后再看分组：缓存中 / 失败")
-		if _, ok := tt.Find("稍后再看活跃任务卡片：dl-wl-active-1"); !ok {
-			t.Fatal("missing matching task")
-		}
-		if _, ok := tt.Find("全部重试失败的稍后再看"); ok {
-			t.Fatal("site-wide retry shown in source filter")
-		}
-		click("稍后再看分组：待整理")
 		if width >= 1000 {
 			click("稍后再看全部来源")
 		} else {
@@ -1784,13 +1775,6 @@ func TestWatchLaterAuthorFilterClickDoesNotPanicMidList(t *testing.T) {
 			t.Fatal("expected AuthorsListState to initialize lazily in source sidebar")
 		}
 
-		app.WatchLater.Group = service.WatchLaterGroupCaching
-		app.WatchLater.ProgressListState = nil
-		app.refreshWatchLaterSync()
-		tt.Frame()
-		if app.WatchLater.ProgressListState == nil {
-			t.Fatal("expected ProgressListState to initialize lazily in caching progress view")
-		}
 	})
 }
 
@@ -1798,50 +1782,41 @@ func TestWatchLaterCachingProgressViewAndActions(t *testing.T) {
 	t.Parallel()
 	app, stub, cleanup := newWatchLaterTestApp(t)
 	defer cleanup()
+	stub.items[1].CacheState = service.WatchLaterCacheDownloading
 	app.Navigate(RouteWatchLater)
 
 	tt := newTestTester(app.View, 1280, 900)
 	tt.Frame()
-	testutil.NoError(t, tt.Click("稍后再看分组：缓存中 / 失败"))
+	if _, ok := tt.Find("稍后再看分组：缓存中 / 失败"); ok {
+		t.Fatal("duplicate queue")
+	}
+	testutil.NoError(t, tt.Click("查看稍后再看任务：weibo:dynamic:wb_wl_img_01"))
 	tt.Frame()
-
-	// Verify dedicated progress layout is rendered and irrelevant inbox/toolbar controls are absent.
-	for _, lbl := range []string{
-		"稍后再看缓存进度视图",
-		"稍后再看缓存进度汇总栏",
-		"稍后再看调度让步提示",
-		"全部重试失败的稍后再看",
-		"刷新稍后再看缓存进度",
-		"稍后再看子标签：进行中",
-		"稍后再看子标签：失败下载",
-		"稍后再看活跃任务卡片：dl-wl-active-1",
-		"稍后再看活跃任务卡片：dl-wl-queued-2",
-		"稍后再看活跃任务卡片：dl-wl-paused-3",
-	} {
-		if _, ok := tt.Find(lbl); !ok {
-			t.Fatalf("Watch-Later caching progress view missing %q", lbl)
+	if _, ok := tt.Find("待处理下载卡片：wl:dl-wl-paused-3"); !ok || app.CurrentRoute != RouteTasks {
+		t.Fatal("network pause should open the matching attention card")
+	}
+	app.selectTasksLive()
+	app.refreshWatchLaterTasksSync()
+	if app.TasksSection != TasksSectionLive || app.taskFocusKey != "" {
+		t.Fatal("refresh stole focus")
+	}
+	app.selectTasksDownloads()
+	app.Tasks = []download.Task{{TaskID: "main", Status: "running", Source: "manual", Title: "普通下载"}}
+	tt.Frame()
+	for _, label := range []string{"下载任务列表", "下载来源：稍后再看", "暂停稍后再看任务：dl-wl-active-1", "取消稍后再看任务：dl-wl-queued-2", "暂停任务：main"} {
+		if _, ok := tt.Find(label); !ok {
+			t.Fatalf("missing %s", label)
 		}
 	}
-	for _, absent := range []string{
-		"稍后再看工具栏",
-		"稍后再看视图切换",
-		"稍后再看窄窗：按作者聚合",
-		"稍后再看侧栏：按作者聚合",
-		"稍后再看排序",
-		"稍后再看时长筛选",
-		"稍后再看类型筛选",
-		"稍后再看搜索框",
-		"稍后再看条目列表",
-	} {
-		if _, ok := tt.Find(absent); ok {
-			t.Fatalf("Watch-Later caching progress view must not show %q", absent)
-		}
+	if app.activeWorkCount() != 3 || app.attentionDownloadTaskCount() != 3 {
+		t.Fatal("incorrect active/attention partition")
 	}
-
-	// Verify live telemetry copy: summary counts, progress %, bytes, speed, phase hint, yield banner, error callout.
+	testutil.NoError(t, tt.Click("下载来源：稍后再看"))
+	tt.Frame()
+	if tt.HasText("普通下载") {
+		t.Fatal("filter did not apply")
+	}
 	for _, wantText := range []string{
-		"下载中 1 · 排队中 1 · 已暂停 1", "进行中（3）", "失败下载（2）",
-		"抖音正在录制直播，这些站点的稍后再看自动缓存已让步",
 		"42%",
 		"128 MB / 304 MB",
 		"4 MB/s",
@@ -1873,16 +1848,19 @@ func TestWatchLaterCachingProgressViewAndActions(t *testing.T) {
 	// Pause active task, resume paused task, cancel queued task, retry single failed task.
 	testutil.NoError(t, tt.Click("暂停稍后再看任务：dl-wl-active-1"))
 	tt.Frame()
+	app.selectTasksAttentionDownloads()
+	tt.Frame()
 	testutil.NoError(t, tt.Click("继续稍后再看任务：dl-wl-paused-3"))
+	app.selectTasksDownloads()
 	tt.Frame()
 	testutil.NoError(t, tt.Click("取消稍后再看任务：dl-wl-queued-2"))
 	tt.Frame()
-	if _, ok := tt.Find("稍后再看失败任务卡片：dl-wl-failed-4"); ok {
+	if _, ok := tt.Find("待处理下载卡片：wl:dl-wl-failed-4"); ok {
 		t.Fatal("failed card visible on active tab")
 	}
-	testutil.NoError(t, tt.Click("稍后再看子标签：失败下载"))
+	app.selectTasksAttentionDownloads()
 	tt.Frame()
-	for _, label := range []string{"稍后再看失败任务卡片：dl-wl-failed-4", "稍后再看失败任务卡片：dl-wl-partial-5"} {
+	for _, label := range []string{"待处理下载卡片：wl:dl-wl-failed-4", "待处理下载卡片：wl:dl-wl-partial-5"} {
 		if _, ok := tt.Find(label); !ok {
 			t.Fatalf("missing %s", label)
 		}
@@ -1944,31 +1922,14 @@ func TestWatchLaterCachingProgressViewAndActions(t *testing.T) {
 		t.Fatal("item-only partial entry should render 已下载 18 MB without fabricating 0% (18 MB / 18 MB)")
 	}
 
-	// Single-site filter + "全部重试失败" scopes strictly to the selected site ("weibo"), leaving "x" untouched!
-	app.setWatchLaterSiteFilter("weibo")
-	tt.Frame()
-	if !tt.HasText("全部重试失败 (1)") {
-		t.Fatal("expected site-scoped button 全部重试失败 (1) under weibo filter")
-	}
 	testutil.NoError(t, tt.Click("全部重试失败的稍后再看"))
 	tt.Frame()
-	stub.mu.Lock()
-	retrySites := append([]string(nil), stub.retryAllFailedSites...)
-	remainingFailed := append([]service.WatchLaterTaskEntry(nil), stub.tasksSnapshot.Failed...)
-	stub.mu.Unlock()
-	if len(retrySites) != 1 || retrySites[0] != "weibo" {
-		t.Fatalf("retryAllFailedSites = %v, want [weibo]", retrySites)
+	if len(stub.retryAllFailedSites) != 1 || stub.retryAllFailedSites[0] != "" {
+		t.Fatal("task page inherited inbox filter")
 	}
-	if len(remainingFailed) == 0 {
-		t.Fatal("single-site RetryAllFailedWatchLater(weibo) should keep other sites' failed entries untouched")
-	}
-	app.setWatchLaterSiteFilter("all")
+	app.selectTasksDownloads()
 	tt.Frame()
-
 	// "全部继续 (N)" resumes every paused task in one click (no per-task clicking).
-	if !tt.HasText("全部继续 (1)") {
-		t.Fatal("expected 全部继续 (1) button while one task is paused")
-	}
 	testutil.NoError(t, tt.Click("全部继续已暂停的稍后再看"))
 	tt.Frame()
 	app.refreshWatchLaterTasksSync()
@@ -1985,7 +1946,7 @@ func TestWatchLaterCachingProgressViewAndActions(t *testing.T) {
 	if len(resumeSites) != 1 || resumeSites[0] != "" || stillPaused != 0 {
 		t.Fatalf("resumeAllPaused sites=%v stillPaused=%d, want one all-site call and none paused", resumeSites, stillPaused)
 	}
-	if tt.HasText("全部继续 (1)") {
+	if _, ok := tt.Find("全部继续已暂停的稍后再看"); ok {
 		t.Fatal("全部继续 button should disappear once nothing is paused")
 	}
 
@@ -2026,7 +1987,7 @@ func TestWatchLaterCachingProgressViewAndActions(t *testing.T) {
 	stub.mu.Unlock()
 	app.refreshWatchLaterTasksSync()
 	tt.Frame()
-	if _, ok := tt.Find("稍后再看缓存进度空状态"); !ok || !tt.HasText("当前没有正在缓存或失败的稍后再看条目") {
+	if !tt.HasText("当前筛选下没有下载任务") {
 		t.Fatal("expected clean empty state when no caching/failed tasks exist")
 	}
 }
@@ -2035,8 +1996,7 @@ func TestWatchLaterCachingProgressResponsiveAndMidFrameSafety(t *testing.T) {
 	t.Parallel()
 	app, stub, cleanup := newWatchLaterTestApp(t)
 	defer cleanup()
-	app.WatchLater.Group = service.WatchLaterGroupCaching
-	app.Navigate(RouteWatchLater)
+	app.Navigate(RouteTasks)
 
 	// Verify 1280, 1000, and 720 narrow widths render with zero horizontal overflow.
 	for _, w := range []int{1280, 1000, 720} {
@@ -2047,18 +2007,14 @@ func TestWatchLaterCachingProgressResponsiveAndMidFrameSafety(t *testing.T) {
 		if !ok || center.X+center.W > wf+0.5 {
 			t.Fatalf("width %d caching progress view overflowed: ok=%v rect=%+v", w, ok, center)
 		}
-		for _, lbl := range []string{"稍后再看缓存进度视图", "稍后再看缓存进度汇总栏", "稍后再看调度让步提示", "稍后再看活跃任务卡片：dl-wl-active-1"} {
+		for _, lbl := range []string{"下载任务列表", "下载来源：稍后再看", "稍后再看调度让步提示", "暂停稍后再看任务：dl-wl-active-1"} {
 			r, ok := tt.Find(lbl)
 			if !ok || r.X+r.W > wf+0.5 {
 				t.Fatalf("width %d missing or clipped %q: ok=%v rect=%+v", w, lbl, ok, r)
 			}
 		}
-		label := "稍后再看全部来源"
-		if w < 1000 {
-			label = "稍后再看来源筛选"
-		}
-		if _, ok := tt.Find(label); !ok {
-			t.Fatalf("width %d missing %s", w, label)
+		if _, ok := tt.Find("下载页稍后再看任务"); ok {
+			t.Fatal("nested scroll area")
 		}
 	}
 
@@ -2101,13 +2057,11 @@ func TestWatchLaterProgressLastActionsVisible(t *testing.T) {
 			row.ItemKey = row.TaskID
 			stub.tasksSnapshot.Failed = append(stub.tasksSnapshot.Failed, row)
 		}
-		app.Navigate(RouteWatchLater)
-		app.WatchLater.Group = service.WatchLaterGroupCaching
-		app.WatchLater.ProgressTab = "failed"
-		app.refreshWatchLaterSync()
+		app.Navigate(RouteTasks)
+		app.selectTasksAttentionDownloads()
 		tt := newTestTester(app.View, width, 650)
 		tt.Frame()
-		list, ok := tt.Find("稍后再看缓存进度列表")
+		list, ok := tt.Find("待处理列表")
 		if !ok {
 			t.Fatal("missing list")
 		}
@@ -2115,11 +2069,13 @@ func TestWatchLaterProgressLastActionsVisible(t *testing.T) {
 			tt.Scroll(list.X+list.W/2, list.Y+list.H/2, 0, 3000)
 			tt.Frame()
 		}
-		if !app.WatchLater.ProgressListState.AtEnd() {
-			t.Fatal("list did not reach end")
+
+		scroll := app.attentionDownloadsScroll
+		if scroll.MaxY <= 0 || scroll.Y != scroll.MaxY || scroll.MaxX != 0 {
+			t.Fatalf("width %d: scroll %+v", width, scroll)
 		}
 		last, ok := tt.Find("保留稍后再看已下载：partial-85")
-		if !ok || last.H <= 0 || last.Y+last.H > 650 || last.Y+last.H > list.Y+list.H {
+		if !ok || last.H <= 0 || last.Y < list.Y || last.X < list.X || last.X+last.W > list.X+list.W || last.Y+last.H > 650 || last.Y+last.H > list.Y+list.H {
 			t.Errorf("width %d list %+v last %+v found %v", width, list, last, ok)
 		}
 	}

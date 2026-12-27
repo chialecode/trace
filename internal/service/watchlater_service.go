@@ -343,6 +343,10 @@ func buildWatchLaterItemOnlyTaskEntry(it WatchLaterItemDTO, status string) Watch
 	}
 }
 
+func (entry WatchLaterTaskEntry) BatchRetryable() bool {
+	return download.IsBatchRetryableTask(download.Task{Status: entry.Status, PauseReason: entry.PauseReason, ErrorKind: entry.ErrorKind, ErrorMessage: entry.ErrorMessage})
+}
+
 func watchLaterActiveSortRank(e WatchLaterTaskEntry) int {
 	switch e.Status {
 	case "running":
@@ -457,6 +461,8 @@ func (b *Backend) ListWatchLaterTasks(ctx context.Context) (WatchLaterTasksSnaps
 		failed = append(failed, e)
 	}
 
+	cfg := b.settings.Get().WatchLater
+	reasons := make(map[string]string)
 	for _, it := range items {
 		if coveredItemKeys[it.ItemKey] {
 			continue
@@ -464,7 +470,21 @@ func (b *Backend) ListWatchLaterTasks(ctx context.Context) (WatchLaterTasksSnaps
 		switch it.CacheState {
 		case WatchLaterCacheQueued, WatchLaterCacheDownloading:
 			// Without an active download_tasks row, represent as queued (never fake running 0%).
-			active = append(active, buildWatchLaterItemOnlyTaskEntry(it, "queued"))
+			if it.LibraryRefKey != "" {
+				continue
+			}
+			entry := buildWatchLaterItemOnlyTaskEntry(it, "queued")
+			if it.RemoteState != WatchLaterRemoteActive {
+				entry.Source = "manual"
+				entry.PhaseHint = "等待手动缓存"
+				active = append(active, entry)
+				continue
+			}
+			if _, ok := reasons[it.Site]; !ok {
+				reasons[it.Site] = rt.queueWaitReason(cfg, site.ID(it.Site))
+			}
+			entry.PhaseHint = reasons[it.Site]
+			active = append(active, entry)
 		case WatchLaterCacheFailed, WatchLaterCachePartial:
 			failed = append(failed, buildWatchLaterItemOnlyTaskEntry(it, it.CacheState))
 		}
@@ -494,7 +514,7 @@ func (b *Backend) ListWatchLaterTasks(ctx context.Context) (WatchLaterTasksSnaps
 
 // SetWatchLaterForceContinue toggles the session-only "全部继续缓存" override.
 // While on, Watch-Later automatic caching and sync no longer yield to same-site
-// live recordings or main-queue downloads (cache-root migration, the storage
+// live recordings (cache-root migration,
 // site backoff and quota budgets still apply). It resets to off on
 // every app start.
 func (b *Backend) SetWatchLaterForceContinue(on bool) error {
@@ -755,7 +775,7 @@ func (b *Backend) ResumeAllPausedWatchLater(ctx context.Context, siteID string) 
 
 // RetryAllFailedWatchLater re-enqueues failed and partial Watch-Later items
 // matching siteID (empty or "all" means all logged-in sites), reusing existing
-// download_tasks rows via ResumeManualProbe when present to avoid synchronous
+// download_tasks rows via Resume when present to avoid synchronous
 // network overhead.
 func (b *Backend) RetryAllFailedWatchLater(ctx context.Context, siteID string) (int, error) {
 	rt, err := b.requireWatchLater()
@@ -786,151 +806,69 @@ func (b *Backend) RetryAllFailedWatchLater(ctx context.Context, siteID string) (
 		}
 	}
 
-	items, err := rt.store.ListCachingAndFailedItems()
+	snap, err := b.ListWatchLaterTasks(ctx)
 	if err != nil {
 		return 0, err
 	}
-	var dlTasks []download.Task
-	if rt.dl != nil {
-		dlTasks, err = rt.dl.ListNonTerminalTasks()
-		if err != nil {
-			return 0, err
-		}
-	}
-
-	activeKeys := make(map[string]bool)
-	failedTasksByKey := make(map[string][]download.Task)
-	for _, t := range dlTasks {
-		k := watchLaterTaskItemKey(t)
-		if k == "" {
-			continue
-		}
-		switch {
-		case t.Status == "running" || t.Status == "queued" || t.Status == "paused" || strings.HasPrefix(t.Status, "paused_"):
-			activeKeys[k] = true
-		case t.Status == "failed" || t.Status == "partial":
-			failedTasksByKey[k] = append(failedTasksByKey[k], t)
-		}
-	}
-
 	retried := 0
+	var retryErr error
 	var missingAuthSites []string
 	seenMissingAuth := make(map[string]bool)
-	recordMissingAuth := func(siteStr string) {
-		s := strings.ToLower(strings.TrimSpace(siteStr))
-		if s != "" && !seenMissingAuth[s] {
-			seenMissingAuth[s] = true
-			missingAuthSites = append(missingAuthSites, s)
+	resumed := make(map[string]bool)
+	for _, entry := range snap.Failed {
+		if err := ctx.Err(); err != nil {
+			return retried, err
 		}
-	}
-
-	handledKeys := make(map[string]bool)
-	for _, it := range items {
-		if ctx.Err() != nil {
-			break
-		}
-		if siteFilter != "" && !strings.EqualFold(it.Site, siteFilter) {
+		if siteFilter != "" && entry.Site != siteFilter {
 			continue
 		}
-		if it.CacheState != WatchLaterCacheFailed && it.CacheState != WatchLaterCachePartial {
+		if !entry.BatchRetryable() {
 			continue
 		}
-		if activeKeys[it.ItemKey] {
+		if err := b.requireSiteLogin(site.ID(entry.Site)); err != nil {
+			if !seenMissingAuth[entry.Site] {
+				seenMissingAuth[entry.Site] = true
+				missingAuthSites = append(missingAuthSites, entry.Site)
+			}
 			continue
 		}
-		handledKeys[it.ItemKey] = true
-
-		if b.lib != nil {
-			if libMeta, hasLib, _ := b.lib.GetItemMetaOnly(it.ItemKey); hasLib && libMeta.Status == "complete" {
-				_, _, _ = rt.store.UpdateItem(it.ItemKey, func(cur *WatchLaterItemDTO) error {
-					cur.CacheState = WatchLaterCacheLibraryRef
-					cur.LibraryRefKey = libMeta.ItemKey
-					cur.SizeBytes = 0
-					cur.LastError = ""
-					return nil
-				})
+		if entry.TaskID == "" {
+			if allowed, reason := rt.canDispatch(site.ID(entry.Site)); !allowed {
+				retryErr = errors.New("等待站点退避结束后再重试")
+				if reason == WatchLaterSyncPausedQuota {
+					retryErr = errors.New("等待站点共享请求额度恢复后再重试")
+				}
 				continue
 			}
-		}
-
-		sid, ok := site.ParseID(it.Site)
-		if !ok {
+			n, err := b.RetryWatchLaterCache(ctx, []string{entry.ItemKey})
+			if err != nil {
+				retryErr = err
+			}
+			retried += n
 			continue
 		}
-		if b.requireSiteLogin(sid) != nil {
-			recordMissingAuth(it.Site)
+		if reused, err := rt.reuseMainCache(entry.ItemKey); err != nil {
+			retryErr = err
+			continue
+		} else if reused {
 			continue
 		}
-
-		if existingTasks := failedTasksByKey[it.ItemKey]; len(existingTasks) > 0 && rt.dl != nil {
-			resumedAny := false
-			for _, t := range existingTasks {
-				if _, rErr := rt.dl.ResumeManualProbe(t.TaskID); rErr == nil {
-					resumedAny = true
-				}
-			}
-			if resumedAny {
-				_, _, _ = rt.store.UpdateItem(it.ItemKey, func(cur *WatchLaterItemDTO) error {
-					if cur.CacheState != WatchLaterCacheCached && cur.CacheState != WatchLaterCachePartial {
-						cur.CacheState = WatchLaterCacheQueued
-					}
-					cur.LastError = ""
-					return nil
-				})
-				retried++
-				continue
-			}
+		if _, err := rt.dl.Resume(entry.TaskID); err != nil {
+			retryErr = err
+			continue
 		}
-
-		if enqErr := rt.enqueueWatchLaterDownload(ctx, it, "manual", wlRemoteEntry{}); enqErr == nil {
-			_, _, _ = rt.store.UpdateItem(it.ItemKey, func(cur *WatchLaterItemDTO) error {
-				if cur.CacheState != WatchLaterCacheCached && cur.CacheState != WatchLaterCachePartial {
-					cur.CacheState = WatchLaterCacheQueued
-				}
-				cur.LastError = ""
-				return nil
-			})
+		// Each part has a task, but the batch result counts bookmarks.
+		if !resumed[entry.ItemKey] {
 			retried++
+			resumed[entry.ItemKey] = true
 		}
 	}
-
-	for k, tasks := range failedTasksByKey {
-		if ctx.Err() != nil {
-			break
-		}
-		if handledKeys[k] || activeKeys[k] {
-			continue
-		}
-		if it, exists, gErr := rt.store.GetItem(k); gErr == nil && exists {
-			if it.InboxState == WatchLaterInboxDismissed || it.InboxState == WatchLaterInboxPromoted ||
-				it.CacheState == WatchLaterCacheLibraryRef || it.CacheState == WatchLaterCacheCached ||
-				it.CacheState == WatchLaterCacheNeverCachedDead {
-				continue
-			}
-		}
-		for _, t := range tasks {
-			if siteFilter != "" && !strings.EqualFold(t.Site, siteFilter) {
-				continue
-			}
-			sid, ok := site.ParseID(t.Site)
-			if !ok {
-				continue
-			}
-			if b.requireSiteLogin(sid) != nil {
-				recordMissingAuth(t.Site)
-				continue
-			}
-			if rt.dl != nil {
-				if _, rErr := rt.dl.ResumeManualProbe(t.TaskID); rErr == nil {
-					retried++
-				}
-			}
-		}
-	}
-
 	if retried > 0 && b.events != nil {
 		b.events.PublishSite(EventWatchLaterUpdated, siteFilter, "retry_all_failed:"+strconv.Itoa(retried))
 		b.events.PublishSite(EventWatchLaterTasksUpdated, siteFilter, "retry_all_failed:"+strconv.Itoa(retried))
+	}
+	if retried == 0 && retryErr != nil {
+		return 0, retryErr
 	}
 	if retried == 0 && len(missingAuthSites) > 0 {
 		if len(missingAuthSites) == 1 {
@@ -1060,11 +998,25 @@ func (b *Backend) AddLinkToWatchLater(ctx context.Context, rawInput string) (Wat
 
 	if upserted.CacheState == WatchLaterCacheQueued && upserted.LibraryRefKey == "" {
 		if enqErr := rt.enqueueWatchLaterDownload(ctx, upserted, "manual", entry); enqErr != nil {
-			_, _, _ = rt.store.UpdateItem(upserted.ItemKey, func(it *WatchLaterItemDTO) error {
+			b.recordManualSiteProbeFailure(site.ID(upserted.Site), enqErr)
+			rt.logEnqueueFailure(upserted.Site, "manual", enqErr)
+			updated, ok, saveErr := rt.store.UpdateItem(upserted.ItemKey, func(it *WatchLaterItemDTO) error {
+				if it.CacheState != WatchLaterCacheQueued {
+					return nil
+				}
 				it.CacheState = WatchLaterCacheFailed
 				it.LastError = sanitizeWatchLaterError(enqErr.Error())
 				return nil
 			})
+			if saveErr != nil {
+				return upserted, saveErr
+			}
+			if ok {
+				upserted = updated
+			}
+			if b.events != nil {
+				b.events.PublishSite(EventWatchLaterUpdated, upserted.Site, "enqueue-failed")
+			}
 			return b.enrichWatchLaterItem(rt, upserted), enqErr
 		}
 	}
@@ -1076,7 +1028,7 @@ func (b *Backend) AddLinkToWatchLater(ctx context.Context, rawInput string) (Wat
 }
 
 func (b *Backend) resolveLinkForWatchLater(ctx context.Context, siteID site.ID, normalizedInput string) (wlRemoteEntry, error) {
-	probeCtx := b.manualProbeContext(ctx)
+	probeCtx := site.WithManualTask(ctx)
 	switch siteID {
 	case site.Bilibili:
 		target, err := b.bili.ResolveLink(probeCtx, normalizedInput)
@@ -1484,6 +1436,25 @@ func (b *Backend) KeepWatchLaterDownload(ctx context.Context, itemKey string) er
 	return nil
 }
 
+// A completed main-library copy takes precedence over retrying the download.
+func (rt *watchLaterRuntime) reuseMainCache(key string) (bool, error) {
+	if rt.b.lib == nil {
+		return false, nil
+	}
+	meta, ok, err := rt.b.lib.GetItemMetaOnly(key)
+	if err != nil || !ok || meta.Status != "complete" {
+		return false, err
+	}
+	_, _, err = rt.store.UpdateItem(key, func(cur *WatchLaterItemDTO) error {
+		cur.CacheState = WatchLaterCacheLibraryRef
+		cur.LibraryRefKey = meta.ItemKey
+		cur.SizeBytes = 0
+		cur.LastError = ""
+		return nil
+	})
+	return true, err
+}
+
 // RetryWatchLaterCache manually retries caching for queued/failed/partial Watch-Later items.
 func (b *Backend) RetryWatchLaterCache(ctx context.Context, keys []string) (int, error) {
 	rt, err := b.requireWatchLater()
@@ -1498,42 +1469,85 @@ func (b *Backend) RetryWatchLaterCache(ctx context.Context, keys []string) (int,
 		return 0, nil
 	}
 	enqueued := 0
+	var retryErr error
 	for _, k := range cleanKeys {
+		if err := ctx.Err(); err != nil {
+			return enqueued, err
+		}
 		it, ok, gErr := rt.store.GetItem(k)
-		if gErr != nil || !ok {
+		if gErr != nil {
+			retryErr = gErr
 			continue
 		}
-		if it.InboxState == WatchLaterInboxDismissed || it.InboxState == WatchLaterInboxPromoted {
+		if !ok || it.InboxState == WatchLaterInboxDismissed || it.InboxState == WatchLaterInboxPromoted {
 			continue
 		}
 		if it.CacheState == WatchLaterCacheCached || it.CacheState == WatchLaterCacheLibraryRef || it.CacheState == WatchLaterCacheNeverCachedDead {
 			continue
 		}
-		if b.lib != nil {
-			if libMeta, hasLib, _ := b.lib.GetItemMetaOnly(it.ItemKey); hasLib && libMeta.Status == "complete" {
-				_, _, _ = rt.store.UpdateItem(it.ItemKey, func(cur *WatchLaterItemDTO) error {
-					cur.CacheState = WatchLaterCacheLibraryRef
-					cur.LibraryRefKey = libMeta.ItemKey
-					cur.SizeBytes = 0
-					cur.LastError = ""
-					return nil
-				})
-				continue
-			}
+		if reused, err := rt.reuseMainCache(k); err != nil {
+			retryErr = err
+			continue
+		} else if reused {
+			continue
 		}
 		if err := rt.enqueueWatchLaterDownload(ctx, it, "manual", wlRemoteEntry{}); err == nil {
 			_, _, _ = rt.store.UpdateItem(it.ItemKey, func(cur *WatchLaterItemDTO) error {
-				cur.CacheState = WatchLaterCacheQueued
-				cur.LastError = ""
+				if cur.CacheState == it.CacheState && cur.InboxState == it.InboxState && cur.CacheState != WatchLaterCachePartial {
+					cur.CacheState = WatchLaterCacheQueued
+					cur.LastError = ""
+				}
 				return nil
 			})
 			enqueued++
+		} else {
+			b.recordManualSiteProbeFailure(site.ID(it.Site), err)
+			rt.logEnqueueFailure(it.Site, "manual", err)
+			retryErr = err
 		}
 	}
 	if enqueued > 0 && b.events != nil {
 		b.events.Publish(EventWatchLaterUpdated, "retry:"+strconv.Itoa(enqueued))
 	}
+	if enqueued == 0 {
+		return 0, retryErr
+	}
 	return enqueued, nil
+}
+
+// Task progress is transient. A saved copy still needs protection during a retry.
+func (it *WatchLaterItemDTO) restoreLocalCache(meta library.ItemMetadata) {
+	switch meta.Status {
+	case "complete":
+		it.CacheState = WatchLaterCacheCached
+	case "partial":
+		it.CacheState = WatchLaterCachePartial
+	default:
+		return
+	}
+	it.SizeBytes = meta.TotalBytes
+	it.RescuedOffline = IsWatchLaterRescuedOffline(it.CacheState, it.RemoteState)
+}
+
+// Recover the state of older retries whose progress overwrote the cache state.
+func (rt *watchLaterRuntime) itemForRemoval(key string) (WatchLaterItemDTO, bool, error) {
+	it, ok, err := rt.store.GetItem(key)
+	if err != nil || !ok || rt.libStore == nil || it.RescuedOffline || it.CacheState == WatchLaterCacheLibraryRef || it.InboxState == WatchLaterInboxDismissed || it.InboxState == WatchLaterInboxPromoted {
+		return it, ok, err
+	}
+	if it.RemoteState != WatchLaterRemoteUpstreamDeleted && it.RemoteState != WatchLaterRemoteUpstreamUnavailable {
+		return it, true, nil
+	}
+	meta, found, err := rt.libStore.GetItemMetaOnly(key)
+	if err != nil || !found {
+		return it, true, err
+	}
+	return rt.store.UpdateItem(key, func(cur *WatchLaterItemDTO) error {
+		if cur.CacheState != WatchLaterCacheLibraryRef && cur.InboxState != WatchLaterInboxDismissed && cur.InboxState != WatchLaterInboxPromoted {
+			cur.restoreLocalCache(meta)
+		}
+		return nil
+	})
 }
 
 // DeleteWatchLaterItems deletes Watch-Later entries and their isolated offline cache files.
@@ -1554,7 +1568,7 @@ func (b *Backend) DeleteWatchLaterItems(keys []string, allowDeleteOrphans bool) 
 	targets := make([]WatchLaterItemDTO, 0, len(cleanKeys))
 	var blockedOrphans []WatchLaterItemDTO
 	for _, k := range cleanKeys {
-		it, ok, gErr := rt.store.GetItem(k)
+		it, ok, gErr := rt.itemForRemoval(k)
 		if gErr != nil {
 			return WatchLaterDeleteResult{}, gErr
 		}
@@ -1581,29 +1595,20 @@ func (b *Backend) DeleteWatchLaterItems(keys []string, allowDeleteOrphans bool) 
 	}
 	for _, it := range targets {
 		unlockWL, lErr := rt.dl.LockItem(context.Background(), it.ItemKey)
-		if lErr == nil {
-			rt.cancelDownloadTasksForItem(it.ItemKey)
+		if lErr != nil {
+			return res, lErr
 		}
-
-		// Re-read authoritative state under wlDL.LockItem to close any TOCTOU window
-		// with concurrent verification marking the item as a rescued offline orphan.
-		fresh, exists, gErr := rt.store.GetItem(it.ItemKey)
+		fresh, exists, gErr := rt.itemForRemoval(it.ItemKey)
 		if gErr != nil {
-			if lErr == nil {
-				unlockWL()
-			}
+			unlockWL()
 			return res, gErr
 		}
 		if !exists {
-			if lErr == nil {
-				unlockWL()
-			}
+			unlockWL()
 			continue
 		}
 		if !allowDeleteOrphans && fresh.RescuedOffline && fresh.InboxState != WatchLaterInboxDismissed && fresh.InboxState != WatchLaterInboxPromoted {
-			if lErr == nil {
-				unlockWL()
-			}
+			unlockWL()
 			res.BlockedOrphans = append(res.BlockedOrphans, fresh)
 			return res, &site.Error{
 				Kind:    site.ErrKindConflict,
@@ -1611,14 +1616,21 @@ func (b *Backend) DeleteWatchLaterItems(keys []string, allowDeleteOrphans bool) 
 			}
 		}
 
+		rt.cancelDownloadTasksForItem(it.ItemKey)
 		var freed int64
 		if fresh.CacheState != WatchLaterCacheLibraryRef && rt.libStore != nil {
 			freed = fresh.SizeBytes
-			if wlMeta, hasWL, _ := rt.libStore.GetItemMetaOnly(fresh.ItemKey); hasWL {
+			if wlMeta, hasWL, err := rt.libStore.GetItemMetaOnly(fresh.ItemKey); err != nil {
+				unlockWL()
+				return res, err
+			} else if hasWL {
 				if wlMeta.TotalBytes > freed {
 					freed = wlMeta.TotalBytes
 				}
-				_ = rt.libStore.DeleteItem(fresh.ItemKey, true)
+				if err := rt.libStore.DeleteItem(fresh.ItemKey, true); err != nil {
+					unlockWL()
+					return res, err
+				}
 			}
 		}
 
@@ -1632,9 +1644,7 @@ func (b *Backend) DeleteWatchLaterItems(keys []string, allowDeleteOrphans bool) 
 			}
 			return nil
 		})
-		if lErr == nil {
-			unlockWL()
-		}
+		unlockWL()
 		if uErr != nil {
 			return res, uErr
 		}

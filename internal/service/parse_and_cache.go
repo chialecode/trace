@@ -54,6 +54,7 @@ func (b *Backend) ParseAndCache(ctx context.Context, rawInput string) (ParseAndC
 		return ParseAndCacheResult{}, err
 	}
 
+	ctx = site.WithManualTask(ctx)
 	switch siteID {
 	case site.Bilibili:
 		return b.parseAndCacheBilibili(ctx, normalizedInput)
@@ -74,8 +75,7 @@ func (b *Backend) ParseAndCache(ctx context.Context, rawInput string) (ParseAndC
 }
 
 func (b *Backend) parseAndCacheBilibili(ctx context.Context, normalizedInput string) (ParseAndCacheResult, error) {
-	probeCtx := b.manualProbeContext(ctx)
-	target, err := b.bili.ResolveLink(probeCtx, normalizedInput)
+	target, err := b.bili.ResolveLink(ctx, normalizedInput)
 	if err != nil {
 		err = b.finishManualSiteRequest(ctx, site.Bilibili, err)
 		b.logError("ParseAndCache.BiliResolve", err)
@@ -92,7 +92,7 @@ func (b *Backend) parseAndCacheBilibili(ctx context.Context, normalizedInput str
 
 	switch target.Kind {
 	case "video":
-		vd, err := b.bili.VideoDetail(probeCtx, target.ID)
+		vd, err := b.bili.VideoDetail(ctx, target.ID)
 		if err != nil {
 			err = b.finishManualSiteRequest(ctx, site.Bilibili, err)
 			b.logError("ParseAndCache.BiliVideoDetail", err)
@@ -145,7 +145,7 @@ func (b *Backend) parseAndCacheBilibili(ctx context.Context, normalizedInput str
 		}, nil
 
 	case "dynamic":
-		dyn, err := b.bili.DynamicDetail(probeCtx, target.ID)
+		dyn, err := b.bili.DynamicDetail(ctx, target.ID)
 		if err != nil {
 			err = b.finishManualSiteRequest(ctx, site.Bilibili, err)
 			b.logError("ParseAndCache.BiliDynamicDetail", err)
@@ -217,8 +217,7 @@ func (b *Backend) parseAndCacheBilibili(ctx context.Context, normalizedInput str
 }
 
 func (b *Backend) parseAndCacheDouyin(ctx context.Context, normalizedInput string) (ParseAndCacheResult, error) {
-	probeCtx := b.manualProbeContext(ctx)
-	target, err := b.douyin.ResolveLink(probeCtx, normalizedInput)
+	target, err := b.douyin.ResolveLink(ctx, normalizedInput)
 	if err != nil {
 		err = b.finishManualSiteRequest(ctx, site.Douyin, err)
 		b.logError("ParseAndCache.DouyinResolve", err)
@@ -278,8 +277,7 @@ func (b *Backend) parseAndCacheDouyin(ctx context.Context, normalizedInput strin
 }
 
 func (b *Backend) parseAndCacheWeibo(ctx context.Context, normalizedInput string) (ParseAndCacheResult, error) {
-	probeCtx := b.manualProbeContext(ctx)
-	target, err := b.weibo.ResolveLink(probeCtx, normalizedInput)
+	target, err := b.weibo.ResolveLink(ctx, normalizedInput)
 	if err != nil {
 		err = b.finishManualSiteRequest(ctx, site.Weibo, err)
 		b.logError("ParseAndCache.WeiboResolve", err)
@@ -426,8 +424,7 @@ func (b *Backend) parseAndCacheWeibo(ctx context.Context, normalizedInput string
 }
 
 func (b *Backend) parseAndCacheX(ctx context.Context, normalizedInput string) (ParseAndCacheResult, error) {
-	probeCtx := b.manualProbeContext(ctx)
-	target, err := b.x.ResolveLink(probeCtx, normalizedInput)
+	target, err := b.x.ResolveLink(ctx, normalizedInput)
 	if err != nil {
 		err = b.finishManualSiteRequest(ctx, site.X, err)
 		b.logError("ParseAndCache.XResolve", err)

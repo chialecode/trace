@@ -56,7 +56,7 @@ func (c *Client) ReportAutomaticError(ctx context.Context, err error) {
 }
 
 func (c *Client) allowAutomaticRequest(ctx context.Context) error {
-	source := site.AutomaticRequestSource(ctx)
+	source := site.RequestBudgetSource(ctx)
 	if source == "" {
 		return nil
 	}

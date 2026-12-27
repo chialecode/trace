@@ -275,14 +275,13 @@ func (b *Backend) inspectCacheConflictDiff(ctx context.Context, id string, force
 		return out, nil
 	}
 
-	if forceLive {
-		ctx = site.WithManualProbe(ctx)
-	}
+	ctx = site.WithManualTask(ctx)
 
 	siteID, sErr := normalizeExplicitSiteID(rec.Site)
 	if sErr != nil {
 		if hasVerifiedStage {
-			b.populateDiffFromStagedManifest(rec, localMedia, stagedManifest, &out, true)
+			b.populateDiffFromStagedManifest(rec, localMedia, stagedManifest, &out, false)
+			out.RemoteError = sanitizeConflictText(sErr.Error())
 			return out, nil
 		}
 		out.RemoteError = sanitizeConflictText(sErr.Error())
@@ -292,7 +291,7 @@ func (b *Backend) inspectCacheConflictDiff(ctx context.Context, id string, force
 	}
 	if authErr := b.requireSiteLogin(siteID); authErr != nil {
 		if hasVerifiedStage {
-			b.populateDiffFromStagedManifest(rec, localMedia, stagedManifest, &out, true)
+			b.populateDiffFromStagedManifest(rec, localMedia, stagedManifest, &out, false)
 			out.Remote.Note = fmt.Sprintf("当前未登录%s，以下继续展示冲突发现时已预缓存的新版内容", siteDisplayNameCN(siteID))
 			return out, nil
 		}
@@ -324,16 +323,16 @@ func (b *Backend) inspectCacheConflictDiff(ctx context.Context, id string, force
 	}
 
 	if fetchErr != nil {
+		unavailable := site.IsKind(fetchErr, site.ErrKindUnavailable) || site.IsKind(fetchErr, site.ErrKindForbidden) || site.IsKind(fetchErr, site.ErrKindBlocked) || bilibili.IsKind(fetchErr, bilibili.ErrKindUnavailable) || bilibili.IsKind(fetchErr, bilibili.ErrKindForbidden)
 		if hasVerifiedStage {
-			b.populateDiffFromStagedManifest(rec, localMedia, stagedManifest, &out, true)
+			b.populateDiffFromStagedManifest(rec, localMedia, stagedManifest, &out, unavailable)
+			if !unavailable {
+				out.RemoteError = sanitizeConflictText(fetchErr.Error())
+			}
 			return out, nil
 		}
 		out.RemoteError = sanitizeConflictText(fetchErr.Error())
-		if site.IsKind(fetchErr, site.ErrKindUnavailable) ||
-			site.IsKind(fetchErr, site.ErrKindForbidden) ||
-			site.IsKind(fetchErr, site.ErrKindBlocked) ||
-			bilibili.IsKind(fetchErr, bilibili.ErrKindUnavailable) ||
-			bilibili.IsKind(fetchErr, bilibili.ErrKindForbidden) {
+		if unavailable {
 			out.Remote.Unavailable = true
 			out.Remote.Note = "源站内容当前不可用或已失效，已保护本地缓存"
 		}

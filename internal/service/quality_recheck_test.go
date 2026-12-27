@@ -956,7 +956,7 @@ func TestDelayedQualityRecheckQuotaBackoffAndSubscribedTimelineReuse(t *testing.
 		}
 	}
 
-	// Part 3: Exhaust background quota (respecting 25% scheduled-check reserve) ->
+	// Part 3: Exhaust background quota ->
 	// a newly enqueued quality_recheck enters waiting_backoff with 0 requests!
 	polSet := b.GetSettings()
 	dyPol := polSet.SitePolicies[string(site.Douyin)]
@@ -965,7 +965,6 @@ func TestDelayedQualityRecheckQuotaBackoffAndSubscribedTimelineReuse(t *testing.
 	if _, err := b.UpdateSettings(polSet); err != nil {
 		t.Fatal(err)
 	}
-	// Reserve for 1 scheduled Douyin account is <= 25% of 10 (2 tokens), leaving 8 background tokens.
 	// Consume tokens up to the background cap.
 	for i := 0; i < 10; i++ {
 		if ok, _ := b.subs.SiteBackgroundQuotaStatus(string(site.Douyin), 1); !ok {
@@ -997,7 +996,7 @@ func TestDelayedQualityRecheckQuotaBackoffAndSubscribedTimelineReuse(t *testing.
 		time.Sleep(15 * time.Millisecond)
 	}
 	if !quotaBackoffSeen {
-		t.Fatalf("expected quality_recheck to enter waiting_backoff when hourly automatic quota / 25%% reserve exhausted, got %+v", b.ListCacheQueue())
+		t.Fatalf("expected quality_recheck to enter waiting_backoff when hourly automatic quota exhausted, got %+v", b.ListCacheQueue())
 	}
 	if postListHits.Load()+detailHits.Load() != hitsBeforeQuotaTest {
 		t.Fatal("quality_recheck sent requests despite exhausted background quota")

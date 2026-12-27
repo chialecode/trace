@@ -647,16 +647,7 @@ func NewBackend(opts Options) (*Backend, error) {
 	dlMgr.SetSiteBackoffChecker(func(siteID site.ID) (bool, time.Time) {
 		return subMgr.IsSiteInBackoff(string(siteID))
 	})
-	dlMgr.SetManualProbeResultHandler(func(siteID site.ID, err error) {
-		if err == nil {
-			b.onManualSiteRequestSuccess(siteID)
-			return
-		}
-		k := site.KindOf(err)
-		if k == site.ErrKindRiskControl || k == site.ErrKindRateLimited {
-			b.recordManualSiteProbeFailure(siteID, err)
-		}
-	})
+	dlMgr.SetManualProbeResultHandler(b.onDownloadProbeResult)
 	subMgr.SetOnBackoffCleared(func(siteID site.ID) {
 		b.logInfo(fmt.Sprintf("backoff.cleared site=%s", siteID))
 		if siteID == site.X && b.x != nil {
@@ -1156,10 +1147,18 @@ func wrapStillInBackoffProbeError(sid site.ID, kind string, err error) error {
 }
 
 func (b *Backend) manualProbeContext(ctx context.Context) context.Context {
-	if site.AutomaticRequestSource(ctx) != "" {
+	if site.RequestBudgetSource(ctx) != "" {
 		return ctx
 	}
 	return site.WithManualProbe(ctx)
+}
+
+func (b *Backend) onDownloadProbeResult(sid site.ID, err error) {
+	if err == nil {
+		b.onManualSiteRequestSuccess(sid)
+		return
+	}
+	b.recordManualSiteProbeFailure(sid, err)
 }
 
 func (b *Backend) onManualSiteRequestSuccess(sid site.ID) {

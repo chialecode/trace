@@ -742,7 +742,7 @@ func (m *Manager) executeMultiSiteRound(ctx context.Context, targetMid int64, ki
 
 	siteCheckCtx := roundCtx
 	if !isScheduled {
-		siteCheckCtx = site.WithManualProbe(roundCtx)
+		siteCheckCtx = site.WithManualTask(roundCtx)
 	}
 	manualWasBackedOff := make(map[string]bool)
 	if !isScheduled {
@@ -1559,6 +1559,7 @@ func (m *Manager) runPostRoundLiveCheck(
 		return
 	}
 
+	ctx = site.WithAutomaticRequests(ctx, "live")
 	if siteLiveFn != nil {
 		if err := siteLiveFn(ctx, eligible); err != nil {
 			summary.Errors = append(summary.Errors, err.Error())

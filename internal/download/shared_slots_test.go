@@ -1,8 +1,9 @@
 package download
 
 import (
-	"trace.invalid/trace/internal/settings"
 	"testing"
+
+	"trace.invalid/trace/internal/settings"
 )
 
 func TestSharedSlotsPrioritizeWatchLaterAndReleaseCapacity(t *testing.T) {
@@ -23,6 +24,22 @@ func TestSharedSlotsPrioritizeWatchLaterAndReleaseCapacity(t *testing.T) {
 	}
 	if priority.slots.acquire(priority, regular) {
 		t.Fatal("the same item was scheduled twice")
+	}
+	if priority.slots.acquire(priority, later) {
+		t.Fatal("exceeded limit")
+	}
+	normal.slots.release(regular)
+	if normal.slots.acquire(normal, regular) {
+		t.Fatal("first wake stole priority slot")
+	}
+	for i := 0; i < 4; i++ {
+		if !priority.slots.acquire(priority, later) {
+			t.Fatal("lost priority")
+		}
+		priority.slots.release(later)
+	}
+	if priority.slots.acquire(priority, later) || !normal.slots.acquire(normal, regular) {
+		t.Fatal("ordinary task starved")
 	}
 	normal.slots.release(regular)
 }

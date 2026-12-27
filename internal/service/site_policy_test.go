@@ -50,7 +50,7 @@ func TestBackendSitePoliciesLiveApplyQueueWakeAndSnapshotSync(t *testing.T) {
 			User:       "900001",
 			List:       "posts",
 			Status:     CacheQueueWaitingBackoff,
-			StopReason: backoffReasonText(site.ErrKindQuota),
+			StopReason: "本小时自动请求额度已用完，等待额度恢复", // pre-shared-budget journal
 			NextRunAt:  clk.Now().Add(time.Hour).Format(time.RFC3339),
 		},
 	})

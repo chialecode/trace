@@ -17,11 +17,10 @@ func WithAutomaticRequests(ctx context.Context, source string) context.Context {
 
 // AutomaticRequestSource returns the automatic work source attached to ctx, or empty string for manual requests.
 func AutomaticRequestSource(ctx context.Context) string {
-	if ctx == nil || IsManualProbe(ctx) {
+	if IsManualProbe(ctx) {
 		return ""
 	}
-	source, _ := ctx.Value(automaticContextKey{}).(string)
-	return source
+	return RequestBudgetSource(ctx)
 }
 
 // WithManualProbe marks an explicit user-initiated single-shot probe/retry request
@@ -42,4 +41,17 @@ func IsManualProbe(ctx context.Context) bool {
 	}
 	v, _ := ctx.Value(manualProbeContextKey{}).(bool)
 	return v
+}
+
+// WithManualTask retains explicit retry semantics but charges task API calls.
+func WithManualTask(ctx context.Context) context.Context {
+	return context.WithValue(WithManualProbe(ctx), automaticContextKey{}, "manual_task")
+}
+
+func RequestBudgetSource(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	source, _ := ctx.Value(automaticContextKey{}).(string)
+	return source
 }

@@ -620,7 +620,7 @@ func (rt *watchLaterRuntime) publishVerifyEvent(action string) {
 // distinguish removed_from_account vs upstream_deleted vs upstream_private_or_unavailable.
 // Returns (remoteState, skipReason, transientErr).
 func (rt *watchLaterRuntime) probeWatchLaterItemRemoteState(ctx context.Context, item wlVerifyItemRow) (string, string, error) {
-	probeCtx := rt.b.manualProbeContext(ctx)
+	probeCtx := site.WithManualTask(ctx)
 	sid := site.ID(item.Site)
 
 	switch sid {

@@ -24,7 +24,7 @@ func TestNetworkSettingsSitePolicies(t *testing.T) {
 	app.Navigate(RouteSettings)
 	tt := newTestTester(app.View, 1280, 1400)
 	settle(tt, 2)
-	if !tt.HasText("每小时自动额度：B 站 200 · 抖音 120 · 微博 180 · X 150 次") {
+	if !tt.HasText("每小时共享额度：B 站 200 · 抖音 120 · 微博 180 · X 150 次") {
 		t.Fatalf("subscription settings missing per-site hourly quota summary: %v", tt.Texts())
 	}
 	testutil.NoError(t, tt.Click("跳转站点请求策略"))
@@ -39,7 +39,7 @@ func TestNetworkSettingsSitePolicies(t *testing.T) {
 	if app.SitePolicy.Site != "x" || app.SitePolicy.HourlyQuota != "150" {
 		t.Fatalf("expected X default draft 150, got site=%q quota=%q", app.SitePolicy.Site, app.SitePolicy.HourlyQuota)
 	}
-	if !tt.HasText("X 当前自动请求额度：已用 0 / 150 次（滚动 1 小时） · 当前策略：平衡（默认）") {
+	if !tt.HasText("X 当前共享请求额度：已用 0 / 150 次（滚动 1 小时） · 当前策略：平衡（默认）") {
 		t.Fatalf("missing X live quota summary in %v", tt.Texts())
 	}
 

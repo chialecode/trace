@@ -459,7 +459,8 @@ func (s *Server) routeAuthed(w http.ResponseWriter, r *http.Request, rel string,
 			writeError(w, http.StatusBadRequest, companionapi.CodeBadRequest, "移动端日志格式无效", nil)
 			return
 		}
-		s.logf("companion mobile: device=%s requests=%d retries=%d media_bytes=%d resumes=%d events=%v", dev.ID, batch.Requests, batch.Retries, batch.MediaBytes, batch.RangeResumes, batch.Events)
+		events, _ := json.Marshal(batch.Events)
+		s.logf("companion mobile: device=%s requests=%d retries=%d media_bytes=%d resumes=%d events=%s", dev.ID, batch.Requests, batch.Retries, batch.MediaBytes, batch.RangeResumes, events)
 		writeJSON(w, http.StatusOK, companionapi.ActionResponse{OK: true})
 		// ---- Read-only endpoints (design §5.2) ----
 	case rel == "status" && r.Method == http.MethodGet:

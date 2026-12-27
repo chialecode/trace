@@ -604,7 +604,7 @@ func (b *Backend) executeConflictResolution(ctx context.Context, rec cacheConfli
 	// On-demand fallback (legacy un-staged / pending / retry after failure):
 	// fetch live payload -> stage into persistent ".trace-conflict-stage-*" ->
 	// persist stage metadata -> commit via the exact same offline swap path.
-	manualCtx := site.WithManualProbe(ctx)
+	manualCtx := site.WithManualTask(ctx)
 	var payload conflictPrefetchedPayload
 	var hasPrefetch bool
 	if b.conflictPrefetch != nil {

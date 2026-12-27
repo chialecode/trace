@@ -83,7 +83,7 @@ func (a *App) renderWatchLaterSettings(c *ui.Context) {
 	ui.Column(c).FillWidth().Gap(4).ClipX().Children(func() {
 		if settingSwitchRow(c,
 			"启用稍后再看后台自动同步",
-			"只读拉取已勾选站点的收藏并自动离线缓存；单站自动请求不超过每小时额度的 20%，主下载或直播繁忙时自动让步。",
+			"只读拉取所选站点的收藏，优先缓存。与其他下载共用站点额度，同站点录制直播时暂缓。",
 			"开关稍后再看后台同步",
 			&wl.Enabled,
 		) {

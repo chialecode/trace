@@ -468,7 +468,7 @@ func NormalizeSiteRequestPolicy(siteID site.ID, in SiteRequestPolicy) (SiteReque
 
 	siteLabel := siteID.DisplayName()
 	if p.HourlyQuota < MinSiteHourlyQuota || p.HourlyQuota > MaxSiteHourlyQuota {
-		return SiteRequestPolicy{}, fmt.Errorf("%s每小时自动请求额度须在 %d 到 %d 之间", siteLabel, MinSiteHourlyQuota, MaxSiteHourlyQuota)
+		return SiteRequestPolicy{}, fmt.Errorf("%s每小时共享请求额度须在 %d 到 %d 之间", siteLabel, MinSiteHourlyQuota, MaxSiteHourlyQuota)
 	}
 	if p.RoundAccountCap < MinSiteRoundAccountCap || p.RoundAccountCap > MaxSiteRoundAccountCap {
 		return SiteRequestPolicy{}, fmt.Errorf("%s单轮定时检查上限须在 %d 到 %d 之间", siteLabel, MinSiteRoundAccountCap, MaxSiteRoundAccountCap)
