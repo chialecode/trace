@@ -1564,6 +1564,34 @@ func TestWatchLaterInlineTombstonesDouyinWeiboAndX(t *testing.T) {
 	})
 }
 
+func TestWatchLaterEnqueueFailureLeavesQueue(t *testing.T) {
+	t.Parallel()
+	b, err := NewBackend(Options{Locations: testLocations(t), Desktop: NewMockDesktop(), DisableBgWorkers: true})
+	testutil.NoError(t, err)
+	defer b.Close()
+	for _, kind := range []string{site.ErrKindNetwork, site.ErrKindForbidden} {
+		it, _, err := b.wl.store.UpsertDiscovered(WatchLaterItemDTO{ItemKey: "x:dynamic:" + kind, Site: "x", Kind: "dynamic", RawID: kind, InboxState: WatchLaterInboxUnread, RemoteState: WatchLaterRemoteActive, CacheState: WatchLaterCacheQueued})
+		testutil.NoError(t, err)
+		problem := &site.Error{Site: site.X, Kind: kind, Message: "缓存读取失败"}
+		it = b.wl.recordEnqueueFailure(it, "auto", problem)
+		if kind == site.ErrKindNetwork {
+			if it.CacheState != WatchLaterCacheQueued || it.LastError == "" {
+				t.Fatal("transient failure lost retry")
+			}
+			it, _, err = b.wl.store.GetItem(it.ItemKey)
+			testutil.NoError(t, err)
+			it = b.wl.recordEnqueueFailure(it, "auto", problem)
+		}
+		if it.CacheState != WatchLaterCacheFailed || it.RemoteState != WatchLaterRemoteActive || strings.Contains(it.LastError, "等待重试") {
+			t.Fatalf("unbounded enqueue retry: %+v", it)
+		}
+	}
+	snap, err := b.ListWatchLaterTasks(context.Background())
+	if err != nil || len(snap.Active) != 0 || len(snap.Failed) != 2 {
+		t.Fatalf("unexpected queue %+v err=%v", snap, err)
+	}
+}
+
 func TestWatchLaterSharesSiteQuotaExceptLive(t *testing.T) {
 	t.Parallel()
 	clk := newFakeQueueClock(time.Date(2026, 12, 16, 14, 0, 0, 0, time.UTC))

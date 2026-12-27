@@ -1095,27 +1095,51 @@ func (rt *watchLaterRuntime) enqueueAutomatic(ctx context.Context, item WatchLat
 	if ctx.Err() != nil {
 		return false
 	}
-	if allowed, _ := rt.canDispatch(site.ID(item.Site)); !allowed {
+	// A site-wide stop does not consume the bookmark's retry. Its dispatch
+	// guard will reopen when the site recovers.
+	switch site.KindOf(err) {
+	case site.ErrKindQuota, site.ErrKindBackoff, site.ErrKindRateLimited, site.ErrKindRiskControl, site.ErrKindAuthRequired:
 		return false
 	}
-	message := "缓存排队失败，等待重试：" + sanitizeWatchLaterError(err.Error())
-	if message != item.LastError {
-		rt.logEnqueueFailure(item.Site, "auto", err)
-	}
-	_, changed, _ := rt.store.UpdateItem(item.ItemKey, func(cur *WatchLaterItemDTO) error {
-		if cur.CacheState == item.CacheState && cur.InboxState == item.InboxState {
-			cur.LastError = message
-		}
-		return nil
-	})
-	if changed && rt.b.events != nil {
-		rt.b.events.PublishSite(EventWatchLaterTasksUpdated, item.Site, "enqueue-failed")
-	}
+	rt.recordEnqueueFailure(item, "auto", err)
 	return false
 }
 
-func (rt *watchLaterRuntime) logEnqueueFailure(name, source string, err error) {
-	rt.b.logInfo(fmt.Sprintf("[watchlater] enqueue site=%s source=%s kind=%s err=%s", rt.b.sanitizeDownloadTaskLogToken("site", name), source, site.KindOf(err), rt.b.sanitizeDownloadTaskLogError(err.Error())))
+// A queued item with a previous error already had one attempt, even across
+// restarts. Only transient reads get one automatic retry. A refusal to cache
+// is not proof that the bookmark disappeared from the remote collection.
+func (rt *watchLaterRuntime) recordEnqueueFailure(item WatchLaterItemDTO, source string, err error) WatchLaterItemDTO {
+	kind := site.KindOf(err)
+	retry := source == "auto" && item.LastError == "" && (kind == site.ErrKindNetwork || kind == site.ErrKindSchemaChanged)
+	if source == "manual" {
+		rt.b.recordManualSiteProbeFailure(site.ID(item.Site), err)
+	}
+	message := sanitizeWatchLaterError(err.Error())
+	if retry {
+		message = "缓存排队失败，等待重试：" + message
+	}
+	updated, found, saveErr := rt.store.UpdateItem(item.ItemKey, func(cur *WatchLaterItemDTO) error {
+		if cur.CacheState != item.CacheState || cur.InboxState != item.InboxState || cur.RemoteState != item.RemoteState || cur.LastError != item.LastError {
+			return nil
+		}
+		if !retry && cur.CacheState != WatchLaterCachePartial {
+			cur.CacheState = WatchLaterCacheFailed
+		}
+		cur.LastError = message
+		return nil
+	})
+	rt.b.logInfo(fmt.Sprintf("[watchlater] enqueue site=%s source=%s kind=%s auto_retry=%t err=%s", rt.b.sanitizeDownloadTaskLogToken("site", item.Site), source, kind, retry, rt.b.sanitizeDownloadTaskLogError(err.Error())))
+	if saveErr != nil {
+		rt.b.logError("watchlater save enqueue failure", saveErr)
+		return item
+	}
+	if !found {
+		return item
+	}
+	if rt.b.events != nil {
+		rt.b.events.PublishSite(EventWatchLaterUpdated, item.Site, "enqueue-failed")
+	}
+	return updated
 }
 
 // enqueueWatchLaterDownload enqueues an uncached Watch-Later item into the isolated wlDL manager.

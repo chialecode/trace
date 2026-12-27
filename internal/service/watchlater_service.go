@@ -998,24 +998,8 @@ func (b *Backend) AddLinkToWatchLater(ctx context.Context, rawInput string) (Wat
 
 	if upserted.CacheState == WatchLaterCacheQueued && upserted.LibraryRefKey == "" {
 		if enqErr := rt.enqueueWatchLaterDownload(ctx, upserted, "manual", entry); enqErr != nil {
-			b.recordManualSiteProbeFailure(site.ID(upserted.Site), enqErr)
-			rt.logEnqueueFailure(upserted.Site, "manual", enqErr)
-			updated, ok, saveErr := rt.store.UpdateItem(upserted.ItemKey, func(it *WatchLaterItemDTO) error {
-				if it.CacheState != WatchLaterCacheQueued {
-					return nil
-				}
-				it.CacheState = WatchLaterCacheFailed
-				it.LastError = sanitizeWatchLaterError(enqErr.Error())
-				return nil
-			})
-			if saveErr != nil {
-				return upserted, saveErr
-			}
-			if ok {
-				upserted = updated
-			}
-			if b.events != nil {
-				b.events.PublishSite(EventWatchLaterUpdated, upserted.Site, "enqueue-failed")
+			if ctx.Err() == nil {
+				upserted = rt.recordEnqueueFailure(upserted, "manual", enqErr)
 			}
 			return b.enrichWatchLaterItem(rt, upserted), enqErr
 		}
@@ -1501,8 +1485,9 @@ func (b *Backend) RetryWatchLaterCache(ctx context.Context, keys []string) (int,
 			})
 			enqueued++
 		} else {
-			b.recordManualSiteProbeFailure(site.ID(it.Site), err)
-			rt.logEnqueueFailure(it.Site, "manual", err)
+			if ctx.Err() == nil {
+				rt.recordEnqueueFailure(it, "manual", err)
+			}
 			retryErr = err
 		}
 	}
