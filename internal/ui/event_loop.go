@@ -329,7 +329,7 @@ func (a *App) scheduleWatchLaterTasksRefresh() {
 }
 
 func (a *App) ensureWatchLaterTasksFresh() {
-	if a.deferInitialRefresh || !a.watchLaterTasksDirty || a.backend == nil || a.CurrentRoute != RouteWatchLater || !a.isWatchLaterCachingView() {
+	if a.deferInitialRefresh || !a.watchLaterTasksDirty || a.backend == nil || (a.CurrentRoute != RouteTasks && (a.CurrentRoute != RouteWatchLater || !a.isWatchLaterCachingView())) {
 		return
 	}
 	if !a.hasAsyncRefreshLoop() {
@@ -944,6 +944,8 @@ func executeBgRefresh(ctx context.Context, spec bgRefreshSpec) bgRefreshResult {
 		}
 	}
 	if spec.wantTasks && ctx.Err() == nil {
+		spec.wantWatchLaterTasks = true
+		spec.wlTasksDirtyGen = spec.tasksDirtyGen
 		tasks, err := spec.backend.ListDownloadTasks()
 		res.hasTasks = true
 		res.tasksDirtyGen = spec.tasksDirtyGen

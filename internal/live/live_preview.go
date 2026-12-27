@@ -187,6 +187,14 @@ func (m *Manager) syncSessionRoomStateLocked(sess *recordSession) (RoomState, bo
 		st = m.hydrateDouyinStateLocked(st)
 		m.douyinStates[sess.stateKey] = st
 		return st, true
+	case string(site.X):
+		st, ok := m.xStates[sess.stateKey]
+		if !ok {
+			return RoomState{}, false
+		}
+		hydrateSessionPreviewFieldsLocked(&st, sess)
+		m.xStates[sess.stateKey] = st
+		return st, true
 	case "", string(site.Bilibili):
 		st, ok := m.states[sess.roomID]
 		if !ok {
@@ -209,7 +217,7 @@ func (m *Manager) syncSessionRoomStateLocked(sess *recordSession) (RoomState, bo
 func (m *Manager) RecordingPreview(key string) (RecordingPreview, bool) {
 	target := strings.TrimSpace(key)
 	lowerTarget := strings.ToLower(target)
-	if target == "" || strings.HasPrefix(lowerTarget, "weibo:") || strings.HasPrefix(lowerTarget, "x:") {
+	if target == "" || strings.HasPrefix(lowerTarget, "weibo:") {
 		return RecordingPreview{}, false
 	}
 
@@ -218,9 +226,12 @@ func (m *Manager) RecordingPreview(key string) (RecordingPreview, bool) {
 
 	if siteID, sess := m.matchSessionLocked(target); sess != nil {
 		var st RoomState
-		if siteID == site.Douyin {
+		switch siteID {
+		case site.Douyin:
 			st = m.douyinStates[sess.stateKey]
-		} else {
+		case site.X:
+			st = m.xStates[sess.stateKey]
+		default:
 			st = m.states[sess.roomID]
 		}
 		return m.buildPreviewLocked(siteID, st, sess), true
@@ -231,6 +242,13 @@ func (m *Manager) RecordingPreview(key string) (RecordingPreview, bool) {
 	if st, ok := m.matchDouyinStateLocked(target); ok {
 		return m.buildPreviewLocked(site.Douyin, st, nil), true
 	}
+	if strings.HasPrefix(lowerTarget, "x:") {
+		for key, st := range m.xStates {
+			if key == target || key == "x:live:"+strings.TrimPrefix(target, "x:live:") || st.RoomIDStr == strings.TrimPrefix(target, "x:live:") {
+				return m.buildPreviewLocked(site.X, st, nil), true
+			}
+		}
+	}
 	return RecordingPreview{}, false
 }
 
@@ -240,6 +258,9 @@ func (m *Manager) matchSessionLocked(target string) (site.ID, *recordSession) {
 	}
 	if sess := m.matchDouyinSessionLocked(target); sess != nil {
 		return site.Douyin, sess
+	}
+	if sess := m.matchXSessionLocked(target); sess != nil {
+		return site.X, sess
 	}
 	return "", nil
 }
@@ -282,7 +303,7 @@ func (m *Manager) matchBilibiliSessionLocked(target string) *recordSession {
 	case strings.HasPrefix(target, "live:"):
 		sid := strings.TrimSpace(strings.TrimPrefix(target, "live:"))
 		return m.findSessionBySessionIDLocked(site.Bilibili, sid)
-	case strings.HasPrefix(target, "douyin:"), strings.HasPrefix(strings.ToLower(target), "weibo:"), strings.HasPrefix(strings.ToLower(target), "x:"):
+	case strings.HasPrefix(target, "douyin:"), strings.HasPrefix(strings.ToLower(target), "weibo:"):
 		return nil
 	default:
 		if strings.Contains(target, ":") {
@@ -301,6 +322,26 @@ func (m *Manager) matchBilibiliSessionLocked(target string) *recordSession {
 			return sess
 		}
 		return m.findBilibiliSessionByUIDLocked(num)
+	}
+	return nil
+}
+
+func (m *Manager) matchXSessionLocked(target string) *recordSession {
+	lower := strings.ToLower(target)
+	if !strings.HasPrefix(lower, "x:") {
+		return nil
+	}
+	rest := strings.TrimSpace(target[2:])
+	if strings.HasPrefix(strings.ToLower(rest), "live:") {
+		rest = strings.TrimSpace(rest[5:])
+	}
+	if rest == "" {
+		return nil
+	}
+	for key, sess := range m.sessions {
+		if key.site == site.X && sess != nil && (sess.stateKey == target || sess.roomIDStr == rest || sess.sessionID == rest) {
+			return sess
+		}
 	}
 	return nil
 }

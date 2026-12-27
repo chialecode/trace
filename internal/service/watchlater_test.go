@@ -2455,8 +2455,8 @@ func TestWatchLaterYieldsOnlyForSameSitePrimaryWorkAndForceContinue(t *testing.T
 		y, _ := b.wl.shouldYieldDownloadTask(download.Task{TaskID: "t-" + s, Site: s, Source: "auto"})
 		return y
 	}
-	if !yield("douyin") || !yield("bilibili") {
-		t.Fatal("auto tasks of sites with same-site live/main work must yield")
+	if !yield("douyin") || yield("bilibili") {
+		t.Fatal("only same-site live work should defer automatic saves")
 	}
 	if yield("weibo") || yield("x") {
 		t.Fatal("a Douyin live recording / Bilibili main queue must not pause Weibo or X Watch-Later caching")

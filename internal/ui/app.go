@@ -1131,8 +1131,11 @@ func (a *App) handleBackendEvent(ev service.Event) {
 		a.purgeMissingImages()
 		a.scheduleWatchLaterRefresh()
 	case service.EventWatchLaterTasksUpdated:
-		if a.CurrentRoute == RouteWatchLater && a.isWatchLaterCachingView() {
+		if a.CurrentRoute == RouteTasks || a.CurrentRoute == RouteWatchLater && a.isWatchLaterCachingView() {
 			a.scheduleWatchLaterTasksRefresh()
+		}
+		if a.CurrentRoute == RouteTasks {
+			a.scheduleTasksRefresh()
 		}
 	case service.EventAccountChanged:
 		a.cacheStateRev++ // dots read "登录后查看" while signed out

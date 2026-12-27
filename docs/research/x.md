@@ -1,5 +1,7 @@
 # X（原 Twitter）协议与官方 API 资料
 
+> **实现状态（2026-12-27）**：本仓库已按本调研的 `broadcasts/show.json` → `live_video_stream/status/<media_key>` 链路实现 X Broadcasts 的显式手动录制。入口使用 `x:live:<broadcast_id>`，只处理无加密 HLS MPEG-TS，不启用账号开播巡检，也不实现 Spaces。下文保留调研阶段的候选方案和原始取舍记录。
+
 核对日期：2026-11-22（静态协议、官方 API 与开源选型调研定稿，**对 X 全部产品、接口与媒体 CDN 域名发出的真实网络请求为 0 次**，未读取或使用任何本机 Cookie、浏览器登录数据或开发者密钥）。内容整理自 X 公开官方开发者文档与官方 GitHub 仓库（`docs.x.com`、`github.com/xdevplatform/*`，无登录无 Cookie 只读查阅）、公开社区协议资料、Go 官方模块代理 / GitHub 元数据，以及本机参考索引相关功能领域与本仓库代码只读观察到的协议现象；网页端内部接口不是 X 对 TRACE 的稳定承诺，实施与真实站点检查前必须按[第 13 节](#verify-list)在授权额度内做有界实测核对。规则见[站点规则](../dev-rules/sources-and-safety.md#site-rules)与[凭证与真实站点请求](../dev-rules/sources-and-safety.md#credentials)。
 
 证据等级说明（全篇逐节标注查询或分析日期）：

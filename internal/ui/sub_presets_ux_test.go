@@ -298,7 +298,7 @@ func TestSubscriptionDetailPresetDropdownDependencyWarningAndEmptyStates(t *test
 		t.Fatal("dependency warning should NOT show when scheduled_check is enabled")
 	}
 
-	// Open preset menu, verify no standalone 录直播 item, switch to 追更并保存 (drops auto_record),
+	// Open preset menu, verify no standalone 录直播 item, switch to legacy 追更并保存 (drops auto_record),
 	// then expand atomic tags, toggle 开播录制 (becomes 自定义 showing 开播录制 chip), then turn off scheduled_check.
 	testutil.NoError(t, tt.Click("订阅缓存标签菜单"))
 	tt.Frame()
@@ -307,8 +307,8 @@ func TestSubscriptionDetailPresetDropdownDependencyWarningAndEmptyStates(t *test
 	}
 	testutil.NoError(t, tt.Click("追更并保存"))
 	tt.Frame()
-	if !tt.HasText("追踪：追更并保存") || hasLabel(tt, "订阅缓存标签：开播录制") {
-		t.Fatalf("expected 追踪：追更并保存 without standalone live chip after preset switch; texts=%v", tt.Texts())
+	if !tt.HasText("追踪：自定义") || hasLabel(tt, "订阅缓存标签：开播录制") {
+		t.Fatalf("expected legacy follow tags to classify as 自定义; texts=%v", tt.Texts())
 	}
 	afterFollow := findSubByName(t, app, sub.Name)
 	if subscription.HasTag(afterFollow.Tags, subscription.TagAutoRecord) {

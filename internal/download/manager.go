@@ -255,6 +255,7 @@ type Manager struct {
 	pendingPrunedCleanups    map[string][]prunedTaskCleanup
 	testBeforeWorkerTeardown func(taskID string)
 	siteBackoffFn            func(siteID site.ID) (bool, time.Time)
+	slots                    *sharedSlots
 	dispatchYieldFn          func(t Task) (bool, time.Duration)
 	autoReqSource            string
 	onManualProbeResult      func(siteID site.ID, err error)
@@ -1107,6 +1108,9 @@ func (m *Manager) UpdateSettings(s settings.DownloadSettings) {
 		s.MaxConcurrentTasks = 2
 	}
 	m.dlSettings = s
+	if m.slots != nil && m == m.slots.normal {
+		m.slots.resize(s.MaxConcurrentTasks)
+	}
 	clear(m.biliPlayPlans)
 	m.mu.Unlock()
 	m.notifyWake()
@@ -2039,6 +2043,14 @@ func IsBatchRetryableTask(t Task) bool {
 	if IsDegradedTask(t) || IsConflictTask(t) {
 		return false
 	}
+	// A deterministic DASH track mismatch and an unowned destination file do
+	// not become valid by being retried in a tight background loop. Keep the
+	// task visible for an explicit retry after the source or local file has
+	// been reviewed.
+	if t.Status == "failed" && (strings.Contains(t.ErrorMessage, "DASH 音视频源流时长不一致") ||
+		strings.Contains(t.ErrorMessage, "目标文件已存在且未由本任务登记")) {
+		return false
+	}
 	return true
 }
 
@@ -2799,6 +2811,7 @@ func (m *Manager) finishActiveWorker(t Task) {
 	}
 	delete(m.activeRun, t.TaskID)
 	delete(m.activeSite, t.TaskID)
+	m.slots.release(t)
 	delete(m.initialPlans, t.TaskID)
 	m.clearTaskCachedMetadataLocked(t.TaskID)
 	if m.activeProbeSite[sid] == t.TaskID {

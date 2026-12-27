@@ -56,6 +56,7 @@ type wlRemotePage struct {
 }
 
 func (rt *watchLaterRuntime) runAutoSyncLoop(ctx context.Context) {
+	rt.repairQueue(ctx)
 	ticker := time.NewTicker(wlAutoLoopTickInterval)
 	defer ticker.Stop()
 
@@ -79,6 +80,7 @@ func (rt *watchLaterRuntime) runAutoSyncTick(ctx context.Context) {
 	if !cfg.WatchLater.Enabled {
 		return
 	}
+	rt.repairQueue(ctx)
 	now := rt.clock.Now().UTC()
 	for _, sid := range site.All() {
 		if ctx.Err() != nil {
@@ -463,7 +465,7 @@ func (rt *watchLaterRuntime) syncSite(
 					// Always use non-manual Watch-Later automatic context for auto-enqueued cache tasks
 					// so enqueue-time detail lookups and wlDL execution obey the 20% sub-budget & 25% reserve.
 					enqCtx := site.WithAutomaticRequests(ctx, "watchlater")
-					if enqErr := rt.enqueueWatchLaterDownload(enqCtx, upserted, "auto", entry); enqErr == nil {
+					if rt.enqueueAutomatic(enqCtx, upserted, entry) {
 						res.AutoEnqueuedCount++
 					}
 				}
@@ -982,6 +984,64 @@ func syncStatusForError(err error) string {
 	default:
 		return WatchLaterSyncError
 	}
+}
+
+// Recover bookmarks outside the incremental sync window. A task in the journal
+// owns its own retry/pause policy, even after restart.
+func (rt *watchLaterRuntime) repairQueue(ctx context.Context) {
+	cfg := rt.b.settings.Get().WatchLater
+	if !cfg.Enabled || rt.dl == nil {
+		return
+	}
+	snap, err := rt.b.ListWatchLaterTasks(ctx)
+	if err != nil {
+		return
+	}
+	seen := map[string]bool{}
+	for _, entry := range snap.Active {
+		if ctx.Err() != nil {
+			return
+		}
+		if entry.TaskID != "" || seen[entry.Site] || !cfg.SiteEnabled(entry.Site) {
+			continue
+		}
+		sid, ok := site.ParseID(entry.Site)
+		if !ok || rt.isPrimaryWorkBusyForSite(sid) || rt.b.requireSiteLogin(sid) != nil {
+			continue
+		}
+		if allowed, _ := rt.canUseAutoQuotaSubBudget(sid); !allowed || !rt.tryMarkSyncing(entry.Site) {
+			continue
+		}
+		seen[entry.Site] = true
+		item, found, getErr := rt.store.GetItem(entry.ItemKey)
+		if getErr == nil && found && item.RemoteState == WatchLaterRemoteActive && item.LibraryRefKey == "" && item.InboxState != WatchLaterInboxDismissed && item.InboxState != WatchLaterInboxPromoted && (item.CacheState == WatchLaterCacheQueued || item.CacheState == WatchLaterCacheDownloading) && !rt.hasActiveDownloadTaskForItem(item.ItemKey) {
+			rt.enqueueAutomatic(site.WithAutomaticRequests(ctx, "watchlater"), item, wlRemoteEntry{})
+		}
+		rt.unmarkSyncing(entry.Site)
+	}
+}
+
+func (rt *watchLaterRuntime) enqueueAutomatic(ctx context.Context, item WatchLaterItemDTO, remote wlRemoteEntry) bool {
+	err := rt.enqueueWatchLaterDownload(ctx, item, "auto", remote)
+	if err == nil {
+		return true
+	}
+	if ctx.Err() != nil {
+		return false
+	}
+	if allowed, _ := rt.canUseAutoQuotaSubBudget(site.ID(item.Site)); !allowed {
+		return false
+	}
+	_, changed, _ := rt.store.UpdateItem(item.ItemKey, func(cur *WatchLaterItemDTO) error {
+		if cur.CacheState == item.CacheState && cur.InboxState == item.InboxState {
+			cur.LastError = "缓存排队失败，等待重试：" + sanitizeWatchLaterError(err.Error())
+		}
+		return nil
+	})
+	if changed && rt.b.events != nil {
+		rt.b.events.PublishSite(EventWatchLaterTasksUpdated, item.Site, "enqueue-failed")
+	}
+	return false
 }
 
 // enqueueWatchLaterDownload enqueues an uncached Watch-Later item into the isolated wlDL manager.

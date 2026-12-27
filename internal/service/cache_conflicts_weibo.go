@@ -210,7 +210,7 @@ func (b *Backend) inspectWeiboCachedPostDeferred(post weibo.Post, meta library.I
 		}
 		needCompletion := library.NeedsCompletion(meta) && !allMissingAreWeiboUnavailable(meta.Missing)
 		needNoWM := removeWM && library.WeiboNeedsNoWMBackfill(meta, true)
-		needEditHist := post.EditCount > 0 && len(meta.EditHistory) == 0 && meta.CacheStandardVersion < library.WeiboCacheStandardVersion
+		needEditHist := post.EditCount > 0 && meta.CacheStandardVersion < library.WeiboCacheStandardVersion
 		needLongText := post.IsLongText && weiboTextLooksTruncated(firstNonEmpty(meta.Text, meta.Desc), post.Text, post.LongTextFetched)
 		needStandardUpgrade := meta.CacheStandardVersion < library.WeiboCacheStandardVersion &&
 			(!allMissingAreWeiboUnavailable(meta.Missing) || weiboNeedsQualityBackfill(meta, removeWM))

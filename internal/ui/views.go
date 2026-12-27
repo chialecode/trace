@@ -31,7 +31,7 @@ func (a *App) activeWorkCount() int {
 			n++
 		}
 	}
-	return n
+	return n + len(a.WatchLater.TasksSnapshot.Active)
 }
 
 // renderCenterColumn draws the page: a top bar (back, title, and the

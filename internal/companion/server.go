@@ -1471,11 +1471,6 @@ func (s *Server) mapSubscriptions(ctx context.Context, subs []subscription.Subsc
 			subscription.HasTag(sub.Tags, subscription.TagCacheForward)
 		dto.HasAutoCacheWithoutScheduledCheck = hasAutoCache && !subscription.HasTag(sub.Tags, subscription.TagScheduledCheck)
 		dto.CanAddLink = true
-		dto.HasProfileSource = sub.HasProfileSource
-		dto.ProfileStatus = sub.ProfileStatus
-		for _, l := range sub.Profiles {
-			dto.Profiles = append(dto.Profiles, companionapi.CustomLinkDTO{Label: l.Label, URL: l.URL})
-		}
 		for _, l := range sub.Links {
 			dto.Links = append(dto.Links, companionapi.CustomLinkDTO{Label: l.DisplayLabel(), URL: l.URL})
 		}
@@ -3255,17 +3250,9 @@ func (s *Server) handleSubscriptionLink(w http.ResponseWriter, r *http.Request, 
 	if !s.requireAnyLogin(w) {
 		return
 	}
-	var req companionapi.SubscriptionLinkRequest
-	if json.Unmarshal(body, &req) != nil || req.Refresh == (strings.TrimSpace(req.URL) != "") {
+	var req companionapi.CustomLinkDTO
+	if json.Unmarshal(body, &req) != nil {
 		writeError(w, http.StatusBadRequest, companionapi.CodeBadRequest, "链接格式不正确", nil)
-		return
-	}
-	if req.Refresh {
-		if err := s.backend.RefreshSubscriptionLinks(id); err != nil {
-			writeServiceError(w, err)
-			return
-		}
-		s.handleSubscriptionDetail(w, r, id)
 		return
 	}
 	link, err := subscription.NormalizeAndValidateCustomLink(subscription.CustomLink{Label: req.Label, URL: req.URL})

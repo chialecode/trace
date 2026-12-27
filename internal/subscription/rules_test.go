@@ -158,7 +158,7 @@ func TestNewSubscriptionsDefaultToFullArchiveAndExistingEmptyPreserved(t *testin
 			continue
 		}
 		if s.ID == legacySub.ID {
-			if !slices.Equal(s.Tags, legacySixTags) || s.Rules.AutoRecord || s.LiveAutoRecord || MatchTrackingPreset(s.Tags) != PresetCustom {
+			if !slices.Equal(s.Tags, legacySixTags) || s.Rules.AutoRecord || s.LiveAutoRecord || MatchTrackingPreset(s.Tags) != PresetWorksArchive {
 				t.Fatalf("legacy 6-tag subscription %s was altered: tags=%v rules=%+v preset=%q", s.Name, s.Tags, s.Rules, MatchTrackingPreset(s.Tags))
 			}
 			continue
@@ -681,7 +681,7 @@ func TestV1ToV4MigrationsPreserveAllCapabilitiesAndBackupV4(t *testing.T) {
 func TestTrackingPresetsRoundTripAndMatching(t *testing.T) {
 	t.Parallel()
 	presets := AllTrackingPresets()
-	wantOrder := []string{PresetFullArchive, PresetFollowCache, PresetCheckOnly, PresetManual}
+	wantOrder := []string{PresetFullArchive, PresetWorksArchive, PresetLiveOnly, PresetRecordOnly}
 	if len(presets) != len(wantOrder) {
 		t.Fatalf("preset count=%d want %d", len(presets), len(wantOrder))
 	}
@@ -734,9 +734,8 @@ func TestTrackingPresetsRoundTripAndMatching(t *testing.T) {
 		wantLabel string
 		wantGap   bool
 	}{
-		{[]string{TagScheduledCheck, TagCacheVideo, TagCacheDraw, TagCacheWord, TagCacheForward, TagFullCache}, "自定义", false},
 		{[]string{TagScheduledCheck, TagCacheVideo, TagCacheDraw, TagAutoRecord}, "自定义", false},
-		{[]string{TagAutoRecord}, "自定义", false},
+		{[]string{TagAutoRecord}, "直播录制", false},
 		{[]string{TagScheduledCheck, TagCacheVideo}, "自定义", false},
 		{[]string{TagScheduledCheck, TagCacheVideo, TagAutoRecord}, "自定义", false},
 		{[]string{TagCacheVideo}, "自定义", true},
@@ -744,7 +743,7 @@ func TestTrackingPresetsRoundTripAndMatching(t *testing.T) {
 		{[]string{TagFullCache}, "自定义", false},
 	}
 	for _, tc := range customCases {
-		if gotID := MatchTrackingPreset(tc.tags); gotID != PresetCustom {
+		if gotID := MatchTrackingPreset(tc.tags); tc.wantLabel != "直播录制" && gotID != PresetCustom {
 			t.Fatalf("MatchTrackingPreset(%v) = %q, want %q", tc.tags, gotID, PresetCustom)
 		}
 		if gotLabel := TrackingModeLabel(tc.tags); gotLabel != tc.wantLabel {

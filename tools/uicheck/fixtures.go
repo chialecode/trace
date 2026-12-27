@@ -768,9 +768,6 @@ func seedFixtures() (env *fixtureEnv, err error) {
 			if withLinks, lErr := b.SetSubscriptionLinks(env.primarySub.ID, []subscription.CustomLink{
 				{URL: "https://link3.cc/alpha_tech"},
 				{Label: "创作手记", URL: "https://linktr.ee/alpha_notes"},
-				{Label: "摄影", URL: "https://instagram.com/alpha_tech"},
-				{Label: "频道", URL: "https://youtube.com/@alpha_tech"},
-				{Label: "动态", URL: "https://facebook.com/alpha_tech"},
 			}); lErr == nil {
 				env.primarySub = withLinks
 			}

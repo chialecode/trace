@@ -395,3 +395,15 @@ func (a *App) renderPendingShareBanner(c *ui.Context, unpaired bool) {
 			ui.Text(c, preview).FontSize(12).TextColor(theme.ColorTextMuted).MaxLines(2)
 		})
 }
+
+func (a *App) renderOfflineBanner(c *ui.Context) {
+	ui.Box(c).FillWidth().Padding(6, 12).Shrink(0).Background(theme.ColorWarnBg).Children(func() {
+		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
+			ui.Text(c, "无连接").FontSize(12).FontWeight(600).TextColor(theme.ColorWarnText).Grow(1)
+			ui.Text(c, "正在显示已缓存内容").FontSize(12).TextColor(theme.ColorTextMuted)
+			if theme.SecondaryPillButton(c, "重试", "重试连接").Clicked() {
+				go a.StartForegroundConnect()
+			}
+		})
+	})
+}

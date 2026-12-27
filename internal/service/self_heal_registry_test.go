@@ -126,6 +126,7 @@ func TestDefaultStockMetadataHealPassesRegistryValid(t *testing.T) {
 	passes1 := defaultStockMetadataHealPasses()
 	passes2 := defaultStockMetadataHealPasses()
 	wantMarkers := []string{
+		"weibo_verified_text_v1",
 		selfHealMarkerMediaIDOfflineBackfillV2,
 		selfHealMarkerBiliVideoTextHistoryBackfillV1,
 		selfHealMarkerStockQualityRecheckSeedV1,

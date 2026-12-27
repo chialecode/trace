@@ -124,6 +124,9 @@ func mergeItemEditHistory(dst, src []ItemEditRevision) []ItemEditRevision {
 			if cur.EditTs == 0 && imp.EditTs > 0 {
 				cur.EditTs = imp.EditTs
 			}
+			if cur.EditTs == 0 || imp.EditTs == 0 || cur.EditTs == imp.EditTs {
+				cur.Text = RepairEntityText(cur.Text, imp.Text)
+			}
 			if cur.Text == "" && imp.Text != "" {
 				cur.Text = imp.Text
 			}

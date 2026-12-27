@@ -68,10 +68,10 @@ type WebRIDSyncFunc func(siteID site.ID, uid, webRID string, invalidated bool)
 // SiteBackoffChecker reports whether background polling for a given site is currently in backoff.
 type SiteBackoffChecker func(siteID site.ID) (bool, time.Time)
 
-// RegisterSiteProvider registers a cross-site LiveProvider (such as Douyin or Bilibili).
-// Weibo and X live recording/polling are unsupported, so their providers are ignored.
+// RegisterSiteProvider registers a cross-site LiveProvider. Weibo remains
+// unsupported. X providers are used for explicit Broadcast recording only.
 func (m *Manager) RegisterSiteProvider(provider site.LiveProvider) {
-	if provider == nil || provider.SiteID() == site.Weibo || provider.SiteID() == site.X {
+	if provider == nil || provider.SiteID() == site.Weibo {
 		return
 	}
 	m.mu.Lock()
@@ -234,7 +234,7 @@ func (m *Manager) syncWebRID(siteID site.ID, uid, webRID string, invalidated boo
 }
 
 // StartRecordingByKey dispatches live recording start by canonical room/account key or numeric Bilibili room ID.
-// Any Weibo ("weibo:*") or X ("x:*") key is rejected explicitly without issuing any network request.
+// X accepts an explicit Broadcast key in the form x:live:<broadcast_id>.
 func (m *Manager) StartRecordingByKey(ctx context.Context, key string) (RoomState, error) {
 	key = strings.TrimSpace(key)
 	if key == "" {
@@ -244,6 +244,12 @@ func (m *Manager) StartRecordingByKey(ctx context.Context, key string) (RoomStat
 	switch {
 	case strings.HasPrefix(lowerKey, "weibo:"):
 		return RoomState{Site: string(site.Weibo)}, errWeiboLiveUnsupported()
+	case strings.HasPrefix(lowerKey, "x:live:"):
+		id := strings.TrimSpace(strings.TrimPrefix(key, "x:live:"))
+		if id == "" {
+			return RoomState{Site: string(site.X)}, &site.Error{Site: site.X, Kind: site.ErrKindBadRequest, Message: "缺少 X Broadcast 标识"}
+		}
+		return m.StartXRecording(ctx, id)
 	case strings.HasPrefix(lowerKey, "x:"):
 		return RoomState{Site: string(site.X)}, errXLiveUnsupported()
 	case strings.HasPrefix(key, "douyin:live:"):
@@ -316,8 +322,7 @@ func (m *Manager) StartRecordingByKey(ctx context.Context, key string) (RoomStat
 	}
 }
 
-// StopRecordingByKey stops an active Bilibili or Douyin live recording by room key, account key, or room ID.
-// Any Weibo ("weibo:*") or X ("x:*") key is rejected explicitly without falling through to other sites.
+// StopRecordingByKey stops an active Bilibili, Douyin, or explicit X Broadcast recording.
 func (m *Manager) StopRecordingByKey(key string) (RoomState, error) {
 	key = strings.TrimSpace(key)
 	if key == "" {
@@ -327,6 +332,12 @@ func (m *Manager) StopRecordingByKey(key string) (RoomState, error) {
 	switch {
 	case strings.HasPrefix(lowerKey, "weibo:"):
 		return RoomState{Site: string(site.Weibo)}, errWeiboLiveUnsupported()
+	case strings.HasPrefix(lowerKey, "x:live:"):
+		id := strings.TrimSpace(strings.TrimPrefix(key, "x:live:"))
+		if id == "" {
+			return RoomState{Site: string(site.X)}, &site.Error{Site: site.X, Kind: site.ErrKindBadRequest, Message: "缺少 X Broadcast 标识"}
+		}
+		return m.StopXRecording(id)
 	case strings.HasPrefix(lowerKey, "x:"):
 		return RoomState{Site: string(site.X)}, errXLiveUnsupported()
 	case strings.HasPrefix(key, "douyin:live:"):

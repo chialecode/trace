@@ -187,15 +187,15 @@ func TestSubscriptionsPolicyFilterBarActionBarAndNonPollution(t *testing.T) {
 		t.Fatalf("reset did not restore full list; texts=%v", tt.Texts())
 	}
 
-	// 按预设 -> 自定义 now matches 追更UP, 纯看UP, 手动UP (3 subs); 老六标UP graduated to full_archive!
+	// 按预设 -> 自定义 keeps the two non-catalog combinations; 老六标UP graduated to full_archive.
 	testutil.NoError(t, tt.Click("策略筛选模式：按预设"))
 	tt.Frame()
-	if !tt.HasText("完整存档 · 2") || !tt.HasText("自定义 · 3") {
+	if !tt.HasText("完整存档 · 2") || !tt.HasText("自定义 · 2") {
 		t.Fatalf("preset counts after batch add mismatch; texts=%v", tt.Texts())
 	}
 	testutil.NoError(t, tt.Click("策略筛选预设："+subscription.PresetCustom))
 	tt.Frame()
-	if gridHas(subs[0]) || gridHas(subs[1]) || !gridHas(subs[2]) || !gridHas(subs[3]) || !gridHas(subs[4]) {
+	if gridHas(subs[0]) || gridHas(subs[1]) || !gridHas(subs[2]) || !gridHas(subs[3]) || gridHas(subs[4]) {
 		t.Fatalf("preset=custom filter mismatch; texts=%v", tt.Texts())
 	}
 
@@ -210,8 +210,8 @@ func TestSubscriptionsPolicyFilterBarActionBarAndNonPollution(t *testing.T) {
 
 	// In-place tag mutation without subsRev bump must invalidate subscriptionsAccountsFingerprint cache.
 	_, beforeMut := app.filteredSubscriptionItems("", uistate.SubSortDefault)
-	if len(beforeMut) != 3 {
-		t.Fatalf("expected 3 custom subs before in-place tag mutation, got %d", len(beforeMut))
+	if len(beforeMut) != 2 {
+		t.Fatalf("expected 2 custom subs before in-place tag mutation, got %d", len(beforeMut))
 	}
 	for i := range app.Subscriptions {
 		if app.Subscriptions[i].Name == "手动UP" {
@@ -330,7 +330,7 @@ func TestSettingsCacheTagsCountsShortcutsAndCustomPresetJump(t *testing.T) {
 	testutil.NoError(t, tt.Click("查看自定义预设订阅"))
 	tt.Frame()
 	if app.CurrentRoute != RouteSubscriptions || app.SubSearchQuery != "" || app.fs().subSearchApplied != "" || !hasLabel(tt, "订阅策略筛选栏") ||
-		hasLabel(tt, "选择订阅 "+seeded[0].ID) || hasLabel(tt, "选择订阅 "+seeded[2].ID) || !hasLabel(tt, "选择订阅 "+seeded[1].ID) {
+		hasLabel(tt, "选择订阅 "+seeded[0].ID) || hasLabel(tt, "选择订阅 "+seeded[1].ID) || !hasLabel(tt, "选择订阅 "+seeded[2].ID) {
 		t.Fatalf("自定义 · 1 did not clear stale search or jump to /subscriptions filtered by PresetCustom: route=%v query=%q applied=%q texts=%v",
 			app.CurrentRoute, app.SubSearchQuery, app.fs().subSearchApplied, tt.Texts())
 	}

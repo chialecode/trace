@@ -61,20 +61,21 @@ type App struct {
 	pairFn         func(ctx context.Context, addrs []string, fp string, req companionapi.PairRequest, onWaiting func(string)) (string, string, companionapi.PairPollResponse, error)
 	mdnsDiscoverFn func(ctx context.Context, nodeID, channel string) ([]string, error)
 
-	mu         sync.Mutex
-	foreground bool
-	connState  pagekit.ConnState
-	tryingAddr string
-	lastErr    *companionclient.Error
-	desktop    pagekit.DesktopSnapshot
-	client     *companionclient.Client
-	proxy      *companionclient.MediaProxy
-	imgCache   *companionclient.MemoryImageCache
-	backoff    *companionclient.ReconnectSchedule
-	connCtx    context.Context
-	connCancel context.CancelFunc
-	retryTimer *time.Timer
-	tasksBadge int
+	mu            sync.Mutex
+	foreground    bool
+	connState     pagekit.ConnState
+	everConnected bool
+	tryingAddr    string
+	lastErr       *companionclient.Error
+	desktop       pagekit.DesktopSnapshot
+	client        *companionclient.Client
+	proxy         *companionclient.MediaProxy
+	imgCache      *companionclient.MemoryImageCache
+	backoff       *companionclient.ReconnectSchedule
+	connCtx       context.Context
+	connCancel    context.CancelFunc
+	retryTimer    *time.Timer
+	tasksBadge    int
 
 	// Android ACTION_SEND share intent state (RAM only).
 	pendingShareText string
@@ -250,7 +251,7 @@ func (a *App) View(c *ui.Context) {
 	c.SetTheme(theme.TraceTheme())
 	c.Root().Background(theme.ColorCanvas)
 	a.mu.Lock()
-	showTabs := a.connState == pagekit.ConnConnected && !a.pair.rescanning
+	showTabs := (a.connState == pagekit.ConnConnected || (a.connState == pagekit.ConnError && a.everConnected)) && !a.pair.rescanning
 	idx := a.activeTab
 	badgeCount := a.tasksBadge
 	a.mu.Unlock()
@@ -276,6 +277,9 @@ func (a *App) View(c *ui.Context) {
 			ui.Box(c.Key(idx)).Grow(1).Basis(0).FillWidth().Children(func() {
 				a.pages[idx].View(c, host)
 			})
+			if a.connState == pagekit.ConnError {
+				a.renderOfflineBanner(c)
+			}
 		})
 
 		if showDock {
@@ -428,6 +432,9 @@ func (a *App) SetForeground(fg bool) {
 	if !fg {
 		a.CancelAppUpdateDownload()
 		a.closeRecoveryUpdateClient()
+		if a.imgCache != nil {
+			a.imgCache.Clear()
+		}
 		a.stopConnection(context.Background(), nil)
 		a.Update(func() {
 			a.stopQRScanner()
@@ -631,6 +638,7 @@ func (a *App) runConnectionSession(ctx context.Context, rec companionclient.Pair
 			return
 		}
 		a.connState = pagekit.ConnConnected
+		a.everConnected = true
 		a.lastErr = nil
 		a.mu.Unlock()
 		a.closeRecoveryUpdateClient()
@@ -742,14 +750,11 @@ func (a *App) stopConnection(ctx context.Context, ce *companionclient.Error) boo
 	}
 	a.mu.Unlock()
 
-	a.closeActiveMediaAndChildren()
+	// Keep each page's last successful snapshot when the companion link drops.
+	// The shell renders it with the persistent offline banner and pages reject
+	// new network work while ConnError. A deliberate Unpair still clears pages.
 	a.shareSheet.Reset()
-	a.imgCache.Clear()
-	a.Update(func() {
-		for _, pg := range a.pages {
-			pg.OnDisconnected()
-		}
-	})
+	a.Update(func() {})
 	if proxy != nil {
 		_ = proxy.Close()
 	}
@@ -991,6 +996,9 @@ func (a *App) Unpair() {
 		a.pendingShareText = ""
 		a.pair = pairingState{step: pairStepGuide}
 		a.mu.Unlock()
+		for _, pg := range a.pages {
+			pg.OnDisconnected()
+		}
 	})
 	a.stopConnection(context.Background(), nil)
 }

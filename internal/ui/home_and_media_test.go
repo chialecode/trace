@@ -197,8 +197,8 @@ func TestCapabilityTagsToggleInSubscriptionDetailAndCountInSettings(t *testing.T
 		tt.Frame()
 	}
 	// [scheduled_check, cache_video, cache_draw] matches preset "追更并保存"!
-	if !tt.HasText("追踪：追更并保存") {
-		t.Fatalf("expected matched preset 追踪：追更并保存, texts=%v", tt.Texts())
+	if !tt.HasText("追踪：自定义") {
+		t.Fatalf("expected legacy tag combination to classify as 自定义, texts=%v", tt.Texts())
 	}
 	// Removing 自动缓存图文 makes it a custom combination ([scheduled_check, cache_video]).
 	testutil.NoError(t, tt.Click("订阅原子标签：自动缓存图文"))

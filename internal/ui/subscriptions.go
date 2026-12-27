@@ -244,7 +244,7 @@ func (a *App) renderSubPolicyFilterPanel(c *ui.Context, searchBase []subscriptio
 	mode := a.subPolicyMode()
 	active := a.subPolicyFilterActive()
 	allTags := subscription.AllCapabilityTags()
-	presets := subscription.AllTrackingPresets()
+	presets := subscription.TrackingPresetOptionsForDisplay()
 
 	ui.Column(c).
 		Label("订阅策略筛选栏").

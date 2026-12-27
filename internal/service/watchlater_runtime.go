@@ -91,11 +91,6 @@ func effectiveWatchLaterDir(cfg settings.Settings) string {
 	return filepath.Join(filepath.Clean(cfg.CacheDir), library.WatchLaterRootDirName)
 }
 
-func watchLaterDownloadSettings(base settings.DownloadSettings) settings.DownloadSettings {
-	base.MaxConcurrentTasks = 1
-	return base
-}
-
 func newWatchLaterRuntime(b *Backend, opts Options) (*watchLaterRuntime, []string, error) {
 	if b == nil || opts.Profile == ProfileRemote {
 		return nil, nil, nil
@@ -193,7 +188,7 @@ func newWatchLaterRuntime(b *Backend, opts Options) (*watchLaterRuntime, []strin
 		rt.verifyStatus = WatchLaterVerifyStatusDTO{State: WatchLaterVerifyIdle}
 	}
 
-	wlDL, err := download.NewManager(wlDB, wlLibStore, b.bili, watchLaterDownloadSettings(curSettings.Download), rt.onDownloadTaskUpdated)
+	wlDL, err := download.NewManager(wlDB, wlLibStore, b.bili, curSettings.Download, rt.onDownloadTaskUpdated)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -207,6 +202,7 @@ func newWatchLaterRuntime(b *Backend, opts Options) (*watchLaterRuntime, []strin
 		}
 		return b.subs.IsSiteInBackoff(string(siteID))
 	})
+	download.ShareSlots(b.dl, wlDL)
 	wlDL.SetDispatchYieldChecker(rt.shouldYieldDownloadTask)
 	wlDL.SetAutomaticRequestSource("watchlater")
 	wlDL.SetLogFunc(func(level, msg string) {
@@ -384,11 +380,7 @@ func (rt *watchLaterRuntime) beginPromote() func() {
 	}
 }
 
-// isPrimaryWorkBusyForSite reports whether Watch-Later automatic work for sid
-// must yield. Live recordings and main-queue downloads only block the SAME site
-// (a Douyin recording never pauses Bilibili / Weibo / X Watch-Later caching);
-// a cache-root migration blocks every site. The user's force-continue override
-// lifts the live / main-queue yielding but never the migration guard.
+// Same-site recording and cache migration take priority over automatic saves.
 func (rt *watchLaterRuntime) isPrimaryWorkBusyForSite(sid site.ID) bool {
 	if rt == nil || rt.b == nil {
 		return false
@@ -399,7 +391,7 @@ func (rt *watchLaterRuntime) isPrimaryWorkBusyForSite(sid site.ID) bool {
 	if rt.forceContinue.Load() {
 		return false
 	}
-	return rt.primaryWorkReasonForSite(sid) != ""
+	return rt.primaryWorkReasonForSite(sid) == "live"
 }
 
 // primaryWorkReasonForSite returns "live" or "main" when same-site primary work
@@ -414,9 +406,7 @@ func (rt *watchLaterRuntime) primaryWorkReasonForSite(sid site.ID) string {
 	if rt.b.live != nil && rt.b.live.HasActiveRecordingsForSite(sid) {
 		return "live"
 	}
-	if rt.b.dl != nil && rt.b.dl.HasActiveTasksForSite(sid) {
-		return "main"
-	}
+
 	return ""
 }
 
@@ -480,7 +470,7 @@ func (rt *watchLaterRuntime) onSettingsUpdated(prev, updated settings.Settings) 
 		return
 	}
 	if rt.dl != nil {
-		rt.dl.UpdateSettings(watchLaterDownloadSettings(updated.Download))
+		rt.dl.UpdateSettings(updated.Download)
 	}
 	prevDir := effectiveWatchLaterDir(prev)
 	nextDir := effectiveWatchLaterDir(updated)
@@ -868,25 +858,19 @@ func (rt *watchLaterRuntime) computeSchedulerHint(active []WatchLaterTaskEntry) 
 		return ""
 	}
 	if !rt.forceContinue.Load() {
-		var liveSites, mainSites []string
+		var liveSites []string
 		for _, sid := range autoQueuedSites {
 			label := site.DisplayName(string(sid))
 			if label == "" {
 				label = string(sid)
 			}
-			switch rt.primaryWorkReasonForSite(sid) {
-			case "live":
+			if rt.primaryWorkReasonForSite(sid) == "live" {
 				liveSites = append(liveSites, label)
-			case "main":
-				mainSites = append(mainSites, label)
 			}
 		}
 		var parts []string
 		if len(liveSites) > 0 {
 			parts = append(parts, fmt.Sprintf("%s正在录制直播", strings.Join(liveSites, "、")))
-		}
-		if len(mainSites) > 0 {
-			parts = append(parts, fmt.Sprintf("%s主下载队列正在运行", strings.Join(mainSites, "、")))
 		}
 		if len(parts) > 0 {
 			return strings.Join(parts, "，") + "，这些站点的稍后再看自动缓存已让步，结束后自动继续；其他站点照常缓存"

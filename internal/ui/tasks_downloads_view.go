@@ -485,6 +485,19 @@ func (a *App) attentionDownloadTaskCount() int {
 func (a *App) renderTasksDownloadsView(c *ui.Context) {
 	ui.Column(c).Grow(1).FillWidth().ClipX().Children(func() {
 		visibleTasks := a.activeDownloadTasks()
+		if len(a.WatchLater.TasksSnapshot.Active) > 0 {
+			ui.Scroll(c).Label("下载页稍后再看任务").FillWidth().MaxHeight(300).Children(func() {
+				ui.Column(c).FillWidth().Children(func() {
+					ui.Text(c, "稍后再看 · 优先缓存").FontSize(14).FontWeight(600).TextColor(ColorTextMain).Padding(12, 16)
+					if hint := a.WatchLater.TasksSnapshot.SchedulerHint; hint != "" {
+						ui.Text(c, hint).FontSize(12).TextColor(ColorTextMuted)
+					}
+					for _, entry := range a.WatchLater.TasksSnapshot.Active {
+						a.renderWatchLaterActiveTaskCard(c, entry, true)
+					}
+				})
+			})
+		}
 		finished := 0
 		for _, t := range visibleTasks {
 			if t.Status == "completed" || t.Status == "canceled" {
@@ -533,6 +546,9 @@ func (a *App) renderTasksDownloadsView(c *ui.Context) {
 			})
 		}
 
+		if len(visibleTasks) == 0 && len(a.WatchLater.TasksSnapshot.Active) > 0 {
+			return
+		}
 		if len(visibleTasks) == 0 {
 			attentionDL := a.attentionDownloadTaskCount()
 			emptyTitle := "当前没有进行中的下载任务"

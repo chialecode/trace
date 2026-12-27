@@ -495,7 +495,7 @@ func (a *App) renderMultiTagBatchDialogBody(c *ui.Context) {
 
 	ui.Row(c).Label("批量快速预设栏").FillWidth().Gap(6).AlignItems(ui.Center).Wrap().ClipX().Children(func() {
 		ui.Text(c, "快速预设：").FontSize(12).TextColor(ColorTextMuted).SingleLine()
-		for _, item := range subscription.AllTrackingPresets() {
+		for _, item := range subscription.TrackingPresetOptionsForDisplay() {
 			p := item
 			on := matchedPreset == p.ID && (p.ID != subscription.PresetManual || a.MultiTagBatch.Mode == subscription.TagBatchReplace)
 			chip := toggleChipSized(c, p.Name, "批量选择预设："+p.ID, on, 3, 9, 12).Tooltip(p.Description)

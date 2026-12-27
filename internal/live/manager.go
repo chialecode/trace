@@ -276,6 +276,7 @@ type Manager struct {
 	douyinRoomHints    map[string]string
 	douyinPrevLive     map[string]string
 	douyinStoppedRooms map[string]bool
+	xStates            map[string]RoomState
 
 	stopping                   bool
 	stopDeadline               time.Time
@@ -383,6 +384,7 @@ func NewManager(
 		douyinRoomHints:              make(map[string]string),
 		douyinPrevLive:               make(map[string]string),
 		douyinStoppedRooms:           make(map[string]bool),
+		xStates:                      make(map[string]RoomState),
 		finalizeTimeout:              30 * time.Second,
 		finalizeStallTimeout:         defaultFinalizeStallTimeout,
 		exitFinalizeDeferBytes:       defaultExitFinalizeDeferBytes,
@@ -938,7 +940,7 @@ func (m *Manager) ListRooms() []RoomState {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	out := make([]RoomState, 0, len(m.states)+len(m.douyinStates)+len(m.sessions))
+	out := make([]RoomState, 0, len(m.states)+len(m.douyinStates)+len(m.xStates)+len(m.sessions))
 	seenBiliRooms := make(map[int64]bool, len(m.states)+len(m.sessions))
 	for mapKey, st := range m.states {
 		if st.RoomID <= 0 && mapKey > 0 && m.bilibiliSessionLocked(mapKey) != nil {
@@ -965,6 +967,17 @@ func (m *Manager) ListRooms() []RoomState {
 		}
 		out = append(out, hydrated)
 	}
+	seenX := make(map[string]bool, len(m.xStates)+len(m.sessions))
+	for key, st := range m.xStates {
+		for sessionKey, sess := range m.sessions {
+			if sessionKey.site == site.X && sess != nil && sess.stateKey == key {
+				hydrateSessionPreviewFieldsLocked(&st, sess)
+				seenX[key] = true
+				break
+			}
+		}
+		out = append(out, st)
+	}
 	for key, sess := range m.sessions {
 		if sess == nil {
 			continue
@@ -987,6 +1000,14 @@ func (m *Manager) ListRooms() []RoomState {
 			var st RoomState
 			m.populateDouyinStateIdentityLocked(&st, sess)
 			out = append(out, m.hydrateDouyinStateLocked(st))
+		case site.X:
+			if seenX[sess.stateKey] {
+				continue
+			}
+			if st, ok := m.xStates[sess.stateKey]; ok {
+				hydrateSessionPreviewFieldsLocked(&st, sess)
+				out = append(out, st)
+			}
 		}
 	}
 

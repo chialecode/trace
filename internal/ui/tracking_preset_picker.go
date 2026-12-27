@@ -103,7 +103,7 @@ func (s *TrackingPresetPickerState) SelectedRules() subscription.SubRules {
 func renderTrackingPresetPicker(c *ui.Context, st *TrackingPresetPickerState, prefix, title string, compact bool) {
 	st.ensureInit()
 	selectedTags := st.SelectedTags()
-	presets := subscription.AllTrackingPresets()
+	presets := subscription.TrackingPresetOptionsForDisplay()
 
 	padV, padH := float32(10), float32(12)
 	chipPadV, chipPadH := float32(4), float32(10)

@@ -683,6 +683,9 @@ func (a *App) refreshTasks() {
 		return
 	}
 	a.Tasks = tasks
+	if a.CurrentRoute == RouteTasks {
+		a.scheduleWatchLaterTasksRefresh()
+	}
 	a.tasksDirty = false
 	a.tasksRequestedGen = a.tasksDirtyGen
 }

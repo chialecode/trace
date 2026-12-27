@@ -30,11 +30,7 @@ func (b *Backend) ListSubscriptions() ([]subscription.Subscription, error) {
 	if err := b.requireAnyLogin(); err != nil {
 		return nil, err
 	}
-	subs, err := b.subs.List()
-	for i := range subs {
-		b.profiles.decorate(&subs[i])
-	}
-	return subs, err
+	return b.subs.List()
 }
 
 // UpsertSubscription creates or updates a creator subscription.
@@ -42,9 +38,7 @@ func (b *Backend) UpsertSubscription(sub subscription.Subscription) (subscriptio
 	if err := b.requireAnyLogin(); err != nil {
 		return subscription.Subscription{}, err
 	}
-	b.linkMu.Lock()
 	res, err := b.subs.Upsert(sub)
-	b.linkMu.Unlock()
 	if err == nil {
 		// A user page subscribes with only Mid and Face; the stored accounts
 		// then carry that face. Raw input accounts win when given.
@@ -138,36 +132,13 @@ func (b *Backend) MoveSubscriptionAccountToNew(siteID, uid, name, note string, r
 
 // SetSubscriptionLinks validates and updates custom external links attached to subID.
 func (b *Backend) SetSubscriptionLinks(subID string, links []subscription.CustomLink) (subscription.Subscription, error) {
-	return b.editLinks(func() (subscription.Subscription, error) { return b.subs.SetLinks(subID, links) })
-}
-
-// Publish only after releasing the edit lock. Event listeners run synchronously.
-func (b *Backend) changeLinks(edit func() error) error {
 	if err := b.requireAnyLogin(); err != nil {
-		return err
+		return subscription.Subscription{}, err
 	}
-	b.linkMu.Lock()
-	err := edit()
-	b.linkMu.Unlock()
+	res, err := b.subs.SetLinks(subID, links)
 	if err == nil {
 		b.events.Publish(EventSubscriptionChecked, "links_updated")
 	}
-	return err
-}
-
-func (b *Backend) editLinks(save func() (subscription.Subscription, error)) (subscription.Subscription, error) {
-	var res subscription.Subscription
-	err := b.changeLinks(func() error {
-		var err error
-		res, err = save()
-		if err == nil && b.profiles != nil {
-			if syncErr := b.profiles.configure(res, false); syncErr != nil {
-				b.logInfo(syncErr.Error())
-			}
-			b.profiles.decorate(&res)
-		}
-		return err
-	})
 	return res, err
 }
 
@@ -195,7 +166,6 @@ func (b *Backend) SetSubscriptionTags(subID string, tags []string) (subscription
 	}
 	res, err := b.subs.SetSubscriptionTags(subID, tags)
 	if err == nil {
-		b.profiles.decorate(&res)
 		b.events.Publish(EventSubscriptionChecked, "rules_updated")
 	}
 	return res, err
@@ -392,13 +362,7 @@ func (b *Backend) DeleteSubscription(subIDOrMid string) error {
 	if err := b.requireAnyLogin(); err != nil {
 		return err
 	}
-	b.linkMu.Lock()
-	sub, found, _ := b.subs.Lookup(subIDOrMid)
 	err := b.subs.Delete(subIDOrMid)
-	if err == nil && found && b.profiles != nil {
-		_ = b.profiles.configure(subscription.Subscription{ID: sub.ID}, false)
-	}
-	b.linkMu.Unlock()
 	if err == nil {
 		b.pruneAccountAvatars()
 		b.events.Publish(EventSubscriptionChecked, "deleted")
@@ -1074,9 +1038,23 @@ func (b *Backend) subscribedAccountName(siteID site.ID, uid string) string {
 }
 
 func (b *Backend) AppendSubscriptionLink(subID string, link subscription.CustomLink) (subscription.Subscription, error) {
-	return b.editLinks(func() (subscription.Subscription, error) { return b.subs.AppendLink(subID, link) })
+	if err := b.requireAnyLogin(); err != nil {
+		return subscription.Subscription{}, err
+	}
+	res, err := b.subs.AppendLink(subID, link)
+	if err == nil {
+		b.events.Publish(EventSubscriptionChecked, "links_updated")
+	}
+	return res, err
 }
 
 func (b *Backend) ReplaceSubscriptionLinks(subID string, original, next []subscription.CustomLink) (subscription.Subscription, error) {
-	return b.editLinks(func() (subscription.Subscription, error) { return b.subs.ReplaceLinks(subID, original, next) })
+	if err := b.requireAnyLogin(); err != nil {
+		return subscription.Subscription{}, err
+	}
+	res, err := b.subs.ReplaceLinks(subID, original, next)
+	if err == nil {
+		b.events.Publish(EventSubscriptionChecked, "links_updated")
+	}
+	return res, err
 }

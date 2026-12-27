@@ -867,6 +867,12 @@ func (m *Manager) applyQueuedOrder(tasks []Task) {
 }
 
 func (m *Manager) claimNextQueuedLocked() (Task, bool, bool, time.Time) {
+	waiting := false
+	defer func() {
+		if !waiting {
+			m.slots.idle(m)
+		}
+	}()
 	query := `SELECT` + taskSelectColumns + `
 		FROM download_tasks
 		WHERE status = 'queued'`
@@ -935,6 +941,9 @@ func (m *Manager) claimNextQueuedLocked() (Task, bool, bool, time.Time) {
 		}, 4)
 	}
 	for _, c := range candidates {
+		if m.slots.busy(taskSlotKey(c)) {
+			continue
+		}
 		sid := normalizeDownloadSite(c.Site)
 		if m.manualProbeTasks[c.TaskID] {
 			if m.activeProbeSite[sid] != "" {
@@ -997,6 +1006,10 @@ func (m *Manager) claimNextQueuedLocked() (Task, bool, bool, time.Time) {
 	}
 
 	t := eligible[bestIdx]
+	if !m.slots.acquire(m, t) {
+		waiting = true
+		return Task{}, false, false, earliestSkipped
+	}
 	nowStr := now.Format(time.RFC3339)
 	res, err := m.db.Exec(`
 		UPDATE download_tasks
@@ -1004,9 +1017,11 @@ func (m *Manager) claimNextQueuedLocked() (Task, bool, bool, time.Time) {
 		WHERE task_id = ? AND status = 'queued'
 	`, nowStr, t.TaskID)
 	if err != nil {
+		m.slots.release(t)
 		return Task{}, false, false, earliestSkipped
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
+		m.slots.release(t)
 		return Task{}, false, false, earliestSkipped
 	}
 	isManualProbe := m.manualProbeTasks[t.TaskID]

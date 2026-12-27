@@ -84,7 +84,7 @@ func formatWatchLaterTaskMetrics(e service.WatchLaterTaskEntry) string {
 			parts = append(parts, fmt.Sprintf("%s / %s", FormatBytes(e.Bytes), FormatBytes(e.TotalBytes)))
 			parts = append(parts, "等待继续")
 		} else if e.TaskID == "" {
-			parts = append(parts, "等待后台入队缓存")
+			parts = append(parts, "等待调度 · 正在恢复下载任务")
 		} else {
 			parts = append(parts, "排队等待下载")
 		}

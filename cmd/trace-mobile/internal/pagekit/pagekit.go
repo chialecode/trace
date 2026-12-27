@@ -76,7 +76,9 @@ type Host interface {
 	// MediaProxy returns the loopback media proxy for video playback, or nil when disconnected.
 	MediaProxy() *companionclient.MediaProxy
 
-	// ImageCache returns the 128 MiB in-memory LRU byte cache (cleared on disconnect).
+	// ImageCache returns the 128 MiB in-memory LRU byte cache. The app clears it
+	// on background or explicit cleanup, while a transient connection loss keeps
+	// page data visible.
 	ImageCache() *companionclient.MemoryImageCache
 
 	// FetchImage fetches an authenticated image path from the desktop (e.g.

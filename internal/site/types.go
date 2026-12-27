@@ -230,6 +230,19 @@ func XMediaTransport(userAgent string, allowLocalhost bool) MediaTransportSpec {
 	}
 }
 
+// DefaultXLiveHosts lists the public CDN suffixes used by X Broadcast HLS.
+func DefaultXLiveHosts() []string {
+	return []string{"pscp.tv", "periscope.tv"}
+}
+
+// XLiveTransport is the cookieless transport policy for X Broadcast HLS.
+func XLiveTransport(userAgent string, allowLocalhost bool) MediaTransportSpec {
+	if strings.TrimSpace(userAgent) == "" {
+		userAgent = DefaultUserAgent
+	}
+	return MediaTransportSpec{Site: X, AllowedDomains: DefaultXLiveHosts(), UserAgent: userAgent, AllowLocalhost: allowLocalhost}
+}
+
 // IsWeiboLivePhotoInitialURL reports whether rawURL targets the Weibo LivePhoto
 // initial redirector endpoint (https://video.weibo.com/media/play on port 443).
 func IsWeiboLivePhotoInitialURL(rawURL string) bool {

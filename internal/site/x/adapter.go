@@ -13,13 +13,14 @@ import (
 	"trace.invalid/trace/internal/site"
 )
 
-// Compile-time assertions that *Adapter implements all applicable cross-site contracts.
-// Note: X intentionally does NOT implement site.LiveProvider (Broadcasts & Spaces excluded per x.md §15.1 #17).
+// Compile-time assertions for the X cross-site contracts. Spaces remain outside
+// this provider, while video Broadcasts are supported.
 var (
 	_ site.Resolver            = (*Adapter)(nil)
 	_ site.URLMatcher          = (*Adapter)(nil)
 	_ site.DownloadPlanner     = (*Adapter)(nil)
 	_ site.SubscriptionFetcher = (*Adapter)(nil)
+	_ site.LiveProvider        = (*Adapter)(nil)
 )
 
 // Adapter wraps *Client to implement internal/site's cross-site Resolver, URLMatcher,
@@ -29,6 +30,30 @@ type Adapter struct {
 
 	onListPostsMu sync.RWMutex
 	onListPostsFn func([]Post)
+}
+
+// CheckLiveStatus implements site.LiveProvider for a video Broadcast ID.
+func (a *Adapter) CheckLiveStatus(ctx context.Context, uid string, cachedWebRID string) (site.LiveStatus, error) {
+	if a == nil || a.client == nil {
+		return site.LiveStatus{Site: site.X}, &site.Error{Site: site.X, Kind: site.ErrKindAuthRequired, Message: "请先登录 X"}
+	}
+	id := strings.TrimSpace(cachedWebRID)
+	if id == "" {
+		id = strings.TrimSpace(uid)
+	}
+	return a.client.CheckBroadcastStatus(ctx, id)
+}
+
+// SelectLiveStream implements site.LiveProvider for a video Broadcast ID.
+func (a *Adapter) SelectLiveStream(ctx context.Context, uid string, roomOrWebRID string, codecOrder []string) (site.LiveStreamPlan, error) {
+	if a == nil || a.client == nil {
+		return site.LiveStreamPlan{Site: site.X}, &site.Error{Site: site.X, Kind: site.ErrKindAuthRequired, Message: "请先登录 X"}
+	}
+	id := strings.TrimSpace(roomOrWebRID)
+	if id == "" {
+		id = strings.TrimSpace(uid)
+	}
+	return a.client.SelectBroadcastStream(ctx, id, codecOrder)
 }
 
 // NewAdapter constructs a cross-site Adapter backed by client.

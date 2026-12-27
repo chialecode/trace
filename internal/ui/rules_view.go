@@ -101,7 +101,7 @@ func (a *App) toggleSubscriptionTag(sub *subscription.Subscription, tagID string
 // without verbose explanatory subtitles (DEC-038 ⑤, DEC-070, DEC-080, DEC-100).
 func (a *App) renderCacheRulesSettings(c *ui.Context) {
 	tags := a.backend.ListCapabilityTags()
-	presets := subscription.AllTrackingPresets()
+	presets := subscription.TrackingPresetOptionsForDisplay()
 	totalSubs := len(a.Subscriptions)
 	ui.Column(c).FillWidth().Gap(0).ClipX().Children(func() {
 		ui.Row(c).
@@ -316,7 +316,7 @@ func (a *App) renderSubscriptionTagChipsBar(c *ui.Context, sub *subscription.Sub
 // Subscription Detail: one-click preset switch (exact 7-tag replacement),
 // expandable 7 atomic tags, clear all tags, and jump to Settings → 缓存标签.
 func (a *App) renderSubscriptionRuleButton(c *ui.Context, sub *subscription.Subscription, activeTags []string, presetID string, expanded bool) {
-	presets := subscription.AllTrackingPresets()
+	presets := subscription.TrackingPresetOptionsForDisplay()
 	hasAny := len(activeTags) > 0
 	buttonText := "追踪：" + subscription.TrackingPresetName(presetID)
 	open := a.SubRuleMenuOpen

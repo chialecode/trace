@@ -54,7 +54,7 @@ const (
 	// companion evaluation from CacheStandardVersion (item.json stays v1).
 	WeiboNoWMStatePending = "pending"
 	WeiboNoWMStateChecked = "checked"
-	// WeiboCacheStandardVersion = 7 covers v3 (/oslarge/ companions + legacy link
+	// WeiboCacheStandardVersion = 8 covers v3 (/oslarge/ companions + legacy link
 	// cleanup), v4 (DEC-094 editHistory backfill, EditCount sync, structured
 	// Links/Origin.Links, uniform stamping), v5 (top-stream-only video mirror
 	// contract, HDR/FPS/bitrate/component video selection, full-res static/card
@@ -64,7 +64,7 @@ const (
 	// video cover quality backfill, LegacyFallback /tv/api/component probing,
 	// probed MP4 FPS/bitrate/codec & HDR/DynamicRange persistence with anti-loop
 	// checked ceilings).
-	WeiboCacheStandardVersion = 7
+	WeiboCacheStandardVersion = 8
 	// XCacheStandardVersion = 6 builds on v3 (DEC-093 CardKindArticle -> ItemArticle,
 	// DEC-091 metadata backfill, note_tweet expansion, SelfThreadID threads) and v4
 	// (Issue #215 mirror-safe top-variant MP4s, bitrate-less resolution sort, real

@@ -1,6 +1,6 @@
 # 技术设计：直播
 
-开播状态、手动与自动录制、录像条目（FR-LIVE-001、FR-LIVE-002、FR-LIVE-004，DEC-027）；抖音直播见第 5 节（FR-DY-008、FR-DY-009，DEC-043，语音直播 DEC-113）；微博（第 6 节，DEC-065）与 X（第 7 节，DEC-066）均暂不支持开播巡检与录制。第 1～4 节写的是哔哩哔哩，录制器的输入、换段、收尾与恢复与抖音共用。协议见[协议资料 §20](../research/bilibili.md#live)，录制路线的选型见[订阅、弹幕与直播选型 §3](../research/2026-11-07-subscriptions-live.md#recording)，订阅规则见[订阅设计](subscriptions.md)。
+开播状态、手动与自动录制、录像条目（FR-LIVE-001、FR-LIVE-002、FR-LIVE-004，DEC-027）；抖音直播见第 5 节（FR-DY-008、FR-DY-009，DEC-043，语音直播 DEC-113）；微博（第 6 节，DEC-065）不支持直播录制，X Broadcasts 见第 7 节，Spaces 仍不支持。第 1～4 节写的是哔哩哔哩，录制器的输入、换段、收尾与恢复与抖音共用。协议见[协议资料 §20](../research/bilibili.md#live)，录制路线的选型见[订阅、弹幕与直播选型 §3](../research/2026-11-07-subscriptions-live.md#recording)，订阅规则见[订阅设计](subscriptions.md)。
 
 <a id="status"></a>
 ## 1. 开播状态
@@ -88,9 +88,9 @@
 - **明确拒绝与文案**：对任意 `weibo:*` 账号键或微博直播间调用开播查询、开始录制或停止录制，一律拒绝（不回落到哔哩哔哩）并返回 `live.WeiboLiveUnsupportedMessage`（“微博直播暂不支持录制”）。订阅标签包含 `auto_record` 时对微博仍保持零直播请求：订阅详情“账号”行不显示开播状态与录制按钮，订阅 › “检查计划”仅在顶部规则摘要统一说明微博与 X 暂不支持直播录制，不在每个微博账号卡片下重复渲染逐行提示（[DEC-100](../decisions.md#dec-100)）。解析微博直播链接或浏览微博内嵌直播卡片时提示“微博直播暂不支持录制，可以在浏览器中打开”（0 请求），`OpenLiveInBrowser` 直接打开微博直播网页。
 
 <a id="x"></a>
-## 7. X（暂不支持开播巡检与录制，DEC-066）
+## 7. X Broadcasts（DEC-066）
 
-X 视频直播（Broadcasts）与 Spaces 语音暂不纳入开播巡检与录制（Q-024 第 5 条，FR-X-010）：
+X Broadcasts 支持显式手动录制，Spaces 语音仍不纳入录制与开播巡检（Q-024 第 5 条，FR-X-010）：
 
-- **零请求排除**：`internal/live`、`internal/subscription` 与 `internal/service` 明确将 `site.X` 排除在开播轮询、批量与缓存状态查询（`LiveStatuses` / `StatusByAccountKeys` / `CachedAccountState`）、检查更新后的开播查询、自动录制账号筛选（`ListAutoRecordAccounts`）、实时预览以及 `LiveCheckEvery`（返回 0）之外，不对 X 发出任何直播相关请求。
-- **明确拒绝与文案**：对任意 `x:*` 账号键调用开播查询、开始录制、停止录制或实时预览，一律拒绝（不回落到哔哩哔哩）并返回 `live.XLiveUnsupportedMessage`（“X 直播与 Spaces 暂不支持录制”）。订阅标签包含 `auto_record` 时对 X 仍保持零直播请求：订阅详情“账号”行不显示开播状态与录制按钮，订阅 › “检查计划”仅在顶部规则摘要统一说明微博与 X 暂不支持直播录制，不在每个 X 账号卡片下重复渲染逐行提示（[DEC-100](../decisions.md#dec-100)）。解析 X 直播/Spaces 链接或浏览帖内直播/Spaces 卡片时提示“X 直播与 Spaces 暂不支持录制，可以在浏览器中打开”（0 请求），`OpenLiveInBrowser` 直接打开对应 X 网页。
+- **零请求排除**：`internal/live`、`internal/subscription` 与 `internal/service` 仍将 `site.X` 排除在账号开播轮询、批量账号状态查询、检查更新后的开播查询、自动录制账号筛选以及 `LiveCheckEvery`（返回 0）之外。显式 `x:live:<broadcast_id>` 入口按用户操作请求 Broadcast 元数据与 HLS 地址。
+- **明确入口与限制**：`StartRecordingByKey`、`StopRecordingByKey` 和实时预览接受 `x:live:<broadcast_id>`。Spaces、账号自动录制和普通 X 账号键仍返回 `live.XLiveUnsupportedMessage`。解析 X 直播/Spaces 链接或浏览帖内卡片仍提示在浏览器中打开，解析阶段不发请求。

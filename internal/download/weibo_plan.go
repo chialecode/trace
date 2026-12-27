@@ -3057,6 +3057,41 @@ func (m *Manager) materializeWeiboEditHistory(
 		})
 	}
 
+	// Keep revisions and historical images that disappeared from the upstream
+	// history window. Freshly parsed text takes precedence for matching versions.
+	for _, mf := range previous.Media {
+		if mf.Role != "edit_image" || hasMediaPath(mf.Path) || !mediaIsValid(previous, mf.Path) {
+			continue
+		}
+		if hasProtectedLocal {
+			stem := trimKnownImageExt(filepath.ToSlash(mf.Path))
+			if copied, err := copyLocalMediaToStageAs(previous, mf.Path, stem, "edit_image", workDir); err == nil && copied != nil {
+				appendUniqueMedia(*copied)
+			}
+		} else {
+			appendUniqueMedia(mf)
+		}
+	}
+	for _, old := range previous.EditHistory {
+		found := false
+		for _, fresh := range out {
+			if old.Version == fresh.Version {
+				found = true
+				break
+			}
+		}
+		if found {
+			continue
+		}
+		kept := old
+		kept.MediaPaths = nil
+		for _, rel := range old.MediaPaths {
+			if hasMediaPath(rel) {
+				kept.MediaPaths = append(kept.MediaPaths, rel)
+			}
+		}
+		out = append(out, kept)
+	}
 	return library.SanitizeItemEditHistory(out), nil
 }
 

@@ -43,14 +43,11 @@ func TestXExcludedFromAutoPollBatchStatusAndRecording(t *testing.T) {
 	dyProvider := &spyLiveProvider{siteID: site.Douyin}
 	xProvider := &spyLiveProvider{siteID: site.X}
 	mgr.RegisterSiteProvider(dyProvider)
-	// RegisterSiteProvider must ignore site.X; also verify direct map insertion still produces 0 calls.
+	// X providers are registered for explicit Broadcast recording. Background status polling still excludes X.
 	mgr.RegisterSiteProvider(xProvider)
-	if _, registered := mgr.getSiteProvider(site.X); registered {
-		t.Fatalf("RegisterSiteProvider unexpectedly registered an X LiveProvider")
+	if _, registered := mgr.getSiteProvider(site.X); !registered {
+		t.Fatalf("RegisterSiteProvider did not register an X LiveProvider")
 	}
-	mgr.mu.Lock()
-	mgr.siteProviders[site.X] = xProvider
-	mgr.mu.Unlock()
 
 	if mgr.hasSiteAuth(site.X) {
 		t.Fatalf("hasSiteAuth(x) must always be false in internal/live")
@@ -220,7 +217,6 @@ func TestXExcludedFromAutoPollBatchStatusAndRecording(t *testing.T) {
 	for _, key := range []string{
 		"x:" + xUID1,
 		"x:user:" + xUID1,
-		"x:live:1SynthBroadcastID",
 		"x:space:1SynthSpaceID",
 		"X:" + xUID1,
 	} {
@@ -229,8 +225,11 @@ func TestXExcludedFromAutoPollBatchStatusAndRecording(t *testing.T) {
 		_, err = mgr.StopRecordingByKey(key)
 		assertXRejected("StopRecordingByKey("+key+")", err)
 	}
+	if _, err = mgr.StartRecordingByKey(ctx, "x:live:1SynthBroadcastID"); err == nil {
+		t.Fatal("StartRecordingByKey(x:live:...) unexpectedly succeeded with an offline synthetic stream")
+	}
 
-	if biliCalls.Load() != biliBefore || dyProvider.totalCalls() != dyBefore || xProvider.totalCalls() != 0 {
+	if biliCalls.Load() != biliBefore || dyProvider.totalCalls() != dyBefore || xProvider.totalCalls() != 1 {
 		t.Fatalf("X live calls leaked network requests: bili=%d->%d dy=%d->%d x=%d",
 			biliBefore, biliCalls.Load(), dyBefore, dyProvider.totalCalls(), xProvider.totalCalls())
 	}

@@ -26,11 +26,14 @@ const (
 // Each concrete preset specifies an exact 7-tag set (with TagAutoRecord included in
 // PresetFullArchive); any other combination classifies as PresetCustom.
 const (
-	PresetFullArchive = "full_archive"
-	PresetFollowCache = "follow_cache"
-	PresetCheckOnly   = "check_only"
-	PresetManual      = "manual"
-	PresetCustom      = "custom"
+	PresetFullArchive  = "full_archive"
+	PresetWorksArchive = "works_archive"
+	PresetLiveOnly     = "live_only"
+	PresetRecordOnly   = "record_only"
+	PresetFollowCache  = "follow_cache"
+	PresetCheckOnly    = "check_only"
+	PresetManual       = "manual"
+	PresetCustom       = "custom"
 )
 
 // TrackingPreset describes a named intent-based combination of all 7 atomic capability tags.
@@ -213,7 +216,7 @@ var trackingPresetCatalog = []TrackingPreset{
 	{
 		ID:          PresetFullArchive,
 		Name:        "完整存档",
-		Description: "定时检查新内容，自动缓存全部类型、定期补齐历史作品并自动录制开播（B 站 / 抖音）",
+		Description: "定时检查新内容，自动缓存全部类型、定期补齐历史作品并自动录制开播（支持的站点）",
 		Tags: []string{
 			TagScheduledCheck,
 			TagCacheVideo,
@@ -225,29 +228,20 @@ var trackingPresetCatalog = []TrackingPreset{
 		},
 	},
 	{
-		ID:          PresetFollowCache,
-		Name:        "追更并保存",
-		Description: "定时检查新内容，自动缓存新发布的视频与图文",
-		Tags: []string{
-			TagScheduledCheck,
-			TagCacheVideo,
-			TagCacheDraw,
-		},
+		ID:          PresetWorksArchive,
+		Name:        "作品存档",
+		Description: "自动缓存全部作品类型并补齐历史作品",
+		Tags:        []string{TagScheduledCheck, TagCacheVideo, TagCacheDraw, TagCacheWord, TagCacheForward, TagFullCache},
 	},
-	{
-		ID:          PresetCheckOnly,
-		Name:        "只看新动态",
-		Description: "仅定时检查新动态与开播状态，不自动缓存与录制",
-		Tags: []string{
-			TagScheduledCheck,
-		},
-	},
-	{
-		ID:          PresetManual,
-		Name:        "仅手动",
-		Description: "关闭定时检查、自动缓存与开播录制，需要时手动操作",
-		Tags:        []string{},
-	},
+	{ID: PresetLiveOnly, Name: "直播录制", Description: "检查开播并自动录制", Tags: []string{TagAutoRecord}},
+	{ID: PresetRecordOnly, Name: "仅记录", Description: "记录订阅与作品更新，需要时手动缓存", Tags: []string{TagScheduledCheck}},
+}
+
+// Historical IDs remain readable without changing saved subscription tags.
+var legacyTrackingPresets = []TrackingPreset{
+	{ID: PresetFollowCache, Name: "追更并保存", Tags: []string{TagScheduledCheck, TagCacheVideo, TagCacheDraw}},
+	{ID: PresetCheckOnly, Name: "只看新动态", Tags: []string{TagScheduledCheck}},
+	{ID: PresetManual, Name: "仅手动", Tags: []string{}},
 }
 
 // AllTrackingPresets returns all concrete tracking presets in display order.
@@ -260,10 +254,25 @@ func AllTrackingPresets() []TrackingPreset {
 	return out
 }
 
+// TrackingPresetOptionsForDisplay includes the four current presets followed
+// by readable legacy options so existing subscriptions remain editable without
+// changing their stored tags. New subscriptions still default to the current
+// catalog.
+func TrackingPresetOptionsForDisplay() []TrackingPreset {
+	out := AllTrackingPresets()
+	for _, p := range legacyTrackingPresets {
+		if p.ID == PresetManual || p.ID == PresetFollowCache || p.ID == PresetCheckOnly {
+			p.Tags = slices.Clone(p.Tags)
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
 // TrackingPresetByID looks up one of the 4 concrete tracking presets by ID.
 func TrackingPresetByID(id string) (TrackingPreset, bool) {
 	trimmed := strings.TrimSpace(id)
-	for _, p := range trackingPresetCatalog {
+	for _, p := range append(AllTrackingPresets(), legacyTrackingPresets...) {
 		if p.ID == trimmed {
 			p.Tags = slices.Clone(p.Tags)
 			return p, true
@@ -305,6 +314,9 @@ func PresetSubRules(presetID string) (SubRules, error) {
 // by exact 7-tag match, or PresetCustom for any other combination.
 func MatchTrackingPreset(tags []string) string {
 	norm := NormalizeTags(tags)
+	if len(norm) == 0 {
+		return PresetManual
+	}
 	for _, p := range trackingPresetCatalog {
 		if slices.Equal(norm, p.Tags) {
 			return p.ID
@@ -316,6 +328,9 @@ func MatchTrackingPreset(tags []string) string {
 // TrackingModeLabel returns a concise human-readable label for a tag set,
 // such as "完整存档", "追更并保存", "只看新动态", "仅手动", or "自定义".
 func TrackingModeLabel(tags []string) string {
+	if len(NormalizeTags(tags)) == 0 {
+		return TrackingPresetName(PresetManual)
+	}
 	return TrackingPresetName(MatchTrackingPreset(tags))
 }
 

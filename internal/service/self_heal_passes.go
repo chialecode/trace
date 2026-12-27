@@ -22,6 +22,7 @@ import (
 // read/save coalescing, and cancel-safe marker persistence.
 func defaultStockMetadataHealPasses() []stockMetadataHealPass {
 	return []stockMetadataHealPass{
+		&weiboTextRepairPass{},
 		&mediaIDOfflineBackfillPass{},
 		&biliVideoTextHistoryBackfillPass{},
 		&stockQualityRecheckSeedPass{},

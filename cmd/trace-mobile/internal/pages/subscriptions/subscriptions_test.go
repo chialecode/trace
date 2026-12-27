@@ -281,7 +281,6 @@ func sampleSubscriptionsFixture() ([]companionapi.SubscriptionDTO, []companionap
 			Tags:        []string{"scheduled_check", "cache_video", "cache_draw", "auto_record"},
 			TagLabels:   []string{"定时检查", "自动缓存视频", "自动缓存图文", "开播录制"},
 			CanAddLink:  true,
-			Profiles:    []companionapi.CustomLinkDTO{{Label: "Instagram", URL: "https://instagram.com/sample"}, {Label: "Facebook", URL: "https://facebook.com/sample"}, {Label: "YouTube", URL: "https://youtube.com/@sample"}},
 			Links: []companionapi.CustomLinkDTO{
 				{Label: "个人主页", URL: "https://example.com/creator"},
 			},
@@ -682,14 +681,6 @@ func TestSubscriptionsAllSegmentsDetailControlsAndErrors(t *testing.T) {
 	host.mu.Unlock()
 	if len(gotURLs) != 1 || gotURLs[0] != "https://example.com/creator" {
 		t.Fatalf("expected OpenExternal(https://example.com/creator), got %v", gotURLs)
-	}
-
-	testutil.NoError(t, tt.Click("打开社交主页：Instagram · instagram.com/sample"))
-	host.mu.Lock()
-	last := host.openedURLs[len(host.openedURLs)-1]
-	host.mu.Unlock()
-	if last != "https://instagram.com/sample" {
-		t.Fatal(last)
 	}
 
 	// Tap "⋯" -> "检查更新" calls POST /api/v1/checks with subIds:[sub-1].

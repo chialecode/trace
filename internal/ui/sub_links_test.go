@@ -41,9 +41,6 @@ func TestSubscriptionCustomLinksAddEditRemoveClickIMEAndNarrowLayout(t *testing.
 		t.Fatal("empty subscription must not render 订阅自定义链接栏")
 	}
 
-	if _, ok := tt.Find("添加自定义链接"); !ok {
-		t.Fatal("missing add profile button")
-	}
 	// 2. Open custom links dialog from "订阅管理菜单" -> "自定义链接".
 	chooseMenuItem(t, tt, "订阅管理菜单", "自定义链接")
 	tt.Frame()
@@ -188,24 +185,6 @@ func TestSubscriptionCustomLinksAddEditRemoveClickIMEAndNarrowLayout(t *testing.
 	tt.Frame()
 	if _, ok := tt.Find("订阅自定义链接栏"); ok {
 		t.Fatal("expected 订阅自定义链接栏 hidden after removing all custom links")
-	}
-	testutil.NoError(t, rawBackend.AddSubscriptionLink(sub.ID, "https://www.instagram.com/sample/?ref=demo"))
-	app.RefreshData()
-	narrow.Frame()
-	testutil.NoError(t, narrow.Click("打开社交主页：Instagram · instagram.com/sample"))
-	if got := desk.Actions(); got[len(got)-1].Target != "https://instagram.com/sample" {
-		t.Fatal(got)
-	}
-	before, err := rawBackend.ListSubscriptions()
-	testutil.NoError(t, err)
-	stale := before[0]
-	testutil.NoError(t, rawBackend.AddSubscriptionLink(sub.ID, "https://facebook.com/another"))
-	stale.Note = "new note"
-	testutil.NoError(t, app.saveSubscriptionMetadata(stale))
-	after, err := rawBackend.ListSubscriptions()
-	testutil.NoError(t, err)
-	if len(after[0].Links) != 2 || len(after[0].Profiles) != 2 || after[0].Note != stale.Note {
-		t.Fatalf("stale edit changed links: %+v", after[0])
 	}
 }
 

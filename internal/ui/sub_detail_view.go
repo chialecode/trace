@@ -9,7 +9,6 @@ import (
 	"trace.invalid/trace/internal/library"
 	"trace.invalid/trace/internal/site"
 	"trace.invalid/trace/internal/site/bilibili"
-	"trace.invalid/trace/internal/social"
 	"trace.invalid/trace/internal/subscription"
 	"trace.invalid/trace/internal/uistate"
 	"github.com/egoist/mygo/ui"
@@ -385,17 +384,6 @@ func (a *App) renderSubscriptionDetailView(c *ui.Context, sub *subscription.Subs
 	})
 }
 
-// Metadata edits may race with a phone adding a link. The manager preserves
-// the latest links under its own lock when the input omits them.
-func (a *App) saveSubscriptionMetadata(sub subscription.Subscription) error {
-	sub.Links = nil
-	sub.Profiles = nil
-	sub.ProfileStatus = ""
-	sub.HasProfileSource = false
-	_, err := a.backend.UpsertSubscription(sub)
-	return err
-}
-
 // renderSubscriptionDetailHeader draws the subscription card, its manage
 // forms and the tabs.
 func (a *App) renderSubscriptionDetailHeader(c *ui.Context, sub *subscription.Subscription) {
@@ -459,7 +447,6 @@ func (a *App) renderSubscriptionDetailHeader(c *ui.Context, sub *subscription.Su
 			})
 
 			if len(sub.Links) > 0 {
-				a.renderSocialProfiles(c, sub)
 				a.renderSubscriptionCustomLinksRow(c, sub)
 			}
 			a.renderSubscriptionTagChipsBar(c, sub)
@@ -563,49 +550,6 @@ func (a *App) openSubscriptionCustomLink(rawURL string) {
 	if err := a.backend.OpenExternalLink(rawURL); err != nil {
 		a.showError(err)
 	}
-}
-
-var profileIcons = social.Icons(ui.MustParseSVG)
-
-func (a *App) renderSocialProfiles(c *ui.Context, sub *subscription.Subscription) {
-	if !sub.HasProfileSource && len(sub.Profiles) == 0 {
-		return
-	}
-	ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).ClipX().Children(func() {
-		if len(sub.Profiles) > 0 {
-			ui.ScrollHorizontal(c).Height(38).Grow(1).Basis(0).Children(func() {
-				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-					for _, link := range sub.Profiles {
-						icon := profileIcons[link.Label]
-						if icon == nil {
-							continue
-						}
-						label := link.Label + " · " + subscription.DeriveCustomLinkLabel(link.URL)
-						btn := ui.ButtonBase(c.Key(link.URL)).Label("打开社交主页："+label).Tooltip(label).Size(34, 34).Radius(17).Center().Shrink(0)
-						if btn.Hovered() {
-							btn.Background(ColorHover)
-						}
-						btn.Children(func() { ui.Image(c, icon).Size(23, 23) })
-						if btn.Clicked() {
-							a.openSubscriptionCustomLink(link.URL)
-						}
-					}
-				})
-			})
-		}
-		if sub.HasProfileSource {
-			if sub.ProfileStatus != "" {
-				ui.Text(c, sub.ProfileStatus).FontSize(12).TextColor(ColorTextMuted).Shrink(1).SingleLine()
-			}
-			if OutlinePillButton(c, "同步主页", "同步社交主页").Clicked() {
-				if err := a.backend.RefreshSubscriptionLinks(sub.ID); err != nil {
-					a.showError(err)
-				} else {
-					a.RefreshData()
-				}
-			}
-		}
-	})
 }
 
 func (a *App) renderSubscriptionCustomLinksRow(c *ui.Context, sub *subscription.Subscription) {
@@ -1405,4 +1349,11 @@ func (a *App) renderSubscriptionAccountsTab(c *ui.Context, sub *subscription.Sub
 					})
 			}
 		})
+}
+
+// Omit links to preserve edits made by a phone since this view was loaded.
+func (a *App) saveSubscriptionMetadata(sub subscription.Subscription) error {
+	sub.Links = nil
+	_, err := a.backend.UpsertSubscription(sub)
+	return err
 }

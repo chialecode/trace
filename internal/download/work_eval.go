@@ -652,11 +652,17 @@ func EvaluateWorkPlan(local library.ItemMetadata, plan WorkDownloadPlan, opts Wo
 	// Substantive text edit check (respecting Weibo LongText expansion, X Article upgrade & monotonic truncation guard).
 	// Basic site.DownloadPlan callers leave Desc empty and only supply a display Title; compare body text
 	// only when plan.Desc is present, remote edit metadata advanced, or caller requested full manifest evaluation.
+	entityTextRepair := false
 	longTextExpansion := false
 	if reasonKind == "" && !isXArticleUpgrade {
 		localRootRaw := extractLocalRootText(local)
 		localTxt := normalizeCompareText(localRootRaw)
 		remoteTxt := normalizeCompareText(extractPlanFocalText(plan, rawID))
+		if plan.Site == site.Weibo && !opts.RemoteTextTruncated && plan.EditCount == local.EditCount && (plan.EditTs == 0 || local.EditTs == 0 || plan.EditTs == local.EditTs) {
+			corrected := library.RepairEntityText(localTxt, remoteTxt)
+			entityTextRepair = corrected != localTxt
+			localTxt = corrected
+		}
 		editCountIncreased := plan.EditCount > 0 && plan.EditCount > local.EditCount
 		editAdvanced := editCountIncreased || (plan.EditTs > 0 && local.EditTs > 0 && plan.EditTs > local.EditTs)
 		if plan.Site == site.Weibo && local.EditCount > 0 && plan.EditCount > local.EditCount &&
@@ -816,10 +822,13 @@ func EvaluateWorkPlan(local library.ItemMetadata, plan WorkDownloadPlan, opts Wo
 	if isXThreadAppend || (plan.Site == site.X && len(plan.Thread) > len(local.Thread)) {
 		addSafeWork("x_thread_append")
 	}
+	if entityTextRepair {
+		addSafeWork("weibo_text_repair")
+	}
 	if longTextExpansion {
 		addSafeWork("long_text_expansion")
 	}
-	if plan.Site == site.Weibo && plan.EditCount > 0 && len(local.EditHistory) == 0 && local.CacheStandardVersion < library.WeiboCacheStandardVersion {
+	if plan.Site == site.Weibo && plan.EditCount > 0 && local.CacheStandardVersion < library.WeiboCacheStandardVersion {
 		addSafeWork("weibo_edit_history")
 	}
 	if plan.Site == site.Weibo && weiboHasAnyLocalPlaceholderGIF(local) {

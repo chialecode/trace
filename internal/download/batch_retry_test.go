@@ -19,6 +19,8 @@ func TestIsRetryableTaskMatrix(t *testing.T) {
 		{name: "failed_network", task: Task{Status: "failed", ErrorKind: "network"}, wantAttention: true, wantBatch: true},
 		{name: "failed_degraded", task: Task{Status: "failed", ErrorKind: "degraded"}, wantAttention: true, wantBatch: false},
 		{name: "failed_conflict", task: Task{Status: "failed", ErrorKind: "conflict"}, wantAttention: true, wantBatch: false},
+		{name: "failed_dash_mismatch", task: Task{Status: "failed", ErrorKind: "schema_changed", ErrorMessage: "DASH 音视频源流时长不一致"}, wantAttention: true, wantBatch: false},
+		{name: "failed_unowned_file", task: Task{Status: "failed", ErrorKind: "storage", ErrorMessage: "目标文件已存在且未由本任务登记"}, wantAttention: true, wantBatch: false},
 		{name: "partial", task: Task{Status: "partial"}, wantAttention: true, wantBatch: true},
 		{name: "paused_network", task: Task{Status: "paused", PauseReason: "network"}, wantAttention: true, wantBatch: true},
 		{name: "paused_app_closed", task: Task{Status: "paused", PauseReason: "app_closed"}, wantAttention: true, wantBatch: true},

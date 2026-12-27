@@ -71,6 +71,14 @@ func (b *Backend) reconcileLegacyInlineURLConflicts() {
 		switch rec.ReasonKind {
 		case ConflictReasonText:
 			cleanedMeta, hadLegacy = cleanLegacyTextInItem(localMeta, nil)
+			if strings.EqualFold(rec.Site, "weibo") && rec.StageDirName != "" {
+				manifest, stageErr := download.ReadConflictStageManifest(localMeta.ItemDir, rec.StageDirName)
+				if stageErr == nil && manifest.RemoteFingerprint == rec.RemoteFingerprint && manifest.ItemKey == rec.ItemKey {
+					var fixed bool
+					cleanedMeta, fixed = library.RepairWeiboText(cleanedMeta, manifest.Meta)
+					hadLegacy = hadLegacy || fixed
+				}
+			}
 		case ConflictReasonMedia:
 			if strings.EqualFold(strings.TrimSpace(rec.Site), "bilibili") && strings.EqualFold(strings.TrimSpace(rec.Kind), "dynamic") {
 				if deduped, changed := library.DedupeVideoRefs(localMeta.Videos); changed {

@@ -988,30 +988,10 @@ func TestV2LoopbackClientAndProxyEndToEnd(t *testing.T) {
 		}
 		waitForEvent(companionapi.EventSubsChanged)
 	}
-	// Mobile appends one link at a time. It cannot replace a concurrent desktop edit.
-	for _, address := range []string{"https://instagram.com/sample", "https://linktr.ee/sample"} {
-		var detail companionapi.SubscriptionDetailResponse
-		if err := cli.DoJSON(ctx, "POST", companionapi.SubscriptionLinksPath(sub.ID), companionapi.SubscriptionLinkRequest{URL: address}, &detail); err != nil {
-			t.Fatal(err)
-		}
-		if !detail.Subscription.CanAddLink || len(detail.Subscription.Profiles) != 1 || detail.Subscription.Profiles[0].Label != "Instagram" {
-			t.Fatal(detail.Subscription)
-		}
-		waitForEvent(companionapi.EventSubsChanged)
-	}
 	var duplicate companionapi.SubscriptionDetailResponse
 	if err := cli.DoJSON(ctx, "POST", companionapi.SubscriptionLinksPath(sub.ID), companionapi.CustomLinkDTO{URL: "https://example.org/a", Label: "另一名称"}, &duplicate); !errors.As(err, &ce) || ce.Code != companionapi.CodeConflict {
 		t.Fatalf("duplicate link error: %v", err)
 	}
-	var refreshed companionapi.SubscriptionDetailResponse
-	if err := cli.DoJSON(ctx, "POST", companionapi.SubscriptionLinksPath(sub.ID), companionapi.SubscriptionLinkRequest{Refresh: true}, &refreshed); err != nil {
-		t.Fatal(err)
-	}
-	if len(refreshed.Subscription.Links) != 4 || !refreshed.Subscription.HasProfileSource {
-		t.Fatalf("refresh lost source: %+v", refreshed)
-	}
-	waitForEvent(companionapi.EventSubsChanged)
-
 	// 3. Subscription tags update + WS subs:changed (DEC-100: full_archive includes auto_record by default;
 	// explicit AutoRecord override stays backward-compatible for legacy mobile clients).
 	subDet, err := cli.UpdateSubscriptionTags(ctx, sub.ID, companionapi.UpdateSubscriptionTagsRequest{
@@ -1025,7 +1005,7 @@ func TestV2LoopbackClientAndProxyEndToEnd(t *testing.T) {
 	}
 	waitForEvent(companionapi.EventSubsChanged)
 
-	// Legacy client explicit AutoRecord=false override on full_archive produces 6 tags (custom).
+	// Legacy client explicit AutoRecord=false override on full_archive produces the works_archive preset.
 	autoRecOff := false
 	subLegacy, err := cli.UpdateSubscriptionTags(ctx, sub.ID, companionapi.UpdateSubscriptionTagsRequest{
 		Preset:     companionapi.PresetFullArchive,
@@ -1034,7 +1014,7 @@ func TestV2LoopbackClientAndProxyEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatalf("UpdateSubscriptionTags(legacy autoRecord=false): %v", err)
 	}
-	if subLegacy.Subscription.PresetID != companionapi.PresetCustom || slices.Contains(subLegacy.Subscription.Tags, companionapi.TagAutoRecord) || len(subLegacy.Subscription.Tags) != 6 {
+	if subLegacy.Subscription.PresetID != subscription.PresetWorksArchive || slices.Contains(subLegacy.Subscription.Tags, companionapi.TagAutoRecord) || len(subLegacy.Subscription.Tags) != 6 {
 		t.Fatalf("unexpected legacy autoRecord=false override result: %+v", subLegacy.Subscription)
 	}
 	waitForEvent(companionapi.EventSubsChanged)

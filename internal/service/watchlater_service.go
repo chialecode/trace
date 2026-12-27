@@ -313,7 +313,7 @@ func buildWatchLaterItemOnlyTaskEntry(it WatchLaterItemDTO, status string) Watch
 		canonicalURL = watchLaterFallbackURL(it.Site, it.Kind, it.RawID)
 	}
 	errMsg := ""
-	if status == "failed" || status == "partial" {
+	if status == "queued" || status == "failed" || status == "partial" {
 		errMsg = sanitizeWatchLaterError(it.LastError)
 	}
 	var bytes int64

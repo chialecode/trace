@@ -93,8 +93,6 @@ type Backend struct {
 	live                        *live.Manager
 	desktop                     Desktop
 	events                      *eventBus
-	profiles                    *profileStore
-	linkMu                      sync.Mutex
 	bgCtx                       context.Context
 	bgCancel                    context.CancelFunc
 	renewalWake                 chan struct{}
@@ -642,6 +640,7 @@ func NewBackend(opts Options) (*Backend, error) {
 		evBus.PublishSite(EventLiveUpdated, stSite, fmt.Sprintf("room:%s:%d", roomLabel, st.LiveStatus))
 	})
 	liveMgr.RegisterSiteProvider(dyAdapter)
+	liveMgr.RegisterSiteProvider(xAdapter)
 	liveMgr.SetSiteBackoffChecker(func(siteID site.ID) (bool, time.Time) {
 		return subMgr.IsSiteLiveInBackoff(string(siteID))
 	})
@@ -897,9 +896,6 @@ func NewBackend(opts Options) (*Backend, error) {
 	build := appdirs.BuildInfo()
 	b.logInfo(fmt.Sprintf("backend initialized: app=%s version=%s commit=%s built=%s mode=%s channel=%s", loc.AppName, build.Version, firstNonEmpty(build.Commit, "-"), firstNonEmpty(build.BuildTime, "-"), loc.Mode, loc.Channel))
 
-	if opts.Profile != ProfileRemote {
-		b.profiles = openProfileStore(loc.DataDir)
-	}
 	swapRecoveryReady := make(chan struct{})
 	if !opts.DisableBgWorkers {
 		// Pause leftover tasks in SQLite (<1ms) and gate ONLY download worker
@@ -932,9 +928,6 @@ func NewBackend(opts Options) (*Backend, error) {
 			go b.runRemoteCookieRetry(bgCtx)
 			b.bgWg.Add(1)
 			go b.runRuntimeHeartbeat(bgCtx)
-			if b.profiles != nil {
-				b.goBg(b.runProfileSync)
-			}
 		}
 		b.repairPlaceholderAuthorNamesAsync()
 		b.bgWg.Add(1)
