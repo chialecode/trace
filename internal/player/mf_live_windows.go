@@ -891,6 +891,8 @@ func (d *liveMFDecoder) LiveEnded() bool {
 	return d.src.LiveEnded()
 }
 
+func (d *liveMFDecoder) LiveStartOffset() time.Duration { return d.src.startOffset }
+
 func (d *liveMFDecoder) AvailableDuration() time.Duration {
 	if d.src == nil {
 		return 0

@@ -465,7 +465,7 @@ func TestBatchUpdateSubscriptionsTagsAddRemoveReplaceAndRollback(t *testing.T) {
 // tags, creating .premigrate-<oldVersion>, pruning stale backups, preserving
 // original v4 file on mid-migration failure, staying idempotent on reload, and
 // rejecting v5 files in simulated v4 builds with NewerDataError.
-func TestV1ToV4MigrationsPreserveAllCapabilitiesAndBackupV4(t *testing.T) {
+func TestSubscriptionTagMigrationsAndBackups(t *testing.T) {
 	// Case A: Pre-shared-rules v1 file (no cacheRules, no ruleId; uses SubRules + legacy AutoCache scope).
 	v1Dir := t.TempDir()
 	v1SubsPath := filepath.Join(v1Dir, "subscriptions.json")
@@ -499,7 +499,7 @@ func TestV1ToV4MigrationsPreserveAllCapabilitiesAndBackupV4(t *testing.T) {
 	defer v1DB.Close()
 	mV1, err := NewManagerWithUpdatesDB(v1DB, v1DB, v1SubsPath, nil, nil, nil, settings.Default(v1Dir).Subscription, nil)
 	if err != nil {
-		t.Fatalf("migrate v1->v5: %v", err)
+		t.Fatalf("migrate v1->v6: %v", err)
 	}
 	if _, err := os.Stat(v1SubsPath + ".premigrate-1"); err != nil {
 		t.Fatalf("missing .premigrate-1 backup: %v", err)
@@ -544,7 +544,7 @@ func TestV1ToV4MigrationsPreserveAllCapabilitiesAndBackupV4(t *testing.T) {
 	defer v3DB.Close()
 	mV3, err := NewManagerWithUpdatesDB(v3DB, v3DB, v3SubsPath, nil, nil, nil, settings.Default(v3Dir).Subscription, nil)
 	if err != nil {
-		t.Fatalf("migrate v3->v5: %v", err)
+		t.Fatalf("migrate v3->v6: %v", err)
 	}
 	gotV3 := subByID(t, mV3, "sub_v3_edited_default")
 	wantEditedTags := []string{TagScheduledCheck, TagCacheVideo, TagCacheDraw, TagCacheWord, TagCacheForward, TagAutoRecord}
@@ -552,7 +552,7 @@ func TestV1ToV4MigrationsPreserveAllCapabilitiesAndBackupV4(t *testing.T) {
 		t.Fatalf("v3 edited default lost capabilities: tags=%v rules=%+v", gotV3.Tags, gotV3.Rules)
 	}
 
-	// Case C: v4 -> v5 migration with stale .premigrate-3 pruning, mid-migration failure safety, idempotency, and v4 downgrade guard.
+	// Case C: v4 -> v6 migration with stale .premigrate-3 pruning, mid-migration failure safety, idempotency, and v4 downgrade guard.
 	v4Dir := t.TempDir()
 	v4SubsPath := filepath.Join(v4Dir, "subscriptions.json")
 	staleBak := v4SubsPath + ".premigrate-3"
@@ -603,7 +603,7 @@ func TestV1ToV4MigrationsPreserveAllCapabilitiesAndBackupV4(t *testing.T) {
 	// Simulated mid-migration failure before atomic rename leaves v4 file untouched on disk.
 	restore := storage.SetBeforeMigrationRenameHookForTest(func(targetPath, tmpPath string) error {
 		if targetPath == v4SubsPath {
-			return errors.New("simulated v4->v5 rename error")
+			return errors.New("simulated v4->v6 rename error")
 		}
 		return nil
 	})
@@ -616,10 +616,10 @@ func TestV1ToV4MigrationsPreserveAllCapabilitiesAndBackupV4(t *testing.T) {
 		t.Fatalf("mid-migration failure altered v4 subscriptions.json")
 	}
 
-	// Clean v4 -> v5 migration succeeds, creates .premigrate-4, and prunes .premigrate-3.
+	// Clean v4 -> v6 migration succeeds, creates .premigrate-4, and prunes .premigrate-3.
 	mV4, err := NewManagerWithUpdatesDB(v4DB, v4DB, v4SubsPath, nil, nil, nil, settings.Default(v4Dir).Subscription, nil)
 	if err != nil {
-		t.Fatalf("clean v4->v5 migration: %v", err)
+		t.Fatalf("clean v4->v6 migration: %v", err)
 	}
 	if _, err := os.Stat(staleBak); !os.IsNotExist(err) {
 		t.Fatalf("expected stale .premigrate-3 pruned when creating .premigrate-4")
@@ -639,26 +639,26 @@ func TestV1ToV4MigrationsPreserveAllCapabilitiesAndBackupV4(t *testing.T) {
 		t.Fatalf("v4 custom media sub lost capabilities: tags=%v rules=%+v", gotMedia.Tags, gotMedia.Rules)
 	}
 
-	v5DiskBytes, err := os.ReadFile(v4SubsPath)
+	currentDiskBytes, err := os.ReadFile(v4SubsPath)
 	testutil.NoError(t, err)
 	var diskDoc subscriptionsFile
-	if err := json.Unmarshal(v5DiskBytes, &diskDoc); err != nil || diskDoc.Version != 5 {
-		t.Fatalf("expected disk version 5, got %+v err=%v", diskDoc, err)
+	if err := json.Unmarshal(currentDiskBytes, &diskDoc); err != nil || diskDoc.Version != SubscriptionsSchemaVersion {
+		t.Fatalf("expected current disk version, got %+v err=%v", diskDoc, err)
 	}
-	if strings.Contains(string(v5DiskBytes), `"cacheRules"`) || strings.Contains(string(v5DiskBytes), `"ruleId"`) {
-		t.Fatalf("v5 subscriptions.json still contains legacy rule keys:\n%s", v5DiskBytes)
+	if strings.Contains(string(currentDiskBytes), `"cacheRules"`) || strings.Contains(string(currentDiskBytes), `"ruleId"`) {
+		t.Fatalf("v6 subscriptions.json still contains legacy rule keys:\n%s", currentDiskBytes)
 	}
 
-	// Idempotent second startup leaves v5 file and .premigrate-4 untouched.
+	// Idempotent second startup leaves v6 file and .premigrate-4 untouched.
 	mV4Reload, err := NewManagerWithUpdatesDB(v4DB, v4DB, v4SubsPath, nil, nil, nil, settings.Default(v4Dir).Subscription, nil)
 	if err != nil {
-		t.Fatalf("idempotent v5 reload: %v", err)
+		t.Fatalf("idempotent v6 reload: %v", err)
 	}
 	if !slices.Equal(subByID(t, mV4Reload, "sub_v4_custom_media").Tags, wantMediaTags) {
 		t.Fatalf("idempotent reload changed tags")
 	}
 
-	// Simulated v4 build refuses v5 subscriptions.json with NewerDataError and zero disk writes.
+	// Simulated v4 build refuses v6 subscriptions.json with NewerDataError and zero disk writes.
 	oldV4Mgr := &Manager{
 		db:               v4DB,
 		updatesDB:        v4DB,
@@ -670,11 +670,34 @@ func TestV1ToV4MigrationsPreserveAllCapabilitiesAndBackupV4(t *testing.T) {
 	downErr := oldV4Mgr.loadSubscriptionsFromDiskLocked()
 	oldV4Mgr.mu.Unlock()
 	if !storage.IsNewerData(downErr) {
-		t.Fatalf("expected NewerDataError from v4 manager on v5 file, got %v", downErr)
+		t.Fatalf("expected NewerDataError from v4 manager on v6 file, got %v", downErr)
 	}
 	afterDownBytes, _ := os.ReadFile(v4SubsPath)
-	if !bytes.Equal(v5DiskBytes, afterDownBytes) {
-		t.Fatalf("v4 downgrade check mutated v5 subscriptions.json")
+	if !bytes.Equal(currentDiskBytes, afterDownBytes) {
+		t.Fatalf("v4 downgrade check mutated v6 subscriptions.json")
+	}
+
+	// v5 had no label identity. Only the exact former live-only preset gains
+	// scheduled checks, and editing it later in v6 must remain possible.
+	v5Dir := t.TempDir()
+	path := filepath.Join(v5Dir, "subscriptions.json")
+	m := openRuleTestManager(t, v5Dir)
+	old := `{"version":5,"subscriptions":[
+		{"id":"live","name":"Live","tags":["auto_record"]},
+		{"id":"mixed","name":"Mixed","tags":["cache_video","auto_record"]}
+	]}`
+	testutil.NoError(t, os.WriteFile(path, []byte(old), 0o600))
+	testutil.NoError(t, m.SetSubscriptionsPath(path))
+	backup, err := os.ReadFile(path + ".premigrate-5")
+	testutil.NoError(t, err)
+	if string(backup) != old || !subByID(t, m, "live").Rules.ScheduledCheck || subByID(t, m, "mixed").Rules.ScheduledCheck {
+		t.Fatal("v5 live preset migration or backup failed")
+	}
+	_, err = m.SetSubscriptionTags("live", []string{TagAutoRecord})
+	testutil.NoError(t, err)
+	testutil.NoError(t, m.SetSubscriptionsPath(path))
+	if subByID(t, m, "live").Rules.ScheduledCheck {
+		t.Fatal("v6 reload reapplied live preset migration")
 	}
 }
 
@@ -734,16 +757,16 @@ func TestTrackingPresetsRoundTripAndMatching(t *testing.T) {
 		wantLabel string
 		wantGap   bool
 	}{
-		{[]string{TagScheduledCheck, TagCacheVideo, TagCacheDraw, TagAutoRecord}, "自定义", false},
-		{[]string{TagAutoRecord}, "直播录制", false},
-		{[]string{TagScheduledCheck, TagCacheVideo}, "自定义", false},
-		{[]string{TagScheduledCheck, TagCacheVideo, TagAutoRecord}, "自定义", false},
-		{[]string{TagCacheVideo}, "自定义", true},
-		{[]string{TagCacheDraw, TagFullCache, TagAutoRecord}, "自定义", true},
-		{[]string{TagFullCache}, "自定义", false},
+		{[]string{TagScheduledCheck, TagCacheVideo, TagCacheDraw, TagAutoRecord}, "单独设置", false},
+		{[]string{TagAutoRecord}, "单独设置", false},
+		{[]string{TagScheduledCheck, TagCacheVideo}, "单独设置", false},
+		{[]string{TagScheduledCheck, TagCacheVideo, TagAutoRecord}, "单独设置", false},
+		{[]string{TagCacheVideo}, "单独设置", true},
+		{[]string{TagCacheDraw, TagFullCache, TagAutoRecord}, "单独设置", true},
+		{[]string{TagFullCache}, "单独设置", false},
 	}
 	for _, tc := range customCases {
-		if gotID := MatchTrackingPreset(tc.tags); tc.wantLabel != "直播录制" && gotID != PresetCustom {
+		if gotID := MatchTrackingPreset(tc.tags); gotID != PresetCustom {
 			t.Fatalf("MatchTrackingPreset(%v) = %q, want %q", tc.tags, gotID, PresetCustom)
 		}
 		if gotLabel := TrackingModeLabel(tc.tags); gotLabel != tc.wantLabel {
@@ -992,5 +1015,43 @@ func TestPerSubscriptionSchedulerIgnoresLegacyGlobalEnabledAndWakes(t *testing.T
 		if row.SubID == fullSub.ID && row.Plan != PlanOff {
 			t.Fatalf("expected PlanOff when Mode=manual, got %+v", row)
 		}
+	}
+}
+
+func TestNamedPresetBindingPersistsAndRollsBack(t *testing.T) {
+	tmp := t.TempDir()
+	m := openRuleTestManager(t, tmp)
+	path := filepath.Join(tmp, "subscriptions.json")
+	testutil.NoError(t, m.SetSubscriptionsPath(path))
+	p := TrackingPreset{Name: "夜间直播", Tags: []string{TagScheduledCheck, TagAutoRecord}}
+	testutil.NoError(t, m.SavePreset(p, false))
+	p = m.TrackingPresets()[4]
+	r := TagsToSubRules(p.Tags)
+	unbound, err := m.Create("独立", "", nil, r)
+	testutil.NoError(t, err)
+	r.PresetID = p.ID
+	bound, err := m.Create("跟随", "", nil, r)
+	testutil.NoError(t, err)
+	testutil.NoError(t, m.SetSubscriptionsPath(path))
+	saved, err := m.SetSubscriptionTags(bound.ID, p.Tags)
+	testutil.NoError(t, err)
+	if saved.Rules.PresetID != p.ID {
+		t.Fatal("saving unchanged capabilities detached the label")
+	}
+	p.Name = "图片"
+	p.Tags = []string{TagScheduledCheck, TagCacheDraw}
+	m.diskWriteHook = func() error { return errors.New("test write failure") }
+	if m.SavePreset(p, false) == nil || !subByID(t, m, bound.ID).LiveAutoRecord || m.TrackingPresets()[4].Name == p.Name {
+		t.Fatal("partial preset commit")
+	}
+	m.diskWriteHook = nil
+	testutil.NoError(t, m.SavePreset(p, false))
+	testutil.NoError(t, m.SetSubscriptionsPath(path))
+	if !slices.Equal(subByID(t, m, bound.ID).Tags, p.Tags) || !subByID(t, m, unbound.ID).LiveAutoRecord {
+		t.Fatal("wrong preset members")
+	}
+	testutil.NoError(t, m.SavePreset(p, true))
+	if got := subByID(t, m, bound.ID); got.Rules.PresetID != "" || !slices.Equal(got.Tags, p.Tags) {
+		t.Fatal("deleting label lost member rules")
 	}
 }

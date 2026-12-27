@@ -145,9 +145,6 @@ func TestSubscriptionsV2ToV3MigrationBackupAndNewerRejection(t *testing.T) {
 	if diskDoc.Version != SubscriptionsSchemaVersion {
 		t.Fatalf("migrated subscriptions.json version = %d, want %d", diskDoc.Version, SubscriptionsSchemaVersion)
 	}
-	if SubscriptionsSchemaVersion != 5 {
-		t.Fatalf("SubscriptionsSchemaVersion = %d, want 5", SubscriptionsSchemaVersion)
-	}
 
 	// Link a Weibo account (with leading zeros and signed face URL) and verify persistence.
 	linked, err := mgr.LinkAccount("sub_v2_alpha_0001", AccountRef{

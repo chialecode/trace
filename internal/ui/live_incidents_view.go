@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"context"
 	"fmt"
 	"math"
 	"path/filepath"
@@ -164,7 +165,7 @@ func (a *App) resolveActiveRowIncidents(siteID, roomID, uid, itemDir string, liv
 		if dirKey != "" && cleanSessionDirKey(it.ItemDir) == dirKey {
 			return library.SanitizeLiveIncidents(it.Live.Incidents)
 		}
-		if it.Status == "recording" && normalizeSiteIDUI(it.Site) == normSite {
+		if dirKey == "" && it.Status == "recording" && normalizeSiteIDUI(it.Site) == normSite {
 			libRoom := liveInfoRoomIDString(it.Live)
 			if (roomID != "" && libRoom == roomID) || (uid != "" && it.Author.UID == uid) {
 				return library.SanitizeLiveIncidents(it.Live.Incidents)
@@ -224,9 +225,10 @@ func (a *App) liveSessionsFingerprint() uint64 {
 	fnvWriteInt64(h, int64(len(a.LiveAccounts)))
 	for i := range a.LiveAccounts {
 		st := &a.LiveAccounts[i]
-		if normalizeSiteIDUI(st.Site) != "douyin" {
+		if !usesLiveAccountRows(st.Site) {
 			continue
 		}
+		fnvWriteStr(h, st.Site)
 		fnvWriteStr(h, st.UID)
 		fnvWriteStr(h, st.RoomID)
 		if st.Recording {
@@ -323,7 +325,7 @@ func (a *App) collectLiveSessions() []liveIncidentSession {
 				}
 			}
 		}
-		if active {
+		if active && dirKey == "" {
 			for i := range libItems {
 				if matchedLibIdx[i] || libItems[i].Status != "recording" {
 					continue
@@ -429,20 +431,20 @@ func (a *App) collectLiveSessions() []liveIncidentSession {
 	}
 
 	for _, acct := range a.LiveAccounts {
-		if normalizeSiteIDUI(acct.Site) != "douyin" {
+		if !usesLiveAccountRows(acct.Site) {
 			continue
 		}
 		recKey := firstNonEmptyStrUI(acct.RecordingKey, acct.AccountKey, acct.RoomID, acct.UID)
 		appendFromInput(liveSessionInput{
-			site:        "douyin",
+			site:        acct.Site,
 			recKey:      recKey,
 			defaultKey:  recKey,
 			itemDir:     acct.RecordItemDir,
 			uid:         acct.UID,
 			face:        acct.Face,
 			roomID:      acct.RoomID,
-			uname:       firstNonEmptyStrUI(acct.Uname, acct.UID, "抖音主播"),
-			title:       firstNonEmptyStrUI(acct.Title, "抖音直播"),
+			uname:       firstNonEmptyStrUI(acct.Uname, acct.UID, siteDisplayNameUI(acct.Site)+"主播"),
+			title:       firstNonEmptyStrUI(acct.Title, siteDisplayNameUI(acct.Site)+"直播"),
 			qualSpec:    formatLiveAccountQualitySpec(acct),
 			recording:   acct.Recording,
 			durationSec: int(acct.RecordDurationSec),
@@ -597,7 +599,7 @@ func renderLiveIncidentItemRow(c *ui.Context, label string, inc library.LiveInci
 		})
 }
 
-func (a *App) renderInlineRecordingIncidents(c *ui.Context, key string, incidents []library.LiveIncident, endedSess *liveIncidentSession) {
+func (a *App) renderInlineRecordingIncidents(c *ui.Context, key string, incidents []library.LiveIncident, targetSession *liveIncidentSession) {
 	if len(incidents) == 0 {
 		return
 	}
@@ -616,8 +618,16 @@ func (a *App) renderInlineRecordingIncidents(c *ui.Context, key string, incident
 					FontWeight(600).
 					TextColor(ColorTextMuted).
 					SingleLine()
-				if endedSess != nil && !endedSess.Recording {
-					sess := *endedSess
+				if targetSession == nil {
+					for _, active := range a.collectLiveSessions() {
+						if active.Recording && active.RecKey == key {
+							targetSession = &active
+							break
+						}
+					}
+				}
+				if targetSession != nil {
+					sess := *targetSession
 					if DangerOutlinePillButton(c, "删除异常记录", "行内删除录制异常记录："+key).Clicked() {
 						delete(a.ExpandedLiveIncidentKeys, key)
 						a.clearLiveSessionIncidents(sess)
@@ -803,21 +813,30 @@ func (a *App) dismissLiveSessions(keys ...string) {
 	}
 }
 
-// clearLiveSessionIncidents deletes a finished session's incident records
+// clearLiveSessionIncidents deletes a selected session's incident records
 // (Tasks › 录制异常 "删除记录"); the recording is kept.
 func (a *App) clearLiveSessionIncidents(sess liveIncidentSession) {
 	itemKey := ""
 	if sess.LibraryItem != nil {
 		itemKey = sess.LibraryItem.ItemKey
 	}
-	err := a.backend.ClearLiveIncidents(itemKey, sess.Site, sess.RoomID, sess.UID)
-	if err != nil {
-		a.showError(err)
-		return
+	if sess.Recording && itemKey == "" {
+		info, ok := a.lookupLiveRecordingPreview(sess.RecKey)
+		if !ok || info.ItemKey == "" || cleanSessionDirKey(info.ItemDir) != cleanSessionDirKey(sess.ItemDir) {
+			a.showError(fmt.Errorf("未找到对应录制场次，请刷新后重试"))
+			return
+		}
+		itemKey = info.ItemKey
 	}
-	a.liveLibItemsCacheRev = 0
-	a.cacheStateRev++
-	a.RefreshData()
+	backend := a.backend
+	requestGuarded(a, "clear-incidents:"+sess.Key, nil, func(context.Context) (struct{}, error) {
+		return struct{}{}, backend.ClearLiveIncidents(itemKey, sess.Site, sess.RoomID, sess.UID)
+	}, func(struct{}) {
+		a.liveLibItemsCacheRev = 0
+		a.cacheStateRev++
+		a.LiveRooms = bilibiliLiveRooms(backend.ListLiveRooms())
+		a.syncLiveAccountsFromBackend()
+	}, nil)
 }
 
 func matchesIncidentSessionFocus(sess liveIncidentSession, focus string) bool {
@@ -921,9 +940,9 @@ func (a *App) renderLiveIncidentSessionCard(c *ui.Context, sess liveIncidentSess
 								a.openLiveIncidentLibraryItem(*sess.LibraryItem)
 							}
 						}
-						if DangerOutlinePillButton(c, "删除记录", "删除录制异常记录："+sess.Key).Clicked() {
-							a.clearLiveSessionIncidents(sess)
-						}
+					}
+					if DangerOutlinePillButton(c, "删除记录", "删除录制异常记录："+sess.Key).Clicked() {
+						a.clearLiveSessionIncidents(sess)
 					}
 				})
 			})

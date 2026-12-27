@@ -17,11 +17,11 @@ const (
 	tagFullCache      = "full_cache"
 	tagAutoRecord     = "auto_record"
 
-	presetFullArchive = "full_archive"
-	presetFollowCache = "follow_cache"
-	presetCheckOnly   = "check_only"
-	presetManual      = "manual"
-	presetCustom      = "custom"
+	presetFullArchive  = "full_archive"
+	presetWorksArchive = "works_archive"
+	presetRecordOnly   = "record_only"
+	presetLiveOnly     = "live_only"
+	presetCustom       = "custom"
 )
 
 type capabilityTagDef struct {
@@ -54,24 +54,9 @@ var mobileTrackingPresets = []trackingPresetDef{
 		Description: "定时检查新内容，自动缓存全部类型、定期补齐历史作品并自动录制开播（B 站 / 抖音）",
 		Tags:        []string{tagScheduledCheck, tagCacheVideo, tagCacheDraw, tagCacheWord, tagCacheForward, tagFullCache, tagAutoRecord},
 	},
-	{
-		ID:          presetFollowCache,
-		Name:        "追更并保存",
-		Description: "定时检查新内容，自动缓存新发布的视频与图文",
-		Tags:        []string{tagScheduledCheck, tagCacheVideo, tagCacheDraw},
-	},
-	{
-		ID:          presetCheckOnly,
-		Name:        "只看新动态",
-		Description: "仅定时检查新动态与开播状态，不自动缓存与录制",
-		Tags:        []string{tagScheduledCheck},
-	},
-	{
-		ID:          presetManual,
-		Name:        "仅手动",
-		Description: "关闭定时检查、自动缓存与开播录制，需要时手动操作",
-		Tags:        []string{},
-	},
+	{ID: presetWorksArchive, Name: "作品存档", Description: "定时检查并补齐历史作品", Tags: []string{tagScheduledCheck, tagCacheVideo, tagCacheDraw, tagCacheWord, tagCacheForward, tagFullCache}},
+	{ID: presetLiveOnly, Name: "直播录制", Description: "定时检查更新，开播时自动录制", Tags: []string{tagScheduledCheck, tagAutoRecord}},
+	{ID: presetRecordOnly, Name: "仅记录", Description: "定时检查更新，按需手动缓存", Tags: []string{tagScheduledCheck}},
 }
 
 func normalizeMobileTags(tags []string) []string {

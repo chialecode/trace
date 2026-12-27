@@ -88,7 +88,7 @@ func (a *App) renderAddSubOverlay(c *ui.Context, w, h float32) {
 				})
 			}
 
-			renderTrackingPresetPicker(c, &a.AddSubPreset, "新订阅", "追踪模式", false)
+			a.renderTrackingPresetPicker(c, &a.AddSubPreset, "新订阅", "追踪模式", false)
 
 			ui.Row(c).FillWidth().Justify(ui.End).Gap(8).Children(func() {
 				if OutlinePillButton(c, "取消", "取消添加订阅").Clicked() {
@@ -352,7 +352,7 @@ func (a *App) renderImportSubOverlay(c *ui.Context, w, h float32) {
 				}
 			}
 
-			renderTrackingPresetPicker(c, &a.ImportPreset, "关注导入", "导入后追踪模式", true)
+			a.renderTrackingPresetPicker(c, &a.ImportPreset, "关注导入", "导入后追踪模式", true)
 
 			ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(8).Children(func() {
 				ui.Text(c, fmt.Sprintf("已选 %d 个", selectedCount)).FontSize(13).FontWeight(600).TextColor(ColorTextMain).SingleLine()

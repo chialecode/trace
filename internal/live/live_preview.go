@@ -17,35 +17,37 @@ const (
 // RecordingPreview describes the read-only local live preview state of a tracked or recording room.
 // Querying RecordingPreview never performs any network request.
 type RecordingPreview struct {
-	RecordingKey     string                 `json:"recordingKey"`
-	Site             string                 `json:"site"`
-	AccountUID       string                 `json:"accountUid,omitempty"`
-	RoomID           int64                  `json:"roomId,omitempty"`
-	RoomIDStr        string                 `json:"roomIdStr,omitempty"`
-	WebRID           string                 `json:"webRid,omitempty"`
-	Uname            string                 `json:"uname"`
-	Title            string                 `json:"title"`
-	Codec            string                 `json:"codec,omitempty"`
-	Quality          int                    `json:"quality,omitempty"`
-	QualityName      string                 `json:"qualityName,omitempty"`
-	Transport        string                 `json:"transport,omitempty"`
-	AudioOnly        bool                   `json:"audioOnly,omitempty"`
-	Recording        bool                   `json:"recording"`
-	PartPath         string                 `json:"partPath,omitempty"`
-	PartIndex        int                    `json:"partIndex,omitempty"`
-	PartBytes        int64                  `json:"partBytes,omitempty"`
-	PartDurationSec  float64                `json:"partDurationSec,omitempty"`
-	PartReady        bool                   `json:"partReady,omitempty"`
-	PreviewSupported bool                   `json:"previewSupported"`
-	PreviewReason    string                 `json:"previewReason,omitempty"`
-	ItemDir          string                 `json:"itemDir,omitempty"`
-	DurationSec      float64                `json:"durationSec,omitempty"`
-	SpeedBps         int64                  `json:"speedBps,omitempty"`
-	BytesWritten     int64                  `json:"bytesWritten,omitempty"`
-	Segments         int                    `json:"segments,omitempty"`
-	Incidents        []library.LiveIncident `json:"incidents,omitempty"`
-	StopReason       string                 `json:"stopReason,omitempty"`
-	LastError        string                 `json:"lastError,omitempty"`
+	ItemKey          string                    `json:"-"`
+	Completed        []library.LiveSegmentInfo `json:"-"`
+	RecordingKey     string                    `json:"recordingKey"`
+	Site             string                    `json:"site"`
+	AccountUID       string                    `json:"accountUid,omitempty"`
+	RoomID           int64                     `json:"roomId,omitempty"`
+	RoomIDStr        string                    `json:"roomIdStr,omitempty"`
+	WebRID           string                    `json:"webRid,omitempty"`
+	Uname            string                    `json:"uname"`
+	Title            string                    `json:"title"`
+	Codec            string                    `json:"codec,omitempty"`
+	Quality          int                       `json:"quality,omitempty"`
+	QualityName      string                    `json:"qualityName,omitempty"`
+	Transport        string                    `json:"transport,omitempty"`
+	AudioOnly        bool                      `json:"audioOnly,omitempty"`
+	Recording        bool                      `json:"recording"`
+	PartPath         string                    `json:"partPath,omitempty"`
+	PartIndex        int                       `json:"partIndex,omitempty"`
+	PartBytes        int64                     `json:"partBytes,omitempty"`
+	PartDurationSec  float64                   `json:"partDurationSec,omitempty"`
+	PartReady        bool                      `json:"partReady,omitempty"`
+	PreviewSupported bool                      `json:"previewSupported"`
+	PreviewReason    string                    `json:"previewReason,omitempty"`
+	ItemDir          string                    `json:"itemDir,omitempty"`
+	DurationSec      float64                   `json:"durationSec,omitempty"`
+	SpeedBps         int64                     `json:"speedBps,omitempty"`
+	BytesWritten     int64                     `json:"bytesWritten,omitempty"`
+	Segments         int                       `json:"segments,omitempty"`
+	Incidents        []library.LiveIncident    `json:"incidents,omitempty"`
+	StopReason       string                    `json:"stopReason,omitempty"`
+	LastError        string                    `json:"lastError,omitempty"`
 }
 
 func hydrateSessionPreviewFieldsLocked(st *RoomState, sess *recordSession) {
@@ -559,7 +561,15 @@ func (m *Manager) buildPreviewLocked(siteID site.ID, st RoomState, sess *recordS
 		recKey = string(siteID) + ":live:" + roomStr
 	}
 
+	var itemKey string
+	var completed []library.LiveSegmentInfo
+	if sess != nil && sess.itemMeta.Live != nil {
+		itemKey = sess.itemMeta.ItemKey
+		completed = append(completed, sess.itemMeta.Live.Segments...)
+	}
 	return RecordingPreview{
+		ItemKey:          itemKey,
+		Completed:        completed,
 		RecordingKey:     recKey,
 		Site:             string(siteID),
 		AccountUID:       uidStr,

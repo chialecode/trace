@@ -159,6 +159,30 @@ func (b *Backend) ListCapabilityTags() []subscription.CapabilityTag {
 	return subscription.AllCapabilityTags()
 }
 
+func (b *Backend) TrackingPresets() []subscription.TrackingPreset {
+	return b.subs.TrackingPresets()
+}
+func (b *Backend) SavePreset(p subscription.TrackingPreset, remove bool) error {
+	if err := b.requireAnyLogin(); err != nil {
+		return err
+	}
+	if err := b.subs.SavePreset(p, remove); err != nil {
+		return err
+	}
+	b.events.Publish(EventSubscriptionChecked, "rules_updated")
+	return nil
+}
+func (b *Backend) ApplyPreset(ids []string, id string) error {
+	if err := b.requireAnyLogin(); err != nil {
+		return err
+	}
+	if err := b.subs.ApplyPreset(ids, id); err != nil {
+		return err
+	}
+	b.events.Publish(EventSubscriptionChecked, "rules_updated")
+	return nil
+}
+
 // SetSubscriptionTags updates the capability tags on a single subscription, preserving AutoCache.Since.
 func (b *Backend) SetSubscriptionTags(subID string, tags []string) (subscription.Subscription, error) {
 	if err := b.requireAnyLogin(); err != nil {

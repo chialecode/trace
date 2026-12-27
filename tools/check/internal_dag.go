@@ -1,12 +1,10 @@
 package main
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"runtime"
 	"sort"
 	"strings"
 )
@@ -84,49 +82,24 @@ type goListPkgJSON struct {
 	XTestImports []string `json:"XTestImports"`
 }
 
-func checkInternalDAG() (string, error) {
-	return "", checkInternalDAGWith(dependencyCheckTargets(runtime.GOOS), func(goos string) (string, error) {
-		extra := []string{"GOOS=" + goos}
-		if goos == "linux" {
-			extra = append(extra, "GOARCH=amd64")
-		}
-		return runCmdStdoutWithEnv(extra, "go", "list", "-json", "./internal/...")
-	})
-}
-
-func checkInternalDAGWith(targets []string, listJSON func(goos string) (string, error)) error {
-	for _, goos := range targets {
-		out, err := listJSON(goos)
-		if err != nil {
-			if trimmed := strings.TrimSpace(out); trimmed != "" {
-				return fmt.Errorf("go list -json ./internal/... (GOOS=%s) failed: %w\n%s", goos, err, trimmed)
-			}
-			return fmt.Errorf("go list -json ./internal/... (GOOS=%s) failed: %w", goos, err)
-		}
-		if err := validateInternalDAGJSON(out); err != nil {
-			return fmt.Errorf("GOOS=%s: %w", goos, err)
-		}
-	}
-	return nil
-}
-
-// validateInternalDAGJSON decodes `go list -json ./internal/...` output and
-// enforces the strict unidirectional internal package DAG:
-//  1. Every internal/... package has an assigned layer rank (unknown packages fail loudly).
-//  2. Every production import edge pkg -> imp inside internal/... satisfies rank(imp) < rank(pkg).
-//  3. Lower-layer packages (rank <= 6) must never import presentation/shell layers
-//     (internal/player, internal/ui, internal/shell), even in test imports.
-func validateInternalDAGJSON(raw string) error {
-	dec := json.NewDecoder(bytes.NewReader([]byte(raw)))
-	var pkgs []goListPkgJSON
+func decodePackages(raw string) ([]goListPkgJSON, error) {
+	dec := json.NewDecoder(strings.NewReader(raw))
+	var packages []goListPkgJSON
 	for {
 		var p goListPkgJSON
 		if err := dec.Decode(&p); err != nil {
 			if errors.Is(err, io.EOF) {
-				break
+				return packages, nil
 			}
-			return fmt.Errorf("parse go list -json output: %w", err)
+			return nil, fmt.Errorf("parse go list output: %w", err)
 		}
+		packages = append(packages, p)
+	}
+}
+
+func validateInternalDAG(packages []goListPkgJSON) error {
+	var pkgs []goListPkgJSON
+	for _, p := range packages {
 		if strings.HasPrefix(p.ImportPath, internalPref) {
 			pkgs = append(pkgs, p)
 		}

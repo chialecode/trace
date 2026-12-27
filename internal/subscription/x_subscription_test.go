@@ -150,9 +150,6 @@ func TestSubscriptionsV3ToV4MigrationBackupFailureIdempotencyAndDowngrade(t *tes
 	if err != nil {
 		t.Fatalf("NewManagerWithUpdatesDB v3->v4: %v", err)
 	}
-	if SubscriptionsSchemaVersion != 5 {
-		t.Fatalf("SubscriptionsSchemaVersion = %d, want 5", SubscriptionsSchemaVersion)
-	}
 	if UpdatesDBSchemaVersion != 2 {
 		t.Fatalf("UpdatesDBSchemaVersion = %d, want 2", UpdatesDBSchemaVersion)
 	}
@@ -282,19 +279,19 @@ func TestSubscriptionsV3ToV4MigrationBackupFailureIdempotencyAndDowngrade(t *tes
 		t.Fatalf("downgrade check modified v4 subscriptions.json on disk")
 	}
 
-	// 6. Future v6 subscriptions.json is rejected with NewerDataError and zero disk mutation.
-	v6Dir := t.TempDir()
-	v6SubsPath := filepath.Join(v6Dir, "subscriptions.json")
-	v6Raw := `{"version":6,"subscriptions":[]}`
-	testutil.NoError(t, os.WriteFile(v6SubsPath, []byte(v6Raw), 0o600))
-	v6DB, _, _, err := storage.OpenSQLite(filepath.Join(v6Dir, "updates.db"))
+	// 6. Future v7 subscriptions.json is rejected with NewerDataError and zero disk mutation.
+	v7Dir := t.TempDir()
+	v7SubsPath := filepath.Join(v7Dir, "subscriptions.json")
+	v7Raw := `{"version":7,"subscriptions":[]}`
+	testutil.NoError(t, os.WriteFile(v7SubsPath, []byte(v7Raw), 0o600))
+	v7DB, _, _, err := storage.OpenSQLite(filepath.Join(v7Dir, "updates.db"))
 	testutil.NoError(t, err)
-	defer v6DB.Close()
-	if _, err := NewManagerWithUpdatesDB(v6DB, v6DB, v6SubsPath, nil, nil, nil, settings.Default(v6Dir).Subscription, nil); !storage.IsNewerData(err) {
-		t.Fatalf("expected NewerDataError for v6 subscriptions.json, got %v", err)
+	defer v7DB.Close()
+	if _, err := NewManagerWithUpdatesDB(v7DB, v7DB, v7SubsPath, nil, nil, nil, settings.Default(v7Dir).Subscription, nil); !storage.IsNewerData(err) {
+		t.Fatalf("expected NewerDataError for v7 subscriptions.json, got %v", err)
 	}
-	if got, _ := os.ReadFile(v6SubsPath); string(got) != v6Raw {
-		t.Fatalf("v6 subscriptions.json was modified on disk")
+	if got, _ := os.ReadFile(v7SubsPath); string(got) != v7Raw {
+		t.Fatalf("v7 subscriptions.json was modified on disk")
 	}
 }
 

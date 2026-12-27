@@ -471,6 +471,20 @@ func TestLivePreviewTailWindowJoinsNearLiveEdge(t *testing.T) {
 	if err != nil || rgba == nil {
 		t.Fatalf("DecodeVideoFrameAt(0) after TailWindow join: rgba=%v err=%v", rgba != nil, err)
 	}
+	offset := 2500 * time.Millisecond
+	replay, err := OpenLivePreview(context.Background(), partPath, LivePreviewOptions{StartAt: &offset})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer replay.Close()
+	start := replay.(interface{ LiveStartOffset() time.Duration }).LiveStartOffset()
+	if start > offset || start < time.Second || replay.(LiveDecoder).AvailableDuration() < 9*time.Second {
+		t.Fatalf("unexpected replay start %v", start)
+	}
+	if frame, _, err := replay.DecodeVideoFrameAt(0, nil); err != nil || frame == nil {
+		t.Fatalf("decode after rewind: %v", err)
+	}
+
 }
 
 func TestOpenLivePreviewRejectsUnsupportedContainersAndReleasesHandle(t *testing.T) {

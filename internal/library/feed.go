@@ -678,8 +678,11 @@ func (s *Store) FeedPage(req FeedPageRequest) (FeedPageResult, error) {
 	return res, nil
 }
 
+// Apply the same visibility predicate before paging, anchor lookup and counting.
+const visibleFeedSQL = `NOT (f.kind = 'live' AND f.cache_status = 'recording') AND NOT (f.kind = 'video' AND EXISTS (SELECT 1 FROM item_refs r WHERE r.to_key = f.feed_key))`
+
 func feedPageClauses(req FeedPageRequest) ([]string, []any) {
-	clauses := []string{"NOT (f.kind = 'video' AND EXISTS (SELECT 1 FROM item_refs r WHERE r.to_key = f.feed_key))"}
+	clauses := []string{visibleFeedSQL}
 	var args []any
 	if req.Since != 0 {
 		clauses = append(clauses, "f.pub_ts >= ?")
@@ -766,7 +769,7 @@ func (s *Store) newerCount(anchorPubTs int64, anchorKey string, cachedOnly bool)
 	var count int
 	err := s.db.QueryRow(`
 		SELECT COUNT(1) FROM feed_items f
-		WHERE (? = 0 OR f.cached = 1) AND NOT (f.kind = 'video' AND EXISTS (SELECT 1 FROM item_refs r WHERE r.to_key = f.feed_key))
+		WHERE (? = 0 OR f.cached = 1) AND `+visibleFeedSQL+`
 		  AND (f.pub_ts > ? OR (f.pub_ts = ? AND f.feed_key > ?))
 	`, cachedOnly, anchorPubTs, anchorPubTs, anchorKey).Scan(&count)
 	return count, err

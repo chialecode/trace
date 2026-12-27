@@ -82,7 +82,7 @@ func (s *Store) computeStatisticsChunked() (Statistics, catalogFingerprint, erro
 	const chunkQuery = `
 		SELECT site, owner_uid, MAX(owner_mid), MAX(owner_name), MAX(owner_face), COALESCE(MAX(pub_ts), 0), COUNT(*), COALESCE(SUM(total_bytes), 0)
 		FROM (
-			SELECT site, pub_ts, total_bytes,
+			SELECT site, CASE WHEN kind = 'live' AND status = 'recording' THEN 0 ELSE pub_ts END AS pub_ts, total_bytes,
 				CASE WHEN ` + viaOwnerFastSQL + ` THEN ` + viaUIDSQL + ` ELSE author_uid END AS owner_uid,
 				CASE WHEN ` + viaOwnerFastSQL + ` THEN 0 ELSE mid END AS owner_mid,
 				CASE WHEN ` + viaOwnerFastSQL + ` THEN COALESCE(json_extract(json_data, '$.via.name'), '') ELSE author_name END AS owner_name,
@@ -250,15 +250,15 @@ func (s *Store) LatestPubByAuthor() ([]ItemAuthor, error) {
 		FROM (
 			SELECT site, author_uid, mid, author_name, author_face, pub_ts
 			FROM library_items
-			WHERE author_uid != '' AND pub_ts > 0 AND NOT ` + viaForwardSQL + `
+			WHERE author_uid != '' AND pub_ts > 0 AND NOT (kind = 'live' AND status = 'recording') AND NOT ` + viaForwardSQL + `
 			UNION ALL
 			SELECT site, ` + viaUIDSQL + `, 0, COALESCE(json_extract(json_data, '$.via.name'), ''), '', pub_ts
 			FROM library_items
-			WHERE ` + viaOwnerSQL + ` AND pub_ts > 0
+			WHERE ` + viaOwnerSQL + ` AND pub_ts > 0 AND NOT (kind = 'live' AND status = 'recording')
 			UNION ALL
 			SELECT site, author_uid, mid, author_name, author_face, pub_ts
 			FROM feed_items
-			WHERE cached = 1 AND author_uid != '' AND pub_ts > 0
+			WHERE cached = 1 AND author_uid != '' AND pub_ts > 0 AND NOT (kind = 'live' AND cache_status = 'recording')
 			  AND NOT (kind = 'video' AND EXISTS (SELECT 1 FROM item_refs r WHERE r.to_key = feed_items.feed_key))
 			  AND NOT (item_key != '' AND EXISTS (SELECT 1 FROM library_items li WHERE li.item_key = feed_items.item_key AND COALESCE(json_extract(li.json_data, '$.via.reason'), '') = '` + ViaForward + `' AND COALESCE(json_extract(li.json_data, '$.via.uid'), '') != '' AND json_extract(li.json_data, '$.via.uid') != feed_items.author_uid))
 		)

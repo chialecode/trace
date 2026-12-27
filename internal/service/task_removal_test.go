@@ -9,7 +9,7 @@ import (
 )
 
 // DEC-057: 录制异常 "删除记录" deletes a finished session's incidents and
-// keeps the recording; a session still recording is refused.
+// keeps the recording; an active session can be cleared independently.
 func TestClearLiveIncidentsKeepsTheRecording(t *testing.T) {
 	t.Parallel()
 	b, err := NewBackend(Options{Locations: testLocations(t), Desktop: NewMockDesktop(), DisableBgWorkers: true})
@@ -34,10 +34,8 @@ func TestClearLiveIncidentsKeepsTheRecording(t *testing.T) {
 	}
 
 	live := save("9-1700009999", "recording")
-	if err := b.ClearLiveIncidents(live.ItemKey, "bilibili", "9", "42"); err == nil {
-		t.Fatal("clearing a session still recording succeeded")
-	}
-	if got, _, _ := lib.GetItem(live.ItemKey); got.Live == nil || len(got.Live.Incidents) != 1 {
-		t.Fatal("a recording session lost its incidents")
+	testutil.NoError(t, b.ClearLiveIncidents(live.ItemKey, "bilibili", "9", "42"))
+	if got, _, _ := lib.GetItem(live.ItemKey); got.Live == nil || len(got.Live.Incidents) != 0 || got.Status != "recording" {
+		t.Fatal("clearing incidents changed recording state or kept incidents")
 	}
 }

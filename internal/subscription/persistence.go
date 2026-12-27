@@ -160,11 +160,13 @@ func (m *Manager) effectiveMaxSchemaVersion() int {
 func (m *Manager) loadSubscriptionsFromDiskLocked() error {
 	m.invalidateSubsCacheLocked()
 	if m.subsPath == "" {
+		m.presets = nil
 		return nil
 	}
 	raw, err := os.ReadFile(m.subsPath)
 	if err != nil {
 		if os.IsNotExist(err) {
+			m.presets = nil
 			return nil
 		}
 		return err
@@ -196,6 +198,7 @@ func (m *Manager) loadSubscriptionsFromDiskLocked() error {
 		RuleID  string          `json:"ruleId"`
 	}
 	type diskSubscriptionsFileRead struct {
+		Presets       []TrackingPreset       `json:"presets,omitempty"`
 		Version       int                    `json:"version"`
 		Subscriptions []diskSubscriptionRead `json:"subscriptions"`
 		CacheRules    []legacyCacheRule      `json:"cacheRules"`
@@ -226,6 +229,9 @@ func (m *Manager) loadSubscriptionsFromDiskLocked() error {
 		return unmarshalErr
 	}
 
+	if err := validatePresets(sf.Presets); err != nil {
+		return err
+	}
 	legacyRulesByID := make(map[string]legacyCacheRule, len(sf.CacheRules))
 	for _, lr := range sf.CacheRules {
 		if lr.ID != "" {
@@ -275,7 +281,13 @@ func (m *Manager) loadSubscriptionsFromDiskLocked() error {
 		hasExplicitTags := len(rawTagsTrim) > 0 && rawTagsTrim != "null"
 		if hasExplicitTags {
 			tags := NormalizeTags(sub.Tags)
+			if fromVersion == 5 && len(tags) == 1 && tags[0] == TagAutoRecord {
+				tags = []string{TagScheduledCheck, TagAutoRecord}
+			}
 			rules := TagsToSubRules(tags)
+			if p, ok := findPreset(sf.Presets, sub.Rules.PresetID); ok && slices.Equal(tags, p.Tags) {
+				rules.PresetID = p.ID
+			}
 			if rules.AutoCache.Enabled {
 				rules.AutoCache.Since = firstNonEmptyStr(sub.Rules.AutoCache.Since, firstNonEmptyStr(sub.CreatedAt, nowStr))
 			}
@@ -352,7 +364,7 @@ func (m *Manager) loadSubscriptionsFromDiskLocked() error {
 		}
 		out := subscriptionsFile{
 			Version:       SubscriptionsSchemaVersion,
-			Subscriptions: migratedSubs,
+			Subscriptions: migratedSubs, Presets: sf.Presets,
 		}
 		if err := storage.WriteMigratedJSONAtomic(m.subsPath, out, 0o600); err != nil {
 			return err
@@ -361,6 +373,7 @@ func (m *Manager) loadSubscriptionsFromDiskLocked() error {
 	if err := tx.Commit(); err != nil {
 		return err
 	}
+	m.presets = sf.Presets
 	m.invalidateSubsCacheLocked()
 	return nil
 }
@@ -379,7 +392,7 @@ func (m *Manager) writeSubscriptionsToDiskLocked() (writeErr error) {
 	}
 	sf := subscriptionsFile{
 		Version:       SubscriptionsSchemaVersion,
-		Subscriptions: subs,
+		Subscriptions: subs, Presets: m.presets,
 	}
 	data, err := json.MarshalIndent(sf, "", "  ")
 	if err != nil {

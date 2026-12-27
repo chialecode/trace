@@ -38,6 +38,9 @@ func TestRefreshIndexReportsFilesDeletedOutsideTrace(t *testing.T) {
 	gone := save("200", "整个删掉的动态", "b.jpg")
 	partly := save("300", "删了一张图的动态", "c.jpg", "d.jpg")
 
+	if warm, err := store.RefreshIndex(); err != nil || len(warm.Removed) != 0 {
+		t.Fatalf("warm refresh %v: %+v", err, warm)
+	}
 	testutil.NoError(t, os.RemoveAll(gone))
 	testutil.NoError(t, os.Remove(filepath.Join(partly, "d.jpg")))
 	rep, err := store.RefreshIndex()
@@ -58,5 +61,22 @@ func TestRefreshIndexReportsFilesDeletedOutsideTrace(t *testing.T) {
 	again, err := store.RefreshIndex()
 	if err != nil || len(again.Removed) != 0 || len(again.NewlyMissing) != 0 {
 		t.Fatalf("second refresh reported again: %+v %v", again, err)
+	}
+
+	// A disconnected volume must never make the entire library look deleted.
+	testutil.NoError(t, os.Rename(cacheDir, cacheDir+"-offline"))
+	if _, err := store.RefreshIndex(); err == nil {
+		t.Fatal("unavailable library root was recreated")
+	}
+	if _, ok, err := store.GetItemMetaOnly(CanonicalItemKey("bilibili", "dynamic", "100")); err != nil || !ok {
+		t.Fatal("lost index on unavailable volume")
+	}
+	cacheDir = filepath.Join(tmp, "new-cache")
+	testutil.NoError(t, store.SetCacheDir(cacheDir))
+	deleted := save("400", "新位置的动态", "e.jpg")
+	testutil.NoError(t, os.RemoveAll(deleted))
+	rep, err = store.RefreshIndex()
+	if err != nil || rep.OfflineRoots != 1 || len(rep.Removed) != 1 || rep.Removed[0].ItemDir != deleted {
+		t.Fatalf("refresh with offline historical root: %+v %v", rep, err)
 	}
 }

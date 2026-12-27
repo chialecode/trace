@@ -952,7 +952,7 @@ func subscriptionEmptyStateHint(sub subscription.Subscription) string {
 	case hasSched:
 		return "当前仅检查新动态、未开启自动缓存。可在上方切换追踪模式以自动缓存，或切到「账号」打开主页浏览并手动缓存。"
 	default:
-		return "当前未开启自动缓存。可在上方选择追踪模式（如「完整存档」或「追更并保存」），或切到「账号」打开主页浏览并手动缓存。"
+		return "当前未开启自动缓存。可在上方选择追踪模式（如「完整存档」或「作品存档」），或切到「账号」打开主页浏览并手动缓存。"
 	}
 }
 

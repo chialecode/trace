@@ -89,6 +89,11 @@ func (p *Page) renderTagsEditorSheet(c *ui.Context, h pagekit.Host, sub companio
 		draft := normalizeMobileTags(p.tagsDraft)
 		activePresetID := matchMobileTrackingPreset(draft)
 		activePresetName := mobilePresetLabelByID(activePresetID)
+		changed := !slices.Equal(normalizeMobileTags(sub.Tags), draft)
+		if !changed && sub.PresetLabel != "" && sub.PresetLabel != activePresetName {
+			activePresetID = presetCustom
+			activePresetName = sub.PresetLabel
+		}
 		depWarn := hasAutoCacheWithoutScheduledCheck(draft)
 
 		theme.Scroll(c).Fill().Children(func() {
@@ -222,15 +227,18 @@ func (p *Page) renderTagsEditorSheet(c *ui.Context, h pagekit.Host, sub companio
 				}
 
 				// Save button.
-				changed := !slices.Equal(normalizeMobileTags(sub.Tags), draft)
 				saveText := "保存更改"
 				if p.tagsSaving {
 					saveText = "正在保存…"
 				} else if !changed {
-					saveText = fmt.Sprintf("保存（%s）", activePresetName)
+					saveText = fmt.Sprintf("完成（%s）", activePresetName)
 				}
 				if theme.PrimaryPillButton(c, saveText, "保存订阅缓存标签").FillWidth().Disabled(p.tagsSaving).Clicked() && !p.tagsSaving {
-					p.saveDetailTags(h, sub)
+					if changed {
+						p.saveDetailTags(h, sub)
+					} else {
+						p.tagsSheetOpen = false
+					}
 				}
 			})
 		})
@@ -254,7 +262,7 @@ func mobilePresetLabelByID(id string) string {
 			return p.Name
 		}
 	}
-	return "自定义"
+	return "单独设置"
 }
 
 func mobileTagLabels(tags []string) []string {

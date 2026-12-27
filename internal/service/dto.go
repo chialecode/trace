@@ -737,34 +737,36 @@ type LiveAccountState struct {
 
 // LiveRecordingPreviewInfo exposes active live recording .part file and transport metadata for live preview playback.
 type LiveRecordingPreviewInfo struct {
-	RecordingKey     string                 `json:"recordingKey"`
-	Site             string                 `json:"site"`
-	AccountUID       string                 `json:"accountUid,omitempty"`
-	RoomID           string                 `json:"roomId"`
-	WebRID           string                 `json:"webRid,omitempty"`
-	Uname            string                 `json:"uname"`
-	Title            string                 `json:"title,omitempty"`
-	Codec            string                 `json:"codec,omitempty"`
-	Quality          int                    `json:"quality,omitempty"`
-	QualityName      string                 `json:"qualityName,omitempty"`
-	Transport        string                 `json:"transport,omitempty"` // "hls_fmp4", "http_flv" or "hls_ts"
-	AudioOnly        bool                   `json:"audioOnly,omitempty"`
-	Recording        bool                   `json:"recording"`
-	PartPath         string                 `json:"partPath,omitempty"`
-	PartIndex        int                    `json:"partIndex,omitempty"`
-	PartBytes        int64                  `json:"partBytes,omitempty"`
-	PartDurationSec  float64                `json:"partDurationSec,omitempty"`
-	PartReady        bool                   `json:"partReady,omitempty"`
-	PreviewSupported bool                   `json:"previewSupported"`
-	PreviewReason    string                 `json:"previewReason,omitempty"`
-	ItemDir          string                 `json:"itemDir,omitempty"`
-	DurationSec      float64                `json:"durationSec,omitempty"`
-	SpeedBps         int64                  `json:"speedBps,omitempty"`
-	BytesWritten     int64                  `json:"bytesWritten,omitempty"`
-	Segments         int                    `json:"segments,omitempty"`
-	Incidents        []library.LiveIncident `json:"incidents,omitempty"`
-	StopReason       string                 `json:"stopReason,omitempty"`
-	LastError        string                 `json:"lastError,omitempty"`
+	ItemKey          string                    `json:"-"`
+	Completed        []library.LiveSegmentInfo `json:"-"`
+	RecordingKey     string                    `json:"recordingKey"`
+	Site             string                    `json:"site"`
+	AccountUID       string                    `json:"accountUid,omitempty"`
+	RoomID           string                    `json:"roomId"`
+	WebRID           string                    `json:"webRid,omitempty"`
+	Uname            string                    `json:"uname"`
+	Title            string                    `json:"title,omitempty"`
+	Codec            string                    `json:"codec,omitempty"`
+	Quality          int                       `json:"quality,omitempty"`
+	QualityName      string                    `json:"qualityName,omitempty"`
+	Transport        string                    `json:"transport,omitempty"` // "hls_fmp4", "http_flv" or "hls_ts"
+	AudioOnly        bool                      `json:"audioOnly,omitempty"`
+	Recording        bool                      `json:"recording"`
+	PartPath         string                    `json:"partPath,omitempty"`
+	PartIndex        int                       `json:"partIndex,omitempty"`
+	PartBytes        int64                     `json:"partBytes,omitempty"`
+	PartDurationSec  float64                   `json:"partDurationSec,omitempty"`
+	PartReady        bool                      `json:"partReady,omitempty"`
+	PreviewSupported bool                      `json:"previewSupported"`
+	PreviewReason    string                    `json:"previewReason,omitempty"`
+	ItemDir          string                    `json:"itemDir,omitempty"`
+	DurationSec      float64                   `json:"durationSec,omitempty"`
+	SpeedBps         int64                     `json:"speedBps,omitempty"`
+	BytesWritten     int64                     `json:"bytesWritten,omitempty"`
+	Segments         int                       `json:"segments,omitempty"`
+	Incidents        []library.LiveIncident    `json:"incidents,omitempty"`
+	StopReason       string                    `json:"stopReason,omitempty"`
+	LastError        string                    `json:"lastError,omitempty"`
 }
 
 // SiteSchedulerStatus reports per-site scheduled subscription check timing and risk-control backoff

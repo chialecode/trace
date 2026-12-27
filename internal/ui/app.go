@@ -460,6 +460,8 @@ type App struct {
 	FeedAuthorRefsFilter []library.AuthorRef
 	HomeActorFilter      *HomeUpdatedActor
 	HomeRefreshRunning   bool
+	homeFeedDirty        bool
+	homeRecordings       map[string]string
 	// savedMain is the main timeline while a subscription's feed shows.
 	savedMain *homeFeedView
 
@@ -657,6 +659,7 @@ type App struct {
 	SubLinks          SubLinksModalState
 	bio               bioDialog
 	AddSubDialogOpen  bool
+	presetEditor      *presetEditor
 	AddSubPreset      TrackingPresetPickerState
 	// SubscribePicker subscribes to an account: into an existing
 	// subscription or a new one (DEC-058).
@@ -783,6 +786,7 @@ type App struct {
 	LivePreviewUnsupported       bool
 	LivePreviewReason            string
 	LivePreviewError             string
+	liveTimeline                 liveTimeline
 	livePreviewOpenSeq           int
 	livePreviewCancel            context.CancelFunc
 	livePreviewOpener            func(ctx context.Context, path string, opts player.LivePreviewOptions) (player.MediaDecoder, error)
@@ -1225,6 +1229,7 @@ func (a *App) handleBackendEvent(ev service.Event) {
 		if ev.Type == service.EventLiveUpdated {
 			a.LiveRooms = bilibiliLiveRooms(a.backend.ListLiveRooms())
 			a.syncLiveAccountsFromBackend()
+			a.syncHomeRecordings()
 			a.syncLivePreviewState()
 		}
 		if ev.Type == service.EventLiveUpdated && a.CurrentRoute == RouteTasks {

@@ -1443,6 +1443,10 @@ func (s *Server) mapSubscriptions(ctx context.Context, subs []subscription.Subsc
 		tagLabels[t.ID] = t.Name
 	}
 
+	names := map[string]string{}
+	for _, p := range s.backend.TrackingPresets() {
+		names[p.ID] = p.Name
+	}
 	out := make([]companionapi.SubscriptionDTO, 0, len(subs))
 	for _, sub := range subs {
 		if ctx != nil && ctx.Err() != nil {
@@ -1465,7 +1469,11 @@ func (s *Server) mapSubscriptions(ctx context.Context, subs []subscription.Subsc
 		}
 		presetID := subscription.MatchTrackingPreset(sub.Tags)
 		dto.PresetID = presetID
-		dto.PresetLabel = subscription.TrackingPresetName(presetID)
+		dto.PresetLabel = subscription.TrackingModeLabel(sub.Tags)
+		if name, ok := names[sub.Rules.PresetID]; ok {
+			dto.PresetID = sub.Rules.PresetID
+			dto.PresetLabel = name
+		}
 		hasAutoCache := subscription.HasTag(sub.Tags, subscription.TagCacheVideo) ||
 			subscription.HasTag(sub.Tags, subscription.TagCacheDraw) ||
 			subscription.HasTag(sub.Tags, subscription.TagCacheWord) ||

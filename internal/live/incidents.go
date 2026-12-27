@@ -1,8 +1,6 @@
 package live
 
 import (
-	"trace.invalid/trace/internal/diskspace"
-
 	"errors"
 	"fmt"
 	"math"
@@ -12,6 +10,7 @@ import (
 	"syscall"
 	"time"
 
+	"trace.invalid/trace/internal/diskspace"
 	"trace.invalid/trace/internal/library"
 )
 
@@ -597,10 +596,55 @@ func isDiskFullError(err error) bool {
 		strings.Contains(lower, "there is not enough space")
 }
 
+// ClearRecordingIncidents serializes with rotation and finalization by
+// recording directory. The account may already be recording another session.
+func (m *Manager) ClearRecordingIncidents(item library.ItemMetadata) error {
+	unlock := m.lockItemDirCommit(item.ItemDir)
+	defer unlock()
+	sess := m.activeSessionForDir(item.ItemDir)
+	if sess == nil {
+		return m.lib.ClearRecordingIncidents(item.ItemKey, item.ItemDir)
+	}
+	// Drain a checkpoint taken before the clear, then let new checkpoints run
+	// while the full manifest is being written. New incidents get a fresh list.
+	sess.cpMu.Lock()
+	m.mu.Lock()
+	if sess.itemMeta.ItemKey != item.ItemKey || sess.itemMeta.Live == nil {
+		m.mu.Unlock()
+		sess.cpMu.Unlock()
+		return errors.New("录制场次已变更，请刷新后重试")
+	}
+	previous := sess.incidents
+	sess.incidents = nil
+	sess.itemMeta.Live.Incidents = nil
+	sess.slow = newSlowDetector()
+	m.mu.Unlock()
+	sess.cpMu.Unlock()
+	err := m.writeSessionMeta(sess, false)
+	m.mu.Lock()
+	if err != nil {
+		sess.incidents = library.SanitizeLiveIncidents(append(previous, sess.incidents...))
+		sess.itemMeta.Live.Incidents = cloneIncidents(sess.incidents)
+		sess.slow = newSlowDetector()
+	}
+	state, ok := m.syncSessionRoomStateLocked(sess)
+	notify := m.onState
+	m.mu.Unlock()
+	unlock()
+	if ok && notify != nil {
+		notify(state)
+	}
+	return err
+}
+
 // ClearIdleIncidents forgets the in-memory incidents of rooms that are not
 // recording and match siteID with roomID or uid (Tasks › 录制异常 "删除").
 // A room that is recording keeps its list. It returns whether anything changed.
 func (m *Manager) ClearIdleIncidents(siteID, roomID, uid string) bool {
+	return m.ClearIdleSessionIncidents(siteID, roomID, uid, "")
+}
+
+func (m *Manager) ClearIdleSessionIncidents(siteID, roomID, uid, dir string) bool {
 	roomID, uid = strings.TrimSpace(roomID), strings.TrimSpace(uid)
 	if roomID == "" && uid == "" {
 		return false
@@ -608,6 +652,9 @@ func (m *Manager) ClearIdleIncidents(siteID, roomID, uid string) bool {
 	matches := func(st RoomState) bool {
 		if st.Recording || len(st.Incidents) == 0 {
 			return false
+		}
+		if dir != "" {
+			return canonicalDirCoordKey(dir) == canonicalDirCoordKey(st.RecordItemDir)
 		}
 		rooms := []string{st.RoomIDStr, st.WebRID}
 		if st.RoomID > 0 {
@@ -648,8 +695,14 @@ func (m *Manager) ClearIdleIncidents(siteID, roomID, uid string) bool {
 				changed = append(changed, st)
 			}
 		}
-	case "weibo", "x":
-		// Weibo and X have no tracked live rooms.
+	case "x":
+		for k, st := range m.xStates {
+			if dir != "" && matches(st) {
+				st.Incidents = nil
+				m.xStates[k] = st
+				changed = append(changed, st)
+			}
+		}
 	default:
 		// Unknown sites have no tracked live rooms.
 	}

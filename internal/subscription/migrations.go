@@ -22,7 +22,7 @@ import (
 )
 
 // SubscriptionsSchemaVersion is the on-disk schema version for subscriptions.json.
-const SubscriptionsSchemaVersion = 5
+const SubscriptionsSchemaVersion = 6
 
 // UpdatesDBSchemaVersion is the SQLite PRAGMA user_version for updates.db.
 const UpdatesDBSchemaVersion = 2

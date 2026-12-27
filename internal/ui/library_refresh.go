@@ -13,13 +13,14 @@ import (
 // LibraryRefreshState is the media library's "刷新": a rescan for files
 // deleted in Explorer, then a dialog listing what it found.
 type LibraryRefreshState struct {
-	Running bool
-	Open    bool
-	Report  library.RebuildReport
+	Running    bool
+	showReport bool
+	Open       bool
+	Report     library.RebuildReport
 }
 
 func (a *App) renderLibraryRefreshButton(c *ui.Context) {
-	running := a.LibraryRefresh.Running || a.isPending("library-refresh")
+	running := a.LibraryRefresh.showReport && a.LibraryRefresh.Running
 	if toolIcon(c, "refresh", "刷新媒体库", "刷新媒体库", running).Disabled(running).Clicked() && !running {
 		a.refreshLibraryFromDisk()
 	}
@@ -28,7 +29,13 @@ func (a *App) renderLibraryRefreshButton(c *ui.Context) {
 // refreshLibraryFromDisk rescans the library folders in the background (only
 // local files, no site requests) and opens the result dialog.
 func (a *App) refreshLibraryFromDisk() {
-	if a.LibraryRefresh.Running || a.isPending("library-refresh") {
+	a.reconcileLibrary(true)
+}
+
+// A home refresh and a manual library refresh share a single disk walk.
+func (a *App) reconcileLibrary(showReport bool) {
+	a.LibraryRefresh.showReport = a.LibraryRefresh.showReport || showReport
+	if a.LibraryRefresh.Running {
 		return
 	}
 	a.LibraryRefresh.Running = true
@@ -36,14 +43,25 @@ func (a *App) refreshLibraryFromDisk() {
 	requestGuarded(a, "library-refresh", nil, func(context.Context) (library.RebuildReport, error) {
 		return backend.RefreshLibrary()
 	}, func(rep library.RebuildReport) {
-		a.LibraryRefresh = LibraryRefreshState{Open: true, Report: rep}
+		show := a.LibraryRefresh.showReport
+		a.LibraryRefresh = LibraryRefreshState{Open: show, Report: rep}
+		if !rep.Changed && len(rep.Removed) == 0 && len(rep.NewlyMissing) == 0 {
+			return
+		}
 		a.libraryRev++
-		a.libraryItemsDirty = false
+		a.libraryItemsDirty = true
+		a.invalidateHomeFeed()
+		if a.CurrentRoute == RouteHome {
+			return
+		}
 		a.refreshLibraryStatistics()
 		a.refreshAccountWorks()
-		a.reloadLibraryItems()
+		if a.CurrentRoute == RouteLibrary {
+			a.libraryItemsDirty = false
+			a.reloadLibraryItems()
+		}
 	}, func(err error) {
-		a.LibraryRefresh.Running = false
+		a.LibraryRefresh = LibraryRefreshState{}
 		a.showError(fmt.Errorf("刷新媒体库失败：%w", err))
 	})
 }
@@ -57,6 +75,9 @@ func (a *App) renderLibraryRefreshOverlay(c *ui.Context, w, h float32) {
 		cardW, 0, nil,
 		func() {
 			ui.Text(c, "媒体库已刷新").FontSize(18).FontWeight(600).TextColor(ColorTextMain).SingleLine()
+			if rep.OfflineRoots > 0 {
+				ui.Text(c, fmt.Sprintf("有 %d 个历史保存位置离线，已保留其中的条目。", rep.OfflineRoots)).FontSize(13).TextColor(ColorTextMuted).MaxLines(2)
+			}
 			if len(rep.Removed) == 0 && len(rep.NewlyMissing) == 0 {
 				ui.Text(c, fmt.Sprintf("检查了 %d 个条目，没有发现被删除的文件。", rep.Scanned)).
 					FontSize(13).TextColor(ColorTextMuted).MaxLines(2)

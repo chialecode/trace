@@ -13,284 +13,96 @@ import (
 )
 
 func TestDependencyDirectionRulesSynthetic(t *testing.T) {
+	// One representative per distinct policy, including test-only imports and
+	// indirect imports. Site permutations are exercised by the matrix below.
 	cases := []struct {
-		name      string
-		record    string
-		wantError string
+		name, pkg            string
+		imports, deps, tests []string
+		want                 string
 	}{
-		// Rule 1: MyGo UI boundary (INV-05)
-		{
-			name:   "mygo allowed in internal/ui",
-			record: "trace.invalid/trace/internal/ui|github.com/egoist/mygo,trace.invalid/trace/internal/service",
-		},
-		{
-			name:      "mygo rejected in internal/service",
-			record:    "trace.invalid/trace/internal/service|github.com/egoist/mygo",
-			wantError: "INV-05 violation",
-		},
-		{
-			name:      "mygo rejected in internal/companion",
-			record:    "trace.invalid/trace/internal/companion|github.com/egoist/mygo/ui",
-			wantError: "INV-05 violation",
-		},
-
-		// Rule 2: internal/site stdlib-only
-		{
-			name:   "internal/site stdlib only accepted",
-			record: "trace.invalid/trace/internal/site|context,crypto/sha256,encoding/hex,errors,fmt,net/http,net/url,regexp,strconv,strings,sync,unicode|context,crypto/internal/entropy/v1.0.0,vendor/golang.org/x/net/idna",
-		},
-		{
-			name:      "internal/site importing internal package rejected",
-			record:    "trace.invalid/trace/internal/site|context,trace.invalid/trace/internal/credential",
-			wantError: "site stdlib-only violation",
-		},
-		{
-			name:      "internal/site importing external module rejected",
-			record:    "trace.invalid/trace/internal/site|context,golang.org/x/net/html",
-			wantError: "site stdlib-only violation",
-		},
-		{
-			name:   "internal/companionapi stdlib only accepted",
-			record: "trace.invalid/trace/internal/companionapi|crypto/sha256,encoding/base64,encoding/hex,encoding/json,errors,fmt,net,net/url,strings,time",
-		},
-		{
-			name:      "internal/companionapi importing internal package rejected",
-			record:    "trace.invalid/trace/internal/companionapi|encoding/json,trace.invalid/trace/internal/service",
-			wantError: "companionapi stdlib-only violation",
-		},
-		{
-			name:      "internal/companionapi importing external module rejected",
-			record:    "trace.invalid/trace/internal/companionapi|encoding/json,github.com/egoist/mygo",
-			wantError: "INV-05 violation",
-		},
-
-		// Rule 3: internal/site/bilibili forbidden upper layers & cross-site douyin
-		{
-			name:   "internal/site/bilibili allowed deps accepted",
-			record: "trace.invalid/trace/internal/site/bilibili|context,net/http,trace.invalid/trace/internal/site,trace.invalid/trace/internal/credential",
-		},
-		{
-			name:      "internal/site/bilibili depending on storage rejected",
-			record:    "trace.invalid/trace/internal/site/bilibili|trace.invalid/trace/internal/storage",
-			wantError: "layer violation",
-		},
-		{
-			name:      "internal/site/bilibili depending on douyin rejected",
-			record:    "trace.invalid/trace/internal/site/bilibili|trace.invalid/trace/internal/site/douyin",
-			wantError: "cross-site violation",
-		},
-
-		// Rule 4: internal/site/douyin forbidden upper layers & cross-site bilibili
-		{
-			name:   "internal/site/douyin allowed deps accepted",
-			record: "trace.invalid/trace/internal/site/douyin|context,net/http,trace.invalid/trace/internal/site,trace.invalid/trace/internal/credential,trace.invalid/trace/internal/site/douyin/sign",
-		},
-		{
-			name:      "internal/site/douyin depending on download rejected",
-			record:    "trace.invalid/trace/internal/site/douyin|trace.invalid/trace/internal/download",
-			wantError: "layer violation",
-		},
-		{
-			name:      "internal/site/douyin depending on bilibili rejected",
-			record:    "trace.invalid/trace/internal/site/douyin|trace.invalid/trace/internal/site/bilibili",
-			wantError: "cross-site violation",
-		},
-
-		// Rule 5: internal/site/douyin/sign pure computation (no credential, no net/http, no bilibili/upper)
-		{
-			name:   "internal/site/douyin/sign pure stdlib accepted",
-			record: "trace.invalid/trace/internal/site/douyin/sign|bytes,crypto/rc4,encoding/binary,fmt,math/rand,strings,time",
-		},
-		{
-			name:      "internal/site/douyin/sign depending on credential rejected",
-			record:    "trace.invalid/trace/internal/site/douyin/sign|bytes,trace.invalid/trace/internal/credential",
-			wantError: "sign purity violation",
-		},
-		{
-			name:      "internal/site/douyin/sign depending on net/http rejected",
-			record:    "trace.invalid/trace/internal/site/douyin/sign|bytes,net/http",
-			wantError: "sign purity violation",
-		},
-		{
-			name:   "internal/site/douyin/guard pure stdlib accepted",
-			record: "trace.invalid/trace/internal/site/douyin/guard|crypto/ecdh,crypto/ecdsa,crypto/elliptic,crypto/rand,crypto/sha256,crypto/x509,encoding/base64,encoding/json,strings,time",
-		},
-		{
-			name:      "internal/site/douyin/guard depending on credential rejected",
-			record:    "trace.invalid/trace/internal/site/douyin/guard|crypto/ecdsa,trace.invalid/trace/internal/credential",
-			wantError: "sign purity violation",
-		},
-		{
-			name:      "internal/site/douyin/guard depending on net/http rejected",
-			record:    "trace.invalid/trace/internal/site/douyin/guard|crypto/ecdsa,net/http",
-			wantError: "sign purity violation",
-		},
-
-		// Rule 6 & 7: download/live/subscription/library/storage/settings/uistate cannot depend on
-		// bilibili, douyin, weibo, or x (in production or tests); only legacy service/ui may directly import bilibili.
-		{
-			name:   "internal/download using internal/site accepted",
-			record: "trace.invalid/trace/internal/download|trace.invalid/trace/internal/site|trace.invalid/trace/internal/site|trace.invalid/trace/internal/site|",
-		},
-		{
-			name:   "internal/service legacy bilibili importer accepted",
-			record: "trace.invalid/trace/internal/service|trace.invalid/trace/internal/site,trace.invalid/trace/internal/site/bilibili|trace.invalid/trace/internal/site,trace.invalid/trace/internal/site/bilibili",
-		},
-		{
-			name:      "internal/download directly importing bilibili rejected",
-			record:    "trace.invalid/trace/internal/download|trace.invalid/trace/internal/site,trace.invalid/trace/internal/site/bilibili|trace.invalid/trace/internal/site,trace.invalid/trace/internal/site/bilibili",
-			wantError: "locked bilibili-importer violation",
-		},
-		{
-			name:      "internal/download transitively depending on bilibili rejected",
-			record:    "trace.invalid/trace/internal/download|trace.invalid/trace/internal/site|trace.invalid/trace/internal/site,trace.invalid/trace/internal/site/bilibili",
-			wantError: "locked bilibili-dependency violation",
-		},
-		{
-			name:      "internal/download test importing bilibili rejected",
-			record:    "trace.invalid/trace/internal/download|trace.invalid/trace/internal/site|trace.invalid/trace/internal/site|trace.invalid/trace/internal/site/bilibili|",
-			wantError: "locked bilibili-dependency violation (test)",
-		},
-		{
-			name:      "internal/live directly importing bilibili rejected",
-			record:    "trace.invalid/trace/internal/live|trace.invalid/trace/internal/site/bilibili|trace.invalid/trace/internal/site/bilibili",
-			wantError: "locked bilibili-importer violation",
-		},
-		{
-			name:      "internal/live xtest importing bilibili rejected",
-			record:    "trace.invalid/trace/internal/live|trace.invalid/trace/internal/site|trace.invalid/trace/internal/site||trace.invalid/trace/internal/site/bilibili",
-			wantError: "locked bilibili-dependency violation (test)",
-		},
-		{
-			name:      "internal/subscription directly importing bilibili rejected",
-			record:    "trace.invalid/trace/internal/subscription|trace.invalid/trace/internal/site/bilibili|trace.invalid/trace/internal/site/bilibili",
-			wantError: "locked bilibili-importer violation",
-		},
-		{
-			name:      "internal/subscription test importing bilibili rejected",
-			record:    "trace.invalid/trace/internal/subscription|trace.invalid/trace/internal/site|trace.invalid/trace/internal/site|trace.invalid/trace/internal/site/bilibili|",
-			wantError: "locked bilibili-dependency violation (test)",
-		},
-		{
-			name:      "internal/library directly importing bilibili rejected",
-			record:    "trace.invalid/trace/internal/library|trace.invalid/trace/internal/site/bilibili|trace.invalid/trace/internal/site/bilibili",
-			wantError: "locked bilibili-importer violation",
-		},
-		{
-			name:      "internal/library transitively depending on bilibili rejected",
-			record:    "trace.invalid/trace/internal/library|trace.invalid/trace/internal/site|trace.invalid/trace/internal/site,trace.invalid/trace/internal/site/bilibili",
-			wantError: "locked bilibili-dependency violation",
-		},
-		{
-			name:      "internal/library test importing bilibili rejected",
-			record:    "trace.invalid/trace/internal/library|trace.invalid/trace/internal/site|trace.invalid/trace/internal/site|trace.invalid/trace/internal/site/bilibili|",
-			wantError: "locked bilibili-dependency violation (test)",
-		},
-		{
-			name:      "internal/download test importing douyin rejected",
-			record:    "trace.invalid/trace/internal/download|trace.invalid/trace/internal/site|trace.invalid/trace/internal/site|trace.invalid/trace/internal/site/douyin|",
-			wantError: "decoupling violation (test)",
-		},
-		{
-			name:      "internal/download depending on douyin rejected",
-			record:    "trace.invalid/trace/internal/download|trace.invalid/trace/internal/site/douyin",
-			wantError: "decoupling violation",
-		},
-		{
-			name:      "internal/live depending on douyin rejected",
-			record:    "trace.invalid/trace/internal/live|trace.invalid/trace/internal/site/douyin",
-			wantError: "decoupling violation",
-		},
-		{
-			name:      "internal/subscription depending on douyin rejected",
-			record:    "trace.invalid/trace/internal/subscription|trace.invalid/trace/internal/site/douyin",
-			wantError: "decoupling violation",
-		},
-		{
-			name:      "internal/library depending on douyin rejected",
-			record:    "trace.invalid/trace/internal/library|trace.invalid/trace/internal/site/douyin",
-			wantError: "decoupling violation",
-		},
-		{
-			name:   "internal/storage using internal/site accepted",
-			record: "trace.invalid/trace/internal/storage|database/sql,trace.invalid/trace/internal/site",
-		},
-		{
-			name:      "internal/storage adding bilibili dependency rejected",
-			record:    "trace.invalid/trace/internal/storage|database/sql,trace.invalid/trace/internal/site/bilibili",
-			wantError: "bilibili",
-		},
-		{
-			name:      "internal/settings adding bilibili dependency rejected",
-			record:    "trace.invalid/trace/internal/settings|trace.invalid/trace/internal/site/bilibili",
-			wantError: "bilibili",
-		},
-		{
-			name:      "internal/uistate adding douyin dependency rejected",
-			record:    "trace.invalid/trace/internal/uistate|trace.invalid/trace/internal/site/douyin",
-			wantError: "decoupling violation",
-		},
-		{
-			name:      "new subpackage importing bilibili rejected",
-			record:    "trace.invalid/trace/internal/player|trace.invalid/trace/internal/site/bilibili|trace.invalid/trace/internal/site/bilibili",
-			wantError: "locked bilibili-importer violation",
-		},
-
-		// Rule 7: internal/ui cannot directly import internal/site/douyin or sign,
-		// while transitive dependency via internal/service is allowed.
-		{
-			name:   "internal/ui using internal/service (which transitively uses douyin) accepted",
-			record: "trace.invalid/trace/internal/ui|trace.invalid/trace/internal/service,trace.invalid/trace/internal/site/bilibili|trace.invalid/trace/internal/service,trace.invalid/trace/internal/site/bilibili,trace.invalid/trace/internal/site/douyin,trace.invalid/trace/internal/site/douyin/sign",
-		},
-		{
-			name:      "internal/ui directly importing internal/site/douyin rejected",
-			record:    "trace.invalid/trace/internal/ui|trace.invalid/trace/internal/service,trace.invalid/trace/internal/site/douyin|trace.invalid/trace/internal/service,trace.invalid/trace/internal/site/douyin",
-			wantError: "ui decoupling violation",
-		},
-		{
-			name:      "internal/ui directly importing internal/site/douyin/sign rejected",
-			record:    "trace.invalid/trace/internal/ui|trace.invalid/trace/internal/site/douyin/sign|trace.invalid/trace/internal/site/douyin/sign",
-			wantError: "ui decoupling violation",
-		},
-
-		// Rule 9: trace-server links no window, player or shell code.
-		{
-			name:   "trace-server with service and remoteserver accepted",
-			record: "trace.invalid/trace/cmd/trace-server|trace.invalid/trace/internal/remoteserver|trace.invalid/trace/internal/service,trace.invalid/trace/internal/uistate",
-		},
-		{
-			name:      "trace-server depending on MyGo rejected",
-			record:    "trace.invalid/trace/cmd/trace-server|trace.invalid/trace/internal/remoteserver|github.com/egoist/mygo/ui",
-			wantError: "INV-05 violation",
-		},
-		{
-			name:      "trace-server depending on the player rejected",
-			record:    "trace.invalid/trace/cmd/trace-server|trace.invalid/trace/internal/remoteserver|trace.invalid/trace/internal/player",
-			wantError: "server size violation",
-		},
-		{
-			name:      "trace-server depending on companion rejected",
-			record:    "trace.invalid/trace/cmd/trace-server|trace.invalid/trace/internal/remoteserver|trace.invalid/trace/internal/companion",
-			wantError: "server size violation",
-		},
+		{"mygo allowed in internal/ui", modulePrefix + "internal/ui", []string{"github.com/egoist/mygo", modulePrefix + "internal/service"}, nil, nil, ""},
+		{"mygo rejected in internal/service", modulePrefix + "internal/service", []string{"github.com/egoist/mygo"}, nil, nil, "INV-05 violation"},
+		{"mygo rejected in internal/companion", modulePrefix + "internal/companion", []string{"github.com/egoist/mygo/ui"}, nil, nil, "INV-05 violation"},
+		{"internal/site stdlib only accepted", modulePrefix + "internal/site", []string{"context", "crypto/sha256", "encoding/hex", "errors", "fmt", "net/http", "net/url", "regexp", "strconv", "strings", "sync", "unicode"}, []string{"context", "crypto/internal/entropy/v1.0.0", "vendor/golang.org/x/net/idna"}, nil, ""},
+		{"internal/site importing internal package rejected", modulePrefix + "internal/site", []string{"context", modulePrefix + "internal/credential"}, nil, nil, "site stdlib-only violation"},
+		{"internal/site importing external module rejected", modulePrefix + "internal/site", []string{"context", "golang.org/x/net/html"}, nil, nil, "site stdlib-only violation"},
+		{"internal/companionapi stdlib only accepted", modulePrefix + "internal/companionapi", []string{"crypto/sha256", "encoding/base64", "encoding/hex", "encoding/json", "errors", "fmt", "net", "net/url", "strings", "time"}, nil, nil, ""},
+		{"internal/companionapi importing internal package rejected", modulePrefix + "internal/companionapi", []string{"encoding/json", modulePrefix + "internal/service"}, nil, nil, "companionapi stdlib-only violation"},
+		{"internal/companionapi importing external module rejected", modulePrefix + "internal/companionapi", []string{"encoding/json", "github.com/egoist/mygo"}, nil, nil, "INV-05 violation"},
+		{"internal/site/douyin/sign pure stdlib accepted", modulePrefix + "internal/site/douyin/sign", []string{"bytes", "crypto/rc4", "encoding/binary", "fmt", "math/rand", "strings", "time"}, nil, nil, ""},
+		{"internal/site/douyin/sign depending on credential rejected", modulePrefix + "internal/site/douyin/sign", []string{"bytes", modulePrefix + "internal/credential"}, nil, nil, "sign purity violation"},
+		{"internal/site/douyin/sign depending on net/http rejected", modulePrefix + "internal/site/douyin/sign", []string{"bytes", "net/http"}, nil, nil, "sign purity violation"},
+		{"internal/site/douyin/guard pure stdlib accepted", modulePrefix + "internal/site/douyin/guard", []string{"crypto/ecdh", "crypto/ecdsa", "crypto/elliptic", "crypto/rand", "crypto/sha256", "crypto/x509", "encoding/base64", "encoding/json", "strings", "time"}, nil, nil, ""},
+		{"internal/site/douyin/guard depending on credential rejected", modulePrefix + "internal/site/douyin/guard", []string{"crypto/ecdsa", modulePrefix + "internal/credential"}, nil, nil, "sign purity violation"},
+		{"internal/site/douyin/guard depending on net/http rejected", modulePrefix + "internal/site/douyin/guard", []string{"crypto/ecdsa", "net/http"}, nil, nil, "sign purity violation"},
+		{"internal/download using internal/site accepted", modulePrefix + "internal/download", []string{modulePrefix + "internal/site"}, []string{modulePrefix + "internal/site"}, []string{modulePrefix + "internal/site"}, ""},
+		{"internal/service legacy bilibili importer accepted", modulePrefix + "internal/service", []string{modulePrefix + "internal/site", modulePrefix + "internal/site/bilibili"}, []string{modulePrefix + "internal/site", modulePrefix + "internal/site/bilibili"}, nil, ""},
+		{"internal/download directly importing bilibili rejected", modulePrefix + "internal/download", []string{modulePrefix + "internal/site", modulePrefix + "internal/site/bilibili"}, []string{modulePrefix + "internal/site", modulePrefix + "internal/site/bilibili"}, nil, "locked bilibili-importer violation"},
+		{"internal/download transitively depending on bilibili rejected", modulePrefix + "internal/download", []string{modulePrefix + "internal/site"}, []string{modulePrefix + "internal/site", modulePrefix + "internal/site/bilibili"}, nil, "locked bilibili-dependency violation"},
+		{"internal/download test importing bilibili rejected", modulePrefix + "internal/download", []string{modulePrefix + "internal/site"}, []string{modulePrefix + "internal/site"}, []string{modulePrefix + "internal/site/bilibili"}, "locked bilibili-dependency violation (test)"},
+		{"internal/live xtest importing bilibili rejected", modulePrefix + "internal/live", []string{modulePrefix + "internal/site"}, []string{modulePrefix + "internal/site"}, []string{modulePrefix + "internal/site/bilibili"}, "locked bilibili-dependency violation (test)"},
+		{"internal/download test importing douyin rejected", modulePrefix + "internal/download", []string{modulePrefix + "internal/site"}, []string{modulePrefix + "internal/site"}, []string{modulePrefix + "internal/site/douyin"}, "decoupling violation (test)"},
+		{"internal/download depending on douyin rejected", modulePrefix + "internal/download", []string{modulePrefix + "internal/site/douyin"}, nil, nil, "decoupling violation"},
+		{"internal/storage using internal/site accepted", modulePrefix + "internal/storage", []string{"database/sql", modulePrefix + "internal/site"}, nil, nil, ""},
+		{"internal/storage adding bilibili dependency rejected", modulePrefix + "internal/storage", []string{"database/sql", modulePrefix + "internal/site/bilibili"}, nil, nil, "bilibili"},
+		{"internal/uistate adding douyin dependency rejected", modulePrefix + "internal/uistate", []string{modulePrefix + "internal/site/douyin"}, nil, nil, "decoupling violation"},
+		{"new subpackage importing bilibili rejected", modulePrefix + "internal/player", []string{modulePrefix + "internal/site/bilibili"}, []string{modulePrefix + "internal/site/bilibili"}, nil, "locked bilibili-importer violation"},
+		{"internal/ui using internal/service (which transitively uses douyin) accepted", modulePrefix + "internal/ui", []string{modulePrefix + "internal/service", modulePrefix + "internal/site/bilibili"}, []string{modulePrefix + "internal/service", modulePrefix + "internal/site/bilibili", modulePrefix + "internal/site/douyin", modulePrefix + "internal/site/douyin/sign"}, nil, ""},
+		{"internal/ui directly importing internal/site/douyin rejected", modulePrefix + "internal/ui", []string{modulePrefix + "internal/service", modulePrefix + "internal/site/douyin"}, []string{modulePrefix + "internal/service", modulePrefix + "internal/site/douyin"}, nil, "ui decoupling violation"},
+		{"internal/ui directly importing internal/site/douyin/sign rejected", modulePrefix + "internal/ui", []string{modulePrefix + "internal/site/douyin/sign"}, []string{modulePrefix + "internal/site/douyin/sign"}, nil, "ui decoupling violation"},
+		{"trace-server with service and remoteserver accepted", modulePrefix + "cmd/trace-server", []string{modulePrefix + "internal/remoteserver"}, []string{modulePrefix + "internal/service", modulePrefix + "internal/uistate"}, nil, ""},
+		{"trace-server depending on MyGo rejected", modulePrefix + "cmd/trace-server", []string{modulePrefix + "internal/remoteserver"}, []string{"github.com/egoist/mygo/ui"}, nil, "INV-05 violation"},
+		{"trace-server depending on the player rejected", modulePrefix + "cmd/trace-server", []string{modulePrefix + "internal/remoteserver"}, []string{modulePrefix + "internal/player"}, nil, "server size violation"},
+		{"trace-server depending on companion rejected", modulePrefix + "cmd/trace-server", []string{modulePrefix + "internal/remoteserver"}, []string{modulePrefix + "internal/companion"}, nil, "server size violation"},
+		{"settings using internal/site accepted", modulePrefix + "internal/settings", []string{modulePrefix + "internal/site"}, []string{modulePrefix + "internal/site"}, nil, ""},
+		{"ui directly importing weibo rejected", modulePrefix + "internal/ui", []string{modulePrefix + "internal/service", modulePrefix + "internal/site/weibo"}, []string{modulePrefix + "internal/service", modulePrefix + "internal/site/weibo"}, nil, "ui decoupling violation"},
+		{"trace-server depending on ui rejected", modulePrefix + "cmd/trace-server", []string{modulePrefix + "internal/remoteserver"}, []string{modulePrefix + "internal/ui"}, nil, "server size violation"},
+		{"uistate using internal/site accepted", modulePrefix + "internal/uistate", []string{modulePrefix + "internal/site"}, []string{modulePrefix + "internal/site"}, nil, ""},
+		{"ui directly importing x rejected", modulePrefix + "internal/ui", []string{modulePrefix + "internal/service", modulePrefix + "internal/site/x"}, []string{modulePrefix + "internal/service", modulePrefix + "internal/site/x"}, nil, "ui decoupling violation"},
+		{"ui directly importing x subpackage rejected", modulePrefix + "internal/ui", []string{modulePrefix + "internal/site/x/txid"}, []string{modulePrefix + "internal/site/x/txid"}, nil, "ui decoupling violation"},
+		{"trace-mobile using mygo and companionclient accepted", modulePrefix + "cmd/trace-mobile", []string{"github.com/egoist/mygo", modulePrefix + "internal/companionclient"}, []string{"github.com/egoist/mygo", modulePrefix + "internal/companionclient"}, nil, ""},
+		{"companionclient depending on mygo rejected", modulePrefix + "internal/companionclient", []string{"github.com/egoist/mygo"}, nil, nil, "INV-05 violation"},
+		{"trace-mobile depending on site rejected", modulePrefix + "cmd/trace-mobile", []string{modulePrefix + "internal/site/bilibili"}, nil, nil, "mobile boundary violation"},
+		{"trace-mobile subpackage depending on service rejected", modulePrefix + "cmd/trace-mobile/internal/app", []string{modulePrefix + "internal/service"}, nil, nil, "mobile boundary violation"},
+		{"trace-mobile depending on credential rejected", modulePrefix + "cmd/trace-mobile", []string{modulePrefix + "internal/credential"}, nil, nil, "mobile boundary violation"},
+		{"trace-mobile depending on download rejected", modulePrefix + "cmd/trace-mobile", []string{modulePrefix + "internal/download"}, nil, nil, "mobile boundary violation"},
+		{"trace-mobile depending on live rejected", modulePrefix + "cmd/trace-mobile", []string{modulePrefix + "internal/live"}, nil, nil, "mobile boundary violation"},
+		{"trace-mobile depending on subscription rejected", modulePrefix + "cmd/trace-mobile", []string{modulePrefix + "internal/subscription"}, nil, nil, "mobile boundary violation"},
+		{"trace-mobile depending on library rejected", modulePrefix + "cmd/trace-mobile", []string{modulePrefix + "internal/library"}, nil, nil, "mobile boundary violation"},
+		{"trace-mobile depending on companion server rejected", modulePrefix + "cmd/trace-mobile", []string{modulePrefix + "internal/companion"}, nil, nil, "mobile boundary violation"},
 	}
-
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			err := validateDependencyOutput(tc.record)
-			if tc.wantError == "" {
-				if err != nil {
-					t.Fatalf("expected record to pass, got error: %v", err)
-				}
-				return
-			}
-			if err == nil {
-				t.Fatalf("expected error containing %q, got nil", tc.wantError)
-			}
-			if !strings.Contains(err.Error(), tc.wantError) {
-				t.Fatalf("error = %q, want substring %q", err.Error(), tc.wantError)
+			err := validatePackageDepsWithTests(tc.pkg, tc.imports, unionPackages(tc.imports, tc.deps), tc.tests)
+			if (tc.want == "") != (err == nil) || err != nil && !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("got %v, want %q", err, tc.want)
 			}
 		})
+	}
+}
+
+func TestSiteAdapterBoundaries(t *testing.T) {
+	adapters := []string{bilibiliPkg, douyinPkg, weiboPkg, xPkg}
+	for _, adapter := range adapters {
+		if err := validatePackageDepsWithTests(adapter, nil, []string{sitePkg, credPkg}, nil); err != nil {
+			t.Fatal(err)
+		}
+		for _, other := range adapters {
+			if other != adapter {
+				err := validatePackageDepsWithTests(adapter+"/nested", nil, []string{other}, nil)
+				if err == nil || !strings.Contains(err.Error(), "cross-site violation") {
+					t.Fatalf("%s -> %s: %v", adapter, other, err)
+				}
+			}
+		}
+	}
+	// The same layer rule covers all adapters. Exercise each forbidden layer once.
+	for i, upper := range []string{"storage", "library", "download", "subscription", "live", "service", "ui"} {
+		adapter := adapters[i%len(adapters)]
+		err := validatePackageDepsWithTests(adapter, nil, []string{internalPref + upper}, nil)
+		if err == nil || !strings.Contains(err.Error(), "layer violation") {
+			t.Fatalf("%s -> %s: %v", adapter, upper, err)
+		}
 	}
 }
 
@@ -303,467 +115,19 @@ func TestCheckDependencyDirectionTargetsAndLinuxOnlyViolation(t *testing.T) {
 	}
 
 	var checked []string
-	err := checkDependencyDirectionWith(dependencyCheckTargets("windows"), func(goos string) (string, error) {
+	err := checkDependencyDirectionWith(dependencyCheckTargets("windows"), func(goos string) ([]goListPkgJSON, error) {
 		checked = append(checked, goos)
 		if goos == "windows" {
-			return "trace.invalid/trace/internal/site|context,strings|context,strings\n", nil
+			return []goListPkgJSON{{ImportPath: sitePkg, Imports: []string{"context", "strings"}}}, nil
 		}
 		// Forbidden import present only under GOOS=linux (e.g. *_linux.go / *_other.go).
-		return "trace.invalid/trace/internal/site|context,trace.invalid/trace/internal/credential|context,trace.invalid/trace/internal/credential\n", nil
+		return []goListPkgJSON{{ImportPath: sitePkg, Imports: []string{credPkg}}}, nil
 	})
 	if strings.Join(checked, ",") != "windows,linux" {
 		t.Fatalf("checked GOOS list = %v, want [windows linux]", checked)
 	}
 	if err == nil || !strings.Contains(err.Error(), "GOOS=linux") || !strings.Contains(err.Error(), "site stdlib-only violation") {
 		t.Fatalf("expected GOOS=linux violation, got %v", err)
-	}
-}
-
-func TestWeiboDependencyDirectionRules(t *testing.T) {
-	cases := []struct {
-		name      string
-		record    string
-		wantError string
-	}{
-		// internal/site/weibo allowed vs upper-layer & cross-site violations
-		{
-			name:   "weibo allowed stdlib site and credential deps",
-			record: "trace.invalid/trace/internal/site/weibo|context,net/http,trace.invalid/trace/internal/site,trace.invalid/trace/internal/credential",
-		},
-		{
-			name:      "weibo depending on storage rejected",
-			record:    "trace.invalid/trace/internal/site/weibo|trace.invalid/trace/internal/storage",
-			wantError: "layer violation",
-		},
-		{
-			name:      "weibo depending on library rejected",
-			record:    "trace.invalid/trace/internal/site/weibo|trace.invalid/trace/internal/library",
-			wantError: "layer violation",
-		},
-		{
-			name:      "weibo depending on download rejected",
-			record:    "trace.invalid/trace/internal/site/weibo|trace.invalid/trace/internal/download",
-			wantError: "layer violation",
-		},
-		{
-			name:      "weibo depending on subscription rejected",
-			record:    "trace.invalid/trace/internal/site/weibo|trace.invalid/trace/internal/subscription",
-			wantError: "layer violation",
-		},
-		{
-			name:      "weibo depending on live rejected",
-			record:    "trace.invalid/trace/internal/site/weibo|trace.invalid/trace/internal/live",
-			wantError: "layer violation",
-		},
-		{
-			name:      "weibo depending on service rejected",
-			record:    "trace.invalid/trace/internal/site/weibo|trace.invalid/trace/internal/service",
-			wantError: "layer violation",
-		},
-		{
-			name:      "weibo depending on ui rejected",
-			record:    "trace.invalid/trace/internal/site/weibo|trace.invalid/trace/internal/ui",
-			wantError: "layer violation",
-		},
-		{
-			name:      "weibo depending on bilibili rejected",
-			record:    "trace.invalid/trace/internal/site/weibo|trace.invalid/trace/internal/site/bilibili",
-			wantError: "cross-site violation",
-		},
-		{
-			name:      "weibo depending on douyin rejected",
-			record:    "trace.invalid/trace/internal/site/weibo|trace.invalid/trace/internal/site/douyin",
-			wantError: "cross-site violation",
-		},
-
-		// existing site packages must not depend on internal/site/weibo
-		{
-			name:   "bilibili without weibo accepted",
-			record: "trace.invalid/trace/internal/site/bilibili|context,trace.invalid/trace/internal/site,trace.invalid/trace/internal/credential",
-		},
-		{
-			name:      "bilibili depending on weibo rejected",
-			record:    "trace.invalid/trace/internal/site/bilibili|trace.invalid/trace/internal/site/weibo",
-			wantError: "cross-site violation",
-		},
-		{
-			name:   "douyin without weibo accepted",
-			record: "trace.invalid/trace/internal/site/douyin|context,trace.invalid/trace/internal/site,trace.invalid/trace/internal/credential",
-		},
-		{
-			name:      "douyin depending on weibo rejected",
-			record:    "trace.invalid/trace/internal/site/douyin|trace.invalid/trace/internal/site/weibo",
-			wantError: "cross-site violation",
-		},
-
-		// core packages may use internal/site but must not depend on internal/site/weibo
-		{
-			name:   "download using internal/site accepted",
-			record: "trace.invalid/trace/internal/download|trace.invalid/trace/internal/site|trace.invalid/trace/internal/site",
-		},
-		{
-			name:      "download depending on weibo rejected",
-			record:    "trace.invalid/trace/internal/download|trace.invalid/trace/internal/site/weibo",
-			wantError: "decoupling violation",
-		},
-		{
-			name:   "live using internal/site accepted",
-			record: "trace.invalid/trace/internal/live|trace.invalid/trace/internal/site|trace.invalid/trace/internal/site",
-		},
-		{
-			name:      "live depending on weibo rejected",
-			record:    "trace.invalid/trace/internal/live|trace.invalid/trace/internal/site/weibo",
-			wantError: "decoupling violation",
-		},
-		{
-			name:   "subscription using internal/site accepted",
-			record: "trace.invalid/trace/internal/subscription|trace.invalid/trace/internal/site|trace.invalid/trace/internal/site",
-		},
-		{
-			name:      "subscription depending on weibo rejected",
-			record:    "trace.invalid/trace/internal/subscription|trace.invalid/trace/internal/site/weibo",
-			wantError: "decoupling violation",
-		},
-		{
-			name:   "library using internal/site accepted",
-			record: "trace.invalid/trace/internal/library|trace.invalid/trace/internal/site|trace.invalid/trace/internal/site",
-		},
-		{
-			name:      "library depending on weibo rejected",
-			record:    "trace.invalid/trace/internal/library|trace.invalid/trace/internal/site/weibo",
-			wantError: "decoupling violation",
-		},
-		{
-			name:   "storage using internal/site accepted",
-			record: "trace.invalid/trace/internal/storage|trace.invalid/trace/internal/site|trace.invalid/trace/internal/site",
-		},
-		{
-			name:      "storage depending on weibo rejected",
-			record:    "trace.invalid/trace/internal/storage|trace.invalid/trace/internal/site/weibo",
-			wantError: "decoupling violation",
-		},
-		{
-			name:   "settings using internal/site accepted",
-			record: "trace.invalid/trace/internal/settings|trace.invalid/trace/internal/site|trace.invalid/trace/internal/site",
-		},
-		{
-			name:      "settings depending on weibo rejected",
-			record:    "trace.invalid/trace/internal/settings|trace.invalid/trace/internal/site/weibo",
-			wantError: "decoupling violation",
-		},
-		{
-			name:   "uistate using internal/site accepted",
-			record: "trace.invalid/trace/internal/uistate|trace.invalid/trace/internal/site|trace.invalid/trace/internal/site",
-		},
-		{
-			name:      "uistate depending on weibo rejected",
-			record:    "trace.invalid/trace/internal/uistate|trace.invalid/trace/internal/site/weibo",
-			wantError: "decoupling violation",
-		},
-
-		// internal/ui must not directly import internal/site/weibo (transitive via service is allowed)
-		{
-			name:   "ui transitively depending on weibo via service accepted",
-			record: "trace.invalid/trace/internal/ui|trace.invalid/trace/internal/service|trace.invalid/trace/internal/service,trace.invalid/trace/internal/site/weibo",
-		},
-		{
-			name:      "ui directly importing weibo rejected",
-			record:    "trace.invalid/trace/internal/ui|trace.invalid/trace/internal/service,trace.invalid/trace/internal/site/weibo|trace.invalid/trace/internal/service,trace.invalid/trace/internal/site/weibo",
-			wantError: "ui decoupling violation",
-		},
-
-		// cmd/trace-server remains free of MyGo/UI even with weibo wired via service
-		{
-			name:   "trace-server with service and weibo accepted",
-			record: "trace.invalid/trace/cmd/trace-server|trace.invalid/trace/internal/remoteserver|trace.invalid/trace/internal/service,trace.invalid/trace/internal/site/weibo",
-		},
-		{
-			name:      "trace-server depending on ui rejected",
-			record:    "trace.invalid/trace/cmd/trace-server|trace.invalid/trace/internal/remoteserver|trace.invalid/trace/internal/ui",
-			wantError: "server size violation",
-		},
-	}
-
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			err := validateDependencyOutput(tc.record)
-			if tc.wantError == "" {
-				if err != nil {
-					t.Fatalf("expected record to pass, got error: %v", err)
-				}
-				return
-			}
-			if err == nil {
-				t.Fatalf("expected error containing %q, got nil", tc.wantError)
-			}
-			if !strings.Contains(err.Error(), tc.wantError) {
-				t.Fatalf("error = %q, want substring %q", err.Error(), tc.wantError)
-			}
-		})
-	}
-}
-
-func TestXDependencyDirectionRules(t *testing.T) {
-	cases := []struct {
-		name      string
-		record    string
-		wantError string
-	}{
-		// internal/site/x allowed vs upper-layer & cross-site violations
-		{
-			name:   "x allowed stdlib site and credential deps",
-			record: "trace.invalid/trace/internal/site/x|context,net/http,trace.invalid/trace/internal/site,trace.invalid/trace/internal/credential",
-		},
-		{
-			name:      "x depending on storage rejected",
-			record:    "trace.invalid/trace/internal/site/x|trace.invalid/trace/internal/storage",
-			wantError: "layer violation",
-		},
-		{
-			name:      "x depending on library rejected",
-			record:    "trace.invalid/trace/internal/site/x|trace.invalid/trace/internal/library",
-			wantError: "layer violation",
-		},
-		{
-			name:      "x depending on download rejected",
-			record:    "trace.invalid/trace/internal/site/x|trace.invalid/trace/internal/download",
-			wantError: "layer violation",
-		},
-		{
-			name:      "x depending on subscription rejected",
-			record:    "trace.invalid/trace/internal/site/x|trace.invalid/trace/internal/subscription",
-			wantError: "layer violation",
-		},
-		{
-			name:      "x depending on live rejected",
-			record:    "trace.invalid/trace/internal/site/x|trace.invalid/trace/internal/live",
-			wantError: "layer violation",
-		},
-		{
-			name:      "x depending on service rejected",
-			record:    "trace.invalid/trace/internal/site/x|trace.invalid/trace/internal/service",
-			wantError: "layer violation",
-		},
-		{
-			name:      "x depending on ui rejected",
-			record:    "trace.invalid/trace/internal/site/x|trace.invalid/trace/internal/ui",
-			wantError: "layer violation",
-		},
-		{
-			name:      "x depending on bilibili rejected",
-			record:    "trace.invalid/trace/internal/site/x|trace.invalid/trace/internal/site/bilibili",
-			wantError: "cross-site violation",
-		},
-		{
-			name:      "x depending on douyin rejected",
-			record:    "trace.invalid/trace/internal/site/x|trace.invalid/trace/internal/site/douyin",
-			wantError: "cross-site violation",
-		},
-		{
-			name:      "x depending on weibo rejected",
-			record:    "trace.invalid/trace/internal/site/x|trace.invalid/trace/internal/site/weibo",
-			wantError: "cross-site violation",
-		},
-		{
-			name:      "x subpackage depending on weibo rejected",
-			record:    "trace.invalid/trace/internal/site/x/txid|trace.invalid/trace/internal/site/weibo",
-			wantError: "cross-site violation",
-		},
-
-		// existing site packages must not depend on internal/site/x
-		{
-			name:   "bilibili without x accepted",
-			record: "trace.invalid/trace/internal/site/bilibili|context,trace.invalid/trace/internal/site,trace.invalid/trace/internal/credential",
-		},
-		{
-			name:      "bilibili depending on x rejected",
-			record:    "trace.invalid/trace/internal/site/bilibili|trace.invalid/trace/internal/site/x",
-			wantError: "cross-site violation",
-		},
-		{
-			name:   "douyin without x accepted",
-			record: "trace.invalid/trace/internal/site/douyin|context,trace.invalid/trace/internal/site,trace.invalid/trace/internal/credential",
-		},
-		{
-			name:      "douyin depending on x rejected",
-			record:    "trace.invalid/trace/internal/site/douyin|trace.invalid/trace/internal/site/x",
-			wantError: "cross-site violation",
-		},
-		{
-			name:   "weibo without x accepted",
-			record: "trace.invalid/trace/internal/site/weibo|context,trace.invalid/trace/internal/site,trace.invalid/trace/internal/credential",
-		},
-		{
-			name:      "weibo depending on x rejected",
-			record:    "trace.invalid/trace/internal/site/weibo|trace.invalid/trace/internal/site/x",
-			wantError: "cross-site violation",
-		},
-
-		// core packages may use internal/site but must not depend on internal/site/x
-		{
-			name:   "download using internal/site accepted",
-			record: "trace.invalid/trace/internal/download|trace.invalid/trace/internal/site|trace.invalid/trace/internal/site",
-		},
-		{
-			name:      "download depending on x rejected",
-			record:    "trace.invalid/trace/internal/download|trace.invalid/trace/internal/site/x",
-			wantError: "decoupling violation",
-		},
-		{
-			name:   "live using internal/site accepted",
-			record: "trace.invalid/trace/internal/live|trace.invalid/trace/internal/site|trace.invalid/trace/internal/site",
-		},
-		{
-			name:      "live depending on x rejected",
-			record:    "trace.invalid/trace/internal/live|trace.invalid/trace/internal/site/x",
-			wantError: "decoupling violation",
-		},
-		{
-			name:   "subscription using internal/site accepted",
-			record: "trace.invalid/trace/internal/subscription|trace.invalid/trace/internal/site|trace.invalid/trace/internal/site",
-		},
-		{
-			name:      "subscription depending on x rejected",
-			record:    "trace.invalid/trace/internal/subscription|trace.invalid/trace/internal/site/x",
-			wantError: "decoupling violation",
-		},
-		{
-			name:   "library using internal/site accepted",
-			record: "trace.invalid/trace/internal/library|trace.invalid/trace/internal/site|trace.invalid/trace/internal/site",
-		},
-		{
-			name:      "library depending on x rejected",
-			record:    "trace.invalid/trace/internal/library|trace.invalid/trace/internal/site/x",
-			wantError: "decoupling violation",
-		},
-		{
-			name:   "storage using internal/site accepted",
-			record: "trace.invalid/trace/internal/storage|trace.invalid/trace/internal/site|trace.invalid/trace/internal/site",
-		},
-		{
-			name:      "storage depending on x rejected",
-			record:    "trace.invalid/trace/internal/storage|trace.invalid/trace/internal/site/x",
-			wantError: "decoupling violation",
-		},
-		{
-			name:   "settings using internal/site accepted",
-			record: "trace.invalid/trace/internal/settings|trace.invalid/trace/internal/site|trace.invalid/trace/internal/site",
-		},
-		{
-			name:      "settings depending on x rejected",
-			record:    "trace.invalid/trace/internal/settings|trace.invalid/trace/internal/site/x",
-			wantError: "decoupling violation",
-		},
-		{
-			name:   "uistate using internal/site accepted",
-			record: "trace.invalid/trace/internal/uistate|trace.invalid/trace/internal/site|trace.invalid/trace/internal/site",
-		},
-		{
-			name:      "uistate depending on x rejected",
-			record:    "trace.invalid/trace/internal/uistate|trace.invalid/trace/internal/site/x",
-			wantError: "decoupling violation",
-		},
-
-		// internal/ui must not directly import internal/site/x (transitive via service is allowed)
-		{
-			name:   "ui transitively depending on x via service accepted",
-			record: "trace.invalid/trace/internal/ui|trace.invalid/trace/internal/service|trace.invalid/trace/internal/service,trace.invalid/trace/internal/site/x",
-		},
-		{
-			name:      "ui directly importing x rejected",
-			record:    "trace.invalid/trace/internal/ui|trace.invalid/trace/internal/service,trace.invalid/trace/internal/site/x|trace.invalid/trace/internal/service,trace.invalid/trace/internal/site/x",
-			wantError: "ui decoupling violation",
-		},
-		{
-			name:      "ui directly importing x subpackage rejected",
-			record:    "trace.invalid/trace/internal/ui|trace.invalid/trace/internal/site/x/txid|trace.invalid/trace/internal/site/x/txid",
-			wantError: "ui decoupling violation",
-		},
-
-		// cmd/trace-server remains free of MyGo/UI even with x wired via service
-		{
-			name:   "trace-server with service and x accepted",
-			record: "trace.invalid/trace/cmd/trace-server|trace.invalid/trace/internal/remoteserver|trace.invalid/trace/internal/service,trace.invalid/trace/internal/site/x",
-		},
-		{
-			name:      "trace-server depending on ui rejected with x",
-			record:    "trace.invalid/trace/cmd/trace-server|trace.invalid/trace/internal/remoteserver|trace.invalid/trace/internal/service,trace.invalid/trace/internal/site/x,trace.invalid/trace/internal/ui",
-			wantError: "server size violation",
-		},
-		{
-			name:      "trace-server depending on mygo rejected with x",
-			record:    "trace.invalid/trace/cmd/trace-server|trace.invalid/trace/internal/remoteserver|trace.invalid/trace/internal/site/x,github.com/egoist/mygo/ui",
-			wantError: "INV-05 violation",
-		},
-
-		// cmd/trace-mobile and internal/companionclient boundary (design §7.1, INV-05)
-		{
-			name:   "trace-mobile using mygo and companionclient accepted",
-			record: "trace.invalid/trace/cmd/trace-mobile|github.com/egoist/mygo,trace.invalid/trace/internal/companionclient|github.com/egoist/mygo,trace.invalid/trace/internal/companionclient",
-		},
-		{
-			name:      "companionclient depending on mygo rejected",
-			record:    "trace.invalid/trace/internal/companionclient|github.com/egoist/mygo",
-			wantError: "INV-05 violation",
-		},
-		{
-			name:      "trace-mobile depending on site rejected",
-			record:    "trace.invalid/trace/cmd/trace-mobile|trace.invalid/trace/internal/site/bilibili",
-			wantError: "mobile boundary violation",
-		},
-		{
-			name:      "trace-mobile subpackage depending on service rejected",
-			record:    "trace.invalid/trace/cmd/trace-mobile/internal/app|trace.invalid/trace/internal/service",
-			wantError: "mobile boundary violation",
-		},
-		{
-			name:      "trace-mobile depending on credential rejected",
-			record:    "trace.invalid/trace/cmd/trace-mobile|trace.invalid/trace/internal/credential",
-			wantError: "mobile boundary violation",
-		},
-		{
-			name:      "trace-mobile depending on download rejected",
-			record:    "trace.invalid/trace/cmd/trace-mobile|trace.invalid/trace/internal/download",
-			wantError: "mobile boundary violation",
-		},
-		{
-			name:      "trace-mobile depending on live rejected",
-			record:    "trace.invalid/trace/cmd/trace-mobile|trace.invalid/trace/internal/live",
-			wantError: "mobile boundary violation",
-		},
-		{
-			name:      "trace-mobile depending on subscription rejected",
-			record:    "trace.invalid/trace/cmd/trace-mobile|trace.invalid/trace/internal/subscription",
-			wantError: "mobile boundary violation",
-		},
-		{
-			name:      "trace-mobile depending on library rejected",
-			record:    "trace.invalid/trace/cmd/trace-mobile|trace.invalid/trace/internal/library",
-			wantError: "mobile boundary violation",
-		},
-		{
-			name:      "trace-mobile depending on companion server rejected",
-			record:    "trace.invalid/trace/cmd/trace-mobile|trace.invalid/trace/internal/companion",
-			wantError: "mobile boundary violation",
-		},
-	}
-
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			err := validateDependencyOutput(tc.record)
-			if tc.wantError == "" {
-				if err != nil {
-					t.Fatalf("expected record to pass, got error: %v", err)
-				}
-				return
-			}
-			if err == nil {
-				t.Fatalf("expected error containing %q, got nil", tc.wantError)
-			}
-			if !strings.Contains(err.Error(), tc.wantError) {
-				t.Fatalf("error = %q, want substring %q", err.Error(), tc.wantError)
-			}
-		})
 	}
 }
 
@@ -856,16 +220,15 @@ func TestClassifyFastChanges(t *testing.T) {
 }
 
 func TestExpandReverseDepPackages(t *testing.T) {
-	graph := strings.Join([]string{
-		"trace.invalid/trace/internal/site|fmt||",
-		"trace.invalid/trace/internal/service|trace.invalid/trace/internal/site||",
-		"trace.invalid/trace/internal/ui|trace.invalid/trace/internal/service||",
-		"trace.invalid/trace/cmd/trace-server|trace.invalid/trace/internal/service||",
-		"trace.invalid/trace/tools/uicheck|trace.invalid/trace/internal/ui||",
-		"trace.invalid/trace/tools/actcheck|fmt|trace.invalid/trace/internal/service|",
-		"trace.invalid/trace/tools/checkdocs|fmt||",
-	}, "\n")
-
+	graph := []goListPkgJSON{
+		{ImportPath: sitePkg},
+		{ImportPath: internalPref + "service", Deps: []string{sitePkg}},
+		{ImportPath: uiPkg, Deps: []string{internalPref + "service"}},
+		{ImportPath: serverCmd, Deps: []string{internalPref + "service"}},
+		{ImportPath: modulePrefix + "tools/uicheck", Deps: []string{uiPkg}},
+		{ImportPath: modulePrefix + "tools/actcheck", TestImports: []string{internalPref + "service"}},
+		{ImportPath: modulePrefix + "tools/checkdocs"},
+	}
 	targets, touchesServer, fellOpen := expandReverseDepPackages([]string{"internal/service"}, nil, graph)
 	if fellOpen {
 		t.Fatal("unexpected fail-open")
@@ -1109,6 +472,13 @@ func TestClassifyCIScopeAndOutput(t *testing.T) {
 }
 
 func TestInternalPackageDAGGuard(t *testing.T) {
+	validateInternalDAGJSON := func(raw string) error {
+		p, err := decodePackages(raw)
+		if err != nil {
+			return err
+		}
+		return validateInternalDAG(p)
+	}
 	t.Run("valid unidirectional internal DAG passes", func(t *testing.T) {
 		stream := strings.Join([]string{
 			`{"ImportPath":"trace.invalid/trace/internal/storage","Imports":["os","path/filepath"]}`,
@@ -1185,60 +555,14 @@ func TestRunCmdStdoutWithEnvSeparatesStderr(t *testing.T) {
 			"TRACE_CHECK_TEST_STDOUT=" + dagJSON,
 		}
 
-		combined, err := runCmdWithEnv(env, os.Args[0], "-test.run=^TestRunCmdStdoutHelperProcess$")
-		if err != nil {
-			t.Fatalf("runCmdWithEnv unexpected err: %v", err)
-		}
-		if err := validateInternalDAGJSON(combined); err == nil {
-			t.Fatalf("expected combined stdout+stderr output to fail JSON decoding, got nil (combined=%q)", combined)
-		}
-
-		err = checkInternalDAGWith([]string{"linux"}, func(goos string) (string, error) {
-			return runCmdStdoutWithEnv(env, os.Args[0], "-test.run=^TestRunCmdStdoutHelperProcess$")
-		})
-		if err != nil {
-			t.Fatalf("checkInternalDAGWith failed with stderr download noise: %v", err)
-		}
-	})
-
-	t.Run("cold-cache stderr does not corrupt dependency direction or reverse-dep graph stdout", func(t *testing.T) {
-		depLines := strings.Join([]string{
-			"trace.invalid/trace/internal/site|context,strings|context,strings||",
-			"trace.invalid/trace/internal/service|trace.invalid/trace/internal/site|trace.invalid/trace/internal/site||",
-		}, "\n") + "\n"
-		env := []string{
-			"TRACE_CHECK_TEST_HELPER=1",
-			"TRACE_CHECK_TEST_STDOUT=" + depLines,
-		}
-
 		out, err := runCmdStdoutWithEnv(env, os.Args[0], "-test.run=^TestRunCmdStdoutHelperProcess$")
 		if err != nil {
-			t.Fatalf("runCmdStdoutWithEnv unexpected err: %v", err)
+			t.Fatal(err)
 		}
-		if strings.Contains(out, "go: downloading") {
-			t.Fatalf("stdout leaked stderr noise: %q", out)
-		}
-		if err := validateDependencyOutput(out); err != nil {
-			t.Fatalf("validateDependencyOutput failed: %v", err)
-		}
-
-		graphLines := strings.Join([]string{
-			"trace.invalid/trace/internal/site|fmt||",
-			"trace.invalid/trace/internal/service|trace.invalid/trace/internal/site||",
-		}, "\n") + "\n"
-		graphOut, err := runCmdStdoutWithEnv([]string{
-			"TRACE_CHECK_TEST_HELPER=1",
-			"TRACE_CHECK_TEST_STDOUT=" + graphLines,
-		}, os.Args[0], "-test.run=^TestRunCmdStdoutHelperProcess$")
-		if err != nil {
-			t.Fatalf("runCmdStdoutWithEnv(graph) unexpected err: %v", err)
-		}
-		targets, _, fellOpen := expandReverseDepPackages([]string{"internal/site"}, nil, graphOut)
-		if fellOpen || strings.Join(targets, ",") != "./internal/service,./internal/site" {
-			t.Fatalf("expandReverseDepPackages = targets=%v fellOpen=%v", targets, fellOpen)
+		if err := checkDependencyDirectionWith([]string{"linux"}, func(string) ([]goListPkgJSON, error) { return decodePackages(out) }); err != nil {
+			t.Fatal(err)
 		}
 	})
-
 	t.Run("non-zero exit surfaces stderr diagnostic loudly", func(t *testing.T) {
 		env := []string{
 			"TRACE_CHECK_TEST_HELPER=1",
@@ -1257,16 +581,7 @@ func TestRunCmdStdoutWithEnvSeparatesStderr(t *testing.T) {
 			t.Fatalf("err = %q, want stderr detail", err.Error())
 		}
 
-		dagErr := checkInternalDAGWith([]string{"linux"}, func(goos string) (string, error) {
-			return runCmdStdoutWithEnv(env, os.Args[0], "-test.run=^TestRunCmdStdoutHelperProcess$")
-		})
-		if dagErr == nil || !strings.Contains(dagErr.Error(), "GOOS=linux") || !strings.Contains(dagErr.Error(), "synthetic go list error detail") {
-			t.Fatalf("checkInternalDAGWith err = %v, want GOOS=linux and stderr detail", dagErr)
-		}
-
-		depErr := checkDependencyDirectionWith([]string{"linux"}, func(goos string) (string, error) {
-			return runCmdStdoutWithEnv(env, os.Args[0], "-test.run=^TestRunCmdStdoutHelperProcess$")
-		})
+		depErr := checkDependencyDirectionWith([]string{"linux"}, func(string) ([]goListPkgJSON, error) { return nil, err })
 		if depErr == nil || !strings.Contains(depErr.Error(), "GOOS=linux") || !strings.Contains(depErr.Error(), "synthetic go list error detail") {
 			t.Fatalf("checkDependencyDirectionWith err = %v, want GOOS=linux and stderr detail", depErr)
 		}

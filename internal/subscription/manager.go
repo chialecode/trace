@@ -45,6 +45,7 @@ type AutoCacheRule struct {
 
 // SubRules holds the per-subscription automation rules (subscriptions.md §1).
 type SubRules struct {
+	PresetID       string        `json:"presetId,omitempty"`
 	ScheduledCheck bool          `json:"scheduledCheck"`
 	AutoCache      AutoCacheRule `json:"autoCache"`
 	AutoRecord     bool          `json:"autoRecord"`
@@ -53,8 +54,9 @@ type SubRules struct {
 
 // subscriptionsFile is the on-disk schema of subscriptions.json (subscriptions.md §1).
 type subscriptionsFile struct {
-	Version       int            `json:"version"`
-	Subscriptions []Subscription `json:"subscriptions"`
+	Presets       []TrackingPreset `json:"presets,omitempty"`
+	Version       int              `json:"version"`
+	Subscriptions []Subscription   `json:"subscriptions"`
 }
 
 // Subscription represents a tracked person / entity with one or more site accounts (DEC-026, subscriptions.md §1).
@@ -162,6 +164,7 @@ type CheckSummary struct {
 
 // Manager coordinates subscription persistence (subscriptions.json + .bak), updates.db state, incremental checks, and scheduling.
 type Manager struct {
+	presets     []TrackingPreset
 	mu          sync.Mutex
 	db          *sql.DB
 	updatesDB   *sql.DB

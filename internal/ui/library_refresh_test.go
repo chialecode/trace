@@ -32,6 +32,7 @@ func TestLibraryRefreshListsDeletedFiles(t *testing.T) {
 		NewlyMissing: []library.ChangedItem{{ItemKey: "bilibili:dynamic:300", Title: "删了一张图的动态", Files: []string{"images/d.jpg"}}},
 	}}
 	app.backend = backend
+	app.FeedItems = []library.FeedEntry{{FeedKey: "bilibili:dynamic:200"}}
 	app.Navigate(RouteLibrary)
 	tt := newTestTester(app.View, 1280, 860)
 	tt.Frame()
@@ -58,5 +59,11 @@ func TestLibraryRefreshListsDeletedFiles(t *testing.T) {
 	tt.Frame()
 	if !tt.HasText("检查了 3 个条目，没有发现被删除的文件。") {
 		t.Fatal("an empty result does not say nothing was deleted")
+	}
+	app.Navigate(RouteHome)
+	for _, entry := range app.FeedItems {
+		if entry.FeedKey == "bilibili:dynamic:200" {
+			t.Fatal("returning home restored a deleted entry")
+		}
 	}
 }

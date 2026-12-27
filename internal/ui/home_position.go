@@ -93,7 +93,9 @@ func (a *App) applyMainFeedView(v *homeFeedView) {
 	if found {
 		a.homeRestoreOffset = v.Offset
 	}
-	a.homeRestorePhase = homeRestoreLayout
+	if a.HomeActorFilter == nil {
+		a.homeRestorePhase = homeRestoreLayout
+	}
 }
 
 // restoreHomePosition opens the main timeline of the site filter at the

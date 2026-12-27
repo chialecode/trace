@@ -259,8 +259,8 @@ func TestSettingsNoRecordingLimitAndTasksLiveIncidentsUI(t *testing.T) {
 	if _, ok := tt.Find("行内录制异常列表：bilibili:live:9101"); !ok {
 		t.Fatal("expected inline incident list directly under active recording row")
 	}
-	if _, ok := tt.Find("行内删除录制异常记录：bilibili:live:9101"); ok {
-		t.Fatal("active recording row must NOT offer 删除异常记录")
+	if _, ok := tt.Find("行内删除录制异常记录：bilibili:live:9101"); !ok {
+		t.Fatal("active recording row must offer 删除异常记录")
 	}
 	if !tt.HasText("媒体序号跳号丢失 3 段，估算影响约 6 秒") {
 		t.Fatal("inline incident drawer missing Chinese detail text")
@@ -365,10 +365,15 @@ func TestSettingsNoRecordingLimitAndTasksLiveIncidentsUI(t *testing.T) {
 
 	app.selectTasksAttention()
 	tt.Frame()
-	if _, ok := tt.Find("删除录制异常记录：bilibili:live:9101"); ok {
-		t.Fatal("a session still recording offers to delete its incident records")
+	if _, ok := tt.Find("删除录制异常记录：bilibili:live:9101"); !ok {
+		t.Fatal("a session still recording must offer to delete its incident records")
 	}
 	testutil.NoError(t, tt.Click("删除录制异常记录：douyin:live:79001"))
+	deadline = time.Now().Add(5 * time.Second)
+	for app.isPending("clear-incidents:douyin:live:79001") && time.Now().Before(deadline) {
+		drainPosted(posted)
+		time.Sleep(time.Millisecond)
+	}
 	tt.Frame()
 	if _, ok := tt.Find("录制异常场次：douyin:live:79001"); ok {
 		t.Fatal("the session whose records were deleted is still listed")

@@ -142,7 +142,7 @@ func (a *App) subPolicyMatches(sub subscription.Subscription) bool {
 		}
 		return true
 	case subPolicyFilterPreset:
-		return subscription.MatchTrackingPreset(tags) == strings.TrimSpace(a.fs().subPolicyPreset)
+		return subscriptionPresetID(sub) == strings.TrimSpace(a.fs().subPolicyPreset)
 	default: // subPolicyFilterMissing: missing ANY selected tag
 		for _, tid := range a.subPolicySelectedTags() {
 			if !subscription.HasTag(tags, tid) {
@@ -221,7 +221,7 @@ func (a *App) subPolicyToggleButtonText(matchedCount int) string {
 	}
 	switch a.subPolicyMode() {
 	case subPolicyFilterPreset:
-		return fmt.Sprintf("策略：%s · %d", subscription.TrackingPresetName(a.fs().subPolicyPreset), matchedCount)
+		return fmt.Sprintf("策略：%s · %d", a.presetName(a.fs().subPolicyPreset), matchedCount)
 	case subPolicyFilterHas:
 		sel := a.subPolicySelectedTags()
 		if len(sel) == 1 {
@@ -244,7 +244,7 @@ func (a *App) renderSubPolicyFilterPanel(c *ui.Context, searchBase []subscriptio
 	mode := a.subPolicyMode()
 	active := a.subPolicyFilterActive()
 	allTags := subscription.AllCapabilityTags()
-	presets := subscription.TrackingPresetOptionsForDisplay()
+	presets := a.backend.TrackingPresets()
 
 	ui.Column(c).
 		Label("订阅策略筛选栏").
@@ -300,7 +300,7 @@ func (a *App) renderSubPolicyFilterPanel(c *ui.Context, searchBase []subscriptio
 					if mode == subPolicyFilterPreset {
 						presetCounts := make(map[string]int, len(presets)+1)
 						for _, sub := range searchBase {
-							presetCounts[subscription.MatchTrackingPreset(effectiveSubTags(sub))]++
+							presetCounts[subscriptionPresetID(sub)]++
 						}
 						for _, item := range presets {
 							p := item
@@ -312,16 +312,6 @@ func (a *App) renderSubPolicyFilterPanel(c *ui.Context, searchBase []subscriptio
 								} else {
 									st.subPolicyPreset = p.ID
 								}
-							}
-						}
-						customOn := st.subPolicyPreset == subscription.PresetCustom
-						customText := fmt.Sprintf("自定义 · %d", presetCounts[subscription.PresetCustom])
-						if toggleChipSized(c, customText, "策略筛选预设："+subscription.PresetCustom, customOn, 4, 10, 12).
-							Tooltip("使用非内置预设的任意 7 项标签组合").Clicked() {
-							if customOn {
-								st.subPolicyPreset = ""
-							} else {
-								st.subPolicyPreset = subscription.PresetCustom
 							}
 						}
 						return
@@ -376,7 +366,7 @@ func (a *App) renderSubPolicyActionBar(c *ui.Context, matched []subscription.Sub
 		}
 		actionText = "批量移除所选策略…"
 	case subPolicyFilterPreset:
-		summary = fmt.Sprintf("共 %d 个订阅处于「%s」模式", len(matched), subscription.TrackingPresetName(st.subPolicyPreset))
+		summary = fmt.Sprintf("共 %d 个订阅处于「%s」模式", len(matched), a.presetName(st.subPolicyPreset))
 		actionText = fmt.Sprintf("批量修改这 %d 个订阅…", len(matched))
 	default:
 		if len(selTags) == 1 {

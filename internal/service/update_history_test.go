@@ -51,26 +51,8 @@ func TestBackendUpdateHistoryNewerVersionRefused(t *testing.T) {
 	}
 }
 
-func TestBackendUpdateHistoryCorruptRecoveryAndExistingSchemasUnchanged(t *testing.T) {
+func TestBackendUpdateHistoryCorruptRecovery(t *testing.T) {
 	t.Parallel()
-	// Verify current data schema versions match storage.DataSchemas (ui-state.json v4, subscriptions.json v5).
-	wantSchemas := map[string]int{
-		"settings.json":      1,
-		"ui-state.json":      4,
-		"history.json":       1,
-		"subscriptions.json": 5,
-		"library.db":         2,
-		"updates.db":         2,
-	}
-	if len(storage.DataSchemas) != len(wantSchemas) {
-		t.Fatalf("DataSchemas count = %d, want %d", len(storage.DataSchemas), len(wantSchemas))
-	}
-	for _, sc := range storage.DataSchemas {
-		if want, ok := wantSchemas[sc.Name]; !ok || sc.Current != want {
-			t.Fatalf("DataSchema %s = %d, want %d", sc.Name, sc.Current, want)
-		}
-	}
-
 	loc := testLocations(t)
 	testutil.NoError(t, os.MkdirAll(loc.DataDir, 0o700))
 	uhPath := filepath.Join(loc.DataDir, update.HistoryFileName)

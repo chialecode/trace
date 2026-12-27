@@ -27,33 +27,17 @@ func (s *TrackingPresetPickerState) ensureInit() {
 
 // ResetDefault sets the picker to the default "完整存档" preset (all 7 atomic tags).
 func (s *TrackingPresetPickerState) ResetDefault() {
+	s.selectPreset(subscription.TrackingPreset{ID: subscription.PresetFullArchive, Tags: subscription.DefaultNewSubTags()})
+}
+
+func (s *TrackingPresetPickerState) selectPreset(p subscription.TrackingPreset) {
 	s.Initialized = true
-	s.PresetID = subscription.PresetFullArchive
+	s.PresetID = p.ID
 	s.CustomExpanded = false
-	s.syncCustomTagsFromPreset()
-}
-
-func (s *TrackingPresetPickerState) syncCustomTagsFromPreset() {
-	tags, err := subscription.PresetTags(s.PresetID)
-	if err != nil {
-		tags = subscription.DefaultNewSubTags()
+	s.CustomTags = make(map[string]bool, len(p.Tags))
+	for _, id := range p.Tags {
+		s.CustomTags[id] = true
 	}
-	m := make(map[string]bool, len(tags))
-	for _, id := range tags {
-		m[id] = true
-	}
-	s.CustomTags = m
-}
-
-// SelectPreset switches to one of the 4 concrete presets (exact 7-tag set).
-func (s *TrackingPresetPickerState) SelectPreset(presetID string) {
-	s.ensureInit()
-	if _, ok := subscription.TrackingPresetByID(presetID); !ok {
-		return
-	}
-	s.PresetID = presetID
-	s.CustomExpanded = false
-	s.syncCustomTagsFromPreset()
 }
 
 // ToggleCustomTag toggles one of the 7 atomic tags inside the expanded custom view
@@ -82,7 +66,7 @@ func (s *TrackingPresetPickerState) SelectedTags() []string {
 	if s == nil || !s.Initialized {
 		return subscription.DefaultNewSubTags()
 	}
-	if s.PresetID == subscription.PresetCustom || s.CustomExpanded {
+	if isUserPreset(s.PresetID) || s.PresetID == subscription.PresetCustom || s.CustomExpanded {
 		return s.collectCustomTags()
 	}
 	tags, err := subscription.PresetTags(s.PresetID)
@@ -94,16 +78,20 @@ func (s *TrackingPresetPickerState) SelectedTags() []string {
 
 // SelectedRules maps SelectedTags to subscription.SubRules for subscription creation/import.
 func (s *TrackingPresetPickerState) SelectedRules() subscription.SubRules {
-	return subscription.TagsToSubRules(s.SelectedTags())
+	rules := subscription.TagsToSubRules(s.SelectedTags())
+	if s != nil && isUserPreset(s.PresetID) {
+		rules.PresetID = s.PresetID
+	}
+	return rules
 }
 
 // renderTrackingPresetPicker draws the compact intent-based preset selector
 // with expandable 7 atomic tags ("自定义", unified with 开播录制) and
 // automatic-cache dependency gap warning (DEC-080, DEC-100).
-func renderTrackingPresetPicker(c *ui.Context, st *TrackingPresetPickerState, prefix, title string, compact bool) {
+func (a *App) renderTrackingPresetPicker(c *ui.Context, st *TrackingPresetPickerState, prefix, title string, compact bool) {
 	st.ensureInit()
 	selectedTags := st.SelectedTags()
-	presets := subscription.TrackingPresetOptionsForDisplay()
+	presets := a.backend.TrackingPresets()
 
 	padV, padH := float32(10), float32(12)
 	chipPadV, chipPadH := float32(4), float32(10)
@@ -136,29 +124,24 @@ func renderTrackingPresetPicker(c *ui.Context, st *TrackingPresetPickerState, pr
 					on := !st.CustomExpanded && st.PresetID == p.ID
 					chip := toggleChipSized(c, chipText, prefix+"预设："+p.ID, on, chipPadV, chipPadH, 12).
 						Tooltip(p.Description)
+					if isUserPreset(p.ID) {
+						chip.Border(1, ColorAccent)
+					}
 					if chip.Clicked() {
-						st.SelectPreset(p.ID)
+						st.selectPreset(p)
 					}
 				}
-				customOn := st.CustomExpanded || st.PresetID == subscription.PresetCustom
-				customChip := toggleChipSized(c, "自定义", prefix+"自定义", customOn, chipPadV, chipPadH, 12).
+
+				customChip := OutlinePillButton(c, "调整规则", prefix+"调整规则").
 					Tooltip("展开全部 7 个原子能力标签进行细粒度组合")
 				if customChip.Clicked() {
-					if !st.CustomExpanded {
-						cur := st.SelectedTags()
-						m := make(map[string]bool, len(cur))
-						for _, id := range cur {
-							m[id] = true
-						}
-						st.CustomTags = m
-					}
 					st.CustomExpanded = !st.CustomExpanded
 				}
 			})
 
 			if !compact {
 				desc := subscription.TagsSummary(selectedTags)
-				if p, ok := subscription.TrackingPresetByID(st.PresetID); ok {
+				if p, ok := a.presetByID(st.PresetID); ok {
 					desc = p.Description
 				}
 				ui.Text(c, desc).FontSize(12).LineHeight(LineHeightCompact).TextColor(ColorTextMuted).MaxLines(2)

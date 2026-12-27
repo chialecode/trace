@@ -1125,7 +1125,7 @@ func TestSubscriptionTagsEditorPresetsDependencyWarningAndSave(t *testing.T) {
 		t.Fatalf("click edit tags: %v", err)
 	}
 	settleAnim(tt)
-	for _, want := range []string{"编辑缓存标签", "完整存档", "追更并保存", "只看新动态", "仅手动"} {
+	for _, want := range []string{"编辑缓存标签", "完整存档", "作品存档", "直播录制", "仅记录"} {
 		if !tt.HasText(want) {
 			t.Fatalf("tags sheet missing %q; texts=%v", want, tt.Texts())
 		}
@@ -1136,8 +1136,8 @@ func TestSubscriptionTagsEditorPresetsDependencyWarningAndSave(t *testing.T) {
 	assertNoHorizontalOverflow(t, tt, 412)
 	assertNoForbiddenEntries(t, tt)
 
-	// Switching preset to 追更并保存 replaces all 7 tags cleanly (auto_record off).
-	if err := tt.Click("选择追踪预设：追更并保存"); err != nil {
+	// Switching preset to 作品存档 replaces all 7 tags cleanly (auto_record off).
+	if err := tt.Click("选择追踪预设：作品存档"); err != nil {
 		t.Fatalf("click follow_cache preset: %v", err)
 	}
 	tt.Frame()
@@ -1196,11 +1196,11 @@ func TestSubscriptionTagsEditorPresetsDependencyWarningAndSave(t *testing.T) {
 	mu.Lock()
 	gotID, gotTags := savedSubID, append([]string(nil), savedTags...)
 	mu.Unlock()
-	if gotID != "sub-1" || strings.Join(gotTags, ",") != "scheduled_check,cache_video,cache_draw" {
+	if gotID != "sub-1" || strings.Join(gotTags, ",") != "scheduled_check,cache_video,cache_draw,cache_word,cache_forward,full_cache" {
 		t.Fatalf("unexpected PUT tags payload: id=%q tags=%v", gotID, gotTags)
 	}
-	if !tt.HasText("追踪：追更并保存") {
-		t.Fatalf("expected detail header updated to 追更并保存, texts=%v", tt.Texts())
+	if !tt.HasText("追踪：作品存档") {
+		t.Fatalf("expected detail header updated to 作品存档, texts=%v", tt.Texts())
 	}
 	pg.OnDisconnected()
 }

@@ -18,10 +18,10 @@ func TestMobileTrackingPresetsAndAutoCacheDependencyWarning(t *testing.T) {
 		t.Fatal("full_archive has scheduled_check, must not warn")
 	}
 
-	// Legacy 6-tag full archive without auto_record classifies as custom.
+	// Legacy 6-tag full archive without auto_record matches works archive.
 	noLive := toggleMobileTag(full, tagAutoRecord)
-	if presetID := matchMobileTrackingPreset(noLive); presetID != presetCustom {
-		t.Fatalf("expected 6-tag without auto_record to match custom, got %q", presetID)
+	if presetID := matchMobileTrackingPreset(noLive); presetID != presetWorksArchive {
+		t.Fatalf("expected 6-tag without auto_record to match works archive, got %q", presetID)
 	}
 
 	// Removing scheduled_check while auto-cache tags remain triggers gentle dependency warning.
@@ -33,19 +33,7 @@ func TestMobileTrackingPresetsAndAutoCacheDependencyWarning(t *testing.T) {
 		t.Fatalf("expected custom without scheduled_check, got %q", presetID)
 	}
 
-	// Switching to 仅手动 clears all 7 tags (including auto_record) and clears warning.
-	manual := applyMobilePreset(presetManual)
-	if len(manual) != 0 || hasAutoCacheWithoutScheduledCheck(manual) {
-		t.Fatalf("expected empty tags for manual, got %v", manual)
-	}
-	follow := applyMobilePreset(presetFollowCache)
-	wantFollow := []string{tagScheduledCheck, tagCacheVideo, tagCacheDraw}
-	if !slices.Equal(follow, wantFollow) {
-		t.Fatalf("follow_cache tags = %v, want %v", follow, wantFollow)
-	}
-	// follow_cache + auto_record is custom.
-	followLive := toggleMobileTag(follow, tagAutoRecord)
-	if presetID := matchMobileTrackingPreset(followLive); presetID != presetCustom {
-		t.Fatalf("follow_cache + auto_record = %q, want custom", presetID)
+	if !slices.Equal(applyMobilePreset(presetLiveOnly), []string{tagScheduledCheck, tagAutoRecord}) || !slices.Equal(applyMobilePreset(presetRecordOnly), []string{tagScheduledCheck}) {
+		t.Fatal("incorrect scheduling defaults")
 	}
 }

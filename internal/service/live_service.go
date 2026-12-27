@@ -332,7 +332,7 @@ func (b *Backend) LiveRecordingPreview(recKey string) (LiveRecordingPreviewInfo,
 			roomID = strconv.FormatInt(p.RoomID, 10)
 		}
 		return LiveRecordingPreviewInfo{
-			RecordingKey:     p.RecordingKey,
+			ItemKey: p.ItemKey, Completed: p.Completed, RecordingKey: p.RecordingKey,
 			Site:             p.Site,
 			AccountUID:       p.AccountUID,
 			RoomID:           roomID,
@@ -410,38 +410,34 @@ func (b *Backend) LiveRecordingPreview(recKey string) (LiveRecordingPreviewInfo,
 	return LiveRecordingPreviewInfo{}, false
 }
 
-// ClearLiveIncidents deletes the recorded incidents of a finished live session
-// (Tasks › 录制异常): the item's live.incidents when itemKey names a finished
-// recording, and the in-memory list of matching rooms that are not recording.
-// The recording files are kept. A session still recording is refused.
+// ClearLiveIncidents clears one recording even when its room is recording again.
 func (b *Backend) ClearLiveIncidents(itemKey, siteID, roomID, uid string) error {
 	if err := b.cacheMigrationBlockErr(); err != nil {
 		return err
 	}
-	itemKey = strings.TrimSpace(itemKey)
-	changed := false
-	if itemKey != "" && b.lib != nil {
-		item, ok, err := b.lib.GetItem(itemKey)
+	var dir string
+	if itemKey = strings.TrimSpace(itemKey); itemKey != "" {
+		item, ok, err := b.lib.GetItemMetaOnly(itemKey)
 		if err != nil {
 			return err
 		}
-		if ok && item.Kind == "live" {
-			if item.Status == "recording" {
-				return &site.Error{Kind: site.ErrKindBadRequest, Message: "这场直播还在录制，结束后才能删除异常记录"}
-			}
-			if item.Live != nil && len(item.Live.Incidents) > 0 {
-				item.Live.Incidents = nil
-				if _, err := b.lib.SaveLiveItem(item.ItemDir, item); err != nil {
-					return err
-				}
-				changed = true
-			}
+		if !ok || item.Kind != "live" {
+			return nil
+		}
+		dir = item.ItemDir
+		if b.live != nil {
+			err = b.live.ClearRecordingIncidents(item)
+		} else {
+			err = b.lib.ClearRecordingIncidents(item.ItemKey, dir)
+		}
+		if err != nil {
+			return err
 		}
 	}
-	if b.live != nil && b.live.ClearIdleIncidents(siteID, roomID, uid) {
-		changed = true
+	if b.live != nil {
+		b.live.ClearIdleSessionIncidents(siteID, roomID, uid, dir)
 	}
-	if changed && b.events != nil {
+	if b.events != nil {
 		b.events.Publish(EventLibraryChanged, "incidents_cleared")
 	}
 	return nil

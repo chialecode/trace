@@ -353,7 +353,7 @@ func (m *Manager) replaceAllLocked(subs []Subscription) error {
 		subs[i].Tags = SubRulesToTags(subs[i].Rules)
 	}
 	prevRaw, prevErr := os.ReadFile(m.subsPath)
-	sf := subscriptionsFile{Version: SubscriptionsSchemaVersion, Subscriptions: subs}
+	sf := subscriptionsFile{Version: SubscriptionsSchemaVersion, Presets: m.presets, Subscriptions: subs}
 	data, err := json.MarshalIndent(sf, "", "  ")
 	if err != nil {
 		return err

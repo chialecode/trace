@@ -346,6 +346,9 @@ type SubscriptionService interface {
 	SetSubscriptionRules(subID string, rules subscription.SubRules) (subscription.Subscription, error)
 	// Atomic cache capability tags (DEC-070).
 	ListCapabilityTags() []subscription.CapabilityTag
+	TrackingPresets() []subscription.TrackingPreset
+	SavePreset(subscription.TrackingPreset, bool) error
+	ApplyPreset([]string, string) error
 	SetSubscriptionTags(subID string, tags []string) (subscription.Subscription, error)
 	SetTagSubscriptions(tagID string, subIDs []string) error
 	BatchUpdateSubscriptionsTags(subIDs []string, mode string, tags []string) error

@@ -241,6 +241,13 @@ func (a *App) OpenTasksQueuePausedAutoRecheck() {
 	a.ensurePausedAutoRecheckItemsFresh()
 }
 
+// Bilibili rooms have their own numeric room list. These recordings use
+// the cross-site account list for both task rows and incident history.
+func usesLiveAccountRows(site string) bool {
+	id := normalizeSiteIDUI(site)
+	return id == "douyin" || id == "x"
+}
+
 func (a *App) activeLiveRecordingCount() int {
 	count := 0
 	for _, r := range a.LiveRooms {
@@ -249,7 +256,7 @@ func (a *App) activeLiveRecordingCount() int {
 		}
 	}
 	for _, acct := range a.LiveAccounts {
-		if normalizeSiteIDUI(acct.Site) == "douyin" && acct.Recording {
+		if usesLiveAccountRows(acct.Site) && acct.Recording {
 			count++
 		}
 	}

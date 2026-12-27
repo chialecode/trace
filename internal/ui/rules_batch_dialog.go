@@ -40,10 +40,11 @@ type RuleBatchDialogState struct {
 // batch setup modal ("批量设置缓存标签": add / remove / replace tags across
 // multiple selected subscriptions at once, DEC-070, DEC-100).
 type MultiTagBatchDialogState struct {
+	PresetID        string
 	Open            bool
 	Mode            string // "add" | "remove" | "replace"
 	Filter          string // "all" | "context" (strictly by saved on-disk state)
-	SavedTags       map[string][]string
+	SavedTags       map[string]savedBatchRules
 	SelectedTags    map[string]bool
 	SearchInput     string
 	CommittedQuery  string
@@ -124,11 +125,16 @@ func (a *App) closeRuleBatchDialog() {
 	a.RuleBatch.SearchComposing = false
 }
 
-func (a *App) snapshotSavedTagsMap() map[string][]string {
-	saved := make(map[string][]string, len(a.Subscriptions))
+type savedBatchRules struct {
+	tags     []string
+	presetID string
+}
+
+func (a *App) snapshotSavedTagsMap() map[string]savedBatchRules {
+	saved := make(map[string]savedBatchRules, len(a.Subscriptions))
 	for _, sub := range a.Subscriptions {
 		if key := ruleBatchSubKey(sub); key != "" {
-			saved[key] = effectiveSubTags(sub)
+			saved[key] = savedBatchRules{effectiveSubTags(sub), sub.Rules.PresetID}
 		}
 	}
 	return saved
@@ -152,8 +158,9 @@ func (a *App) openMultiTagBatchDialog() {
 func (a *App) openMultiTagBatchDialogWithPreset(presetID string) {
 	a.openMultiTagBatchDialog()
 	a.MultiTagBatch.Mode = subscription.TagBatchReplace
-	if tags, err := subscription.PresetTags(presetID); err == nil {
-		for _, id := range tags {
+	if p, ok := a.presetByID(presetID); ok {
+		a.MultiTagBatch.PresetID = p.ID
+		for _, id := range p.Tags {
 			a.MultiTagBatch.SelectedTags[id] = true
 		}
 	}
@@ -178,36 +185,36 @@ func (a *App) openMultiTagBatchDialogPrefilled(mode string, tags []string, prese
 	}
 }
 
-func (a *App) multiBatchSubSavedTags(sub subscription.Subscription) []string {
-	key := ruleBatchSubKey(sub)
-	if a.MultiTagBatch.SavedTags != nil {
-		if saved, ok := a.MultiTagBatch.SavedTags[key]; ok {
-			return saved
+func (a *App) batchTargetPreset(tags []string) string {
+	id := a.MultiTagBatch.PresetID
+	if a.MultiTagBatch.Mode == subscription.TagBatchReplace && isUserPreset(id) {
+		if p, ok := a.presetByID(id); ok && slices.Equal(p.Tags, tags) {
+			return id
 		}
 	}
-	return effectiveSubTags(sub)
+	return ""
 }
 
-func multiBatchSavedMatchesContext(savedTags []string, mode string, selectedTags []string) bool {
+func (saved savedBatchRules) matchesContext(mode string, selectedTags []string, presetID string) bool {
 	switch mode {
 	case subscription.TagBatchRemove:
 		if len(selectedTags) == 0 {
 			return false
 		}
 		for _, tid := range selectedTags {
-			if subscription.HasTag(savedTags, tid) {
+			if subscription.HasTag(saved.tags, tid) {
 				return true
 			}
 		}
 		return false
 	case subscription.TagBatchReplace:
-		return !slices.Equal(subscription.NormalizeTags(savedTags), subscription.NormalizeTags(selectedTags))
+		return saved.presetID != presetID || !slices.Equal(saved.tags, selectedTags)
 	default: // TagBatchAdd
 		if len(selectedTags) == 0 {
 			return false
 		}
 		for _, tid := range selectedTags {
-			if !subscription.HasTag(savedTags, tid) {
+			if !subscription.HasTag(saved.tags, tid) {
 				return true
 			}
 		}
@@ -492,19 +499,27 @@ func (a *App) renderMultiTagBatchDialogBody(c *ui.Context) {
 	}
 	selectedTagsSlice := collectSelectedTags()
 	matchedPreset := subscription.MatchTrackingPreset(selectedTagsSlice)
+	if isUserPreset(a.MultiTagBatch.PresetID) {
+		if p, ok := a.presetByID(a.MultiTagBatch.PresetID); ok && slices.Equal(p.Tags, selectedTagsSlice) {
+			matchedPreset = p.ID
+		} else {
+			a.MultiTagBatch.PresetID = ""
+		}
+	}
 
 	ui.Row(c).Label("批量快速预设栏").FillWidth().Gap(6).AlignItems(ui.Center).Wrap().ClipX().Children(func() {
 		ui.Text(c, "快速预设：").FontSize(12).TextColor(ColorTextMuted).SingleLine()
-		for _, item := range subscription.TrackingPresetOptionsForDisplay() {
+		for _, item := range a.backend.TrackingPresets() {
 			p := item
 			on := matchedPreset == p.ID && (p.ID != subscription.PresetManual || a.MultiTagBatch.Mode == subscription.TagBatchReplace)
 			chip := toggleChipSized(c, p.Name, "批量选择预设："+p.ID, on, 3, 9, 12).Tooltip(p.Description)
 			if chip.Clicked() {
+				a.MultiTagBatch.PresetID = p.ID
 				a.MultiTagBatch.SelectedTags = make(map[string]bool, len(p.Tags))
 				for _, tid := range p.Tags {
 					a.MultiTagBatch.SelectedTags[tid] = true
 				}
-				if p.ID == subscription.PresetManual && a.MultiTagBatch.Mode != subscription.TagBatchReplace {
+				if (len(p.Tags) == 0 || isUserPreset(p.ID)) && a.MultiTagBatch.Mode != subscription.TagBatchReplace {
 					a.MultiTagBatch.Mode = subscription.TagBatchReplace
 				}
 				a.MultiTagBatch.ListState = ui.ListState{}
@@ -596,6 +611,7 @@ func (a *App) renderMultiTagBatchDialogBody(c *ui.Context) {
 		}
 	})
 
+	targetPreset := a.batchTargetPreset(selectedTagsSlice)
 	filterMode := normalizeMultiBatchFilter(a.MultiTagBatch.Filter)
 	totalQ := 0
 	contextQ := 0
@@ -610,8 +626,11 @@ func (a *App) renderMultiTagBatchDialogBody(c *ui.Context) {
 			continue
 		}
 		totalQ++
-		savedTags := a.multiBatchSubSavedTags(sub)
-		matchesCtx := multiBatchSavedMatchesContext(savedTags, a.MultiTagBatch.Mode, selectedTagsSlice)
+		saved, ok := a.MultiTagBatch.SavedTags[key]
+		if !ok {
+			saved = savedBatchRules{effectiveSubTags(sub), sub.Rules.PresetID}
+		}
+		matchesCtx := saved.matchesContext(a.MultiTagBatch.Mode, selectedTagsSlice, targetPreset)
 		if matchesCtx {
 			contextQ++
 		}
@@ -876,7 +895,13 @@ func (a *App) applyMultiTagBatchSelection() {
 		}
 	}
 	mode := a.MultiTagBatch.Mode
-	if err := a.backend.BatchUpdateSubscriptionsTags(selectedSubIDs, mode, chosenTags); err != nil {
+	var err error
+	if id := a.batchTargetPreset(chosenTags); id != "" {
+		err = a.backend.ApplyPreset(selectedSubIDs, id)
+	} else {
+		err = a.backend.BatchUpdateSubscriptionsTags(selectedSubIDs, mode, chosenTags)
+	}
+	if err != nil {
 		a.MultiTagBatch.Error = userErrorText(err)
 		return
 	}

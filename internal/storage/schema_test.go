@@ -83,7 +83,7 @@ func TestSchemaGuardCurrentDataUntouched(t *testing.T) {
 	for name, body := range map[string]string{
 		"settings.json":      `{"version":1}`,
 		"ui-state.json":      `{"version":4,"feedFilter":{"kind":"all","site":"x"}}`,
-		"subscriptions.json": `{"version":5,"subscriptions":[]}`,
+		"subscriptions.json": `{"version":6,"subscriptions":[]}`,
 		"history.json":       `not json at all`,
 	} {
 		testutil.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte(body), 0o600))
@@ -402,9 +402,12 @@ func TestSchemaGuardV3ToV4BackupIdempotencyAndDowngradeRejection(t *testing.T) {
 		"settings.json":      1,
 		"ui-state.json":      4,
 		"history.json":       1,
-		"subscriptions.json": 5,
+		"subscriptions.json": 6,
 		"library.db":         2,
 		"updates.db":         2,
+	}
+	if len(DataSchemas) != len(wantVersions) {
+		t.Fatalf("unexpected schemas %v", DataSchemas)
 	}
 	for name, want := range wantVersions {
 		sf, ok := SchemaFor(name)
@@ -471,7 +474,7 @@ func TestSchemaGuardV3ToV4BackupIdempotencyAndDowngradeRejection(t *testing.T) {
 		t.Fatalf("ui-state.json.premigrate-3 altered on mid-migration failure: %s", bakStillV3)
 	}
 
-	// Upgrading v4 subscriptions.json to v5 creates .premigrate-4; once at current (ui v4, subs v5), GuardDataSchemas is idempotent.
+	// Upgrading v4 subscriptions.json to v6 creates .premigrate-4; once at current (ui v4, subs v6), GuardDataSchemas is idempotent.
 	uiV4 := `{"version":4,"feedFilter":{"kind":"all","site":"x"}}`
 	subsV4 := `{"version":4,"subscriptions":[{"id":"s1","accounts":[{"site":"x","uid":"1000000000000000001"}]}]}`
 	testutil.NoError(t, os.WriteFile(filepath.Join(dir, "ui-state.json"), []byte(uiV4), 0o600))
@@ -480,14 +483,14 @@ func TestSchemaGuardV3ToV4BackupIdempotencyAndDowngradeRejection(t *testing.T) {
 	if err != nil || len(backupsV4) != 1 || filepath.Base(backupsV4[0]) != "subscriptions.json.premigrate-4" {
 		t.Fatalf("GuardDataSchemas on v4 subscriptions.json = (%v, %v), want [subscriptions.json.premigrate-4]", backupsV4, err)
 	}
-	subsV5 := `{"version":5,"subscriptions":[{"id":"s1","tags":[],"accounts":[{"site":"x","uid":"1000000000000000001"}]}]}`
-	testutil.NoError(t, os.WriteFile(filepath.Join(dir, "subscriptions.json"), []byte(subsV5), 0o600))
+	subsV6 := `{"version":6,"subscriptions":[{"id":"s1","tags":[],"accounts":[{"site":"x","uid":"1000000000000000001"}]}]}`
+	testutil.NoError(t, os.WriteFile(filepath.Join(dir, "subscriptions.json"), []byte(subsV6), 0o600))
 	backups2, err := GuardDataSchemas(dir, DataSchemas)
 	if err != nil || len(backups2) != 0 {
-		t.Fatalf("idempotent GuardDataSchemas on current (ui v4, subs v5) = (%v, %v), want (nil, nil)", backups2, err)
+		t.Fatalf("idempotent GuardDataSchemas on current (ui v4, subs v6) = (%v, %v), want (nil, nil)", backups2, err)
 	}
 
-	// Older v4 build refuses v5 subscriptions.json without modifying any file.
+	// Older v4 build refuses v6 subscriptions.json without modifying any file.
 	v4Schemas := []SchemaFile{
 		{Name: "settings.json", Kind: SchemaJSON, Current: 1},
 		{Name: "ui-state.json", Kind: SchemaJSON, Current: 4},
@@ -497,13 +500,13 @@ func TestSchemaGuardV3ToV4BackupIdempotencyAndDowngradeRejection(t *testing.T) {
 		{Name: "updates.db", Kind: SchemaSQLite, Current: 2},
 	}
 	if _, err := GuardDataSchemas(dir, v4Schemas); !IsNewerData(err) {
-		t.Fatalf("v4 GuardDataSchemas on v5 subscriptions.json = %v, want NewerDataError", err)
+		t.Fatalf("v4 GuardDataSchemas on v6 subscriptions.json = %v, want NewerDataError", err)
 	}
 	if gotUI, _ := os.ReadFile(filepath.Join(dir, "ui-state.json")); string(gotUI) != uiV4 {
 		t.Fatalf("v4 guard modified v4 ui-state.json: %s", gotUI)
 	}
-	if gotSubs, _ := os.ReadFile(filepath.Join(dir, "subscriptions.json")); string(gotSubs) != subsV5 {
-		t.Fatalf("v4 guard modified v5 subscriptions.json: %s", gotSubs)
+	if gotSubs, _ := os.ReadFile(filepath.Join(dir, "subscriptions.json")); string(gotSubs) != subsV6 {
+		t.Fatalf("v4 guard modified v6 subscriptions.json: %s", gotSubs)
 	}
 
 	// Current build refuses future ui-state v5+ or subscriptions v6+ without writing backups.
@@ -516,13 +519,13 @@ func TestSchemaGuardV3ToV4BackupIdempotencyAndDowngradeRejection(t *testing.T) {
 	if matches, _ := filepath.Glob(filepath.Join(v5Dir, "*.premigrate-*")); len(matches) != 0 {
 		t.Fatalf("GuardDataSchemas created backups before rejecting v5 ui-state: %v", matches)
 	}
-	v6SubsDir := t.TempDir()
-	testutil.NoError(t, os.WriteFile(filepath.Join(v6SubsDir, "ui-state.json"), []byte(`{"version":4}`), 0o600))
-	testutil.NoError(t, os.WriteFile(filepath.Join(v6SubsDir, "subscriptions.json"), []byte(`{"version":6}`), 0o600))
-	if _, err := GuardDataSchemas(v6SubsDir, DataSchemas); !IsNewerData(err) {
-		t.Fatalf("GuardDataSchemas on v6 subscriptions.json = %v, want NewerDataError", err)
+	v7SubsDir := t.TempDir()
+	testutil.NoError(t, os.WriteFile(filepath.Join(v7SubsDir, "ui-state.json"), []byte(`{"version":4}`), 0o600))
+	testutil.NoError(t, os.WriteFile(filepath.Join(v7SubsDir, "subscriptions.json"), []byte(`{"version":7}`), 0o600))
+	if _, err := GuardDataSchemas(v7SubsDir, DataSchemas); !IsNewerData(err) {
+		t.Fatalf("GuardDataSchemas on v7 subscriptions.json = %v, want NewerDataError", err)
 	}
-	if matches, _ := filepath.Glob(filepath.Join(v6SubsDir, "*.premigrate-*")); len(matches) != 0 {
-		t.Fatalf("GuardDataSchemas created backups before rejecting v6 subscriptions.json: %v", matches)
+	if matches, _ := filepath.Glob(filepath.Join(v7SubsDir, "*.premigrate-*")); len(matches) != 0 {
+		t.Fatalf("GuardDataSchemas created backups before rejecting v7 subscriptions.json: %v", matches)
 	}
 }

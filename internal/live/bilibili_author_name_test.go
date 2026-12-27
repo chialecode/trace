@@ -157,12 +157,12 @@ func TestBilibiliLiveMultiAccountSubFallbackAndEmptyUpstream(t *testing.T) {
 		if meta.Author.Name != tc.name || meta.Author.Face != tc.face {
 			t.Fatalf("library item %s author = (%q, %q), want (%q, %q)", key, meta.Author.Name, meta.Author.Face, tc.name, tc.face)
 		}
-		page, fErr := lib.FeedPage(library.FeedPageRequest{Site: "bilibili", Kind: "live", Limit: 20})
+		page, fErr := lib.QueryFeed(library.FeedFilter{Site: "bilibili", Kind: "live", Limit: 20})
 		if fErr != nil {
-			t.Fatalf("FeedPage: %v", fErr)
+			t.Fatalf("QueryFeed: %v", fErr)
 		}
 		foundFeed := false
-		for _, fe := range page.Items {
+		for _, fe := range page {
 			if fe.FeedKey == key {
 				foundFeed = true
 				if fe.AuthorName != tc.name || fe.AuthorFace != tc.face {
@@ -366,12 +366,12 @@ func TestBilibiliLiveOpenRoomFallbackChainAndResumedRecordingRepair(t *testing.T
 	if savedMeta.Author.Name != "合成续录主播" || savedMeta.Author.Face != "https://i0.hdslb.com/bfs/face/synth_resume.jpg" {
 		t.Fatalf("resumed library item author = (%q, %q), want (合成续录主播, synth_resume)", savedMeta.Author.Name, savedMeta.Author.Face)
 	}
-	page, err := lib.FeedPage(library.FeedPageRequest{Site: "bilibili", Kind: "live", Limit: 20})
+	page, err := lib.QueryFeed(library.FeedFilter{Site: "bilibili", Kind: "live", Limit: 20})
 	if err != nil {
-		t.Fatalf("FeedPage: %v", err)
+		t.Fatalf("QueryFeed: %v", err)
 	}
 	found := false
-	for _, fe := range page.Items {
+	for _, fe := range page {
 		if fe.FeedKey == resumeKey {
 			found = true
 			if fe.AuthorName != "合成续录主播" || fe.AuthorFace != "https://i0.hdslb.com/bfs/face/synth_resume.jpg" {

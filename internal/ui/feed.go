@@ -3,6 +3,7 @@ package ui
 import (
 	"context"
 	"fmt"
+	"maps"
 	"strings"
 
 	"trace.invalid/trace/internal/library"
@@ -367,16 +368,54 @@ type homeRefreshSnapshot struct {
 	site     string
 }
 
-// refreshHomeFromDisk performs an offline local disk sync (0 network requests)
-// and reloads the Home timeline and sidebar subscription list / unread dots
-// while preserving the active site or subscription filter. All post-refresh
-// SQLite reads run inside the background goroutine so the UI thread applies
-// the refreshed snapshot in one lightweight pass without stalling frames.
+// Render indexed content first. Disk reconciliation runs separately, and
+// only changes to the catalog require another page read.
 func (a *App) refreshHomeFromDisk() {
 	if a.HomeRefreshRunning || a.isPending("home-refresh") || !a.backend.HasAnyLogin() {
 		return
 	}
+	a.readHomeSnapshot(true)
+}
+
+// Progress events are frequent. Only a recording starting, stopping or
+// changing session changes the visibility of an archived live item.
+func (a *App) syncHomeRecordings() {
+	active := make(map[string]string)
+	for _, acct := range a.LiveAccounts {
+		if acct.Recording {
+			key := firstNonEmptyStrUI(acct.RecordingKey, acct.AccountKey, acct.Site+":"+acct.RoomID)
+			active[key] = firstNonEmptyStrUI(acct.RecordItemDir, acct.RecordSession)
+		}
+	}
+	if maps.Equal(active, a.homeRecordings) {
+		return
+	}
+	a.homeRecordings = active
+	a.invalidateHomeFeed()
+}
+
+func (a *App) invalidateHomeFeed() {
+	a.homeFilterViews = nil
+	a.savedMain = nil
+	a.homeFeedDirty = true
+	if a.CurrentRoute == RouteHome && !a.HomeRefreshRunning {
+		a.readHomeSnapshot(false)
+	}
+}
+
+func (a *App) readHomeSnapshot(reconcile bool) {
 	a.HomeRefreshRunning = true
+	a.homeFeedDirty = false
+	// The disk pass may outlast several pages of scrolling. Refresh the
+	// visible page in place instead of sending the reader back to the top.
+	var cursor *library.FeedCursor
+	if !reconcile && a.FeedListState != nil {
+		first, _ := a.FeedListState.Visible()
+		if first >= 0 && first < len(a.FeedItems) && (first > 0 || a.feedMoreBefore) {
+			entry := a.FeedItems[first]
+			cursor = &library.FeedCursor{Key: entry.FeedKey, PubTs: entry.PubTs}
+		}
+	}
 	backend := a.backend
 	siteFilter := feedSiteParam(a.FeedSiteFilter)
 	hasActor := a.HomeActorFilter != nil
@@ -389,9 +428,6 @@ func (a *App) refreshHomeFromDisk() {
 
 	dates := a.homeDates
 	requestGuarded(a, "home-refresh", nil, func(context.Context) (homeRefreshSnapshot, error) {
-		if _, err := backend.RefreshLibrary(); err != nil {
-			return homeRefreshSnapshot{}, err
-		}
 		subs, subsErr := backend.ListSubscriptions()
 		works := backend.SubscriptionAccountWorks()
 		stats, statsErr := backend.LibraryStatistics()
@@ -404,6 +440,9 @@ func (a *App) refreshHomeFromDisk() {
 			Until:      dates.until,
 			Site:       siteFilter,
 			Limit:      60,
+		}
+		if cursor != nil {
+			req.Cursor, req.Direction, req.Limit = cursor, "around", 30
 		}
 		if hasActor {
 			var matchedRefs []library.AuthorRef
@@ -449,6 +488,17 @@ func (a *App) refreshHomeFromDisk() {
 		}, nil
 	}, func(snap homeRefreshSnapshot) {
 		a.HomeRefreshRunning = false
+		if reconcile {
+			defer a.reconcileLibrary(false)
+		}
+		if a.CurrentRoute != RouteHome {
+			a.homeFeedDirty = a.homeFeedDirty || !reconcile
+			return
+		}
+		if a.homeFeedDirty {
+			a.readHomeSnapshot(false)
+			return
+		}
 		a.purgeMissingImages()
 		a.postCards = nil
 		a.cacheStateRev++
@@ -481,6 +531,15 @@ func (a *App) refreshHomeFromDisk() {
 		a.homeSubRowsValid = false
 		rows := a.homeSubscriptionRows()
 
+		if dates != a.homeDates || snap.site != feedSiteParam(a.FeedSiteFilter) || snap.hasActor != (a.HomeActorFilter != nil) || (snap.hasActor && snap.actorKey != a.HomeActorFilter.Key) {
+			// The user switched filters while this page was being read.
+			return
+		}
+		if snap.pageErr != nil {
+			a.FeedError = userErrorText(snap.pageErr)
+			a.showError(snap.pageErr)
+			return
+		}
 		if a.HomeActorFilter != nil {
 			actor := *a.HomeActorFilter
 			for _, r := range rows {
@@ -489,40 +548,32 @@ func (a *App) refreshHomeFromDisk() {
 					break
 				}
 			}
-			if dates == a.homeDates && snap.hasActor && snap.actorKey == actor.Key && snap.site == feedSiteParam(a.FeedSiteFilter) && snap.pageErr == nil {
-				a.markSubscriptionSeen(actor)
-				actorCopy := actor
-				a.HomeActorFilter = &actorCopy
-				a.FeedAuthorsFilter = append([]int64(nil), actor.Authors...)
-				a.FeedAuthorRefsFilter = append([]library.AuthorRef(nil), actor.AuthorRefs...)
-				a.FeedItems = snap.page.Items
-				a.FeedError = ""
-				a.feedMoreBefore = false
-				a.feedMoreAfter = snap.page.HasMore
-				a.FeedScroll = ui.ScrollState{}
-				a.resetFeedListState()
-				a.FeedListState.ScrollTo(0, ui.Start)
-				return
+			a.markSubscriptionSeen(actor)
+			a.HomeActorFilter = &actor
+			a.FeedAuthorsFilter = append([]int64(nil), actor.Authors...)
+			a.FeedAuthorRefsFilter = append([]library.AuthorRef(nil), actor.AuthorRefs...)
+		}
+		if cursor != nil && len(snap.page.Items) > 0 {
+			view := &homeFeedView{Items: snap.page.Items, Top: cursor.Key, MoreAfter: snap.page.HasMore}
+			if a.HomeActorFilter == nil && a.homePosSeen.Key == cursor.Key {
+				view.Offset = a.homePosSeen.OffsetPx
 			}
-			a.openHomeActorFeed(actor)
+			for _, item := range view.Items {
+				if item.PubTs < cursor.PubTs || (item.PubTs == cursor.PubTs && item.FeedKey <= cursor.Key) {
+					view.Top = item.FeedKey
+					break
+				}
+			}
+			a.applyMainFeedView(view)
 			return
 		}
-		if dates == a.homeDates && !snap.hasActor && snap.site == feedSiteParam(a.FeedSiteFilter) {
-			if snap.pageErr != nil {
-				a.FeedError = userErrorText(snap.pageErr)
-				a.showError(snap.pageErr)
-				return
-			}
-			a.FeedError = ""
-			a.FeedItems = snap.page.Items
-			a.feedMoreBefore = false
-			a.feedMoreAfter = snap.page.HasMore
-			a.FeedScroll = ui.ScrollState{}
-			a.resetFeedListState()
-			a.FeedListState.ScrollTo(0, ui.Start)
-			return
-		}
-		a.loadInitialFeed()
+		a.FeedError = ""
+		a.FeedItems = snap.page.Items
+		a.feedMoreBefore = false
+		a.feedMoreAfter = snap.page.HasMore
+		a.FeedScroll = ui.ScrollState{}
+		a.resetFeedListState()
+		a.FeedListState.ScrollTo(0, ui.Start)
 	}, func(err error) {
 		a.HomeRefreshRunning = false
 		a.showError(fmt.Errorf("刷新主页失败：%w", err))

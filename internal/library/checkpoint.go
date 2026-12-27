@@ -159,3 +159,25 @@ func preserveNewerLiveCheckpoint(dst *ItemMetadata, cur ItemMetadata) bool {
 	dst.Live = &liveCopy
 	return true
 }
+
+// ClearRecordingIncidents changes only incident history, keeping the latest
+// registered files, checkpoint and status, including orphaned recordings.
+func (s *Store) ClearRecordingIncidents(key, dir string) error {
+	_, _, err := s.mutateItemManifest(key, manifestMutateOptions{RequireIndexed: true, LoadDiskManifest: true}, func(_ int, state manifestMutateState) (ItemMetadata, manifestCommitAction, error) {
+		meta := state.Store.Indexed
+		if meta.Kind != "live" || meta.Live == nil || pathKey(meta.ItemDir) != pathKey(dir) {
+			return ItemMetadata{}, manifestCommitSkip, fmt.Errorf("录像条目已变更")
+		}
+		if !state.HasDisk || state.Disk.ItemKey != key || state.Disk.Live == nil {
+			return ItemMetadata{}, manifestCommitSkip, fmt.Errorf("录像清单不可用")
+		}
+		if len(meta.Live.Incidents) == 0 && len(state.Disk.Live.Incidents) == 0 {
+			return ItemMetadata{}, manifestCommitSkip, nil
+		}
+		meta = state.Disk
+		preserveNewerLiveCheckpoint(&meta, state.Store.Indexed)
+		meta.Live.Incidents = nil
+		return meta, manifestCommitDiskAndIndex, nil
+	})
+	return err
+}

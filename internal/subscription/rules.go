@@ -11,7 +11,7 @@ import (
 
 // Atomic cache capability tags (DEC-070): one tag equals one cache capability,
 // mapping 1-to-1 with SubRules. Intent-based tracking presets (DEC-080) compose
-// pure combinations of these 7 atomic tags without changing subscriptions.json v5.
+// pure combinations of these 7 atomic tags and named subscription presets.
 const (
 	TagScheduledCheck = "scheduled_check"
 	TagCacheVideo     = "cache_video"
@@ -233,7 +233,7 @@ var trackingPresetCatalog = []TrackingPreset{
 		Description: "自动缓存全部作品类型并补齐历史作品",
 		Tags:        []string{TagScheduledCheck, TagCacheVideo, TagCacheDraw, TagCacheWord, TagCacheForward, TagFullCache},
 	},
-	{ID: PresetLiveOnly, Name: "直播录制", Description: "检查开播并自动录制", Tags: []string{TagAutoRecord}},
+	{ID: PresetLiveOnly, Name: "直播录制", Description: "定时检查更新，开播时自动录制", Tags: []string{TagScheduledCheck, TagAutoRecord}},
 	{ID: PresetRecordOnly, Name: "仅记录", Description: "记录订阅与作品更新，需要时手动缓存", Tags: []string{TagScheduledCheck}},
 }
 
@@ -250,21 +250,6 @@ func AllTrackingPresets() []TrackingPreset {
 	for i, p := range trackingPresetCatalog {
 		p.Tags = slices.Clone(p.Tags)
 		out[i] = p
-	}
-	return out
-}
-
-// TrackingPresetOptionsForDisplay includes the four current presets followed
-// by readable legacy options so existing subscriptions remain editable without
-// changing their stored tags. New subscriptions still default to the current
-// catalog.
-func TrackingPresetOptionsForDisplay() []TrackingPreset {
-	out := AllTrackingPresets()
-	for _, p := range legacyTrackingPresets {
-		if p.ID == PresetManual || p.ID == PresetFollowCache || p.ID == PresetCheckOnly {
-			p.Tags = slices.Clone(p.Tags)
-			out = append(out, p)
-		}
 	}
 	return out
 }
@@ -286,10 +271,7 @@ func TrackingPresetName(presetID string) string {
 	if p, ok := TrackingPresetByID(presetID); ok {
 		return p.Name
 	}
-	if strings.TrimSpace(presetID) == PresetCustom {
-		return "自定义"
-	}
-	return "自定义"
+	return "单独设置"
 }
 
 // PresetTags returns the normalized atomic tags defined by presetID.
@@ -325,11 +307,10 @@ func MatchTrackingPreset(tags []string) string {
 	return PresetCustom
 }
 
-// TrackingModeLabel returns a concise human-readable label for a tag set,
-// such as "完整存档", "追更并保存", "只看新动态", "仅手动", or "自定义".
+// TrackingModeLabel describes the intrinsic capability set of an unbound subscription.
 func TrackingModeLabel(tags []string) string {
 	if len(NormalizeTags(tags)) == 0 {
-		return TrackingPresetName(PresetManual)
+		return "未设置"
 	}
 	return TrackingPresetName(MatchTrackingPreset(tags))
 }
@@ -537,6 +518,10 @@ func (m *Manager) SetSubscriptionTags(subID string, tags []string) (result Subsc
 	if err != nil || !ok {
 		return Subscription{}, fmt.Errorf("subscription: %s not found", subID)
 	}
+	// Capability-only clients cannot express a change of preset identity.
+	if slices.Equal(sub.Tags, normTags) {
+		return sub, nil
+	}
 	m.applyTagsLocked(&sub, normTags)
 	sub.UpdatedAt = m.nowFunc().UTC().Format(time.RFC3339)
 	if err := m.upsertRowLocked(sub); err != nil {
@@ -607,7 +592,18 @@ func (m *Manager) SetTagSubscriptions(tagID string, subIDs []string) (resultErr 
 // BatchUpdateSubscriptionsTags applies a multi-tag batch operation ("add",
 // "remove", or "replace") across the selected subscriptions in one atomic write.
 // Unselected subscriptions remain untouched.
-func (m *Manager) BatchUpdateSubscriptionsTags(subIDs []string, mode string, tags []string) (resultErr error) {
+func (m *Manager) BatchUpdateSubscriptionsTags(subIDs []string, mode string, tags []string) error {
+	return m.updateTags(subIDs, mode, tags, "")
+}
+
+func (m *Manager) ApplyPreset(subIDs []string, id string) error {
+	if id == "" {
+		return ErrPresetNotFound
+	}
+	return m.updateTags(subIDs, TagBatchReplace, nil, id)
+}
+
+func (m *Manager) updateTags(subIDs []string, mode string, tags []string, presetID string) (resultErr error) {
 	mode = strings.ToLower(strings.TrimSpace(mode))
 	switch mode {
 	case TagBatchAdd, TagBatchRemove, TagBatchReplace:
@@ -628,6 +624,13 @@ func (m *Manager) BatchUpdateSubscriptionsTags(subIDs []string, mode string, tag
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
+	if presetID != "" {
+		p, ok := findPreset(m.presets, presetID)
+		if !ok {
+			return ErrPresetNotFound
+		}
+		normTags = p.Tags
+	}
 	before, err := m.listSubsOnlyLocked()
 	if err != nil {
 		return err
@@ -673,7 +676,11 @@ func (m *Manager) BatchUpdateSubscriptionsTags(subIDs []string, mode string, tag
 			nextTags = normTags
 		}
 		nextTags = NormalizeTags(nextTags)
+		if mode != TagBatchReplace && slices.Equal(sub.Tags, nextTags) {
+			continue
+		}
 		m.applyTagsLocked(&sub, nextTags)
+		sub.Rules.PresetID = presetID
 		sub.UpdatedAt = nowStr
 		if err := m.upsertRowLocked(sub); err != nil {
 			return err

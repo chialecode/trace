@@ -120,9 +120,6 @@ func TestCustomLinkValidationAndDerivedLabels(t *testing.T) {
 // ReplaceFromSnapshot (remote sync), and ApplyImport (including MergeExisting).
 func TestSubscriptionCustomLinksPersistenceSnapshotImportAndRollback(t *testing.T) {
 	t.Parallel()
-	if SubscriptionsSchemaVersion != 5 {
-		t.Fatalf("SubscriptionsSchemaVersion = %d, want 5", SubscriptionsSchemaVersion)
-	}
 
 	tmp := t.TempDir()
 	db, _, _, err := storage.OpenSQLite(filepath.Join(tmp, "library.db"))

@@ -858,6 +858,18 @@ func TestCloseLivePreviewForKeyMatchesBilibiliRoomIDAndPreservesMuteOnRotate(t *
 	if !app.livePreviewPlayer.Snapshot(1, 1).Muted {
 		t.Fatal("segment rotation reset live preview mute preference")
 	}
+	// Replaying a paused segment must not follow the live edge on rotation.
+	stub.livePreviewInfo.ItemKey = "bilibili:live:9002:1"
+	target := liveTargetAt(stub.livePreviewInfo, 0)
+	target.paused = true
+	app.openLivePosition(app.LivePreviewKey, true, &target)
+	stub.livePreviewInfo.PartPath = "part-003.mp4.part"
+	stub.livePreviewInfo.PartIndex = 3
+	app.syncLivePreviewState()
+	waiting := app.liveTimeline.awaiting
+	if waiting == nil || waiting.file != "part-002.mp4" || !waiting.paused || app.livePreviewPlayer.Snapshot(1, 1).Open {
+		t.Fatalf("lost paused replay on rotation: %+v", waiting)
+	}
 }
 
 func TestFormatPlanTimeDSTAndEarliestMixedOffset(t *testing.T) {

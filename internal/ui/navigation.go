@@ -480,7 +480,9 @@ func (a *App) navigate(rawRoute string, fromBack bool) {
 		a.ensureVisibleDerivedDataFresh()
 	}
 	if route == RouteHome && a.backend.HasAnyLogin() {
-		if len(a.FeedItems) == 0 {
+		if a.homeFeedDirty && !a.HomeRefreshRunning {
+			a.readHomeSnapshot(false)
+		} else if len(a.FeedItems) == 0 {
 			a.loadInitialFeed()
 		}
 		if a.HomeActorFilter == nil && len(a.FeedItems) > 0 {

@@ -110,17 +110,6 @@ var siteAgnosticCorePackages = []string{
 	internalPref + "uistate",
 }
 
-var zeroBilibiliDepsPackages = []string{
-	internalPref + "hlsremux",
-	internalPref + "download",
-	internalPref + "library",
-	internalPref + "live",
-	internalPref + "subscription",
-	internalPref + "storage",
-	internalPref + "settings",
-	internalPref + "uistate",
-}
-
 type checkStep struct {
 	name string
 	fn   func() (string, error)
@@ -253,8 +242,7 @@ func main() {
 		parallelSteps = []checkStep{
 			{"gofmt -l", checkGofmt},
 			{"go vet ./...", checkGoVet},
-			{"dependency direction", checkDependencyDirection},
-			{"internal package DAG", checkInternalDAG},
+			{"dependency direction & internal DAG", checkDependencyDirection},
 			{"third-party notices & licenses", checkThirdPartyNotices},
 		}
 		if !*fast && !(runtime.GOOS == "linux" && runtime.GOARCH == "amd64") {
@@ -549,36 +537,19 @@ func classifyFastChanges(files []string, hasDeletedGo bool) fastPlan {
 
 // expandReverseDepPackages resolves changed directories and explicit extra package patterns
 // into the affected package set (changed packages + transitive dependents + test dependents).
-// graphRaw is formatted by `go list -f "{{.ImportPath}}|{{join .Deps \",\"}}|{{join .TestImports \",\"}}|{{join .XTestImports \",\"}}" ./...`.
-func expandReverseDepPackages(changedDirs []string, extraPackages []string, graphRaw string) ([]string, bool, bool) {
+func expandReverseDepPackages(changedDirs []string, extraPackages []string, packages []goListPkgJSON) ([]string, bool, bool) {
 	type pkgNode struct {
 		deps         map[string]bool
 		testImports  []string
 		xTestImports []string
 	}
 	nodes := map[string]*pkgNode{}
-	for _, line := range strings.Split(strings.TrimSpace(graphRaw), "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" {
-			continue
-		}
-		parts := strings.Split(line, "|")
-		if len(parts) < 4 {
-			continue
-		}
-		ip := strings.TrimSpace(parts[0])
-		if ip == "" {
-			continue
-		}
-		n := &pkgNode{
-			deps:         map[string]bool{},
-			testImports:  splitCSVPackages(parts[2]),
-			xTestImports: splitCSVPackages(parts[3]),
-		}
-		for _, dep := range splitCSVPackages(parts[1]) {
+	for _, p := range packages {
+		n := &pkgNode{deps: map[string]bool{}, testImports: p.TestImports, xTestImports: p.XTestImports}
+		for _, dep := range p.Deps {
 			n.deps[dep] = true
 		}
-		nodes[ip] = n
+		nodes[p.ImportPath] = n
 	}
 	if len(nodes) == 0 {
 		return []string{"./..."}, true, true
@@ -772,7 +743,7 @@ func buildFastPlan(baseRef string) (fastPlan, string) {
 		return plan, fmt.Sprintf("[check] %d changed files vs %s -> running full ./...", len(files), shortRef(base))
 	}
 
-	graphOut, err := runCmdStdout("go", "list", "-f", "{{.ImportPath}}|{{join .Deps \",\"}}|{{join .TestImports \",\"}}|{{join .XTestImports \",\"}}", "./...")
+	graphOut, err := hostPackages()
 	if err != nil {
 		plan.fullShort = true
 		plan.needServerBuild = true
@@ -833,83 +804,52 @@ func dependencyCheckTargets(hostGOOS string) []string {
 	return []string{hostGOOS, "linux"}
 }
 
+// The scope planner and both architectural checks share one snapshot per
+// target. A failed or empty listing cannot pass the architectural gate.
+var hostPackages = sync.OnceValues(func() ([]goListPkgJSON, error) { return listPackages(runtime.GOOS) })
+
+func listPackages(goos string) ([]goListPkgJSON, error) {
+	extra := []string{"GOOS=" + goos}
+	if goos == "linux" {
+		extra = append(extra, "GOARCH=amd64")
+	}
+	out, err := runCmdStdoutWithEnv(extra, "go", "list", "-json=ImportPath,Imports,Deps,TestImports,XTestImports", "./...")
+	if err != nil {
+		return nil, err
+	}
+	return decodePackages(out)
+}
+
 func checkDependencyDirection() (string, error) {
-	return "", checkDependencyDirectionWith(dependencyCheckTargets(runtime.GOOS), func(goos string) (string, error) {
-		extra := []string{"GOOS=" + goos}
-		if goos == "linux" {
-			extra = append(extra, "GOARCH=amd64")
+	return "", checkDependencyDirectionWith(dependencyCheckTargets(runtime.GOOS), func(goos string) ([]goListPkgJSON, error) {
+		if goos == runtime.GOOS {
+			return hostPackages()
 		}
-		return runCmdStdoutWithEnv(extra, "go", "list", "-f", "{{.ImportPath}}|{{join .Imports \",\"}}|{{join .Deps \",\"}}|{{join .TestImports \",\"}}|{{join .XTestImports \",\"}}", "./cmd/...", "./internal/...", "./tools/...")
+		return listPackages(goos)
 	})
 }
 
-func checkDependencyDirectionWith(targets []string, listFn func(goos string) (string, error)) error {
+func checkDependencyDirectionWith(targets []string, list func(string) ([]goListPkgJSON, error)) error {
 	for _, goos := range targets {
-		out, err := listFn(goos)
+		packages, err := list(goos)
 		if err != nil {
-			if trimmed := strings.TrimSpace(out); trimmed != "" {
-				return fmt.Errorf("go list (GOOS=%s) failed: %w\n%s", goos, err, trimmed)
-			}
-			return fmt.Errorf("go list (GOOS=%s) failed: %w", goos, err)
+			return fmt.Errorf("go list (GOOS=%s): %w", goos, err)
 		}
-		if err := validateDependencyOutput(out); err != nil {
+		for _, p := range packages {
+			// The desktop entrypoint links the shell and locales. Validate its
+			// direct imports while retaining all transitive checks on packages.
+			if p.ImportPath == modulePath {
+				p.Deps = nil
+			}
+			if err := validatePackageDepsWithTests(p.ImportPath, p.Imports, unionPackages(p.Imports, p.Deps), unionPackages(p.TestImports, p.XTestImports)); err != nil {
+				return fmt.Errorf("GOOS=%s: %w", goos, err)
+			}
+		}
+		if err := validateInternalDAG(packages); err != nil {
 			return fmt.Errorf("GOOS=%s: %w", goos, err)
 		}
 	}
 	return nil
-}
-
-// validateDependencyOutput validates newline-separated `go list` records formatted as
-// "pkg|imports|deps|testImports|xTestImports" (5 columns), "pkg|imports|deps" (3 columns),
-// or synthetic "pkg|deps" (2 columns).
-func validateDependencyOutput(raw string) error {
-	for _, line := range strings.Split(strings.TrimSpace(raw), "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" {
-			continue
-		}
-		parts := strings.Split(line, "|")
-		if len(parts) < 2 {
-			continue
-		}
-		pkg := strings.TrimSpace(parts[0])
-		if pkg == "" {
-			continue
-		}
-		var imports, deps, testImports []string
-		if len(parts) == 2 {
-			deps = splitCSVPackages(parts[1])
-			imports = deps
-		} else {
-			imports = splitCSVPackages(parts[1])
-			deps = unionPackages(imports, splitCSVPackages(parts[2]))
-			if len(parts) >= 4 {
-				testImports = splitCSVPackages(parts[3])
-			}
-			if len(parts) >= 5 {
-				testImports = unionPackages(testImports, splitCSVPackages(parts[4]))
-			}
-		}
-		if err := validatePackageDepsWithTests(pkg, imports, deps, testImports); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func splitCSVPackages(s string) []string {
-	if strings.TrimSpace(s) == "" {
-		return nil
-	}
-	raw := strings.Split(s, ",")
-	out := make([]string, 0, len(raw))
-	for _, item := range raw {
-		trimmed := strings.TrimSpace(item)
-		if trimmed != "" {
-			out = append(out, trimmed)
-		}
-	}
-	return out
 }
 
 func unionPackages(a, b []string) []string {
@@ -938,10 +878,6 @@ func isStdlibImportPath(path string) bool {
 	return !strings.Contains(first, ".")
 }
 
-func validatePackageDeps(pkg string, imports []string, deps []string) error {
-	return validatePackageDepsWithTests(pkg, imports, deps, nil)
-}
-
 func validatePackageDepsWithTests(pkg string, imports []string, deps []string, testImports []string) error {
 	// 1. MyGo UI boundary (INV-05): only shell, ui, player, locales, tools/uicheck, and cmd/trace-mobile/... may depend on MyGo.
 	for _, dep := range deps {
@@ -967,62 +903,25 @@ func validatePackageDepsWithTests(pkg string, imports []string, deps []string, t
 		}
 	}
 
-	// 3. internal/site/bilibili (and subpackages): no upper-layer deps and no cross-site deps.
-	if hasPkgOrSubpkg(pkg, bilibiliPkg) {
+	// All site adapters share one rule, including subpackages.
+	adapters := []string{bilibiliPkg, douyinPkg, weiboPkg, xPkg}
+	for _, adapter := range adapters {
+		if !hasPkgOrSubpkg(pkg, adapter) {
+			continue
+		}
 		for _, dep := range deps {
 			for _, forbidden := range forbiddenUpperSiteDeps {
 				if hasPkgOrSubpkg(dep, forbidden) {
 					return fmt.Errorf("layer violation: %s depends on %s", pkg, dep)
 				}
 			}
-			if hasPkgOrSubpkg(dep, douyinPkg) || hasPkgOrSubpkg(dep, weiboPkg) || hasPkgOrSubpkg(dep, xPkg) {
-				return fmt.Errorf("cross-site violation: %s depends on %s", pkg, dep)
-			}
-		}
-	}
-
-	// 4. internal/site/douyin (and subpackages, including sign): no upper-layer deps and no cross-site deps.
-	if hasPkgOrSubpkg(pkg, douyinPkg) {
-		for _, dep := range deps {
-			for _, forbidden := range forbiddenUpperSiteDeps {
-				if hasPkgOrSubpkg(dep, forbidden) {
-					return fmt.Errorf("layer violation: %s depends on %s", pkg, dep)
+			for _, other := range adapters {
+				if adapter != other && hasPkgOrSubpkg(dep, other) {
+					return fmt.Errorf("cross-site violation: %s depends on %s", pkg, dep)
 				}
 			}
-			if hasPkgOrSubpkg(dep, bilibiliPkg) || hasPkgOrSubpkg(dep, weiboPkg) || hasPkgOrSubpkg(dep, xPkg) {
-				return fmt.Errorf("cross-site violation: %s depends on %s", pkg, dep)
-			}
 		}
 	}
-
-	// 4b. internal/site/weibo (and subpackages): no upper-layer deps and no cross-site deps.
-	if hasPkgOrSubpkg(pkg, weiboPkg) {
-		for _, dep := range deps {
-			for _, forbidden := range forbiddenUpperSiteDeps {
-				if hasPkgOrSubpkg(dep, forbidden) {
-					return fmt.Errorf("layer violation: %s depends on %s", pkg, dep)
-				}
-			}
-			if hasPkgOrSubpkg(dep, bilibiliPkg) || hasPkgOrSubpkg(dep, douyinPkg) || hasPkgOrSubpkg(dep, xPkg) {
-				return fmt.Errorf("cross-site violation: %s depends on %s", pkg, dep)
-			}
-		}
-	}
-
-	// 4c. internal/site/x (and subpackages): no upper-layer deps and no cross-site deps.
-	if hasPkgOrSubpkg(pkg, xPkg) {
-		for _, dep := range deps {
-			for _, forbidden := range forbiddenUpperSiteDeps {
-				if hasPkgOrSubpkg(dep, forbidden) {
-					return fmt.Errorf("layer violation: %s depends on %s", pkg, dep)
-				}
-			}
-			if hasPkgOrSubpkg(dep, bilibiliPkg) || hasPkgOrSubpkg(dep, douyinPkg) || hasPkgOrSubpkg(dep, weiboPkg) {
-				return fmt.Errorf("cross-site violation: %s depends on %s", pkg, dep)
-			}
-		}
-	}
-
 	// 5. internal/site/douyin/sign and internal/site/douyin/guard must remain pure computation
 	// (no internal/credential and no net/http).
 	if hasPkgOrSubpkg(pkg, douyinSignPkg) || hasPkgOrSubpkg(pkg, douyinGuardPkg) {
@@ -1063,7 +962,7 @@ func validatePackageDepsWithTests(pkg string, imports []string, deps []string, t
 				}
 			}
 		}
-		for _, cleanPkg := range zeroBilibiliDepsPackages {
+		for _, cleanPkg := range siteAgnosticCorePackages {
 			if hasPkgOrSubpkg(pkg, cleanPkg) {
 				for _, dep := range deps {
 					if hasPkgOrSubpkg(dep, bilibiliPkg) {

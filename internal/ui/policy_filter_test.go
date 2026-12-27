@@ -187,18 +187,17 @@ func TestSubscriptionsPolicyFilterBarActionBarAndNonPollution(t *testing.T) {
 		t.Fatalf("reset did not restore full list; texts=%v", tt.Texts())
 	}
 
-	// 按预设 -> 自定义 keeps the two non-catalog combinations; 老六标UP graduated to full_archive.
+	// The two archive accounts are matched by the built-in label only.
 	testutil.NoError(t, tt.Click("策略筛选模式：按预设"))
 	tt.Frame()
-	if !tt.HasText("完整存档 · 2") || !tt.HasText("自定义 · 2") {
-		t.Fatalf("preset counts after batch add mismatch; texts=%v", tt.Texts())
+	if !tt.HasText("完整存档 · 2") || hasLabel(tt, "策略筛选预设：custom") {
+		t.Fatal("unexpected built-in label counts")
 	}
-	testutil.NoError(t, tt.Click("策略筛选预设："+subscription.PresetCustom))
+	testutil.NoError(t, tt.Click("策略筛选预设："+subscription.PresetFullArchive))
 	tt.Frame()
-	if gridHas(subs[0]) || gridHas(subs[1]) || !gridHas(subs[2]) || !gridHas(subs[3]) || gridHas(subs[4]) {
-		t.Fatalf("preset=custom filter mismatch; texts=%v", tt.Texts())
+	if !gridHas(subs[0]) || !gridHas(subs[1]) || gridHas(subs[2]) || gridHas(subs[3]) || gridHas(subs[4]) {
+		t.Fatal("incorrect archive membership")
 	}
-
 	// Active policy filter MUST NOT pollute SubscribePicker (which uses filteredSubscriptions).
 	app.OpenSubscribePicker(subscription.AccountRef{Site: "bilibili", UID: "99999", Name: "新UP"})
 	tt.Frame()
@@ -220,8 +219,8 @@ func TestSubscriptionsPolicyFilterBarActionBarAndNonPollution(t *testing.T) {
 		}
 	}
 	_, afterMut := app.filteredSubscriptionItems("", uistate.SubSortDefault)
-	if len(afterMut) != 2 {
-		t.Fatalf("subscriptionsAccountsFingerprint failed to invalidate cache on sub.Tags change: got %d want 2", len(afterMut))
+	if len(afterMut) != 3 {
+		t.Fatalf("subscriptionsAccountsFingerprint failed to invalidate cache on sub.Tags change: got %d want 3", len(afterMut))
 	}
 
 	// Policy filter must remain session-only and never write to ui-state.json.
@@ -307,11 +306,21 @@ func TestSettingsCacheTagsCountsShortcutsAndCustomPresetJump(t *testing.T) {
 		t.Fatalf("管理订阅… right edge drifted from 批量设置标签…: diff=%.1fpx", diffRight)
 	}
 
-	// Quick presets show 自定义 · 1 pill.
-	if !hasLabel(tt, "查看自定义预设订阅") || !tt.HasText("自定义 · 1") {
-		t.Fatalf("expected 自定义 · 1 pill in Quick Presets; texts=%v", tt.Texts())
+	// Create a named label through the editor and assign it to just one account.
+	testutil.NoError(t, tt.Click("新建订阅标签"))
+	tt.Frame()
+	app.presetEditor.draft.Name = "图文组"
+	testutil.NoError(t, tt.Click("标签能力："+subscription.TagCacheDraw))
+	tt.Frame()
+	testutil.NoError(t, tt.Click("保存标签"))
+	tt.Frame()
+	preset := app.backend.TrackingPresets()[4]
+	testutil.NoError(t, app.backend.ApplyPreset([]string{seeded[2].ID}, preset.ID))
+	app.refreshSubscriptions()
+	tt.Frame()
+	if !tt.HasText("图文组 · 1") {
+		t.Fatal("missing named label")
 	}
-
 	// Click 看未开启 (2) -> opens RuleBatchDialog directly on 当前未开启 (2), hiding 全档A while preserving its selection count.
 	testutil.NoError(t, tt.Click("查看未开启标签订阅："+subscription.TagAutoRecord))
 	tt.Frame()
@@ -327,7 +336,7 @@ func TestSettingsCacheTagsCountsShortcutsAndCustomPresetJump(t *testing.T) {
 	// Click 自定义 · 1 -> clears any stale /subscriptions search query and jumps to /subscriptions filtered by PresetCustom.
 	app.SubSearchQuery = "不存在的旧关键词"
 	app.fs().subSearchApplied = "不存在的旧关键词"
-	testutil.NoError(t, tt.Click("查看自定义预设订阅"))
+	testutil.NoError(t, tt.Click("查看标签订阅："+preset.ID))
 	tt.Frame()
 	if app.CurrentRoute != RouteSubscriptions || app.SubSearchQuery != "" || app.fs().subSearchApplied != "" || !hasLabel(tt, "订阅策略筛选栏") ||
 		hasLabel(tt, "选择订阅 "+seeded[0].ID) || hasLabel(tt, "选择订阅 "+seeded[1].ID) || !hasLabel(tt, "选择订阅 "+seeded[2].ID) {
@@ -476,9 +485,9 @@ func TestBatchDialogsSavedStateNonJumpingFilterAndAtomicApply(t *testing.T) {
 	// Switch to replace mode and click Quick Preset follow_cache -> replaces tags cleanly (no stale auto_record or cache_forward).
 	testutil.NoError(t, tt.Click("批量模式：replace"))
 	tt.Frame()
-	testutil.NoError(t, tt.Click("批量选择预设："+subscription.PresetFollowCache))
+	testutil.NoError(t, tt.Click("批量选择预设："+subscription.PresetRecordOnly))
 	tt.Frame()
-	if app.MultiTagBatch.SelectedTags[subscription.TagAutoRecord] || app.MultiTagBatch.SelectedTags[subscription.TagCacheForward] || !tt.HasText("仅看与目标不同 (4)") {
+	if app.MultiTagBatch.SelectedTags[subscription.TagAutoRecord] || app.MultiTagBatch.SelectedTags[subscription.TagCacheForward] || !tt.HasText("仅看与目标不同 (3)") {
 		t.Fatalf("follow_cache quick preset leaked tags or stale count: tags=%v texts=%v", app.MultiTagBatch.SelectedTags, tt.Texts())
 	}
 
@@ -537,7 +546,7 @@ func TestPolicyFilterSurfacesNoHorizontalOverflowAcrossWidths(t *testing.T) {
 		tt.Frame()
 		assertNoHorizontalOverflow(t, tt, width, []string{
 			"缓存标签快速预设栏",
-			"查看自定义预设订阅",
+			"新建订阅标签",
 			"缓存标签行：" + subscription.TagAutoRecord,
 			"查看未开启标签订阅：" + subscription.TagAutoRecord,
 			"管理标签订阅：" + subscription.TagAutoRecord,

@@ -92,11 +92,14 @@ func TestNewSubscriptionEntryPointsDefaultFullArchiveAndPresetSelection(t *testi
 	app.AddSubDialogOpen = true
 	app.AddSubName = "追更录播"
 	tt.Frame()
-	testutil.NoError(t, tt.Click("新订阅预设："+subscription.PresetFollowCache))
+	testutil.NoError(t, tt.Click("新订阅预设："+subscription.PresetWorksArchive))
 	tt.Frame()
-	testutil.NoError(t, tt.Click("新订阅自定义"))
+	testutil.NoError(t, tt.Click("新订阅调整规则"))
 	tt.Frame()
-	testutil.NoError(t, tt.Click("新订阅原子标签："+subscription.TagAutoRecord))
+	for _, tag := range []string{subscription.TagCacheWord, subscription.TagCacheForward, subscription.TagFullCache, subscription.TagAutoRecord} {
+		testutil.NoError(t, tt.Click("新订阅原子标签："+tag))
+		tt.Frame()
+	}
 	tt.Frame()
 	testutil.NoError(t, tt.Click("确认添加订阅"))
 	tt.Frame()
@@ -110,7 +113,7 @@ func TestNewSubscriptionEntryPointsDefaultFullArchiveAndPresetSelection(t *testi
 	app.AddSubDialogOpen = true
 	app.AddSubName = "仅手动缓存测试"
 	tt.Frame()
-	testutil.NoError(t, tt.Click("新订阅自定义"))
+	testutil.NoError(t, tt.Click("新订阅调整规则"))
 	tt.Frame()
 	if !hasLabel(tt, "新订阅自定义原子标签区") {
 		t.Fatal("expected custom atomic tags panel to expand")
@@ -144,7 +147,7 @@ func TestNewSubscriptionEntryPointsDefaultFullArchiveAndPresetSelection(t *testi
 	// 3. 更改关联订阅 dialog (OpenMoveAccountPicker): selecting check_only creates target with [scheduled_check].
 	app.OpenMoveAccountPicker(createdFromPicker, subscription.AccountRef{Site: "bilibili", UID: "80002", Name: "新发现UP"})
 	tt.Frame()
-	testutil.NoError(t, tt.Click("加入订阅预设："+subscription.PresetCheckOnly))
+	testutil.NoError(t, tt.Click("加入订阅预设："+subscription.PresetRecordOnly))
 	tt.Frame()
 	testutil.NoError(t, tt.Click("移到新建订阅"))
 	tt.Frame()
@@ -177,13 +180,13 @@ func TestNewSubscriptionEntryPointsDefaultFullArchiveAndPresetSelection(t *testi
 	if !hasLabel(tt, "关注导入追踪模式选择区") {
 		t.Fatal("import followings modal missing tracking preset picker")
 	}
-	testutil.NoError(t, tt.Click("关注导入预设："+subscription.PresetManual))
+	testutil.NoError(t, tt.Click("关注导入预设："+subscription.PresetLiveOnly))
 	tt.Frame()
 	testutil.NoError(t, tt.Click("确认导入关注"))
 	tt.Frame()
 	importedManual := findSubByName(t, app, "导入手动UP")
-	if len(importedManual.Tags) != 0 {
-		t.Fatalf("imported manual sub tags=%v want empty", importedManual.Tags)
+	if !slices.Equal(importedManual.Tags, []string{subscription.TagScheduledCheck, subscription.TagAutoRecord}) {
+		t.Fatalf("imported live sub tags=%v want scheduled and record", importedManual.Tags)
 	}
 
 	// Reset to default and import second creator -> full_archive.
@@ -305,9 +308,9 @@ func TestSubscriptionDetailPresetDropdownDependencyWarningAndEmptyStates(t *test
 	if tt.HasText("录直播") {
 		t.Fatal("standalone 录直播 menu item should be removed from Subscription Detail dropdown (DEC-100)")
 	}
-	testutil.NoError(t, tt.Click("追更并保存"))
+	testutil.NoError(t, tt.Click("作品存档"))
 	tt.Frame()
-	if !tt.HasText("追踪：自定义") || hasLabel(tt, "订阅缓存标签：开播录制") {
+	if !tt.HasText("追踪：作品存档") || hasLabel(tt, "订阅缓存标签：开播录制") {
 		t.Fatalf("expected legacy follow tags to classify as 自定义; texts=%v", tt.Texts())
 	}
 	afterFollow := findSubByName(t, app, sub.Name)
@@ -317,19 +320,21 @@ func TestSubscriptionDetailPresetDropdownDependencyWarningAndEmptyStates(t *test
 
 	testutil.NoError(t, tt.Click("订阅缓存标签菜单"))
 	tt.Frame()
-	testutil.NoError(t, tt.Click("自定义原子标签"))
+	testutil.NoError(t, tt.Click("调整本订阅规则"))
 	tt.Frame()
 	if !hasLabel(tt, "订阅详情自定义原子标签栏") {
 		t.Fatal("expected inline custom atomic tag panel")
 	}
+	testutil.NoError(t, tt.Click("订阅原子标签：全部缓存"))
+	tt.Frame()
 	testutil.NoError(t, tt.Click("订阅原子标签：开播录制"))
 	tt.Frame()
-	if !tt.HasText("追踪：自定义") || !hasLabel(tt, "订阅缓存标签：开播录制") {
+	if !tt.HasText("追踪：单独设置") || !hasLabel(tt, "订阅缓存标签：开播录制") {
 		t.Fatalf("toggling auto_record on follow_cache should enter 自定义 and display 开播录制 chip; texts=%v", tt.Texts())
 	}
 	testutil.NoError(t, tt.Click("订阅原子标签：定时检查"))
 	tt.Frame()
-	if !tt.HasText("追踪：自定义") || !hasLabel(tt, "自动缓存缺少定时检查提示") || !hasLabel(tt, "一键开启定时检查") || !tt.HasText(autoCacheWithoutScheduledCheckHint) {
+	if !tt.HasText("追踪：单独设置") || !hasLabel(tt, "自动缓存缺少定时检查提示") || !hasLabel(tt, "一键开启定时检查") || !tt.HasText(autoCacheWithoutScheduledCheckHint) {
 		t.Fatalf("expected custom mode + dependency warning + one-click action after disabling scheduled_check; texts=%v", tt.Texts())
 	}
 	if !tt.HasText("已开启自动缓存但未开启「定时检查」") {
@@ -345,12 +350,12 @@ func TestSubscriptionDetailPresetDropdownDependencyWarningAndEmptyStates(t *test
 	testutil.NoError(t, tt.Click("一键开启定时检查"))
 	tt.Frame()
 	// Still has auto_record + follow_cache -> stays 自定义 (warning cleared); switching to 仅手动 clears all 7 tags incl. auto_record!
-	if hasLabel(tt, "自动缓存缺少定时检查提示") || !tt.HasText("追踪：自定义") {
+	if hasLabel(tt, "自动缓存缺少定时检查提示") || !tt.HasText("追踪：单独设置") {
 		t.Fatalf("one-click enable in detail header should restore scheduled_check and clear warning; texts=%v", tt.Texts())
 	}
 	testutil.NoError(t, tt.Click("订阅缓存标签菜单"))
 	tt.Frame()
-	testutil.NoError(t, tt.Click("仅手动"))
+	testutil.NoError(t, tt.Click("清空全部标签"))
 	tt.Frame()
 	afterManual := findSubByName(t, app, sub.Name)
 	if len(afterManual.Tags) != 0 || afterManual.LiveAutoRecord {
@@ -499,10 +504,10 @@ func TestSettingsSubscriptionRemovedGlobalToggleQuickPresetsAndResponsiveWidths(
 	// Settings › 缓存标签 quick presets open MultiTagBatch pre-filled & dependency warning + one-click fix work.
 	app.SettingsCategory = "rules"
 	tt.Frame()
-	if !hasLabel(tt, "缓存标签快速预设栏") || !hasLabel(tt, "快速应用预设："+subscription.PresetFollowCache) {
+	if !hasLabel(tt, "缓存标签快速预设栏") || !hasLabel(tt, "快速应用预设："+subscription.PresetWorksArchive) {
 		t.Fatal("Settings › 缓存标签 missing quick preset strip")
 	}
-	testutil.NoError(t, tt.Click("快速应用预设："+subscription.PresetFollowCache))
+	testutil.NoError(t, tt.Click("快速应用预设："+subscription.PresetWorksArchive))
 	tt.Frame()
 	if !app.MultiTagBatch.Open || app.MultiTagBatch.Mode != subscription.TagBatchReplace {
 		t.Fatalf("quick preset did not open MultiTagBatch in replace mode: open=%v mode=%q", app.MultiTagBatch.Open, app.MultiTagBatch.Mode)

@@ -22,6 +22,16 @@ type libraryCountingBackend struct {
 	gets int
 }
 
+func (a *App) tagUseCount(tagID string) int {
+	n := 0
+	for _, sub := range a.Subscriptions {
+		if subscription.HasTag(effectiveSubTags(sub), tagID) {
+			n++
+		}
+	}
+	return n
+}
+
 func (b *libraryCountingBackend) GetLibraryItem(key string) (library.ItemMetadata, bool, error) {
 	b.gets++
 	return b.BackendAPI.GetLibraryItem(key)
@@ -180,15 +190,15 @@ func TestCapabilityTagsToggleInSubscriptionDetailAndCountInSettings(t *testing.T
 		}
 	}
 
-	// Empty subscription shows "追踪：仅手动"; expand custom atomic tags from menu and toggle tags.
+	// Empty subscription shows "追踪：未设置"; expand custom atomic tags from menu and toggle tags.
 	app.OpenSubscriptionDetail(subs[0])
 	tt.Frame()
-	if !tt.HasText("追踪：仅手动") {
-		t.Fatalf("empty subscription should display 追踪：仅手动, texts=%v", tt.Texts())
+	if !tt.HasText("追踪：未设置") {
+		t.Fatalf("empty subscription should display 追踪：未设置, texts=%v", tt.Texts())
 	}
 	testutil.NoError(t, tt.Click("订阅缓存标签菜单"))
 	tt.Frame()
-	testutil.NoError(t, tt.ChooseMenuItem("自定义原子标签"))
+	testutil.NoError(t, tt.ChooseMenuItem("调整本订阅规则"))
 	tt.Frame()
 	for _, label := range []string{"订阅原子标签：定时检查", "订阅原子标签：自动缓存视频", "订阅原子标签：自动缓存图文"} {
 		if err := tt.Click(label); err != nil {
@@ -197,13 +207,13 @@ func TestCapabilityTagsToggleInSubscriptionDetailAndCountInSettings(t *testing.T
 		tt.Frame()
 	}
 	// [scheduled_check, cache_video, cache_draw] matches preset "追更并保存"!
-	if !tt.HasText("追踪：自定义") {
+	if !tt.HasText("追踪：单独设置") {
 		t.Fatalf("expected legacy tag combination to classify as 自定义, texts=%v", tt.Texts())
 	}
 	// Removing 自动缓存图文 makes it a custom combination ([scheduled_check, cache_video]).
 	testutil.NoError(t, tt.Click("订阅原子标签：自动缓存图文"))
 	tt.Frame()
-	if !tt.HasText("追踪：自定义") {
+	if !tt.HasText("追踪：单独设置") {
 		t.Fatalf("expected custom tracking mode after removing 自动缓存图文, texts=%v", tt.Texts())
 	}
 	if _, ok := tt.Find("订阅缓存标签：自动缓存视频"); !ok {
@@ -215,7 +225,7 @@ func TestCapabilityTagsToggleInSubscriptionDetailAndCountInSettings(t *testing.T
 	tt.Frame()
 	testutil.NoError(t, tt.Click("订阅缓存标签菜单"))
 	tt.Frame()
-	testutil.NoError(t, tt.ChooseMenuItem("自定义原子标签"))
+	testutil.NoError(t, tt.ChooseMenuItem("调整本订阅规则"))
 	tt.Frame()
 	testutil.NoError(t, tt.Click("订阅原子标签：自动缓存视频"))
 	tt.Frame()
@@ -255,7 +265,7 @@ func TestCapabilityTagsToggleInSubscriptionDetailAndCountInSettings(t *testing.T
 	tt.Frame()
 	testutil.NoError(t, tt.ChooseMenuItem("清空全部标签"))
 	tt.Frame()
-	if !tt.HasText("追踪：仅手动") || app.tagUseCount(subscription.TagCacheVideo) != 1 {
+	if !tt.HasText("追踪：未设置") || app.tagUseCount(subscription.TagCacheVideo) != 1 {
 		t.Fatalf("expected 清空全部标签 to clear sub[1] tags; count=%d texts=%v", app.tagUseCount(subscription.TagCacheVideo), tt.Texts())
 	}
 }

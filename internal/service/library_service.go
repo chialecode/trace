@@ -1317,7 +1317,9 @@ func (b *Backend) RefreshLibrary() (library.RebuildReport, error) {
 	} else {
 		b.logInfo(fmt.Sprintf("library refresh: scanned=%d removed=%d newly_missing=%d", rep.Scanned, len(rep.Removed), len(rep.NewlyMissing)))
 	}
-	b.events.Publish(EventLibraryChanged, "refreshed")
+	if rep.Changed {
+		b.events.Publish(EventLibraryChanged, "refreshed")
+	}
 	return rep, err
 }
 

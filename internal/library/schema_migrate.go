@@ -153,6 +153,8 @@ func schemaV2Indexes() []string {
 		`CREATE INDEX IF NOT EXISTS idx_library_items_via ON library_items(site, json_extract(json_data, '$.via.uid'));`,
 		`CREATE INDEX IF NOT EXISTS idx_item_refs_to ON item_refs(to_key);`,
 		`CREATE INDEX IF NOT EXISTS idx_feed_items_pub_ts ON feed_items(pub_ts DESC);`,
+		`CREATE INDEX IF NOT EXISTS idx_feed_cached_order ON feed_items(pub_ts DESC,feed_key DESC) WHERE cached=1;`,
+		`CREATE INDEX IF NOT EXISTS idx_feed_item_key ON feed_items(item_key);`,
 		`CREATE INDEX IF NOT EXISTS idx_feed_items_mid ON feed_items(mid);`,
 		`CREATE INDEX IF NOT EXISTS idx_feed_items_site_author ON feed_items(site, author_uid);`,
 		`CREATE INDEX IF NOT EXISTS idx_download_tasks_site_author ON download_tasks(site, author_uid);`,

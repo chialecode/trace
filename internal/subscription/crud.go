@@ -28,6 +28,9 @@ func (m *Manager) Create(name, note string, accounts []AccountRef, rules SubRule
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if err := m.checkBindingLocked(rules); err != nil {
+		return result, err
+	}
 	before, snapshotErr := m.listSubsOnlyLocked()
 	if snapshotErr != nil {
 		return Subscription{}, snapshotErr
@@ -308,6 +311,9 @@ func (m *Manager) MoveToNew(siteName, uid, name, note string, rules SubRules) (r
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if err := m.checkBindingLocked(rules); err != nil {
+		return result, err
+	}
 	before, snapshotErr := m.listSubsOnlyLocked()
 	if snapshotErr != nil {
 		return Subscription{}, snapshotErr
@@ -400,6 +406,9 @@ func (m *Manager) MoveToNew(siteName, uid, name, note string, rules SubRules) (r
 func (m *Manager) SetRules(subID string, rules SubRules) (result Subscription, resultErr error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if err := m.checkBindingLocked(rules); err != nil {
+		return result, err
+	}
 	before, snapshotErr := m.listSubsOnlyLocked()
 	if snapshotErr != nil {
 		return Subscription{}, snapshotErr
@@ -543,6 +552,9 @@ func (m *Manager) Upsert(in Subscription) (result Subscription, resultErr error)
 		in.Rules.AutoCache.Since = now.UTC().Format(time.RFC3339)
 	}
 	syncSubFields(&in, now)
+	if m.checkBindingLocked(in.Rules) != nil {
+		in.Rules.PresetID = ""
+	}
 	for _, account := range in.Accounts {
 		if owner, exists := m.ownerOfLocked(account.Site, account.UID); exists && owner.ID != in.ID {
 			return owner, ErrAccountConflict
@@ -656,6 +668,9 @@ func (m *Manager) ImportAccountRefs(accounts []AccountRef, rules SubRules) (resu
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if err := m.checkBindingLocked(rules); err != nil {
+		return result, err
+	}
 	before, snapshotErr := m.listSubsOnlyLocked()
 	if snapshotErr != nil {
 		return ImportAccountRefsResult{}, snapshotErr

@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash/maphash"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"trace.invalid/trace/internal/storage"
@@ -41,19 +43,18 @@ type indexedItem struct {
 	feedAuthorFace  string
 }
 
-func (s *Store) indexedItemsLocked() (map[string]indexedItem, error) {
+func (s *Store) readIndexedItemsLocked(out map[string]indexedItem, where string, args ...any) error {
 	rows, err := s.db.Query(`
 		SELECT l.item_key, l.site, l.kind, l.title, l.status, l.item_dir, l.total_bytes, l.json_data,
 		       COALESCE(f.cached, 0), COALESCE(f.cache_status, ''), COALESCE(f.item_key, ''),
 		       COALESCE(f.author_name, ''), COALESCE(f.author_face, '')
 		FROM library_items l
 		LEFT JOIN feed_items f ON f.feed_key = l.item_key
-	`)
+	`+where, args...)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer rows.Close()
-	out := make(map[string]indexedItem)
 	for rows.Next() {
 		var key string
 		var it indexedItem
@@ -62,11 +63,30 @@ func (s *Store) indexedItemsLocked() (map[string]indexedItem, error) {
 			&it.feedCached, &it.feedCacheStatus, &it.feedItemKey,
 			&it.feedAuthorName, &it.feedAuthorFace,
 		); err != nil {
-			return nil, err
+			return err
 		}
 		out[key] = it
 	}
-	return out, rows.Err()
+	return rows.Err()
+}
+
+// Yield the database and reader lock between chunks, as in Statistics.
+// A concurrent write is checked again for each candidate before commit.
+func (s *Store) refreshSnapshot() (map[string]indexedItem, error) {
+	out := make(map[string]indexedItem)
+	var cursor int64
+	for first := true; ; first = false {
+		s.mu.RLock()
+		lo, hi, ok, done, err := s.nextRowIDChunkLocked(!first, cursor, int64(s.rawScanChunkSize()))
+		if err == nil && ok {
+			err = s.readIndexedItemsLocked(out, "WHERE l.rowid BETWEEN ? AND ?", lo, hi)
+		}
+		s.mu.RUnlock()
+		if err != nil || done || !ok {
+			return out, err
+		}
+		cursor = hi
+	}
 }
 
 func (s *Store) getIndexedItemLocked(itemKey string) (indexedItem, bool, error) {
@@ -136,11 +156,6 @@ func (s *Store) rebuildIndex(checkHash bool) (RebuildReport, error) {
 	s.mu.RLock()
 	startSeq := s.mutationSeq
 	cacheDir := s.cacheDir
-	previous, err := s.indexedItemsLocked()
-	if err != nil {
-		s.mu.RUnlock()
-		return report, err
-	}
 	roots := s.allRootsLocked()
 	pending, err := s.readPendingDeletesLocked()
 	if err != nil {
@@ -152,10 +167,15 @@ func (s *Store) rebuildIndex(checkHash bool) (RebuildReport, error) {
 	itemLocker := s.itemLocker
 	s.mu.RUnlock()
 
-	if err := os.MkdirAll(cacheDir, 0o700); err != nil {
+	previous, err := s.refreshSnapshot()
+	if err != nil {
 		return report, err
 	}
-
+	if len(previous) == 0 {
+		if err := os.MkdirAll(cacheDir, 0o700); err != nil {
+			return report, err
+		}
+	}
 	pendingMap := make(map[string]bool, len(pending))
 	pendingDirs := make(map[string]bool, len(pending))
 	for _, p := range pending {
@@ -183,33 +203,29 @@ func (s *Store) rebuildIndex(checkHash bool) (RebuildReport, error) {
 	manifestName := s.ManifestFileName()
 	seenKeys := make(map[string]bool, len(previous))
 	var discovered []scannedItem
+	nextCache := make(map[string]refreshStamp, len(previous))
+	var onlineRoots []string
 	for _, root := range roots {
 		if _, err := os.Stat(root); err != nil {
-			return report, err
+			if checkHash || samePath(root, cacheDir) || !os.IsNotExist(err) {
+				return report, err
+			}
+			// An old storage location may be temporarily disconnected. Protect
+			// its rows, including duplicate keys encountered in later roots.
+			report.OfflineRoots++
+			for key, item := range previous {
+				if pathWithinRoot(root, item.itemDir) {
+					seenKeys[key] = true
+				}
+			}
+			continue
 		}
+		onlineRoots = append(onlineRoots, root)
 		if err := rejectDirectoryLinks(root); err != nil {
 			return report, err
 		}
-		err := filepath.WalkDir(root, func(path string, d fs.DirEntry, walkErr error) error {
-			if walkErr != nil {
-				return walkErr
-			}
-			// Never follow symlinks or Windows directory junctions (INV-08).
-			if isLinkLike(d.Type()) {
-				if d.IsDir() {
-					return filepath.SkipDir
-				}
-				return nil
-			}
-			if d.IsDir() {
-				if storage.IsTempName(d.Name()) || isWatchLaterRootSubdir(root, path, d.Name()) {
-					return filepath.SkipDir
-				}
-				return nil
-			}
-			if !strings.EqualFold(d.Name(), manifestName) {
-				return nil
-			}
+		err := walkLibrary(root, manifestName, !checkHash, func(candidate manifestCandidate) error {
+			path := candidate.path
 			if report.Scanned >= 100000 {
 				return fmt.Errorf("library: 清单扫描超过单轮上限，索引清理未执行")
 			}
@@ -217,6 +233,17 @@ func (s *Store) rebuildIndex(checkHash bool) (RebuildReport, error) {
 
 			itemDir := filepath.Dir(path)
 			inPendingDir := pendingDirs[pathKey(itemDir)]
+			if stamp, ok := s.refreshCache[path]; ok && !inPendingDir && stamp.directory == candidate.signature && !seenKeys[stamp.key] {
+				if prev, ok := previous[stamp.key]; ok && stamp.index == maphash.Comparable(refreshSeed, prev) {
+					seenKeys[stamp.key] = true
+					nextCache[path] = stamp
+					report.Indexed++
+					if prev.status == "missing_files" {
+						report.MissingFiles++
+					}
+					return nil
+				}
+			}
 			raw, rErr := os.ReadFile(path)
 			if rErr != nil {
 				if os.IsNotExist(rErr) || inPendingDir {
@@ -296,6 +323,20 @@ func (s *Store) rebuildIndex(checkHash bool) (RebuildReport, error) {
 				return mErr
 			}
 
+			// Do not retain decoded metadata for unchanged rows or re-check it under the writer lock.
+			if !checkHash && !diskWriteNeeded && meta.Status != "recording" {
+				if prev, ok := previous[meta.ItemKey]; ok && indexedItemMatches(prev, sanitized, string(jsonBytes)) {
+					seenKeys[meta.ItemKey] = true
+					report.Indexed++
+					if missingFiles {
+						report.MissingFiles++
+					}
+					if !inPendingDir && candidate.signature != 0 && !missingFiles {
+						nextCache[path] = refreshStamp{meta.ItemKey, candidate.signature, maphash.Comparable(refreshSeed, prev)}
+					}
+					return nil
+				}
+			}
 			discovered = append(discovered, scannedItem{
 				path:            path,
 				meta:            sanitized,
@@ -316,6 +357,7 @@ func (s *Store) rebuildIndex(checkHash bool) (RebuildReport, error) {
 		hook()
 	}
 
+	s.refreshCache = nextCache
 	var stale []string
 	for k := range previous {
 		if !seenKeys[k] {
@@ -323,6 +365,18 @@ func (s *Store) rebuildIndex(checkHash bool) (RebuildReport, error) {
 		}
 	}
 
+	if len(stale) > 0 {
+		for _, root := range onlineRoots {
+			if err := rejectDirectoryLinks(root); err != nil {
+				return report, err
+			}
+			if info, err := os.Stat(root); err != nil {
+				return report, err
+			} else if !info.IsDir() {
+				return report, fmt.Errorf("library: 媒体根目录不可用")
+			}
+		}
+	}
 	// Phase A: commit items that need an on-disk item.json update via Store's
 	// single non-blocking mutateItemManifest path so WriteJSONAtomic (HDD f.Sync())
 	// never runs under global s.mu.Lock().
@@ -391,6 +445,7 @@ func (s *Store) rebuildIndex(checkHash bool) (RebuildReport, error) {
 		}
 		if committed {
 			localMutations++
+			report.Changed = true
 			report.Indexed++
 			if sc.missingFiles {
 				report.MissingFiles++
@@ -408,8 +463,25 @@ func (s *Store) rebuildIndex(checkHash bool) (RebuildReport, error) {
 	current := previous
 	currentPending := pendingMap
 	mutatedDuringWalk := s.mutationSeq != startSeq+localMutations
-	if mutatedDuringWalk {
-		current, err = s.indexedItemsLocked()
+	if mutatedDuringWalk && (len(discovered) > 0 || len(stale) > 0) {
+		if !slices.Equal(roots, s.allRootsLocked()) {
+			return report, fmt.Errorf("library: 保存位置已变更，请重新刷新")
+		}
+		// A live checkpoint usually races only a handful of changed rows.
+		current = make(map[string]indexedItem)
+		if len(discovered)+len(stale) <= 128 {
+			keys := make([]any, 0, len(discovered)+len(stale))
+			for _, sc := range discovered {
+				keys = append(keys, sc.meta.ItemKey)
+			}
+			for _, k := range stale {
+				keys = append(keys, k)
+			}
+			where := "WHERE l.item_key IN (?" + strings.Repeat(",?", len(keys)-1) + ")"
+			err = s.readIndexedItemsLocked(current, where, keys...)
+		} else {
+			err = s.readIndexedItemsLocked(current, "")
+		}
 		if err != nil {
 			return report, err
 		}
@@ -497,7 +569,7 @@ func (s *Store) rebuildIndex(checkHash bool) (RebuildReport, error) {
 	}
 
 	if len(toUpsert) == 0 && len(toDelete) == 0 {
-		if s.pendingDeletesDeferred {
+		if s.pendingDeletesDeferred && report.OfflineRoots == 0 {
 			if err := s.cleanupPendingDeletesLocked(); err != nil {
 				return report, err
 			}
@@ -530,9 +602,10 @@ func (s *Store) rebuildIndex(checkHash bool) (RebuildReport, error) {
 	if err := tx.Commit(); err != nil {
 		return report, err
 	}
+	report.Changed = true
 	s.mutationSeq++
 	s.catalogSeq++
-	if s.pendingDeletesDeferred {
+	if s.pendingDeletesDeferred && report.OfflineRoots == 0 {
 		if err := s.cleanupPendingDeletesLocked(); err != nil {
 			return report, err
 		}
@@ -599,8 +672,8 @@ func (s *Store) AddLibraryRoot(selectedDir string) (AddRootReport, error) {
 	if err := rejectDirectoryLinks(scanRoot); err != nil {
 		return report, err
 	}
-	existing, err := s.indexedItemsLocked()
-	if err != nil {
+	existing := make(map[string]indexedItem)
+	if err := s.readIndexedItemsLocked(existing, ""); err != nil {
 		return report, err
 	}
 	oldRoots := append([]string(nil), s.extraRoots...)

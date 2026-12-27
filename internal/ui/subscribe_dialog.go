@@ -333,7 +333,7 @@ func (a *App) renderSubscribePickerBody(c *ui.Context) {
 		})
 	})
 
-	renderTrackingPresetPicker(c, &st.Preset, "加入订阅", "新建订阅追踪模式", true)
+	a.renderTrackingPresetPicker(c, &st.Preset, "加入订阅", "新建订阅追踪模式", true)
 
 	// DEC-109: zero-re-download offline adoption of cached Watch-Later items for this author.
 	if !moveMode && st.WatchLaterCount.CachedCount > 0 {

@@ -21,6 +21,8 @@ import (
 
 // RebuildReport summarizes the result of scanning <cache_dir> and rebuilding the SQLite index.
 type RebuildReport struct {
+	Changed         bool     `json:"changed,omitempty"`
+	OfflineRoots    int      `json:"offlineRoots,omitempty"`
 	Scanned         int      `json:"scanned"`
 	Indexed         int      `json:"indexed"`
 	MissingFiles    int      `json:"missingFiles"`
@@ -415,6 +417,7 @@ type worksCountSingleflight struct {
 // Store manages the local cache library (item.json files + SQLite index + unified feed).
 type Store struct {
 	rebuildMu              sync.Mutex
+	refreshCache           map[string]refreshStamp // protected by rebuildMu
 	mu                     sync.RWMutex
 	dirLocksMu             sync.Mutex
 	dirLocks               map[string]*dirLockEntry

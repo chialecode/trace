@@ -114,7 +114,7 @@ func (a *App) renderHomeRoute(c *ui.Context) {
 	// Posts cached while the timeline is open, or newer than the position
 	// it opened at, are fetched when it reaches the top, the rows in view
 	// staying where they are; nothing is counted or announced as unread.
-	if !restoring && a.HomeActorFilter == nil && first >= 0 && first <= 2 && a.feedMoreBefore && a.FeedError == "" {
+	if !restoring && first >= 0 && first <= 2 && a.feedMoreBefore && a.FeedError == "" {
 		a.loadFeedEdge(true)
 	}
 	if !restoring && last >= 0 && last >= len(a.FeedItems)-3 && a.feedMoreAfter && a.FeedError == "" {

@@ -76,28 +76,28 @@ func (a *App) collectActiveLiveRows() []activeLiveRow {
 		})
 	}
 	for _, acct := range a.LiveAccounts {
-		if normalizeSiteIDUI(acct.Site) != "douyin" || !acct.Recording {
+		if !usesLiveAccountRows(acct.Site) || !acct.Recording {
 			continue
 		}
 		recKey := firstNonEmptyStrUI(acct.RecordingKey, acct.AccountKey, acct.RoomID, acct.UID)
-		badgeKey := firstNonEmptyStrUI(acct.AccountKey, "douyin:"+acct.UID)
+		badgeKey := firstNonEmptyStrUI(acct.AccountKey, acct.Site+":"+acct.UID)
 		rows = append(rows, activeLiveRow{
 			RecKey:       recKey,
-			Site:         "douyin",
+			Site:         acct.Site,
 			BadgeLabel:   "录制站点：" + badgeKey,
 			StopBtnLabel: "任务停止录制 " + badgeKey,
 			Uname:        firstNonEmptyStrUI(acct.Uname, acct.UID),
 			UID:          acct.UID,
 			Face:         acct.Face,
 			RoomIDStr:    acct.RoomID,
-			Title:        firstNonEmptyStrUI(acct.Title, "抖音直播"),
+			Title:        firstNonEmptyStrUI(acct.Title, siteDisplayNameUI(acct.Site)+"直播"),
 			QualSpec:     formatLiveAccountQualitySpec(acct),
 			DurationSec:  int(acct.RecordDurationSec),
 			Bytes:        acct.RecordBytes,
 			SpeedBps:     acct.RecordSpeedBps,
 			Segments:     activeLivePartNumber(acct.RecordPartIndex, acct.RecordSegments),
 			ItemDir:      acct.RecordItemDir,
-			Incidents:    a.resolveActiveRowIncidents("douyin", acct.RoomID, acct.UID, acct.RecordItemDir, acct.Incidents),
+			Incidents:    a.resolveActiveRowIncidents(acct.Site, acct.RoomID, acct.UID, acct.RecordItemDir, acct.Incidents),
 		})
 	}
 	return rows
@@ -238,7 +238,11 @@ func (a *App) renderLivePreviewCard(c *ui.Context) {
 			ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(8).ClipX().Children(func() {
 				ui.Row(c).AlignItems(ui.Center).Gap(8).Grow(1).ClipX().Children(func() {
 					ui.Box(c).Label("直播实时预览标记").Shrink(0).Padding(2, 8).Radius(999).Background(ColorLive).Children(func() {
-						ui.Text(c, "实时预览").FontSize(11).FontWeight(600).TextColor(ColorWhite).SingleLine()
+						mode := "实时预览"
+						if a.liveTimeline.replay {
+							mode = "回看"
+						}
+						ui.Text(c, mode).FontSize(11).FontWeight(600).TextColor(ColorWhite).SingleLine()
 					})
 					ui.Text(c, firstNonEmptyStrUI(a.LivePreviewTitle, "正在录制的直播")).
 						FontSize(14).FontWeight(600).TextColor(ColorTextMain).SingleLine().Grow(1).Shrink(1)
@@ -280,6 +284,8 @@ func (a *App) renderLivePreviewCard(c *ui.Context) {
 								a.StartLivePreview(key)
 							}
 						})
+					case a.liveTimeline.awaiting != nil:
+						ui.Text(c, "等待上一段录制完成…").FontSize(13).TextColor(ColorWhite)
 					case a.LivePreviewLoading:
 						ui.Column(c).AlignItems(ui.Center).Gap(8).Children(func() {
 							ui.Spinner(c).Label("直播预览加载中").Size(24, 24)
@@ -295,17 +301,22 @@ func (a *App) renderLivePreviewCard(c *ui.Context) {
 				})
 
 			if !a.LivePreviewUnsupported && a.LivePreviewError == "" {
+				a.renderLiveTimeline(c, snap)
 				ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(10).Wrap().ClipX().Children(func() {
 					ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
 						playText := "暂停"
 						if !snap.Playing {
 							playText = "继续播放"
 						}
-						if OutlinePillButton(c, playText, "直播预览播放暂停").Disabled(a.LivePreviewLoading).Clicked() && a.livePreviewPlayer != nil {
+						if OutlinePillButton(c, playText, "直播预览播放暂停").Disabled(a.LivePreviewLoading || !snap.Open).Clicked() && a.livePreviewPlayer != nil {
 							a.livePreviewPlayer.TogglePlay()
+							if snap.Playing {
+								a.liveTimeline.replay = true
+							}
 						}
-						ui.Text(c, fmt.Sprintf("已播 %s · 读取本机录制文件（不另开站点连接）", FormatDuration(int(snap.PositionSec)))).
-							FontSize(12).TextColor(ColorTextMuted).SingleLine()
+						if OutlinePillButton(c, "回到实时", "直播预览回到实时").Disabled(a.LivePreviewLoading).Clicked() {
+							a.startLivePreview(a.LivePreviewKey, true)
+						}
 					})
 
 					ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
@@ -345,7 +356,7 @@ func (a *App) matchesLivePreviewKey(recKey string, roomID int64, uid string) boo
 			return true
 		}
 	}
-	if uid != "" && (a.LivePreviewKey == uid || a.LivePreviewKey == "douyin:"+uid || a.LivePreviewKey == "bilibili:"+uid) {
+	if uid != "" && (a.LivePreviewKey == uid || a.LivePreviewKey == "x:"+uid || a.LivePreviewKey == "douyin:"+uid || a.LivePreviewKey == "bilibili:"+uid) {
 		return true
 	}
 	return false
@@ -477,8 +488,17 @@ func (a *App) StartLivePreview(recKey string) {
 }
 
 func (a *App) startLivePreview(recKey string, preserveMute bool) {
+	a.openLivePosition(recKey, preserveMute, nil)
+}
+
+func (a *App) openLivePosition(recKey string, preserveMute bool, target *liveTarget) {
 	recKey = strings.TrimSpace(recKey)
 	if recKey == "" {
+		return
+	}
+	info, ok := a.lookupLiveRecordingPreview(recKey)
+	if !ok || !info.Recording || (target != nil && target.itemKey != info.ItemKey) {
+		a.closeLivePreview()
 		return
 	}
 	st := a.fs()
@@ -488,14 +508,13 @@ func (a *App) startLivePreview(recKey string, preserveMute bool) {
 		st.livePreviewMutedSet = true
 		st.livePreviewMuted = savedMuted
 	}
-	a.Navigate(RouteTasks)
+	if a.CurrentRoute != RouteTasks {
+		a.Navigate(RouteTasks)
+	}
 	a.TasksSection = "live"
 
-	info, ok := a.lookupLiveRecordingPreview(recKey)
-	if !ok || !info.Recording {
-		return
-	}
-
+	a.liveTimeline.info = info
+	a.liveTimeline.replay = target != nil
 	var previewMid int64
 	if normalizeSiteIDUI(info.Site) == "bilibili" {
 		previewMid, _ = strconv.ParseInt(strings.TrimSpace(info.AccountUID), 10, 64)
@@ -516,7 +535,11 @@ func (a *App) startLivePreview(recKey string, preserveMute bool) {
 	a.LivePreviewReason = ""
 	a.LivePreviewError = ""
 
-	if info.AudioOnly || !info.PreviewSupported || strings.TrimSpace(info.PartPath) == "" {
+	historical := target != nil && target.file != ""
+	if historical {
+		a.liveTimeline.file = target.file
+		a.LivePreviewPartIndex = target.index
+	} else if info.AudioOnly || !info.PreviewSupported || strings.TrimSpace(info.PartPath) == "" {
 		a.LivePreviewUnsupported = true
 		a.LivePreviewReason = info.PreviewReason
 		return
@@ -556,6 +579,9 @@ func (a *App) startLivePreview(recKey string, preserveMute bool) {
 		},
 	}
 
+	if target != nil && !historical {
+		opts.StartAt = &target.offset
+	}
 	isCurrent := func() bool {
 		return a.livePreviewOpenSeq == seq &&
 			a.LivePreviewKey == recKey &&
@@ -564,7 +590,17 @@ func (a *App) startLivePreview(recKey string, preserveMute bool) {
 	}
 
 	requestGuardedCleanup(a, fmt.Sprintf("live-preview-open-%d", seq), isCurrent, func(reqCtx context.Context) (player.MediaDecoder, error) {
-		dec, err := opener(ctx, partPath, opts)
+		var dec player.MediaDecoder
+		var err error
+		if historical {
+			media, resolveErr := backend.MediaPath(target.itemKey, target.file)
+			if resolveErr != nil {
+				return nil, resolveErr
+			}
+			dec, err = player.OpenMediaFile(media)
+		} else {
+			dec, err = opener(ctx, partPath, opts)
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -583,7 +619,16 @@ func (a *App) startLivePreview(recKey string, preserveMute bool) {
 			}
 			return
 		}
-		if err := a.livePreviewPlayer.LoadLiveDecoder(partPath, dec); err != nil {
+		var loadErr error
+		if historical {
+			loadErr = a.livePreviewPlayer.LoadDecoder(target.file, dec)
+			if loadErr == nil {
+				loadErr = a.livePreviewPlayer.Seek(target.offset.Seconds())
+			}
+		} else {
+			loadErr = a.livePreviewPlayer.LoadLiveDecoder(partPath, dec)
+		}
+		if err := loadErr; err != nil {
 			if errors.Is(err, player.ErrLivePreviewUnsupported) {
 				a.LivePreviewUnsupported = true
 				a.LivePreviewReason = err.Error()
@@ -598,7 +643,9 @@ func (a *App) startLivePreview(recKey string, preserveMute bool) {
 		} else if a.backend != nil {
 			a.livePreviewPlayer.SetMuted(a.backend.GetUIState().Player.Muted)
 		}
-		a.livePreviewPlayer.Play()
+		if target == nil || !target.paused {
+			a.livePreviewPlayer.Play()
+		}
 	}, func(err error) {
 		a.LivePreviewLoading = false
 		if errors.Is(err, player.ErrLivePreviewUnsupported) {
@@ -637,7 +684,7 @@ func (a *App) OpenLivePreviewWithDecoder(recKey, title, partPath string, partInd
 	return nil
 }
 
-func (a *App) closeLivePreview() {
+func (a *App) releaseLiveDecoder() {
 	a.livePreviewOpenSeq++
 	if a.livePreviewCancel != nil {
 		a.livePreviewCancel()
@@ -646,14 +693,19 @@ func (a *App) closeLivePreview() {
 	if a.livePreviewPlayer != nil {
 		_ = a.livePreviewPlayer.Close()
 	}
+	a.LivePreviewLoading = false
+}
+
+func (a *App) closeLivePreview() {
+	a.releaseLiveDecoder()
 	st := a.fs()
 	st.livePreviewMutedSet = false
 	st.livePreviewMuted = false
+	a.liveTimeline = liveTimeline{}
 	a.LivePreviewKey = ""
 	a.LivePreviewTitle = ""
 	a.LivePreviewPartPath = ""
 	a.LivePreviewPartIndex = 0
-	a.LivePreviewLoading = false
 	a.LivePreviewUnsupported = false
 	a.LivePreviewReason = ""
 	a.LivePreviewError = ""
@@ -698,11 +750,28 @@ func (a *App) syncLivePreviewState() {
 		a.closeLivePreview()
 		return
 	}
-	if info.PartIndex > 0 {
-		a.LivePreviewPartIndex = info.PartIndex
+	tl := &a.liveTimeline
+	if tl.info.ItemKey != "" && tl.info.ItemKey != info.ItemKey {
+		a.closeLivePreview()
+		return
 	}
-	if !a.LivePreviewUnsupported && info.PartPath != "" && a.LivePreviewPartPath != "" && info.PartPath != a.LivePreviewPartPath {
-		key := a.LivePreviewKey
-		a.startLivePreview(key, true)
+	tl.info = info
+	if tl.file != "" {
+		if !a.LivePreviewLoading && a.livePreviewPlayer != nil && a.LivePreviewError == "" {
+			snap := a.livePreviewPlayer.Snapshot(1, 1)
+			if !snap.Playing && snap.DurationSec > 0 && snap.PositionSec >= snap.DurationSec {
+				a.advanceLiveReplay(info)
+			}
+		}
+		return
+	}
+	if tl.awaiting != nil || (tl.replay && a.livePreviewPlayer != nil && info.ItemKey != "" && a.LivePreviewPartPath != "" && info.PartPath != a.LivePreviewPartPath) {
+		a.awaitLiveReplay(info)
+		return
+	}
+	if info.PartPath != "" && info.PartPath != a.LivePreviewPartPath {
+		a.startLivePreview(a.LivePreviewKey, true)
+	} else if info.PartIndex > 0 {
+		a.LivePreviewPartIndex = info.PartIndex
 	}
 }

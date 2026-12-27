@@ -44,29 +44,31 @@ type Options struct {
 
 // StateSnapshot exposes the current player state for native UI rendering and tests.
 type StateSnapshot struct {
-	Open            bool                `json:"open"`
-	Playing         bool                `json:"playing"`
-	Live            bool                `json:"live,omitempty"`
-	LiveEnded       bool                `json:"liveEnded,omitempty"`
-	HasVideo        bool                `json:"hasVideo"`
-	FilePath        string              `json:"filePath,omitempty"`
-	Backend         string              `json:"backend"`
-	Width           int                 `json:"width"`
-	Height          int                 `json:"height"`
-	PositionSec     float64             `json:"positionSec"`
-	DurationSec     float64             `json:"durationSec"`
-	Volume          float64             `json:"volume"`
-	Muted           bool                `json:"muted"`
-	PlaybackRate    float64             `json:"playbackRate"`
-	DanmakuVisible  bool                `json:"danmakuVisible"`
-	DanmakuOpacity  float64             `json:"danmakuOpacity"`
-	DanmakuArea     float64             `json:"danmakuArea"`
-	DanmakuDensity  string              `json:"danmakuDensity"`
-	DanmakuCount    int                 `json:"danmakuCount"`
-	VisibleDanmaku  []PositionedDanmaku `json:"-"`
-	SubtitleLang    string              `json:"subtitleLang"`
-	SubtitleOptions []string            `json:"subtitleOptions,omitempty"`
-	ActiveSubtitle  string              `json:"activeSubtitle"`
+	LiveOffsetSec    float64             `json:"liveOffsetSec,omitempty"`
+	LiveAvailableSec float64             `json:"liveAvailableSec,omitempty"`
+	Open             bool                `json:"open"`
+	Playing          bool                `json:"playing"`
+	Live             bool                `json:"live,omitempty"`
+	LiveEnded        bool                `json:"liveEnded,omitempty"`
+	HasVideo         bool                `json:"hasVideo"`
+	FilePath         string              `json:"filePath,omitempty"`
+	Backend          string              `json:"backend"`
+	Width            int                 `json:"width"`
+	Height           int                 `json:"height"`
+	PositionSec      float64             `json:"positionSec"`
+	DurationSec      float64             `json:"durationSec"`
+	Volume           float64             `json:"volume"`
+	Muted            bool                `json:"muted"`
+	PlaybackRate     float64             `json:"playbackRate"`
+	DanmakuVisible   bool                `json:"danmakuVisible"`
+	DanmakuOpacity   float64             `json:"danmakuOpacity"`
+	DanmakuArea      float64             `json:"danmakuArea"`
+	DanmakuDensity   string              `json:"danmakuDensity"`
+	DanmakuCount     int                 `json:"danmakuCount"`
+	VisibleDanmaku   []PositionedDanmaku `json:"-"`
+	SubtitleLang     string              `json:"subtitleLang"`
+	SubtitleOptions  []string            `json:"subtitleOptions,omitempty"`
+	ActiveSubtitle   string              `json:"activeSubtitle"`
 }
 
 // Controller manages local video/audio playback, A/V clock synchronization, danmaku overlay, and subtitle tracks.
@@ -698,29 +700,36 @@ func (c *Controller) Snapshot(viewportW, viewportH float32) StateSnapshot {
 	posSec := c.position.Seconds()
 	if c.live {
 		ended := c.liveEnded
-		if ld, ok := c.dec.(LiveDecoder); ok && ld.LiveEnded() {
-			ended = true
-			c.liveEnded = true
+		var offset, avail time.Duration
+		if ld, ok := c.dec.(LiveDecoder); ok {
+			avail = ld.AvailableDuration()
+			ended = ended || ld.LiveEnded()
+			c.liveEnded = ended
+		}
+		if d, ok := c.dec.(interface{ LiveStartOffset() time.Duration }); ok {
+			offset = d.LiveStartOffset()
 		}
 		return StateSnapshot{
-			Open:           true,
-			Playing:        c.playing,
-			Live:           true,
-			LiveEnded:      ended,
-			HasVideo:       c.hasVideo,
-			FilePath:       c.filePath,
-			Backend:        c.dec.BackendName(),
-			Width:          c.dec.Width(),
-			Height:         c.dec.Height(),
-			PositionSec:    posSec,
-			DurationSec:    0,
-			Volume:         c.volume,
-			Muted:          c.muted,
-			PlaybackRate:   DefaultPlaybackSpeed,
-			DanmakuVisible: false,
-			DanmakuOpacity: c.danmakuOpacity,
-			DanmakuArea:    c.danmakuArea,
-			DanmakuDensity: c.danmakuDensity,
+			LiveOffsetSec:    offset.Seconds(),
+			LiveAvailableSec: avail.Seconds(),
+			Open:             true,
+			Playing:          c.playing,
+			Live:             true,
+			LiveEnded:        ended,
+			HasVideo:         c.hasVideo,
+			FilePath:         c.filePath,
+			Backend:          c.dec.BackendName(),
+			Width:            c.dec.Width(),
+			Height:           c.dec.Height(),
+			PositionSec:      posSec,
+			DurationSec:      0,
+			Volume:           c.volume,
+			Muted:            c.muted,
+			PlaybackRate:     DefaultPlaybackSpeed,
+			DanmakuVisible:   false,
+			DanmakuOpacity:   c.danmakuOpacity,
+			DanmakuArea:      c.danmakuArea,
+			DanmakuDensity:   c.danmakuDensity,
 		}
 	}
 

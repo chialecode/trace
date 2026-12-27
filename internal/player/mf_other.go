@@ -72,6 +72,8 @@ func (d *liveSourceSynthDecoder) IsLive() bool  { return true }
 func (d *liveSourceSynthDecoder) LiveEnded() bool {
 	return d.src.LiveEnded()
 }
+func (d *liveSourceSynthDecoder) LiveStartOffset() time.Duration { return d.src.startOffset }
+
 func (d *liveSourceSynthDecoder) AvailableDuration() time.Duration {
 	return d.src.AvailableDuration()
 }

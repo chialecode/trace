@@ -54,7 +54,7 @@ func regressionLiveSession(t *testing.T, lib *library.Store) *recordSession {
 	t.Helper()
 	dir := filepath.Join(lib.CacheDir(), "broadcast")
 	testutil.NoError(t, os.MkdirAll(dir, 0700))
-	meta, err := lib.SaveItem(dir, library.ItemMetadata{Site: "bilibili", Kind: "live", ID: "live:42:100", Status: "recording", Live: &library.LiveRecordingInfo{RoomID: 42, LiveSince: 100}, PendingParts: []string{"part-001.mp4.part"}})
+	meta, err := lib.SaveItem(dir, library.ItemMetadata{Site: "bilibili", Kind: "live", ID: "live:42:100", Author: library.ItemAuthor{Mid: 42, Name: "fixture"}, PubTs: 100, Status: "recording", Live: &library.LiveRecordingInfo{RoomID: 42, LiveSince: 100}, PendingParts: []string{"part-001.mp4.part"}})
 	testutil.NoError(t, err)
 	return &recordSession{roomID: 42, itemDir: dir, itemMeta: meta, nextPart: 1, startedAt: time.Now(), doneCh: make(chan struct{})}
 }
@@ -273,5 +273,37 @@ func TestNestedMultivariantPlaylistStopsWithReason(t *testing.T) {
 	p := parseM3U8PlaylistDetails("#EXTM3U\n#EXTINF:1,\nseg.m4s\n", base)
 	if p.valid || !strings.Contains(p.invalidReason, "EXT-X-MAP") {
 		t.Fatalf("missing map should name the reason: %+v", p)
+	}
+}
+
+func TestClearRecordingIncidentsAcrossCheckpoints(t *testing.T) {
+	t.Parallel()
+	mgr, lib, _ := regressionRecorder(t, http.NewServeMux())
+	sess := regressionLiveSession(t, lib)
+	mgr.mu.Lock()
+	mgr.registerSessionLocked(sess)
+	mgr.mu.Unlock()
+	defer mgr.unregisterSession(sess)
+	page, err := lib.FeedPage(library.FeedPageRequest{CachedOnly: true})
+	if err != nil || len(page.Items) != 0 {
+		t.Fatalf("active recording visible: %+v %v", page, err)
+	}
+	stats, err := lib.Statistics()
+	if err != nil || stats.Items != 1 || len(stats.Authors) != 1 || stats.Authors[0].LatestPubTs != 0 {
+		t.Fatalf("recording affected unread markers or library counts: %+v %v", stats, err)
+	}
+	inc := library.LiveIncident{Kind: library.LiveIncidentReconnect, At: "2026-11-16T10:00:00Z", DurationSec: 3, Count: 1}
+	mgr.recordSessionIncident(sess, inc, false)
+	testutil.NoError(t, mgr.writeSessionMeta(sess, false))
+	testutil.NoError(t, mgr.ClearRecordingIncidents(sess.itemMeta))
+	inc.At = "2026-11-16T10:01:00Z"
+	mgr.recordSessionIncident(sess, inc, false)
+	testutil.NoError(t, mgr.saveCheckpoint(sess, func(meta *library.ItemMetadata) {
+		meta.Live.PendingFile = "part-001.mp4.part"
+		meta.Live.PendingBytes = 1024
+	}))
+	got, ok, err := lib.GetItemMetaOnly(sess.itemMeta.ItemKey)
+	if err != nil || !ok || got.Status != "recording" || got.Live.PendingBytes != 1024 || len(got.Live.Incidents) != 1 || got.Live.Incidents[0].At != inc.At {
+		t.Fatalf("after clear and new incident: %+v %v", got.Live, err)
 	}
 }

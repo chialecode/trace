@@ -36,6 +36,9 @@ type LivePreviewOptions struct {
 	// TailWindow bounds how close to the live edge playback starts when opening an existing .part
 	// (default 4s; negative starts from the beginning of the .part file).
 	TailWindow time.Duration
+	// StartAt selects a decodable fragment relative to the beginning of the
+	// current part. Nil follows the live edge. A fresh reader resets both tracks.
+	StartAt *time.Duration
 }
 
 // LiveDecoder is implemented by growing live-preview decoders.
@@ -98,6 +101,7 @@ type liveFMP4Source struct {
 	trexMap        map[uint32]*mp4.TrexBox
 	startFileOff   int64
 	originPTS      time.Duration
+	startOffset    time.Duration
 	originPTSKnown bool
 
 	mu               sync.Mutex
@@ -255,9 +259,12 @@ func (s *liveFMP4Source) hasInitialFragments(frags []fmp4FragMeta, active bool) 
 
 func (s *liveFMP4Source) selectStartFragment(frags []fmp4FragMeta) {
 	startIdx := 0
-	if s.opts.TailWindow > 0 && len(frags) > 2 {
-		latest := s.latestEndPTS
-		cutoff := latest - s.opts.TailWindow
+	first := frags[0].startPTS
+	if s.opts.StartAt != nil || s.opts.TailWindow > 0 && len(frags) > 2 {
+		cutoff := s.latestEndPTS - s.opts.TailWindow
+		if s.opts.StartAt != nil {
+			cutoff = first + max(0, *s.opts.StartAt)
+		}
 		best := -1
 		seenAudioTail := !s.hasAudio
 		for i := len(frags) - 1; i >= 0; i-- {
@@ -288,6 +295,7 @@ func (s *liveFMP4Source) selectStartFragment(frags []fmp4FragMeta) {
 	s.startFileOff = frags[startIdx].fileOff
 	if frags[startIdx].hasTimeline {
 		s.originPTS = frags[startIdx].startPTS
+		s.startOffset = max(0, s.originPTS-first)
 		s.originPTSKnown = true
 	}
 }
