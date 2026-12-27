@@ -654,6 +654,7 @@ type App struct {
 	subExportGen      uint64
 	subImportGen      uint64
 	SubLinks          SubLinksModalState
+	bio               bioDialog
 	AddSubDialogOpen  bool
 	AddSubPreset      TrackingPresetPickerState
 	// SubscribePicker subscribes to an account: into an existing
@@ -834,7 +835,7 @@ func newCompanionAudioSink(primary player.AudioSink) player.AudioSink {
 }
 
 // NewApp creates a new TRACE UI application bound to backend and synchronously
-// populates initial local data (used by headless UI tests and uishots).
+// populates initial local data (used by headless UI tests and uicheck).
 // In tests and tools, audioSink is Player NullAudioSink so no audio device is opened.
 func NewApp(backend service.BackendAPI, audioSink player.AudioSink) *App {
 	return newApp(backend, audioSink, false)
@@ -1576,6 +1577,9 @@ func (a *App) View(c *ui.Context) {
 	if a.AddSubDialogOpen {
 		a.renderAddSubOverlay(c, w, h)
 	}
+	if a.bio.open {
+		a.renderBioDialog(c, w, h)
+	}
 	if a.SubLinks.Open {
 		a.renderSubLinksOverlay(c, w, h)
 	}
@@ -1646,7 +1650,7 @@ func (a *App) hasOpenModalOverlay() bool {
 		a.ForceRecacheConfirm.Open ||
 		(a.RestartConfirmOpen && a.updater != nil) ||
 		a.AddSubDialogOpen ||
-		a.SubLinks.Open ||
+		a.bio.open || a.SubLinks.Open ||
 		a.ImportSubModalOpen ||
 		a.RuleBatch.Open ||
 		a.MultiTagBatch.Open ||

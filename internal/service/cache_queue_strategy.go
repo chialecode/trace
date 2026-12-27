@@ -378,7 +378,8 @@ type creatorListState struct {
 }
 
 type creatorListJob struct {
-	state creatorListState
+	bioSampled bool
+	state      creatorListState
 }
 
 func newCreatorListJob(pager queuePager, loaded []queueCandidate, nextCursor string, nextHasMore bool, completionNote string) *creatorListJob {
@@ -531,6 +532,10 @@ func (j *creatorListJob) Step(ctx context.Context, env *queueStepEnv) stepOutcom
 			}
 		}
 		j.state.pager = pager
+	}
+
+	if out, stop := j.sampleBio(ctx, env); stop {
+		return out
 	}
 
 	// Exhausted current buffered page? Advance persistent cursor (with empty/stalled guard).

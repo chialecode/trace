@@ -24,6 +24,7 @@ const (
 
 // UserProfile holds a Weibo creator's normalized profile from /ajax/profile/info.
 type UserProfile struct {
+	BioPresent      bool   `json:"-"`
 	UID             string `json:"uid"`
 	ScreenName      string `json:"screenName"`
 	AvatarURL       string `json:"avatarUrl,omitempty"`
@@ -210,6 +211,7 @@ func (c *Client) parseUserProfileBody(body []byte, expectedUID string) (*UserPro
 		ScreenName:      summary.ScreenName,
 		AvatarURL:       summary.AvatarURL,
 		Description:     summary.Description,
+		BioPresent:      dataObj.User.Description != nil,
 		StatusesCount:   summary.StatusesCount,
 		FollowersCount:  summary.FollowersCount,
 		FriendsCount:    summary.FriendsCount,

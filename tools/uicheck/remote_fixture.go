@@ -12,7 +12,7 @@ import (
 	"trace.invalid/trace/internal/ui"
 )
 
-// 设置 › 远程, 导入导出 and 导入订阅 screenshot fixtures: a synthetic remote
+// 设置 › 远程, 导入导出 and 导入订阅 UI fixtures: a synthetic remote
 // and synthetic scans answered from memory; nothing connects anywhere.
 
 type remoteFixture struct {
@@ -26,14 +26,14 @@ type remoteFixture struct {
 	localPlanJob string
 }
 
-func (b *screenshotBackend) RemoteConnection() (service.RemoteConnectionInfo, bool) {
+func (b *fixtureBackend) RemoteConnection() (service.RemoteConnectionInfo, bool) {
 	if b.remote.conn != nil {
 		return *b.remote.conn, true
 	}
 	return service.RemoteConnectionInfo{}, false
 }
 
-func (b *screenshotBackend) RemoteStatus(context.Context) (service.RemoteView, error) {
+func (b *fixtureBackend) RemoteStatus(context.Context) (service.RemoteView, error) {
 	if b.remote.err != nil {
 		return service.RemoteView{}, b.remote.err
 	}
@@ -43,18 +43,18 @@ func (b *screenshotBackend) RemoteStatus(context.Context) (service.RemoteView, e
 	return service.RemoteView{}, service.ErrNoRemote
 }
 
-func (b *screenshotBackend) TransferJobs() []service.TransferJob {
+func (b *fixtureBackend) TransferJobs() []service.TransferJob {
 	return append([]service.TransferJob(nil), b.remote.jobs...)
 }
 
-func (b *screenshotBackend) ImportPlan(jobID string) (transfer.Plan, bool) {
+func (b *fixtureBackend) ImportPlan(jobID string) (transfer.Plan, bool) {
 	if b.remote.plan != nil && jobID == b.remote.planJob {
 		return *b.remote.plan, true
 	}
 	return transfer.Plan{}, false
 }
 
-func (b *screenshotBackend) LocalBilibiliScanPlan(jobID string) (service.LocalBilibiliScanPlan, bool) {
+func (b *fixtureBackend) LocalBilibiliScanPlan(jobID string) (service.LocalBilibiliScanPlan, bool) {
 	if b.remote.localPlan != nil && jobID == b.remote.localPlanJob {
 		return *b.remote.localPlan, true
 	}
@@ -393,7 +393,7 @@ func shotLocalImportPlan() *service.LocalBilibiliScanPlan {
 	}
 }
 
-func remoteShotScenes(app *ui.App, fb *screenshotBackend) []sceneSpec {
+func remoteShotScenes(app *ui.App, fb *fixtureBackend) []sceneSpec {
 	reset := func() {
 		fb.remote = remoteFixture{}
 		app.PlayerOverlay.Open, app.ImageViewer.Open = false, false

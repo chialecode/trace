@@ -65,7 +65,7 @@ func (a *App) OpenConflictDiffModal(conflict service.CacheConflictDTO) {
 	a.loadConflictDiff(id)
 }
 
-// OpenConflictDiffModalWithData opens the diff modal directly with precomputed data (used by tests & uishots).
+// OpenConflictDiffModalWithData opens the diff modal directly with precomputed data (used by tests & uicheck).
 func (a *App) OpenConflictDiffModalWithData(diff service.CacheConflictDiffDTO) {
 	cp := diff
 	a.ConflictDiff = ConflictDiffModalState{

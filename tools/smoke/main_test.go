@@ -297,7 +297,7 @@ func TestCleanArtifactsOutDir(t *testing.T) {
 	repo := t.TempDir()
 	artifactsRoot := filepath.Join(repo, "artifacts")
 	smokeDir := filepath.Join(artifactsRoot, "smoke")
-	siblingDir := filepath.Join(artifactsRoot, "uishots")
+	siblingDir := filepath.Join(artifactsRoot, "uicheck")
 	distDir := filepath.Join(repo, "dist")
 
 	for _, d := range []string{smokeDir, siblingDir, distDir} {

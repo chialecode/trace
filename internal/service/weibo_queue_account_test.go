@@ -339,6 +339,9 @@ func TestWeiboFullCacheQueueOriginalOnlyReuseBottomTipsAndSweep(t *testing.T) {
 		t.Fatalf("startDueFullCacheSweeps started %v, want 1 weibo sweep", started)
 	}
 	sweepDone := waitQueueTerminal(t, h.backend, started[0])
+	if bio, err := h.backend.AccountBio(sub.ID, "weibo:"+synthWeiboUID, 0); err != nil || bio.Text != "创作者简介" {
+		t.Fatalf("Weibo bio: %+v %v", bio, err)
+	}
 	if sweepDone.Site != "weibo" || sweepDone.List != "posts" || sweepDone.Origin != QueueOriginFullCache {
 		t.Fatalf("periodic sweep task = %+v", sweepDone)
 	}

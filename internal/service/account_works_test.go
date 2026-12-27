@@ -93,3 +93,27 @@ func cancelAndRemoveQueue(t *testing.T, b *Backend, id string) {
 	}
 	testutil.NoError(t, b.RemoveCacheQueue(id))
 }
+
+func TestAccountBioProfileSamples(t *testing.T) {
+	h := newQueueDualHarness(t, 1, 1, 1, 1)
+	b, cleanup := h.openBackend(t, func(n int) int { return 0 })
+	defer cleanup()
+	ctx := context.Background()
+	_, err := b.ImportCookie(ctx, "SESSDATA=synth_bili; bili_jct=csrf; DedeUserID=778899", "")
+	testutil.NoError(t, err)
+	_, err = b.LoginWithCookie(ctx, "douyin", "sessionid=synth_dy; sid_guard=guard; ttwid=ttwid_synth", "")
+	testutil.NoError(t, err)
+	const secUID = "MS4wLjABAAAAexample_synthetic_creator_12345"
+	sub, err := b.CreateSubscription("简介测试", "", []subscription.AccountRef{{Site: "bilibili", UID: "4001"}, {Site: "douyin", UID: secUID}}, subscription.EmptySubRules())
+	testutil.NoError(t, err)
+	testutil.NoError(t, b.cacheAccountBio(ctx, "bilibili", "4001"))
+	h.biliMode.Store("missing-bio")
+	testutil.NoError(t, b.cacheAccountBio(ctx, "bilibili", "4001"))
+	testutil.NoError(t, b.cacheAccountBio(ctx, "douyin", secUID))
+	for key, want := range map[string]string{"bilibili:4001": "多行\n简介", "douyin:" + secUID: "抖音简介"} {
+		got, err := b.AccountBio(sub.ID, key, 0)
+		if err != nil || got.Version != 1 || got.Text != want {
+			t.Fatalf("%s: %+v, %v", key, got, err)
+		}
+	}
+}

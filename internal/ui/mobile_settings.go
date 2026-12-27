@@ -15,7 +15,7 @@ import (
 )
 
 // CompanionAPI is what Settings › 移动端 reads and asks of the desktop companion
-// service (implemented by *companion.Manager in the app, or a fake in tests/uishots).
+// service (implemented by *companion.Manager in the app, or a fake in tests/uicheck).
 type CompanionAPI interface {
 	Status() companion.StatusSnapshot
 	ApplySettings(enabled bool, port int) error

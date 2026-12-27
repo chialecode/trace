@@ -33,6 +33,7 @@ type richParagraph struct {
 }
 
 type richTextOptions struct {
+	LocalOnly         bool
 	Label             string
 	ClampKey          string
 	MaxLines          int
@@ -2378,7 +2379,7 @@ func (a *App) renderRichText(c *ui.Context, text string, links []service.TextLin
 
 	siteID := resolveRichTextSite(opts.Site, opts.HighlightHashtags, opts.LinkifyXEntities)
 	paragraphs, hasRich := parseRichTextParagraphsForSite(siteID, text, links)
-	if hasRich && siteID == "x" {
+	if hasRich && siteID == "x" && !opts.LocalOnly {
 		a.resolveXShortLinkSpans(paragraphs)
 	}
 	if !hasRich {

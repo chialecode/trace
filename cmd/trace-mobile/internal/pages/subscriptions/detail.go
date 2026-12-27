@@ -99,6 +99,8 @@ func (p *Page) renderDetailView(c *ui.Context, h pagekit.Host, r *ui.Router, tit
 				})
 
 				p.renderLinks(c, h, sub)
+				p.renderProfiles(c, h, sub)
+
 				p.renderCheckProgressBanner(c, h)
 				p.renderFeedbackBanners(c)
 
@@ -136,6 +138,12 @@ func (p *Page) renderDetailView(c *ui.Context, h pagekit.Host, r *ui.Router, tit
 			Label: "刷新页面",
 			OnTap: func() { p.loadDetail(h, sub.ID, true) },
 		})
+		if sub.CanAddLink {
+			sheetActions = append(sheetActions, mobile.Action{Label: "添加主页或聚合页", OnTap: func() { p.profile.open = true }})
+			if sub.HasProfileSource {
+				sheetActions = append(sheetActions, mobile.Action{Label: "同步社交主页", OnTap: func() { p.saveProfile(h, sub.ID, true) }})
+			}
+		}
 		mobile.ActionSheet(c, &p.detailMenuOpen, mobile.ActionSheetOptions{
 			Title:  sub.Name,
 			Cancel: "取消",
@@ -143,6 +151,8 @@ func (p *Page) renderDetailView(c *ui.Context, h pagekit.Host, r *ui.Router, tit
 
 		p.renderTagsEditorSheet(c, h, sub)
 		p.renderLinkSheet(c, h, sub)
+		p.renderBio(c, h)
+		p.renderProfileSheet(c, h, sub)
 	})
 }
 
@@ -587,6 +597,10 @@ func (p *Page) renderDetailAccountCard(c *ui.Context, h pagekit.Host, acc compan
 				}
 			})
 
+			if acc.CanViewBio && theme.SecondaryPillButton(c, "账号简介", "查看账号简介："+acctKey).Clicked() {
+				p.bio = &bioSheet{open: true, key: acctKey, name: firstNonEmpty(acc.Name, acc.UID), site: acc.Site}
+				p.loadBio(h, 0)
+			}
 			// Last-known live status line (ONLY for B站 & 抖音; hidden for Weibo & X per ui.md §3.9 / FR-MOB-021).
 			if liveEligible {
 				ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Wrap().ClipX().Children(func() {

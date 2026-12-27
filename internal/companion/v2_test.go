@@ -963,6 +963,21 @@ func TestV2LoopbackClientAndProxyEndToEnd(t *testing.T) {
 		t.Fatalf("ParseAndCache(unauth douyin) err = %+v, want code=%q site=douyin", err, companionapi.CodeAuthRequired)
 	}
 
+	for _, value := range []string{"旧简介", "新简介"} {
+		if err := backend.SubscriptionManager().RecordBio("bilibili", "1001", value, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var bio companionapi.AccountBioDTO
+	if err := cli.DoJSON(ctx, "GET", companionapi.AccountBioPath(sub.ID, "bilibili:1001", 1), nil, &bio); err != nil || bio.Text != "旧简介" || bio.Latest != 2 {
+		t.Fatalf("bio: %+v %v", bio, err)
+	}
+	if err := cli.DoJSON(ctx, "GET", companionapi.AccountBioPath(sub.ID, "bilibili:1001", 99), nil, &bio); !errors.As(err, &ce) || ce.Code != companionapi.CodeNotFound {
+		t.Fatalf("missing version: %v", err)
+	}
+	if err := cli.DoJSON(ctx, "GET", companionapi.AccountBioPath(sub.ID, "bilibili:1002", 0), nil, &bio); !errors.As(err, &ce) || ce.Code != companionapi.CodeNotFound {
+		t.Fatalf("cross-account bio: %v", err)
+	}
 	for i, address := range []string{"https://example.org/a", "https://example.org/b"} {
 		var detail companionapi.SubscriptionDetailResponse
 		if err := cli.DoJSON(ctx, "POST", companionapi.SubscriptionLinksPath(sub.ID), companionapi.CustomLinkDTO{URL: address, Label: "主页"}, &detail); err != nil {
@@ -973,10 +988,30 @@ func TestV2LoopbackClientAndProxyEndToEnd(t *testing.T) {
 		}
 		waitForEvent(companionapi.EventSubsChanged)
 	}
+	// Mobile appends one link at a time. It cannot replace a concurrent desktop edit.
+	for _, address := range []string{"https://instagram.com/sample", "https://linktr.ee/sample"} {
+		var detail companionapi.SubscriptionDetailResponse
+		if err := cli.DoJSON(ctx, "POST", companionapi.SubscriptionLinksPath(sub.ID), companionapi.SubscriptionLinkRequest{URL: address}, &detail); err != nil {
+			t.Fatal(err)
+		}
+		if !detail.Subscription.CanAddLink || len(detail.Subscription.Profiles) != 1 || detail.Subscription.Profiles[0].Label != "Instagram" {
+			t.Fatal(detail.Subscription)
+		}
+		waitForEvent(companionapi.EventSubsChanged)
+	}
 	var duplicate companionapi.SubscriptionDetailResponse
 	if err := cli.DoJSON(ctx, "POST", companionapi.SubscriptionLinksPath(sub.ID), companionapi.CustomLinkDTO{URL: "https://example.org/a", Label: "另一名称"}, &duplicate); !errors.As(err, &ce) || ce.Code != companionapi.CodeConflict {
 		t.Fatalf("duplicate link error: %v", err)
 	}
+	var refreshed companionapi.SubscriptionDetailResponse
+	if err := cli.DoJSON(ctx, "POST", companionapi.SubscriptionLinksPath(sub.ID), companionapi.SubscriptionLinkRequest{Refresh: true}, &refreshed); err != nil {
+		t.Fatal(err)
+	}
+	if len(refreshed.Subscription.Links) != 4 || !refreshed.Subscription.HasProfileSource {
+		t.Fatalf("refresh lost source: %+v", refreshed)
+	}
+	waitForEvent(companionapi.EventSubsChanged)
+
 	// 3. Subscription tags update + WS subs:changed (DEC-100: full_archive includes auto_record by default;
 	// explicit AutoRecord override stays backward-compatible for legacy mobile clients).
 	subDet, err := cli.UpdateSubscriptionTags(ctx, sub.ID, companionapi.UpdateSubscriptionTagsRequest{

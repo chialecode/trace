@@ -381,6 +381,10 @@ func TestXFullCacheQueueOriginalsOnlyVisibleLimitAndSubscriptionFlow(t *testing.
 	if finalTask.Status != CacheQueueCompleted {
 		t.Fatalf("X queue final task = %+v, want completed", finalTask)
 	}
+	owner, _ := h.backend.subs.OwnerOf("x", synthXCreatorRestID)
+	if bio, err := h.backend.AccountBio(owner.ID, "x:"+synthXCreatorRestID, 0); err != nil || bio.Text != "Creator bio" {
+		t.Fatalf("X bio: %+v %v", bio, err)
+	}
 	if finalTask.ListLabel != "定期全部缓存 · 帖子" {
 		t.Fatalf("X queue ListLabel = %q, want 定期全部缓存 · 帖子", finalTask.ListLabel)
 	}

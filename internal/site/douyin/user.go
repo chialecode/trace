@@ -15,6 +15,7 @@ const defaultUserPostsCount = 18
 
 // UserProfile represents a Douyin user's profile returned by /aweme/v1/web/user/profile/other/.
 type UserProfile struct {
+	BioPresent     bool   `json:"-"`
 	IsBanned       bool   `json:"isBanned,omitempty"`
 	SecUID         string `json:"secUid"`
 	UID            string `json:"uid,omitempty"`
@@ -129,7 +130,8 @@ func (c *Client) GetUserProfile(ctx context.Context, secUID string) (*UserProfil
 		UniqueID:       uniqueID,
 		ShortID:        shortID,
 		Nickname:       strings.TrimSpace(env.User.Nickname),
-		Signature:      strings.TrimSpace(env.User.Signature),
+		Signature:      site.BioText(env.User.Signature),
+		BioPresent:     env.User.Signature != nil,
 		AvatarURL:      pickAuthorAvatar(env.User, c.allowLocalhost),
 		AwemeCount:     env.User.AwemeCount,
 		FollowerCount:  env.User.FollowerCount,

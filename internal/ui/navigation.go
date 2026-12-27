@@ -163,6 +163,7 @@ func (a *App) closeAllModalsAndOverlays() {
 	a.ForceRecacheConfirm.Open = false
 	a.RestartConfirmOpen = false
 	a.AddSubDialogOpen = false
+	a.bio = bioDialog{}
 	a.SubLinks.Open = false
 	a.RuleBatch.Open = false
 	a.MultiTagBatch.Open = false

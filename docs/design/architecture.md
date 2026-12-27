@@ -19,7 +19,7 @@ internal/ui（mygo/ui 声明式视图、路由、看图层、播放层） ──
                                                                                              └── internal/storage、settings、uistate、appdirs
 ```
 
-- **依赖方向只能向下（INV-05）**：`internal/site`（含 `bilibili`、`douyin` 及 `douyin/sign`、`weibo`、`x`）、`internal/companionapi`、`internal/companion`、`internal/companionclient`、`internal/download`、`internal/library`、`internal/credential`、`internal/storage`、`internal/subscription`、`internal/live`、`internal/settings`、`internal/uistate`、`internal/appdirs`、`internal/update`、`internal/service` **完全不依赖 MyGo（不引用 `github.com/egoist/mygo` 及其子包）**；只有 `main.go`、`cmd/trace-mobile`（含子包）、`internal/shell`、`internal/ui`、`internal/player`（仅用 `mygo/audio` 与 `*ui.Bitmap`）、`internal/locales`（MyGo 自带字符串与安装界面的中文目录）与 `tools/uishots` 引用 MyGo。`cmd/trace-mobile` 不链接 `internal/site/...`、`internal/credential`、`internal/download`、`internal/live`、`internal/subscription`、`internal/library`、`internal/service` 与 `internal/companion`；`internal/site` 与 `internal/companionapi` 只用标准库；各站点包不依赖存储、缓存、订阅和录制代码，且站点包之间互不引用（完整规则由 `tools/check` 强制，见[工程规则 §3](../dev-rules/engineering.md#quality-gates)）。
+- **依赖方向只能向下（INV-05）**：`internal/site`（含 `bilibili`、`douyin` 及 `douyin/sign`、`weibo`、`x`）、`internal/companionapi`、`internal/companion`、`internal/companionclient`、`internal/download`、`internal/library`、`internal/credential`、`internal/storage`、`internal/subscription`、`internal/live`、`internal/settings`、`internal/uistate`、`internal/appdirs`、`internal/update`、`internal/service` **完全不依赖 MyGo（不引用 `github.com/egoist/mygo` 及其子包）**；只有 `main.go`、`cmd/trace-mobile`（含子包）、`internal/shell`、`internal/ui`、`internal/player`（仅用 `mygo/audio` 与 `*ui.Bitmap`）、`internal/locales`（MyGo 自带字符串与安装界面的中文目录）与 `tools/uicheck` 引用 MyGo。`cmd/trace-mobile` 不链接 `internal/site/...`、`internal/credential`、`internal/download`、`internal/live`、`internal/subscription`、`internal/library`、`internal/service` 与 `internal/companion`；`internal/site` 与 `internal/companionapi` 只用标准库；各站点包不依赖存储、缓存、订阅和录制代码，且站点包之间互不引用（完整规则由 `tools/check` 强制，见[工程规则 §3](../dev-rules/engineering.md#quality-gates)）。
 - 后端服务需要的外壳能力（推送事件、选目录、打开文件夹、打开外部链接）由 `internal/service` 通过纯 Go 小接口注入，测试和未来的无头模式均可注入对应实现。
 - 窗口：标题 “TRACE”，默认 1280×860，最小 720×560。外部链接一律用系统浏览器打开（`Shell.OpenExternal`）。
 
@@ -86,7 +86,7 @@ internal/
 tools/check/                  质量门禁（一条命令）
 tools/checkdocs/              文档、公开内容与依赖方向检查
 tools/companiondev/           移动端本地联调辅助工具（在临时数据目录启动带合成媒体库的移动端服务并打印配对码与身份码）
-tools/uishots/                用 ui.NewTester 渲染全部页面的必测状态与三档宽度，输出 PNG 截图与结构化断言回执 assertions.json
+tools/uicheck/                用 ui.NewTester 渲染全部页面的必测状态与三档宽度，输出结构化布局与交互断言回执 assertions.json
 tools/smoke/                  真实进程端到端冒烟（启动 TRACE.exe、单实例与数据目录锁、托盘关闭与重建、零杂散目录校验）；-server 是远程冒烟（server.go）
 tools/package/                正式版打包（解包文件 + NSIS 按用户安装包）与本机自动安装（install.go）；-server 打远程版的 Linux 包（server.go）
 tools/release/                本机正式版发布（检查、构建签名、trace-test 升级演练、需当次授权的手动发布）与 release.yml 每周构建检查静态校验

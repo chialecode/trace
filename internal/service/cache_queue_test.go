@@ -89,7 +89,14 @@ func newQueueDualHarness(t *testing.T, biliTotal, biliPageSize, dyTotal, dyPageS
 		h.biliAPIReqs.Add(1)
 		w.Header().Set("Content-Type", "application/json")
 		mode, _ := h.biliMode.Load().(string)
-
+		if r.URL.Path == "/x/web-interface/card" {
+			if mode == "missing-bio" {
+				fmt.Fprint(w, `{"code":0,"data":{"card":{"mid":"4001","name":"合成"}}}`)
+				return
+			}
+			fmt.Fprintf(w, `{"code":0,"data":{"card":{"mid":%q,"name":"合成","sign":"多行\n简介"}}}`, r.URL.Query().Get("mid"))
+			return
+		}
 		if r.URL.Path == "/x/web-interface/nav" {
 			ck := r.Header.Get("Cookie")
 			if !strings.Contains(ck, "SESSDATA=") || strings.Contains(ck, "SESSDATA=expired") {
@@ -236,6 +243,10 @@ func newQueueDualHarness(t *testing.T, biliTotal, biliPageSize, dyTotal, dyPageS
 		w.Header().Set("Content-Type", "application/json")
 		mode, _ := h.dyMode.Load().(string)
 
+		if r.URL.Path == "/aweme/v1/web/user/profile/other/" {
+			fmt.Fprintf(w, `{"status_code":0,"user":{"sec_uid":%q,"signature":"抖音简介","aweme_count":17}}`, r.URL.Query().Get("sec_user_id"))
+			return
+		}
 		if r.URL.Path == "/aweme/v1/web/user/profile/self/" {
 			ck := r.Header.Get("Cookie")
 			if !strings.Contains(ck, "sessionid=") {

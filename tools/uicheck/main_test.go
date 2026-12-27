@@ -39,7 +39,7 @@ func TestValidateCLIOutDir(t *testing.T) {
 	outsideDir := t.TempDir()
 
 	// Valid subdirectories inside <repo>/artifacts/
-	for _, rel := range []string{"artifacts/uishots", "artifacts/uishots/nested"} {
+	for _, rel := range []string{"artifacts/uicheck", "artifacts/uicheck/nested"} {
 		got, err := validateCLIOutDir(repoRoot, rel)
 		if err != nil {
 			t.Fatalf("validateCLIOutDir(%q) unexpected error: %v", rel, err)
@@ -59,9 +59,9 @@ func TestValidateCLIOutDir(t *testing.T) {
 		"artifacts",
 		"artifacts/.",
 		"artifacts/../outside",
-		filepath.Join(repoRoot, "tools", "uishots"),
+		filepath.Join(repoRoot, "tools", "uicheck"),
 		outsideDir,
-		filepath.Join(outsideDir, "uishots"),
+		filepath.Join(outsideDir, "uicheck"),
 	}
 	for _, bad := range rejected {
 		if got, err := validateCLIOutDir(repoRoot, bad); err == nil {
@@ -77,19 +77,19 @@ func TestValidateCLIOutDir(t *testing.T) {
 	}
 
 	// Reject symlink/junction at -out directly AND as an intermediate path component.
-	linkPath := filepath.Join(artifactsDir, "link-uishots")
+	linkPath := filepath.Join(artifactsDir, "link-uicheck")
 	createDirLink(t, linkPath, outsideDir)
-	if _, err := validateCLIOutDir(repoRoot, "artifacts/link-uishots"); err == nil {
+	if _, err := validateCLIOutDir(repoRoot, "artifacts/link-uicheck"); err == nil {
 		t.Fatal("validateCLIOutDir accepted symlink/junction output directory")
 	}
-	if _, err := validateCLIOutDir(repoRoot, "artifacts/link-uishots/child"); err == nil {
+	if _, err := validateCLIOutDir(repoRoot, "artifacts/link-uicheck/child"); err == nil {
 		t.Fatal("validateCLIOutDir accepted path traversing symlink/junction")
 	}
 }
 
-func TestPrepareCleanOutDirPreservesNonGeneratedAndRejectsSymlink(t *testing.T) {
+func TestPrepareOutDirPreservesNonGeneratedAndRejectsSymlink(t *testing.T) {
 	dir := t.TempDir()
-	// Seed generated files (should be removed) and non-generated files/dirs (must be preserved).
+	// Preserve all existing files until a new report is ready.
 	for name, content := range map[string]string{
 		"old-home-1280x860.png": "old-png",
 		"UPPER.PNG":             "upper-png",
@@ -104,25 +104,20 @@ func TestPrepareCleanOutDirPreservesNonGeneratedAndRejectsSymlink(t *testing.T) 
 	nestedPNG := filepath.Join(subDir, "nested.png")
 	testutil.NoError(t, os.WriteFile(nestedPNG, []byte("nested"), 0o644))
 
-	if err := prepareCleanOutDir(dir); err != nil {
-		t.Fatalf("prepareCleanOutDir failed: %v", err)
+	if err := prepareOutDir(dir); err != nil {
+		t.Fatalf("prepareOutDir failed: %v", err)
 	}
 
-	for _, deleted := range []string{"old-home-1280x860.png", "UPPER.PNG", "assertions.json"} {
-		if _, err := os.Stat(filepath.Join(dir, deleted)); !os.IsNotExist(err) {
-			t.Fatalf("expected generated file %s to be deleted, stat err=%v", deleted, err)
-		}
-	}
-	for _, kept := range []string{"keep.txt", "custom.json"} {
-		if _, err := os.Stat(filepath.Join(dir, kept)); err != nil {
-			t.Fatalf("expected non-generated file %s to be preserved: %v", kept, err)
+	for _, name := range []string{"old-home-1280x860.png", "UPPER.PNG", "assertions.json", "keep.txt", "custom.json"} {
+		if _, err := os.Stat(filepath.Join(dir, name)); err != nil {
+			t.Fatal(err)
 		}
 	}
 	if _, err := os.Stat(nestedPNG); err != nil {
 		t.Fatalf("expected nested file in subdirectory to be preserved: %v", err)
 	}
 
-	// Reject symlink/junction in both prepareCleanOutDir and runUIShots without deleting target contents.
+	// Reject symlink/junction in both prepareOutDir and runUICheck without deleting target contents.
 	targetDir := t.TempDir()
 	targetPNG := filepath.Join(targetDir, "victim.png")
 	targetJSON := filepath.Join(targetDir, "assertions.json")
@@ -131,11 +126,11 @@ func TestPrepareCleanOutDirPreservesNonGeneratedAndRejectsSymlink(t *testing.T) 
 	linkPath := filepath.Join(t.TempDir(), "out-link")
 	createDirLink(t, linkPath, targetDir)
 
-	if err := prepareCleanOutDir(linkPath); err == nil {
-		t.Fatal("prepareCleanOutDir accepted symlink/junction")
+	if err := prepareOutDir(linkPath); err == nil {
+		t.Fatal("prepareOutDir accepted symlink/junction")
 	}
-	if err := runUIShots(linkPath); err == nil {
-		t.Fatal("runUIShots accepted symlink/junction")
+	if err := runUICheckWithOptions(linkPath, uiCheckOptions{}); err == nil {
+		t.Fatal("runUICheck accepted symlink/junction")
 	}
 	if _, err := os.Stat(targetPNG); err != nil {
 		t.Fatalf("target PNG behind rejected symlink was deleted: %v", err)
@@ -162,7 +157,7 @@ func TestEvaluateSceneRecordsForbiddenFound(t *testing.T) {
 		RequiredLabels:  []string{"必须存在的控件"},
 		ForbiddenLabels: []string{"禁止出现的控件", "确实不存在的控件"},
 	}
-	a, _ := evaluateScene(tt, sc, 1280, 860, "forbidden-check-1280x860.png")
+	a := evaluateScene(tt, sc, 1280, 860)
 	if a.ForbiddenControlsAbsent {
 		t.Fatal("expected ForbiddenControlsAbsent=false when forbidden control is rendered")
 	}
@@ -186,11 +181,11 @@ func TestM7K19AssertionGuardsDetectFailures(t *testing.T) {
 			})
 		})
 	}, 1280, 860)
-	a, _ := evaluateScene(ttText, sceneSpec{
+	a := evaluateScene(ttText, sceneSpec{
 		Name:           "text-guard",
 		RequiredTexts:  []string{"不存在的文案"},
 		ForbiddenTexts: []string{"直播中"},
-	}, 1280, 860, "text-guard.png")
+	}, 1280, 860)
 	if a.Passed || a.RequiredControlsVisible || a.ForbiddenControlsAbsent {
 		t.Fatalf("expected text-guard failure, got %+v", a)
 	}
@@ -261,28 +256,20 @@ func TestM7K19AssertionGuardsDetectFailures(t *testing.T) {
 	}
 }
 
-func TestUIShotsScenesAndStructuredAssertions(t *testing.T) {
+func TestUICheckScenesAndStructuredAssertions(t *testing.T) {
 	t.Setenv("TRACE_QUIET", "1")
 	outDir := t.TempDir()
 
-	// Seed a non-generated file to verify runUIShots preserves it while cleaning stale PNGs.
+	// Seed a non-generated file to verify runUICheck preserves it during validation.
 	keepFile := filepath.Join(outDir, "README.txt")
 	testutil.NoError(t, os.WriteFile(keepFile, []byte("keep me"), 0o644))
 	stalePNG := filepath.Join(outDir, "stale-removed-1280x860.png")
 	testutil.NoError(t, os.WriteFile(stalePNG, []byte("stale"), 0o644))
 
-	// Verify all 145+ scenes x 3 widths layout/accessibility assertions while
-	// rasterizing & encoding PNGs for 2 representative scenes (6 PNGs) so `go test`
-	// and `-race` stay fast without encoding 400+ throwaway screenshots; full PNG
-	// generation runs via `go run ./tools/uishots` (and weekly CI).
-	pngScenes := map[string]bool{
-		"home":    true,
-		"login-x": true,
-	}
-	if err := runUIShotsWithOptions(outDir, uiShotsOptions{pngScenes: pngScenes}); err != nil {
+	if err := runUICheckWithOptions(outDir, uiCheckOptions{}); err != nil {
 		// If an assertion failed, inspect assertions.json to report exact scene/width.
 		if raw, rErr := os.ReadFile(filepath.Join(outDir, "assertions.json")); rErr == nil {
-			var rep UIShotsReport
+			var rep UICheckReport
 			if json.Unmarshal(raw, &rep) == nil {
 				for _, a := range rep.Assertions {
 					if !a.Passed {
@@ -295,21 +282,21 @@ func TestUIShotsScenesAndStructuredAssertions(t *testing.T) {
 					rep.XBadgesInSixPlaces, rep.FiveSegmentFilterNoOverflow, rep.XAccountRowNoLiveNoRecord, rep.LoginXRiskDisclosureShown)
 			}
 		}
-		t.Fatalf("runUIShots failed: %v", err)
+		t.Fatalf("runUICheck failed: %v", err)
 	}
 
 	if _, err := os.Stat(keepFile); err != nil {
-		t.Fatalf("runUIShots deleted non-generated file %s: %v", keepFile, err)
+		t.Fatalf("runUICheck deleted non-generated file %s: %v", keepFile, err)
 	}
-	if _, err := os.Stat(stalePNG); !os.IsNotExist(err) {
-		t.Fatalf("runUIShots did not clean stale PNG %s (err=%v)", stalePNG, err)
+	if _, err := os.Stat(stalePNG); err != nil {
+		t.Fatalf("runUICheck removed unrelated PNG %s (err=%v)", stalePNG, err)
 	}
 
 	raw, err := os.ReadFile(filepath.Join(outDir, "assertions.json"))
 	if err != nil {
 		t.Fatalf("read assertions.json: %v", err)
 	}
-	var report UIShotsReport
+	var report UICheckReport
 	if err := json.Unmarshal(raw, &report); err != nil {
 		t.Fatalf("unmarshal assertions.json: %v", err)
 	}
@@ -427,27 +414,24 @@ func TestUIShotsScenesAndStructuredAssertions(t *testing.T) {
 	}
 	widths := []int{1280, 1000, 720}
 	bySceneWidth := make(map[string]map[int]SceneAssertion)
-	pngCount := 0
+
 	for _, a := range report.Assertions {
 		if !a.Passed {
 			t.Fatalf("scene %s (%d) did not pass: %+v", a.Scene, a.Width, a)
 		}
-		if pngScenes[a.Scene] {
-			info, err := os.Stat(filepath.Join(outDir, a.Screenshot))
-			if err != nil || info.Size() == 0 {
-				t.Fatalf("missing or empty screenshot %s: err=%v", a.Screenshot, err)
+		for _, label := range a.RequiredChecked {
+			if _, ok := a.Controls[label]; !ok {
+				t.Fatalf("missing control %q in %s", label, a.Scene)
 			}
-			pngCount++
 		}
 		if bySceneWidth[a.Scene] == nil {
 			bySceneWidth[a.Scene] = make(map[int]SceneAssertion)
 		}
 		bySceneWidth[a.Scene][a.Width] = a
 	}
-	if wantPNGs := len(pngScenes) * len(widths); pngCount != wantPNGs {
-		t.Fatalf("encoded %d representative PNGs, want %d", pngCount, wantPNGs)
+	if files, _ := filepath.Glob(filepath.Join(outDir, "*.png")); len(files) != 1 || files[0] != stalePNG {
+		t.Fatalf("unexpected image output: %v", files)
 	}
-
 	for _, sc := range requiredScenes {
 		for _, w := range widths {
 			if _, ok := bySceneWidth[sc][w]; !ok {
@@ -476,7 +460,7 @@ func TestUIShotsScenesAndStructuredAssertions(t *testing.T) {
 	if wantBlue := mygoui.Hex("#146ae0"); ui.ColorAccent != wantBlue {
 		t.Fatalf("ui.ColorAccent not restored to default blue after run: got %+v, want %+v", ui.ColorAccent, wantBlue)
 	}
-	t.Logf("verified %d scenes (%d screenshots)", len(bySceneWidth), len(report.Assertions))
+	t.Logf("verified %d scenes (%d layouts)", len(bySceneWidth), len(report.Assertions))
 }
 
 func TestSceneTesterResetsTitleBarAndScrollBetweenScenes(t *testing.T) {
@@ -529,36 +513,37 @@ func TestSceneTesterResetsTitleBarAndScrollBetweenScenes(t *testing.T) {
 	if !okReset || afterReset.Y != 0 || afterReset.H <= 0 {
 		t.Fatalf("scroll state leaked across Key(gen) scene render: ok=%v rect=%+v", okReset, afterReset)
 	}
-	if got := uishotsWorkerCount(); got < 1 || got > maxUIShotsWorkers {
-		t.Fatalf("uishotsWorkerCount() = %d, want [1, %d]", got, maxUIShotsWorkers)
+	if got := uicheckWorkerCount(); got < 1 || got > maxUICheckWorkers {
+		t.Fatalf("uicheckWorkerCount() = %d, want [1, %d]", got, maxUICheckWorkers)
 	}
 }
 
-func TestValidateReadmeOutDir(t *testing.T) {
-	repoRoot := t.TempDir()
-	outsideDir := t.TempDir()
-	assetsDir := filepath.Join(repoRoot, "docs", "assets")
-	testutil.NoError(t, os.MkdirAll(assetsDir, 0o755))
-
-	for _, rel := range []string{"docs/assets", "docs/assets/sub"} {
-		got, err := validateReadmeOutDir(repoRoot, rel)
-		if err != nil {
-			t.Fatalf("validateReadmeOutDir(%q) unexpected error: %v", rel, err)
-		}
-		want := filepath.Join(repoRoot, filepath.FromSlash(rel))
-		if !sameCleanPath(got, want) {
-			t.Fatalf("validateReadmeOutDir(%q) = %q, want %q", rel, got, want)
+func TestFocusedSceneAndRowDiagnostics(t *testing.T) {
+	dir := t.TempDir()
+	if err := runUICheckWithOptions(dir, uiCheckOptions{scene: "subscription-detail", width: 720}); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "assertions.json"))
+	testutil.NoError(t, err)
+	var report UICheckReport
+	testutil.NoError(t, json.Unmarshal(data, &report))
+	if !report.Passed || len(report.Assertions) != 1 {
+		t.Fatal("expected a single successful result")
+	}
+	a := report.Assertions[0]
+	if a.Width != 720 || a.Scene != "subscription-detail" || a.Controls["添加自定义链接"].W <= 0 {
+		t.Fatal(a)
+	}
+	for _, x := range []float32{8, 80} {
+		row := SceneAssertion{Passed: true, Controls: map[string]mygoui.Rect{"a": {W: 10, H: 10}, "b": {X: x, W: 10, H: 10}}}
+		row.checkRow(12, "a", "b")
+		if row.Passed || len(row.LayoutIssues) == 0 {
+			t.Fatal("expected overlap or gap diagnostic")
 		}
 	}
-	for _, bad := range []string{"", ".", "..", "docs", "artifacts/uishots", "docs/assets/../escape", outsideDir} {
-		if got, err := validateReadmeOutDir(repoRoot, bad); err == nil {
-			t.Fatalf("validateReadmeOutDir(%q) unexpectedly succeeded with %q", bad, got)
+	for _, opts := range []uiCheckOptions{{scene: "missing-scene"}, {width: 1}} {
+		if err := runUICheckWithOptions(dir, opts); err == nil {
+			t.Fatalf("accepted invalid filter: %+v", opts)
 		}
-	}
-
-	linkPath := filepath.Join(assetsDir, "linked")
-	createDirLink(t, linkPath, outsideDir)
-	if _, err := validateReadmeOutDir(repoRoot, "docs/assets/linked"); err == nil {
-		t.Fatal("validateReadmeOutDir accepted symlink/junction")
 	}
 }

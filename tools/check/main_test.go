@@ -795,7 +795,7 @@ func TestIsDocsOnlyFile(t *testing.T) {
 	docsFiles := []string{
 		"README.md",
 		"docs/dev-rules/workflow.md",
-		"docs/assets/trace-home.png",
+		"docs/assets/example.png",
 		"docs/assets/architecture.svg",
 		"CHANGELOG.md",
 		"LESSONS.md",
@@ -861,7 +861,7 @@ func TestExpandReverseDepPackages(t *testing.T) {
 		"trace.invalid/trace/internal/service|trace.invalid/trace/internal/site||",
 		"trace.invalid/trace/internal/ui|trace.invalid/trace/internal/service||",
 		"trace.invalid/trace/cmd/trace-server|trace.invalid/trace/internal/service||",
-		"trace.invalid/trace/tools/uishots|trace.invalid/trace/internal/ui||",
+		"trace.invalid/trace/tools/uicheck|trace.invalid/trace/internal/ui||",
 		"trace.invalid/trace/tools/actcheck|fmt|trace.invalid/trace/internal/service|",
 		"trace.invalid/trace/tools/checkdocs|fmt||",
 	}, "\n")
@@ -874,7 +874,7 @@ func TestExpandReverseDepPackages(t *testing.T) {
 		t.Fatal("expected cmd/trace-server dependency to set touchesServer=true")
 	}
 	got := strings.Join(targets, ",")
-	want := "./cmd/trace-server,./internal/service,./internal/ui,./tools/actcheck,./tools/uishots"
+	want := "./cmd/trace-server,./internal/service,./internal/ui,./tools/actcheck,./tools/uicheck"
 	if got != want {
 		t.Fatalf("targets = %q, want %q", got, want)
 	}
@@ -999,7 +999,7 @@ func TestClassifyCIScopeAndOutput(t *testing.T) {
 			name:      "PR docs and curated assets only",
 			event:     "pull_request",
 			base:      "abc123",
-			files:     []string{"README.md", "README.en.md", "docs/guides/quick-start.md", "docs/assets/trace-home.png", "docs/assets/diagram.svg"},
+			files:     []string{"README.md", "README.en.md", "docs/guides/quick-start.md", "docs/assets/example.png", "docs/assets/diagram.svg"},
 			wantDocs:  true,
 			wantRange: "abc123...HEAD",
 		},

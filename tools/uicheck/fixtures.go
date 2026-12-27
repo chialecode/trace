@@ -35,7 +35,7 @@ import (
 
 // Screenshot-only live and multi-site states depict logged-in accounts, per-site backoff,
 // and active recordings without starting background workers or real network requests.
-type screenshotBackend struct {
+type fixtureBackend struct {
 	service.BackendAPI
 	rooms      []live.RoomState
 	dyStatus   credential.Status
@@ -95,13 +95,13 @@ func cloneUIState(st uistate.State) uistate.State {
 	return out
 }
 
-func (b *screenshotBackend) GetUIState() uistate.State {
+func (b *fixtureBackend) GetUIState() uistate.State {
 	b.uiStateMu.Lock()
 	defer b.uiStateMu.Unlock()
 	return cloneUIState(b.uiState)
 }
 
-func (b *screenshotBackend) UpdateUIState(next uistate.State) (uistate.State, error) {
+func (b *fixtureBackend) UpdateUIState(next uistate.State) (uistate.State, error) {
 	norm := cloneUIState(uistate.Normalize(next))
 	b.uiStateMu.Lock()
 	b.uiState = norm
@@ -109,7 +109,7 @@ func (b *screenshotBackend) UpdateUIState(next uistate.State) (uistate.State, er
 	return cloneUIState(norm), nil
 }
 
-func (b *screenshotBackend) MutateUIState(fn func(*uistate.State)) (uistate.State, error) {
+func (b *fixtureBackend) MutateUIState(fn func(*uistate.State)) (uistate.State, error) {
 	b.uiStateMu.Lock()
 	defer b.uiStateMu.Unlock()
 	next := cloneUIState(b.uiState)
@@ -119,18 +119,18 @@ func (b *screenshotBackend) MutateUIState(fn func(*uistate.State)) (uistate.Stat
 	return cloneUIState(norm), nil
 }
 
-func (b *screenshotBackend) Anchor() uistate.FeedAnchor {
+func (b *fixtureBackend) Anchor() uistate.FeedAnchor {
 	return b.GetUIState().Anchor
 }
 
-func (b *screenshotBackend) SaveAnchor(anchor uistate.FeedAnchor) error {
+func (b *fixtureBackend) SaveAnchor(anchor uistate.FeedAnchor) error {
 	_, err := b.MutateUIState(func(st *uistate.State) {
 		st.Anchor = anchor
 	})
 	return err
 }
 
-func (b *screenshotBackend) MediaPath(itemKey, relPath string) (string, error) {
+func (b *fixtureBackend) MediaPath(itemKey, relPath string) (string, error) {
 	if b.mineMediaPaths != nil {
 		if p, ok := b.mineMediaPaths[itemKey+"::"+relPath]; ok && p != "" {
 			return p, nil
@@ -139,7 +139,7 @@ func (b *screenshotBackend) MediaPath(itemKey, relPath string) (string, error) {
 	return b.BackendAPI.MediaPath(itemKey, relPath)
 }
 
-func (b *screenshotBackend) GetUpdateHistory() update.History {
+func (b *fixtureBackend) GetUpdateHistory() update.History {
 	if b.updateHist != nil {
 		return update.History{
 			Version: b.updateHist.Version,
@@ -150,28 +150,28 @@ func (b *screenshotBackend) GetUpdateHistory() update.History {
 	return b.BackendAPI.GetUpdateHistory()
 }
 
-func (b *screenshotBackend) AutostartStatus() service.AutostartStatus {
+func (b *fixtureBackend) AutostartStatus() service.AutostartStatus {
 	if b.autostartStatus != nil {
 		return *b.autostartStatus
 	}
 	return b.BackendAPI.AutostartStatus()
 }
 
-func (b *screenshotBackend) ListCacheQueue() []service.CacheQueueTask {
+func (b *fixtureBackend) ListCacheQueue() []service.CacheQueueTask {
 	if len(b.queue) > 0 {
 		return append([]service.CacheQueueTask(nil), b.queue...)
 	}
 	return b.BackendAPI.ListCacheQueue()
 }
 
-func (b *screenshotBackend) ListCacheConflicts() ([]service.CacheConflictDTO, error) {
+func (b *fixtureBackend) ListCacheConflicts() ([]service.CacheConflictDTO, error) {
 	if len(b.conflicts) > 0 {
 		return append([]service.CacheConflictDTO(nil), b.conflicts...), nil
 	}
 	return b.BackendAPI.ListCacheConflicts()
 }
 
-func (b *screenshotBackend) PendingCacheConflictCount() int {
+func (b *fixtureBackend) PendingCacheConflictCount() int {
 	if len(b.conflicts) > 0 {
 		n := 0
 		for _, c := range b.conflicts {
@@ -184,7 +184,7 @@ func (b *screenshotBackend) PendingCacheConflictCount() int {
 	return b.BackendAPI.PendingCacheConflictCount()
 }
 
-func (b *screenshotBackend) InspectCacheConflictDiff(_ context.Context, id string) (service.CacheConflictDiffDTO, error) {
+func (b *fixtureBackend) InspectCacheConflictDiff(_ context.Context, id string) (service.CacheConflictDiffDTO, error) {
 	for _, c := range b.conflicts {
 		if c.ID == id {
 			_, locTitle, remTitle := service.DiffTextSideBySide("合成演示视频：V1 初版投稿", "合成演示视频：V2 重制高清版")
@@ -249,15 +249,15 @@ func (b *screenshotBackend) InspectCacheConflictDiff(_ context.Context, id strin
 	return b.BackendAPI.InspectCacheConflictDiff(context.Background(), id)
 }
 
-func (b *screenshotBackend) RefreshCacheConflictDiff(ctx context.Context, id string) (service.CacheConflictDiffDTO, error) {
+func (b *fixtureBackend) RefreshCacheConflictDiff(ctx context.Context, id string) (service.CacheConflictDiffDTO, error) {
 	return b.InspectCacheConflictDiff(ctx, id)
 }
 
-func (b *screenshotBackend) PreCacheConflict(_ context.Context, _ string) error {
+func (b *fixtureBackend) PreCacheConflict(_ context.Context, _ string) error {
 	return nil
 }
 
-func (b *screenshotBackend) ConflictStageMediaPath(conflictID, relPath string) (string, error) {
+func (b *fixtureBackend) ConflictStageMediaPath(conflictID, relPath string) (string, error) {
 	for _, c := range b.conflicts {
 		if c.ID == conflictID && c.ItemKey != "" {
 			return b.BackendAPI.MediaPath(c.ItemKey, relPath)
@@ -266,7 +266,7 @@ func (b *screenshotBackend) ConflictStageMediaPath(conflictID, relPath string) (
 	return b.BackendAPI.ConflictStageMediaPath(conflictID, relPath)
 }
 
-func (b *screenshotBackend) Statuses() map[string]credential.Status {
+func (b *fixtureBackend) Statuses() map[string]credential.Status {
 	bili := b.BackendAPI.StatusOf("bilibili")
 	return map[string]credential.Status{
 		"bilibili": bili,
@@ -276,7 +276,7 @@ func (b *screenshotBackend) Statuses() map[string]credential.Status {
 	}
 }
 
-func (b *screenshotBackend) StatusOf(siteID string) credential.Status {
+func (b *fixtureBackend) StatusOf(siteID string) credential.Status {
 	switch strings.ToLower(strings.TrimSpace(siteID)) {
 	case "douyin":
 		if b.mineDouyinOut {
@@ -291,11 +291,11 @@ func (b *screenshotBackend) StatusOf(siteID string) credential.Status {
 	return b.BackendAPI.StatusOf(siteID)
 }
 
-func (b *screenshotBackend) HasAnyLogin() bool {
+func (b *fixtureBackend) HasAnyLogin() bool {
 	return b.BackendAPI.HasAnyLogin() || b.dyStatus.LoggedIn || b.wbStatus.LoggedIn || b.xStatus.LoggedIn
 }
 
-func (b *screenshotBackend) FollowingGroups(_ context.Context, siteID string) ([]service.FollowingGroupDTO, error) {
+func (b *fixtureBackend) FollowingGroups(_ context.Context, siteID string) ([]service.FollowingGroupDTO, error) {
 	switch strings.ToLower(strings.TrimSpace(siteID)) {
 	case "douyin", "weibo", "x":
 		return nil, nil
@@ -306,7 +306,7 @@ func (b *screenshotBackend) FollowingGroups(_ context.Context, siteID string) ([
 	}, nil
 }
 
-func (b *screenshotBackend) FollowingCreatorsPage(_ context.Context, siteID, _ string, page int) (service.FollowingCreatorsPageDTO, error) {
+func (b *fixtureBackend) FollowingCreatorsPage(_ context.Context, siteID, _ string, page int) (service.FollowingCreatorsPageDTO, error) {
 	switch strings.ToLower(strings.TrimSpace(siteID)) {
 	case "douyin":
 		return service.FollowingCreatorsPageDTO{
@@ -357,11 +357,11 @@ func (b *screenshotBackend) FollowingCreatorsPage(_ context.Context, siteID, _ s
 	}, nil
 }
 
-func (b *screenshotBackend) FollowingCreatorsPageWithCursor(ctx context.Context, siteID, groupID, _ string) (service.FollowingCreatorsPageDTO, error) {
+func (b *fixtureBackend) FollowingCreatorsPageWithCursor(ctx context.Context, siteID, groupID, _ string) (service.FollowingCreatorsPageDTO, error) {
 	return b.FollowingCreatorsPage(ctx, siteID, groupID, 1)
 }
 
-func (b *screenshotBackend) SchedulerStatuses() map[string]service.SiteSchedulerStatus {
+func (b *fixtureBackend) SchedulerStatuses() map[string]service.SiteSchedulerStatus {
 	if len(b.schedulers) > 0 {
 		out := make(map[string]service.SiteSchedulerStatus, len(b.schedulers))
 		for k, v := range b.schedulers {
@@ -372,21 +372,21 @@ func (b *screenshotBackend) SchedulerStatuses() map[string]service.SiteScheduler
 	return b.BackendAPI.SchedulerStatuses()
 }
 
-func (b *screenshotBackend) ListLiveAccounts() []service.LiveAccountState {
+func (b *fixtureBackend) ListLiveAccounts() []service.LiveAccountState {
 	if len(b.liveAccts) > 0 {
 		return append([]service.LiveAccountState(nil), b.liveAccts...)
 	}
 	return b.BackendAPI.ListLiveAccounts()
 }
 
-func (b *screenshotBackend) LiveStatuses(_ context.Context, _ []string) ([]service.LiveAccountState, error) {
+func (b *fixtureBackend) LiveStatuses(_ context.Context, _ []string) ([]service.LiveAccountState, error) {
 	if len(b.liveAccts) > 0 {
 		return append([]service.LiveAccountState(nil), b.liveAccts...), nil
 	}
 	return nil, nil
 }
 
-func (b *screenshotBackend) LiveStatus(_ context.Context, ids []int64) ([]live.RoomState, error) {
+func (b *fixtureBackend) LiveStatus(_ context.Context, ids []int64) ([]live.RoomState, error) {
 	var out []live.RoomState
 	for _, id := range ids {
 		state := live.RoomState{UID: id}
@@ -471,7 +471,7 @@ func getFixtureMediaBlobs() (*fixtureMediaBlobs, error) {
 }
 
 func buildFixtureMediaBlobs() (*fixtureMediaBlobs, error) {
-	tmpDir, err := os.MkdirTemp("", "trace-uishots-blobs-*")
+	tmpDir, err := os.MkdirTemp("", "trace-uicheck-blobs-*")
 	if err != nil {
 		return nil, err
 	}
@@ -561,8 +561,8 @@ func buildFixtureMediaBlobs() (*fixtureMediaBlobs, error) {
 		{"bilibili", "20004", 170},
 		{"bilibili", "20005", 200},
 		{"bilibili", "20006", 230},
-		{"douyin", "MS4wLjABAAAA_uishots_creator_01", 55},
-		{"douyin", "MS4wLjABAAAA_uishots_creator_02", 145},
+		{"douyin", "MS4wLjABAAAA_uicheck_creator_01", 55},
+		{"douyin", "MS4wLjABAAAA_uicheck_creator_02", 145},
 		{"weibo", "500000001", 15},
 		{"weibo", "500000002", 110},
 		{"x", "1000000000000000001", 45},
@@ -606,7 +606,7 @@ type fixtureEnv struct {
 	srv                 *httptest.Server
 	tmpRoot             string
 	rawBackend          *service.Backend
-	backend             *screenshotBackend
+	backend             *fixtureBackend
 	douyinSecUID        string
 	weiboUID            string
 	xUID                string
@@ -646,7 +646,7 @@ func (e *fixtureEnv) close() {
 
 func seedFixtures() (env *fixtureEnv, err error) {
 	env = &fixtureEnv{
-		douyinSecUID: "MS4wLjABAAAA_uishots_creator_01",
+		douyinSecUID: "MS4wLjABAAAA_uicheck_creator_01",
 		weiboUID:     "500000001",
 		xUID:         "1000000000000000001",
 		xHandle:      "alpha_x",
@@ -667,7 +667,7 @@ func seedFixtures() (env *fixtureEnv, err error) {
 	})
 	env.srv = httptest.NewServer(mux)
 
-	env.tmpRoot, err = os.MkdirTemp("", "trace-uishots-*")
+	env.tmpRoot, err = os.MkdirTemp("", "trace-uicheck-*")
 	if err != nil {
 		return nil, err
 	}
@@ -768,6 +768,9 @@ func seedFixtures() (env *fixtureEnv, err error) {
 			if withLinks, lErr := b.SetSubscriptionLinks(env.primarySub.ID, []subscription.CustomLink{
 				{URL: "https://link3.cc/alpha_tech"},
 				{Label: "创作手记", URL: "https://linktr.ee/alpha_notes"},
+				{Label: "摄影", URL: "https://instagram.com/alpha_tech"},
+				{Label: "频道", URL: "https://youtube.com/@alpha_tech"},
+				{Label: "动态", URL: "https://facebook.com/alpha_tech"},
 			}); lErr == nil {
 				env.primarySub = withLinks
 			}
@@ -776,7 +779,7 @@ func seedFixtures() (env *fixtureEnv, err error) {
 	env.auroraSub, _ = b.CreateSubscription("极光纪实", "高原延时与图文手记", []subscription.AccountRef{
 		{
 			Site:     "douyin",
-			UID:      "MS4wLjABAAAA_uishots_creator_02",
+			UID:      "MS4wLjABAAAA_uicheck_creator_02",
 			UniqueID: "aurora_doc",
 			WebRID:   "778899",
 			Name:     "极光纪实",
@@ -1655,7 +1658,7 @@ func seedFixtures() (env *fixtureEnv, err error) {
 		DurationText: "02:00",
 	})
 
-	env.backend = &screenshotBackend{
+	env.backend = &fixtureBackend{
 		BackendAPI: b,
 		uiState:    cloneUIState(b.GetUIState()),
 		mineMediaPaths: map[string]string{
@@ -1673,7 +1676,7 @@ func seedFixtures() (env *fixtureEnv, err error) {
 			State:         "logged_in",
 			Source:        "cookie",
 			UID:           "900086",
-			SecUID:        "MS4wLjABAAAA_uishots_self_demo",
+			SecUID:        "MS4wLjABAAAA_uicheck_self_demo",
 			UniqueID:      "trace_douyin_demo",
 			Uname:         "TRACE抖音演示账号",
 			LastCheckedAt: time.Now().UTC().Add(-25 * time.Minute).Format(time.RFC3339),
@@ -1747,7 +1750,7 @@ func seedFixtures() (env *fixtureEnv, err error) {
 		name  string
 		pubTs int64
 	}{{20003, "数字影像志", 1710004000}, {20004, "开源架构师", 1709990000}} {
-		id := fmt.Sprintf("uishots_dyn_%d", p.mid)
+		id := fmt.Sprintf("uicheck_dyn_%d", p.mid)
 		if _, err := b.LibraryStore().SaveItem(filepath.Join(b.LibraryStore().CacheDir(), "dynamic", id), library.ItemMetadata{
 			Version: 1, ID: id, RawID: id, Site: "bilibili", Kind: "dynamic", Status: "complete",
 			Title: p.name + " 的图文动态", Text: p.name + " 的图文动态", PubTs: p.pubTs, CachedAt: "2026-03-02T10:00:00Z",

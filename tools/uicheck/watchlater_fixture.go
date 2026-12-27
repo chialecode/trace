@@ -12,7 +12,7 @@ import (
 	"trace.invalid/trace/internal/ui"
 )
 
-// Watch-Later screenshot fixture (DEC-109): deterministic synthetic items,
+// Watch-Later UI fixture (DEC-109): deterministic synthetic items,
 // authors, disk stats, live caching tasks, and live verification banner served purely from memory.
 type watchLaterFixture struct {
 	enabled       bool
@@ -27,7 +27,7 @@ type watchLaterFixture struct {
 	taskDetails   map[string]*download.Task
 }
 
-func (b *screenshotBackend) ListWatchLater(filter service.WatchLaterListFilter) (service.WatchLaterListResult, error) {
+func (b *fixtureBackend) ListWatchLater(filter service.WatchLaterListFilter) (service.WatchLaterListResult, error) {
 	if !b.watchLater.enabled {
 		return b.BackendAPI.ListWatchLater(filter)
 	}
@@ -68,7 +68,7 @@ func (b *screenshotBackend) ListWatchLater(filter service.WatchLaterListFilter) 
 	return service.WatchLaterListResult{Items: out, Total: len(out), HasMore: false}, nil
 }
 
-func (b *screenshotBackend) ListWatchLaterAuthors(siteID string) ([]service.WatchLaterAuthorDTO, error) {
+func (b *fixtureBackend) ListWatchLaterAuthors(siteID string) ([]service.WatchLaterAuthorDTO, error) {
 	if !b.watchLater.enabled {
 		return b.BackendAPI.ListWatchLaterAuthors(siteID)
 	}
@@ -82,7 +82,7 @@ func (b *screenshotBackend) ListWatchLaterAuthors(siteID string) ([]service.Watc
 	return out, nil
 }
 
-func (b *screenshotBackend) GetWatchLaterItem(key string) (service.WatchLaterItemDTO, bool, error) {
+func (b *fixtureBackend) GetWatchLaterItem(key string) (service.WatchLaterItemDTO, bool, error) {
 	if !b.watchLater.enabled {
 		return b.BackendAPI.GetWatchLaterItem(key)
 	}
@@ -94,7 +94,7 @@ func (b *screenshotBackend) GetWatchLaterItem(key string) (service.WatchLaterIte
 	return service.WatchLaterItemDTO{}, false, nil
 }
 
-func (b *screenshotBackend) WatchLaterMediaPath(key, relPath string) (string, error) {
+func (b *fixtureBackend) WatchLaterMediaPath(key, relPath string) (string, error) {
 	if b.watchLater.enabled && b.watchLater.coverPaths != nil {
 		if p, ok := b.watchLater.coverPaths[key+"::"+relPath]; ok && p != "" {
 			return p, nil
@@ -103,28 +103,28 @@ func (b *screenshotBackend) WatchLaterMediaPath(key, relPath string) (string, er
 	return b.BackendAPI.WatchLaterMediaPath(key, relPath)
 }
 
-func (b *screenshotBackend) WatchLaterStats() (service.WatchLaterStatsDTO, error) {
+func (b *fixtureBackend) WatchLaterStats() (service.WatchLaterStatsDTO, error) {
 	if !b.watchLater.enabled {
 		return b.BackendAPI.WatchLaterStats()
 	}
 	return b.watchLater.stats, nil
 }
 
-func (b *screenshotBackend) WatchLaterSyncStates() ([]service.WatchLaterSyncSiteState, error) {
+func (b *fixtureBackend) WatchLaterSyncStates() ([]service.WatchLaterSyncSiteState, error) {
 	if !b.watchLater.enabled {
 		return b.BackendAPI.WatchLaterSyncStates()
 	}
 	return append([]service.WatchLaterSyncSiteState(nil), b.watchLater.syncStates...), nil
 }
 
-func (b *screenshotBackend) WatchLaterVerifyStatus() service.WatchLaterVerifyStatusDTO {
+func (b *fixtureBackend) WatchLaterVerifyStatus() service.WatchLaterVerifyStatusDTO {
 	if !b.watchLater.enabled {
 		return b.BackendAPI.WatchLaterVerifyStatus()
 	}
 	return b.watchLater.verifyStatus
 }
 
-func (b *screenshotBackend) CountWatchLaterByAuthor(siteID, authorUID string) (service.WatchLaterAuthorCountDTO, error) {
+func (b *fixtureBackend) CountWatchLaterByAuthor(siteID, authorUID string) (service.WatchLaterAuthorCountDTO, error) {
 	if !b.watchLater.enabled {
 		return b.BackendAPI.CountWatchLaterByAuthor(siteID, authorUID)
 	}
@@ -134,14 +134,14 @@ func (b *screenshotBackend) CountWatchLaterByAuthor(siteID, authorUID string) (s
 	return service.WatchLaterAuthorCountDTO{Site: siteID, AuthorUID: authorUID}, nil
 }
 
-func (b *screenshotBackend) PromoteWatchLaterItems(_ context.Context, keys []string, _ service.WatchLaterPromoteOptions) (service.WatchLaterPromoteResult, error) {
+func (b *fixtureBackend) PromoteWatchLaterItems(_ context.Context, keys []string, _ service.WatchLaterPromoteOptions) (service.WatchLaterPromoteResult, error) {
 	if !b.watchLater.enabled {
 		return b.BackendAPI.PromoteWatchLaterItems(context.Background(), keys, service.WatchLaterPromoteOptions{})
 	}
 	return service.WatchLaterPromoteResult{Promoted: len(keys), TotalBytes: 215 << 20}, nil
 }
 
-func (b *screenshotBackend) ListWatchLaterTasks(ctx context.Context) (service.WatchLaterTasksSnapshot, error) {
+func (b *fixtureBackend) ListWatchLaterTasks(ctx context.Context) (service.WatchLaterTasksSnapshot, error) {
 	if !b.watchLater.enabled {
 		return b.BackendAPI.ListWatchLaterTasks(ctx)
 	}
@@ -152,7 +152,7 @@ func (b *screenshotBackend) ListWatchLaterTasks(ctx context.Context) (service.Wa
 	}, nil
 }
 
-func (b *screenshotBackend) GetWatchLaterTaskDetail(ctx context.Context, taskID string) (*download.Task, error) {
+func (b *fixtureBackend) GetWatchLaterTaskDetail(ctx context.Context, taskID string) (*download.Task, error) {
 	if !b.watchLater.enabled {
 		return b.BackendAPI.GetWatchLaterTaskDetail(ctx, taskID)
 	}

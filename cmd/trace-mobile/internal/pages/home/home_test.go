@@ -17,8 +17,6 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -415,19 +413,6 @@ func assertNoHorizontalOverflow(t *testing.T, tt *ui.Tester, width int) {
 	}
 }
 
-func saveOptionalShot(t *testing.T, tt *ui.Tester, name string) {
-	t.Helper()
-	dir := strings.TrimSpace(os.Getenv("TRACE_MOBILE_SHOTS_DIR"))
-	if dir == "" {
-		return
-	}
-	testutil.NoError(t, os.MkdirAll(dir, 0o755))
-	f, err := os.Create(filepath.Join(dir, name+".png"))
-	testutil.NoError(t, err)
-	defer f.Close()
-	testutil.NoError(t, png.Encode(f, tt.Image()))
-}
-
 func populatedHome(count int) (*Page, *homeTestHost) {
 	p := New()
 	for i := range count {
@@ -535,17 +520,14 @@ func TestHome5000ItemsPerformanceSharedSeenPositionAndResponsive(t *testing.T) {
 
 	// Verify responsive layout with zero overflow across 360x800, 412x915, 800x1280.
 	assertNoHorizontalOverflow(t, tt, 412)
-	saveOptionalShot(t, tt, "home-feed-412x915")
 
 	tt.SetSize(360, 800)
 	tt.Frame()
 	assertNoHorizontalOverflow(t, tt, 360)
-	saveOptionalShot(t, tt, "home-feed-360x800")
 
 	tt.SetSize(800, 1280)
 	tt.Frame()
 	assertNoHorizontalOverflow(t, tt, 800)
-	saveOptionalShot(t, tt, "home-feed-800x1280")
 
 	tt.SetSize(412, 915)
 	tt.Frame()
@@ -1161,7 +1143,7 @@ func TestHomeXReplyHintThreadPartOriginAndNestedQuoteDepthCap(t *testing.T) {
 			t.Fatalf("mobile home missing %q; texts=%v", want, tt.Texts())
 		}
 	}
-	saveOptionalShot(t, tt, "home-nested-412x1600")
+
 	if tt.HasText("第三层嵌套不应展示") {
 		t.Fatalf("mobile home rendered depth-3 nested origin; texts=%v", tt.Texts())
 	}

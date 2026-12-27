@@ -291,6 +291,13 @@ func clampCustomLinkRunes(s string, maxRunes int) string {
 	return string(runes[:maxRunes-1]) + "…"
 }
 
+// Lookup returns a detached subscription without scanning the update feed.
+func (m *Manager) Lookup(id string) (Subscription, bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.findByIDOrSubIDLocked(id)
+}
+
 // SetLinks atomically validates and replaces the custom external links of subID,
 // rolling back SQLite and in-memory state if disk persistence fails.
 func (m *Manager) SetLinks(subID string, links []CustomLink) (Subscription, error) {

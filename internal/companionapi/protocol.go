@@ -5,6 +5,7 @@ package companionapi
 
 import (
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -376,6 +377,8 @@ func SubscriptionPath(id string) string {
 	return PathSubscriptionsPrefix + url.PathEscape(id)
 }
 
+func SubscriptionLinksPath(id string) string { return SubscriptionPath(id) + "/links" }
+
 func SubscriptionTagsPath(id string) string {
 	return PathSubscriptionsPrefix + url.PathEscape(id) + "/tags"
 }
@@ -492,4 +495,6 @@ func ValidMobileLogEvents(events []MobileLogEvent) bool {
 	return true
 }
 
-func SubscriptionLinksPath(id string) string { return SubscriptionPath(id) + "/links" }
+func AccountBioPath(id, key string, version int) string {
+	return SubscriptionPath(id) + "/bio?account=" + url.QueryEscape(key) + "&version=" + strconv.Itoa(version)
+}

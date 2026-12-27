@@ -72,6 +72,7 @@ func ProfileTabOperation(tab string) string {
 
 // UserProfile holds an X user's normalized profile from UserByRestId or UserByScreenName.
 type UserProfile struct {
+	BioPresent        bool     `json:"-"`
 	RestID            string   `json:"restId"`
 	ScreenName        string   `json:"screenName"`
 	Name              string   `json:"name"`
@@ -991,7 +992,7 @@ type rawUserResult struct {
 		ImageURL string `json:"image_url"`
 	} `json:"avatar"`
 	ProfileBio *struct {
-		Description string           `json:"description"`
+		Description *string          `json:"description"`
 		URL         string           `json:"url"`
 		Entities    *rawUserEntities `json:"entities"`
 	} `json:"profile_bio"`
@@ -1003,7 +1004,7 @@ type rawUserResult struct {
 		IDStr                string           `json:"id_str"`
 		Name                 string           `json:"name"`
 		ScreenName           string           `json:"screen_name"`
-		Description          string           `json:"description"`
+		Description          *string          `json:"description"`
 		URL                  string           `json:"url"`
 		Entities             *rawUserEntities `json:"entities"`
 		ProfileImageURLHTTPS string           `json:"profile_image_url_https"`
@@ -1079,7 +1080,7 @@ func parseRawUserResult(raw json.RawMessage, allowLocalhost bool) (*AuthorSummar
 		avatarRaw = strings.TrimSpace(u.Avatar.ImageURL)
 	}
 	if u.ProfileBio != nil {
-		desc = strings.TrimSpace(u.ProfileBio.Description)
+		desc = site.BioText(u.ProfileBio.Description)
 	}
 	if u.Privacy != nil && u.Privacy.Protected {
 		protected = true
@@ -1093,8 +1094,8 @@ func parseRawUserResult(raw json.RawMessage, allowLocalhost bool) (*AuthorSummar
 		if screenName == "" {
 			screenName = strings.TrimSpace(u.Legacy.ScreenName)
 		}
-		if desc == "" {
-			desc = strings.TrimSpace(u.Legacy.Description)
+		if u.ProfileBio == nil || u.ProfileBio.Description == nil {
+			desc = site.BioText(u.Legacy.Description)
 		}
 		if avatarRaw == "" {
 			avatarRaw = strings.TrimSpace(u.Legacy.ProfileImageURLHTTPS)
@@ -1160,6 +1161,7 @@ func parseRawUserResult(raw json.RawMessage, allowLocalhost bool) (*AuthorSummar
 		ScreenName:        screenName,
 		Name:              firstNonEmpty(name, screenName),
 		Description:       desc,
+		BioPresent:        u.ProfileBio != nil && u.ProfileBio.Description != nil || u.Legacy != nil && u.Legacy.Description != nil,
 		WebsiteURL:        websiteURL,
 		WebsiteDisplayURL: websiteDisplayURL,
 		AvatarURL:         avatarURL,

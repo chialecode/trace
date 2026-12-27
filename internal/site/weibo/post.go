@@ -252,7 +252,7 @@ type rawWeiboUser struct {
 	AvatarHD        string          `json:"avatar_hd"`
 	AvatarLarge     string          `json:"avatar_large"`
 	ProfileImageURL string          `json:"profile_image_url"`
-	Description     string          `json:"description"`
+	Description     *string         `json:"description"`
 	Domain          string          `json:"domain"`
 	Verified        bool            `json:"verified"`
 	VerifiedType    json.RawMessage `json:"verified_type"`
@@ -294,7 +294,7 @@ func (u *rawWeiboUser) toAuthorSummary(allowLocalhost bool) AuthorSummary {
 		ScreenName:     strings.TrimSpace(u.ScreenName),
 		AvatarURL:      pickBestAvatarURL(u, allowLocalhost),
 		Domain:         strings.TrimSpace(u.Domain),
-		Description:    strings.TrimSpace(u.Description),
+		Description:    site.BioText(u.Description),
 		Verified:       u.Verified,
 		VerifiedType:   parseJSONInt(u.VerifiedType),
 		VerifiedReason: strings.TrimSpace(u.VerifiedReason),

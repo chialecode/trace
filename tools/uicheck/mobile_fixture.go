@@ -9,7 +9,7 @@ import (
 	"trace.invalid/trace/internal/ui"
 )
 
-// Settings › 移动端 screenshot fixtures: synthetic companion service states answered
+// Settings › 移动端 UI fixtures: synthetic companion service states answered
 // entirely from memory without opening any sockets.
 
 type mobileShotCompanion struct {

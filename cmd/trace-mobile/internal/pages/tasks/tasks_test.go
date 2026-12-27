@@ -8,13 +8,10 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
-	"image/png"
 	"math/big"
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -224,19 +221,6 @@ func assertNoForbiddenEntries(t *testing.T, tt *ui.Tester) {
 			}
 		}
 	}
-}
-
-func saveShotIfRequested(t *testing.T, tt *ui.Tester, name string) {
-	t.Helper()
-	dir := strings.TrimSpace(os.Getenv("TRACE_OPS_SHOTS_DIR"))
-	if dir == "" {
-		return
-	}
-	testutil.NoError(t, os.MkdirAll(dir, 0o755))
-	f, err := os.Create(filepath.Join(dir, name+".png"))
-	testutil.NoError(t, err)
-	defer f.Close()
-	testutil.NoError(t, png.Encode(f, tt.Image()))
 }
 
 func TestAllowedActionsStrictlyPerState(t *testing.T) {
@@ -566,7 +550,6 @@ func TestTasksAllSegmentsActionsReadOnlyAndErrors(t *testing.T) {
 	}
 	assertNoHorizontalOverflow(t, tt, 412)
 	assertNoForbiddenEntries(t, tt)
-	saveShotIfRequested(t, tt, "tasks-active-412x915")
 
 	// Expand cache queue recent items.
 	testutil.NoError(t, tt.Click("展开或收起缓存队列：q-run"))
@@ -698,7 +681,7 @@ func TestTasksAllSegmentsActionsReadOnlyAndErrors(t *testing.T) {
 		}
 	}
 	assertNoHorizontalOverflow(t, tt, 412)
-	saveShotIfRequested(t, tt, "tasks-download-detail-412x915")
+
 	host.Back()
 	settleAnim(tt)
 
@@ -724,7 +707,6 @@ func TestTasksAllSegmentsActionsReadOnlyAndErrors(t *testing.T) {
 	}
 	assertNoHorizontalOverflow(t, tt, 412)
 	assertNoForbiddenEntries(t, tt)
-	saveShotIfRequested(t, tt, "tasks-live-412x915")
 
 	// Stop active recording.
 	testutil.NoError(t, tt.Click("停止直播录制：科技评测B站"))
@@ -744,7 +726,6 @@ func TestTasksAllSegmentsActionsReadOnlyAndErrors(t *testing.T) {
 	}
 	assertNoHorizontalOverflow(t, tt, 412)
 	assertNoForbiddenEntries(t, tt)
-	saveShotIfRequested(t, tt, "tasks-pending-412x915")
 
 	// Verify removing a failed download in 待处理 requires inline confirmation first (P2 parity).
 	mu.Lock()
@@ -778,7 +759,6 @@ func TestTasksAllSegmentsActionsReadOnlyAndErrors(t *testing.T) {
 	}
 	assertNoHorizontalOverflow(t, tt, 412)
 	assertNoForbiddenEntries(t, tt)
-	saveShotIfRequested(t, tt, "tasks-history-412x915")
 
 	// 6. Responsive widths 360x800, 412x915, 800x1280 with zero overflow.
 	rTT := newMobileTester(viewFn, 360, 800)
@@ -792,12 +772,6 @@ func TestTasksAllSegmentsActionsReadOnlyAndErrors(t *testing.T) {
 			settleAnim(rTT)
 			assertNoHorizontalOverflow(t, rTT, sz[0])
 			assertNoForbiddenEntries(t, rTT)
-			if seg == segActive && sz[0] == 360 {
-				saveShotIfRequested(t, rTT, "tasks-active-360x800")
-			}
-			if seg == segActive && sz[0] == 800 {
-				saveShotIfRequested(t, rTT, "tasks-active-800x1280")
-			}
 		}
 	}
 
@@ -1154,7 +1128,6 @@ func TestTasksV2ConflictsResolutionPasteLinkAndLivePreview(t *testing.T) {
 	// 2. Content conflicts resolution: keep_both, keep_local, inline-confirmed use_remote.
 	pg.activeSeg = segPending
 	tt.Frame()
-	saveShotIfRequested(t, tt, "tasks-pending-conflicts-v2-412x915")
 
 	// 2a. keep_both
 	testutil.NoError(t, tt.Click("解决冲突保留两版：cf-both"))

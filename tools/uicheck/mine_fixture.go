@@ -11,9 +11,9 @@ import (
 	"trace.invalid/trace/internal/ui"
 )
 
-// 我的 screenshot fixtures: synthetic lists answered from memory.
+// 我的 UI fixtures: synthetic lists answered from memory.
 
-func (b *screenshotBackend) AccountSections(siteID string) []service.AccountSection {
+func (b *fixtureBackend) AccountSections(siteID string) []service.AccountSection {
 	if siteID == "douyin" && b.mineDouyinOut {
 		return []service.AccountSection{{Site: siteID, Kind: service.AccountLogin, Label: "未登录", Reason: "未登录"}}
 	}
@@ -46,7 +46,7 @@ func (b *screenshotBackend) AccountSections(siteID string) []service.AccountSect
 	}
 }
 
-func (b *screenshotBackend) AccountFolders(_ context.Context, siteID, kind string) ([]service.AccountFolder, error) {
+func (b *fixtureBackend) AccountFolders(_ context.Context, siteID, kind string) ([]service.AccountFolder, error) {
 	switch siteID + "/" + kind {
 	case "bilibili/following":
 		return []service.AccountFolder{{ID: "all", Title: "全部关注", IsDefault: true}, {ID: "-10", Title: "特别关注", Count: 3}, {ID: "7", Title: "游戏", Count: 12}}, nil
@@ -68,7 +68,7 @@ func mineShotVideo(i int, title string) service.AccountItem {
 		Duration: 300 + i*41, OpenURL: "https://www.bilibili.com/video/" + id, BrowserURL: "https://www.bilibili.com/video/" + id}
 }
 
-func (b *screenshotBackend) AccountPage(_ context.Context, siteID, kind, folder, cursor string) (service.AccountPage, error) {
+func (b *fixtureBackend) AccountPage(_ context.Context, siteID, kind, folder, cursor string) (service.AccountPage, error) {
 	if err := b.mineErr[siteID+"/"+kind]; err != nil {
 		return service.AccountPage{}, err
 	}
@@ -111,7 +111,7 @@ func (b *screenshotBackend) AccountPage(_ context.Context, siteID, kind, folder,
 			it := service.AccountItem{Kind: service.AccountItemUser, Site: siteID, ID: id, Title: n, Signature: "每周更新，合成签名第一行",
 				OpenURL: "https://space.bilibili.com/" + id, BrowserURL: "https://space.bilibili.com/" + id}
 			if siteID == "douyin" {
-				it.ID = fmt.Sprintf("MS4wLjABAAAA_uishots_follow_%04d", i)
+				it.ID = fmt.Sprintf("MS4wLjABAAAA_uicheck_follow_%04d", i)
 				it.UniqueID = fmt.Sprintf("synth_%d", i)
 				it.OpenURL = "https://www.douyin.com/user/" + it.ID
 				it.BrowserURL = it.OpenURL
@@ -308,14 +308,14 @@ func (b *screenshotBackend) AccountPage(_ context.Context, siteID, kind, folder,
 			card := service.DouyinWorkCardDTO{ID: id, Kind: k, Title: fmt.Sprintf("合成作品 %d：%s", i+1, mineShotTitles[i]), DurationSec: 15 + i*7,
 				CanonicalURL: "https://www.douyin.com/video/" + id, CacheKey: "douyin:video:" + id}
 			items = append(items, service.AccountItem{Kind: service.AccountItemWork, Site: "douyin", ID: id, Title: card.Title, Author: "技术频道_抖音号",
-				AuthorID: "MS4wLjABAAAA_uishots_author", OpenURL: card.CanonicalURL, CacheKey: card.CacheKey, Work: &card})
+				AuthorID: "MS4wLjABAAAA_uicheck_author", OpenURL: card.CanonicalURL, CacheKey: card.CacheKey, Work: &card})
 		}
 		return service.AccountPage{Items: items, HasMore: true, Cursor: "2|18"}, nil
 	}
 	return service.AccountPage{Items: []service.AccountItem{}}, nil
 }
 
-func mineShotScenes(app *ui.App, fb *screenshotBackend) []sceneSpec {
+func mineShotScenes(app *ui.App, fb *fixtureBackend) []sceneSpec {
 	open := func(siteID, kind string) func() {
 		return func() {
 			app.PlayerOverlay.Open, app.ImageViewer.Open = false, false

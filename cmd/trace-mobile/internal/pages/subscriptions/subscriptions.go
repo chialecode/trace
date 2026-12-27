@@ -90,7 +90,9 @@ type Page struct {
 	detailErr         string
 	detailTab         int
 	detailMenuOpen    bool
+	bio               *bioSheet
 	linkEditor        linkEditor
+	profile           profileEditor
 	tagsSheetOpen     bool
 	tagsDraft         []string
 	tagsShowAdvanced  bool
@@ -205,6 +207,8 @@ func (p *Page) OnDisconnected() {
 	p.detailErr = ""
 	p.detailMenuOpen = false
 	p.linkEditor = linkEditor{}
+	p.bio = nil
+	p.profile = profileEditor{}
 	p.tagsSheetOpen = false
 	p.tagsDraft = nil
 	p.tagsShowAdvanced = false
@@ -449,6 +453,8 @@ func (p *Page) clearDetailState() {
 	p.detailErr = ""
 	p.detailMenuOpen = false
 	p.linkEditor = linkEditor{}
+	p.bio = nil
+	p.profile = profileEditor{}
 	p.tagsSheetOpen = false
 	p.tagsDraft = nil
 	p.tagsShowAdvanced = false
@@ -585,6 +591,8 @@ func (p *Page) enterDetail(h pagekit.Host, subID string) {
 	p.detailTab = detailTabContent
 	p.detailMenuOpen = false
 	p.linkEditor = linkEditor{}
+	p.bio = nil
+	p.profile = profileEditor{}
 	p.detailSub = nil
 	p.detailErr = ""
 	p.detailFeed = nil

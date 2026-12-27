@@ -17,8 +17,6 @@
 
 <br>
 
-<img src="docs/assets/trace-home.png" width="900" alt="TRACE 主页信息流：按创作者与站点筛选哔哩哔哩、抖音、微博和 X 的本地离线内容">
-
 </div>
 
 <br>
@@ -58,8 +56,6 @@ $env:TRACE_CHANNEL='test'; $env:TRACE_DATA_DIR='tmp/dev-data'; $env:TRACE_CACHE_
 
 同一个创作者在不同平台的账号可以归进同一个订阅，一键从已有关注列表导入。你可以直接选 **完整存档**、**追更并保存**、**只看新动态** 或 **仅手动** 四套预设，也可以按内容类型微调每项自动缓存规则。
 
-<img src="docs/assets/trace-subscriptions.png" width="900" alt="TRACE 订阅页：集中管理跨平台创作者头像、最近更新时间、录制中状态与策略筛选">
-
 | | |
 | :-- | :-- |
 | **哔哩哔哩** | 扫码登录并自动续期；多 P 最高画质视频、动态原图与实况、弹幕、字幕与章节看点，支持并发录播与关注分组导入 |
@@ -70,8 +66,6 @@ $env:TRACE_CHANNEL='test'; $env:TRACE_DATA_DIR='tmp/dev-data'; $env:TRACE_CACHE_
 ### 原生播放与无损留存
 
 在本地媒体库里直接播放离线视频、翻看原图与实况照片。内置原生播放器支持 `0.5x`–`3.0x` 保音高倍速、长按右键或 `→` 临时 3 倍速，以及离线弹幕、字幕和章节跳转。
-
-<img src="docs/assets/trace-player.png" width="900" alt="TRACE 内置原生播放器：支持倍速、弹幕、字幕、音量与全屏控制">
 
 | | |
 | :-- | :-- |
@@ -84,15 +78,9 @@ $env:TRACE_CHANNEL='test'; $env:TRACE_DATA_DIR='tmp/dev-data'; $env:TRACE_CACHE_
 
 同时录制任意路数的哔哩哔哩与抖音直播，支持开播自动开录和手动开录。网络波动导致断流时自动续录并分段归档，异常明细直接展开在任务行内；点一下 **实时预览** 就能直接播放正在写入的本机画面，不向平台多开一路连接。
 
-<img src="docs/assets/trace-tasks-live.png" width="900" alt="TRACE 任务页直播视图：同时录制多场 B 站与抖音直播，行内展示异常明细并支持本机画面实时预览">
-
 ### 远程服务端与手机伴侣
 
 不想让电脑整天开机，或者想躺在沙发上翻看电脑里的离线库？按需搭配无头服务端与手机伴侣即可：
-
-<table>
-<tr>
-<td valign="top">
 
 **Linux 无人值守服务端（`trace-server`）**
 
@@ -103,13 +91,6 @@ $env:TRACE_CHANNEL='test'; $env:TRACE_DATA_DIR='tmp/dev-data'; $env:TRACE_CACHE_
 **Android 零落盘伴侣**
 
 与运行中的电脑在同一局域网或 VPN 下扫码配对，即可在手机上刷统一时间线、看原图、流式播片（含弹幕、字幕与章节）、调整订阅规则、控制任务与预览直播，还能通过系统“分享”让电脑端把链接加入缓存。手机不登录站点、不发站点请求，也不把媒体落盘到手机存储。详见 **[Android 伴侣端指南](docs/guides/android-companion.md)**。
-
-</td>
-<td width="280" align="center" valign="middle">
-<img src="docs/assets/trace-mobile.png" width="240" alt="TRACE Android 伴侣端主页信息流：支持五项站点筛选与订阅头像条，流式浏览电脑端离线内容">
-</td>
-</tr>
-</table>
 
 ```sh
 trace-server init --data /var/lib/trace/data --export /srv/trace/export --public-address <VPS>  # 生成连接码

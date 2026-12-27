@@ -331,6 +331,7 @@ type SettingsService interface {
 
 // SubscriptionService defines multi-account subscription CRUD and binding operations.
 type SubscriptionService interface {
+	AccountBio(subID, accountKey string, version int) (subscription.BioVersion, error)
 	ListSubscriptions() ([]subscription.Subscription, error)
 	UpsertSubscription(sub subscription.Subscription) (subscription.Subscription, error)
 	CreateSubscription(name, note string, accounts []subscription.AccountRef, rules subscription.SubRules) (subscription.Subscription, error)
@@ -341,6 +342,8 @@ type SubscriptionService interface {
 	MoveSubscriptionAccountToNew(site, uid, name, note string, rules subscription.SubRules) (subscription.Subscription, error)
 	AppendSubscriptionLink(subID string, link subscription.CustomLink) (subscription.Subscription, error)
 	ReplaceSubscriptionLinks(subID string, original, next []subscription.CustomLink) (subscription.Subscription, error)
+	RefreshSubscriptionLinks(id string) error
+	AddSubscriptionLink(id, raw string) error
 	SetSubscriptionLinks(subID string, links []subscription.CustomLink) (subscription.Subscription, error)
 	SetSubscriptionRules(subID string, rules subscription.SubRules) (subscription.Subscription, error)
 	// Atomic cache capability tags (DEC-070).

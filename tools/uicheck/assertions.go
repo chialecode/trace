@@ -1,13 +1,12 @@
 package main
 
 import (
-	"bytes"
 	"encoding/json"
 	"fmt"
-	"image"
-	"image/png"
+
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -20,27 +19,28 @@ import (
 )
 
 type SceneAssertion struct {
-	Scene                   string       `json:"scene"`
-	Width                   int          `json:"width"`
-	Height                  int          `json:"height"`
-	Screenshot              string       `json:"screenshot"`
-	LeftRect                mygoui.Rect  `json:"leftRect"`
-	CenterRect              mygoui.Rect  `json:"centerRect"`
-	PanelRect               *mygoui.Rect `json:"panelRect,omitempty"`
-	NoHorizontalOver        bool         `json:"noHorizontalOverflow"`
-	FixedSidebarsOnScr      bool         `json:"fixedSidebarsOnScroll"`
-	RequiredControlsVisible bool         `json:"requiredControlsVisible"`
-	ForbiddenControlsAbsent bool         `json:"forbiddenControlsAbsent"`
-	RequiredChecked         []string     `json:"requiredChecked,omitempty"`
-	MissingLabels           []string     `json:"missingLabels,omitempty"`
-	MissingTexts            []string     `json:"missingTexts,omitempty"`
-	ForbiddenChecked        []string     `json:"forbiddenChecked,omitempty"`
-	ForbiddenFound          []string     `json:"forbiddenFound,omitempty"`
-	ForbiddenTextsFound     []string     `json:"forbiddenTextsFound,omitempty"`
-	Passed                  bool         `json:"passed"`
+	Scene                   string                 `json:"scene"`
+	Width                   int                    `json:"width"`
+	Height                  int                    `json:"height"`
+	Controls                map[string]mygoui.Rect `json:"controls"`
+	LayoutIssues            []string               `json:"layoutIssues,omitempty"`
+	LeftRect                mygoui.Rect            `json:"leftRect"`
+	CenterRect              mygoui.Rect            `json:"centerRect"`
+	PanelRect               *mygoui.Rect           `json:"panelRect,omitempty"`
+	NoHorizontalOver        bool                   `json:"noHorizontalOverflow"`
+	FixedSidebarsOnScr      bool                   `json:"fixedSidebarsOnScroll"`
+	RequiredControlsVisible bool                   `json:"requiredControlsVisible"`
+	ForbiddenControlsAbsent bool                   `json:"forbiddenControlsAbsent"`
+	RequiredChecked         []string               `json:"requiredChecked,omitempty"`
+	MissingLabels           []string               `json:"missingLabels,omitempty"`
+	MissingTexts            []string               `json:"missingTexts,omitempty"`
+	ForbiddenChecked        []string               `json:"forbiddenChecked,omitempty"`
+	ForbiddenFound          []string               `json:"forbiddenFound,omitempty"`
+	ForbiddenTextsFound     []string               `json:"forbiddenTextsFound,omitempty"`
+	Passed                  bool                   `json:"passed"`
 }
 
-type UIShotsReport struct {
+type UICheckReport struct {
 	GeneratedAt                 string           `json:"generatedAt"`
 	HeadlessTester              bool             `json:"headlessTester"`
 	AudioMutedNullSink          bool             `json:"audioMutedNullSink"`
@@ -56,6 +56,20 @@ type UIShotsReport struct {
 	PlayerControlsBottomBarOK   bool             `json:"playerControlsBottomBarOK"`
 	Assertions                  []SceneAssertion `json:"assertions"`
 	Passed                      bool             `json:"passed"`
+}
+
+// checkRow compares sibling controls only. Nested labels and overlay panels
+// intentionally share their parents' bounds and must not be compared as peers.
+func (a *SceneAssertion) checkRow(maxGap float32, labels ...string) {
+	for i := 1; i < len(labels); i++ {
+		left, right := a.Controls[labels[i-1]], a.Controls[labels[i]]
+		gap := right.X - left.X - left.W
+		dy := right.Y + right.H/2 - left.Y - left.H/2
+		if left.W <= 0 || right.W <= 0 || gap < -0.5 || gap > maxGap || dy < -3 || dy > 3 {
+			a.Passed = false
+			a.LayoutIssues = append(a.LayoutIssues, fmt.Sprintf("%s / %s 间距 %.1f，中心偏差 %.1f", labels[i-1], labels[i], gap, dy))
+		}
+	}
 }
 
 // verifyFiveSegmentSiteFilter ensures all 5 site filter segments
@@ -306,15 +320,11 @@ func (st *sceneTester) clickAt1280(labels ...string) {
 	}
 }
 
-func evaluateScene(tt *mygoui.Tester, sc sceneSpec, width, height int, fileName string) (SceneAssertion, image.Image) {
-	return evaluateSceneWithCheck(tt, sc, width, height, fileName, true, nil)
+func evaluateScene(tt *mygoui.Tester, sc sceneSpec, width, height int) SceneAssertion {
+	return evaluateSceneCore(tt, sc, width, height, true, nil)
 }
 
-func evaluateSceneWithCheck(tt *mygoui.Tester, sc sceneSpec, width, height int, fileName string, captureImage bool, preScrollCheck func(tt *mygoui.Tester, a *SceneAssertion)) (SceneAssertion, image.Image) {
-	return evaluateSceneCore(tt, sc, width, height, fileName, captureImage, true, preScrollCheck)
-}
-
-func evaluateSceneCore(tt *mygoui.Tester, sc sceneSpec, width, height int, fileName string, captureImage, applyTitleBar bool, preScrollCheck func(tt *mygoui.Tester, a *SceneAssertion)) (SceneAssertion, image.Image) {
+func evaluateSceneCore(tt *mygoui.Tester, sc sceneSpec, width, height int, applyTitleBar bool, preScrollCheck func(tt *mygoui.Tester, a *SceneAssertion)) SceneAssertion {
 	if applyTitleBar && sc.TitleBar.Height > 0 {
 		tt.SetTitleBar(sc.TitleBar)
 	}
@@ -345,8 +355,12 @@ func evaluateSceneCore(tt *mygoui.Tester, sc sceneSpec, width, height int, fileN
 	if width < 1000 && len(sc.NarrowRequiredLabels) > 0 {
 		checkedLabels = append(checkedLabels, sc.NarrowRequiredLabels...)
 	}
+	controls := make(map[string]mygoui.Rect, len(checkedLabels))
 	for _, label := range checkedLabels {
 		r, ok := tt.Find(label)
+		if ok {
+			controls[label] = r
+		}
 		if !ok || r.W <= 0 || r.H <= 0 || r.X < -0.5 || r.Y < -0.5 || r.X+r.W > float32(width)+0.5 || r.Y+r.H > float32(height)+0.5 {
 			controlsVisible = false
 			missingLabels = append(missingLabels, fmt.Sprintf("%s(ok=%v,rect=%.1f,%.1f,%.1f,%.1f)", label, ok, r.X, r.Y, r.W, r.H))
@@ -385,15 +399,11 @@ func evaluateSceneCore(tt *mygoui.Tester, sc sceneSpec, width, height int, fileN
 		}
 	}
 
-	var img image.Image
-	if captureImage {
-		img = tt.Image()
-	}
 	assertion := SceneAssertion{
 		Scene:                   sc.Name,
 		Width:                   width,
 		Height:                  height,
-		Screenshot:              fileName,
+		Controls:                controls,
 		LeftRect:                leftRect,
 		CenterRect:              centerRect,
 		PanelRect:               panelPtr,
@@ -407,6 +417,10 @@ func evaluateSceneCore(tt *mygoui.Tester, sc sceneSpec, width, height int, fileN
 		ForbiddenFound:          forbiddenFound,
 		ForbiddenTextsFound:     forbiddenTextsFound,
 		Passed:                  noOverflow && controlsVisible && forbiddenAbsent,
+	}
+	if okL && okC && leftRect.X+leftRect.W > centerRect.X+0.5 {
+		assertion.LayoutIssues = append(assertion.LayoutIssues, "左栏与中栏重叠")
+		assertion.Passed = false
 	}
 	if preScrollCheck != nil {
 		preScrollCheck(tt, &assertion)
@@ -424,24 +438,24 @@ func evaluateSceneCore(tt *mygoui.Tester, sc sceneSpec, width, height int, fileN
 	}
 	assertion.FixedSidebarsOnScr = fixedSidebars
 	assertion.Passed = assertion.Passed && fixedSidebars
-	return assertion, img
+	return assertion
 }
 
-var shotWidths = [...]int{1280, 1000, 720}
+var viewportWidths = [...]int{1280, 1000, 720}
 
 const (
-	shotHeight        = 860
-	maxUIShotsWorkers = 8
+	viewportHeight    = 860
+	maxUICheckWorkers = 8
 )
 
-type shotWorker struct {
+type sceneWorker struct {
 	env    *fixtureEnv
 	app    *ui.App
 	st     *sceneTester
 	scenes []sceneSpec
 }
 
-func (w *shotWorker) close() {
+func (w *sceneWorker) close() {
 	if w == nil {
 		return
 	}
@@ -454,7 +468,7 @@ func (w *shotWorker) close() {
 }
 
 type sceneRunResult struct {
-	assertions            [len(shotWidths)]SceneAssertion
+	assertions            []SceneAssertion
 	allPassed             bool
 	siteFiltersFailed     bool
 	siteBadgesFailed      bool
@@ -468,16 +482,15 @@ type sceneRunResult struct {
 	playerBottomFailed    bool
 	playerBottomChecked   int
 	xBadgePlaces          []string
-	err                   error
 }
 
-func uishotsWorkerCount() int {
+func uicheckWorkerCount() int {
 	n := runtime.GOMAXPROCS(0)
 	if n < 1 {
 		return 1
 	}
-	if n > maxUIShotsWorkers {
-		return maxUIShotsWorkers
+	if n > maxUICheckWorkers {
+		return maxUICheckWorkers
 	}
 	return n
 }
@@ -490,24 +503,26 @@ func isHeavyScene(name string) bool {
 		name == "home-sub"
 }
 
-func (w *shotWorker) runScene(outDir string, sc sceneSpec, opts uiShotsOptions, pngEnc *png.Encoder, pngBuf *bytes.Buffer) sceneRunResult {
+func (w *sceneWorker) runScene(sc sceneSpec, widths []int) sceneRunResult {
 	res := sceneRunResult{allPassed: true}
-	capturePNG := opts.pngScenes == nil || opts.pngScenes[sc.Name]
-
 	if sc.SetupOnce {
 		resetWorkerAppState(w.env, w.app)
 		sc.Setup()
 	}
 
-	for wi, width := range shotWidths {
+	for _, width := range widths {
 		if !sc.SetupOnce {
 			resetWorkerAppState(w.env, w.app)
 			sc.Setup()
 		}
-		w.st.render(width, shotHeight, sc.TitleBar)
-		fileName := fmt.Sprintf("%s-%dx%d.png", sc.Name, width, shotHeight)
+		w.st.render(width, viewportHeight, sc.TitleBar)
 		preScroll := func(tt *mygoui.Tester, a *SceneAssertion) {
 			switch sc.Name {
+			case "subscription-detail", "subscription-content-empty":
+				a.checkRow(20, "添加自定义链接", "订阅管理菜单")
+				a.checkRow(50, "订阅标签：内容", "订阅标签：账号")
+			case "subscription-links-dialog":
+				a.checkRow(20, "编辑订阅链接 1", "删除订阅链接 1")
 			case "home":
 				if !verifyFiveSegmentSiteFilter(tt, "主页站点筛选：", width) {
 					res.fiveSegFailed = true
@@ -598,7 +613,7 @@ func (w *shotWorker) runScene(outDir string, sc sceneSpec, opts uiShotsOptions, 
 					res.xBadgePlaces = append(res.xBadgePlaces, "recent_parse")
 				}
 			case "login-x":
-				if !verifyLoginXRiskDisclosure(tt, width, shotHeight) {
+				if !verifyLoginXRiskDisclosure(tt, width, viewportHeight) {
 					res.loginXRiskFailed = true
 					a.Passed = false
 				} else {
@@ -638,7 +653,7 @@ func (w *shotWorker) runScene(outDir string, sc sceneSpec, opts uiShotsOptions, 
 			}
 		}
 
-		assertion, img := evaluateSceneCore(w.st.tt, sc, width, shotHeight, fileName, capturePNG, false, preScroll)
+		assertion := evaluateSceneCore(w.st.tt, sc, width, viewportHeight, false, preScroll)
 
 		if sc.Name == "home" || sc.Name == "library" {
 			if !assertion.RequiredControlsVisible {
@@ -656,28 +671,10 @@ func (w *shotWorker) runScene(outDir string, sc sceneSpec, opts uiShotsOptions, 
 			}
 		}
 
-		if capturePNG {
-			pngBuf.Reset()
-			if err := pngEnc.Encode(pngBuf, img); err != nil {
-				res.err = err
-				if sc.Teardown != nil {
-					sc.Teardown()
-				}
-				return res
-			}
-			if err := storage.WriteFileAtomic(filepath.Join(outDir, fileName), pngBuf.Bytes(), 0o644); err != nil {
-				res.err = err
-				if sc.Teardown != nil {
-					sc.Teardown()
-				}
-				return res
-			}
-		}
-
 		if !assertion.Passed {
 			res.allPassed = false
 		}
-		res.assertions[wi] = assertion
+		res.assertions = append(res.assertions, assertion)
 	}
 
 	if sc.Teardown != nil {
@@ -686,7 +683,7 @@ func (w *shotWorker) runScene(outDir string, sc sceneSpec, opts uiShotsOptions, 
 	return res
 }
 
-func runParallelWorkersAndWriteReport(outDir string, opts uiShotsOptions) error {
+func runParallelWorkersAndWriteReport(outDir string, opts uiCheckOptions) error {
 	// Ensure global theme/font initialization and immutable synthetic media blobs
 	// complete serially before launching worker goroutines.
 	ui.UseAccent("blue")
@@ -695,8 +692,18 @@ func runParallelWorkersAndWriteReport(outDir string, opts uiShotsOptions) error 
 		return err
 	}
 
-	workerCount := uishotsWorkerCount()
-	workers := make([]*shotWorker, workerCount)
+	widths := viewportWidths[:]
+	if opts.width != 0 {
+		if !slices.Contains(widths, opts.width) {
+			return fmt.Errorf("unsupported width %d", opts.width)
+		}
+		widths = []int{opts.width}
+	}
+	workerCount := uicheckWorkerCount()
+	if opts.scene != "" {
+		workerCount = 1
+	}
+	workers := make([]*sceneWorker, workerCount)
 	initErrs := make([]error, workerCount)
 	var initWG sync.WaitGroup
 	for i := 0; i < workerCount; i++ {
@@ -711,7 +718,7 @@ func runParallelWorkersAndWriteReport(outDir string, opts uiShotsOptions) error 
 			}
 			app := ui.NewApp(env.backend, player.NewNullAudioSink())
 			env.seedRecentAndLive(app)
-			workers[i] = &shotWorker{env: env, app: app}
+			workers[i] = &sceneWorker{env: env, app: app}
 		}()
 	}
 	initWG.Wait()
@@ -728,8 +735,15 @@ func runParallelWorkersAndWriteReport(outDir string, opts uiShotsOptions) error 
 
 	composeGuardPassed := verifyComposeGuard(workers[0].app)
 	for _, w := range workers {
-		w.st = newSceneTester(w.app, 1280, shotHeight)
+		w.st = newSceneTester(w.app, 1280, viewportHeight)
 		w.scenes = buildAllScenes(w.env, w.app, w.st.clickAt1280)
+		if opts.scene != "" {
+			idx := slices.IndexFunc(w.scenes, func(s sceneSpec) bool { return s.Name == opts.scene })
+			if idx < 0 {
+				return fmt.Errorf("unknown scene %q", opts.scene)
+			}
+			w.scenes = w.scenes[idx : idx+1]
+		}
 	}
 
 	sceneCount := len(workers[0].scenes)
@@ -757,15 +771,14 @@ func runParallelWorkersAndWriteReport(outDir string, opts uiShotsOptions) error 
 		runWG.Add(1)
 		go func() {
 			defer runWG.Done()
-			pngEnc := png.Encoder{CompressionLevel: png.BestSpeed}
-			var pngBuf bytes.Buffer
+
 			for {
 				pos := int(nextPos.Add(1) - 1)
 				if pos >= len(parallelIdx) {
 					return
 				}
 				idx := parallelIdx[pos]
-				results[idx] = w.runScene(outDir, w.scenes[idx], opts, &pngEnc, &pngBuf)
+				results[idx] = w.runScene(w.scenes[idx], widths)
 			}
 		}()
 	}
@@ -773,13 +786,12 @@ func runParallelWorkersAndWriteReport(outDir string, opts uiShotsOptions) error 
 
 	// Run process-global-state scenes (floating notification ZIndex & green accent)
 	// serially after all parallel workers have finished.
-	serialEnc := png.Encoder{CompressionLevel: png.BestSpeed}
-	var serialBuf bytes.Buffer
+
 	for _, idx := range serialIdx {
-		results[idx] = workers[0].runScene(outDir, workers[0].scenes[idx], opts, &serialEnc, &serialBuf)
+		results[idx] = workers[0].runScene(workers[0].scenes[idx], widths)
 	}
 
-	assertions := make([]SceneAssertion, 0, sceneCount*len(shotWidths))
+	assertions := make([]SceneAssertion, 0, sceneCount*len(widths))
 	allPassed := composeGuardPassed
 	siteFiltersOK := true
 	siteBadgesOK := true
@@ -796,10 +808,7 @@ func runParallelWorkersAndWriteReport(outDir string, opts uiShotsOptions) error 
 
 	for i := 0; i < sceneCount; i++ {
 		res := results[i]
-		if res.err != nil {
-			return res.err
-		}
-		assertions = append(assertions, res.assertions[:]...)
+		assertions = append(assertions, res.assertions...)
 		if !res.allPassed {
 			allPassed = false
 		}
@@ -835,21 +844,21 @@ func runParallelWorkersAndWriteReport(outDir string, opts uiShotsOptions) error 
 
 	xBadgesInSixPlaces := len(xBadgePlaces) == 6
 	for _, cnt := range xBadgePlaces {
-		if cnt != len(shotWidths) {
+		if cnt != len(widths) {
 			xBadgesInSixPlaces = false
 		}
 	}
-	fiveSegFilterOK = fiveSegFilterOK && fiveSegChecked == 3*len(shotWidths)
-	xAccountNoLiveOK = xAccountNoLiveOK && xAccountNoLiveChecked == 2*len(shotWidths)
-	loginXRiskOK = loginXRiskOK && loginXRiskChecked == len(shotWidths)
-	playerBottomOK = playerBottomOK && playerBottomChecked == 7*len(shotWidths)
+	fiveSegFilterOK = fiveSegFilterOK && fiveSegChecked == 3*len(widths)
+	xAccountNoLiveOK = xAccountNoLiveOK && xAccountNoLiveChecked == 2*len(widths)
+	loginXRiskOK = loginXRiskOK && loginXRiskChecked == len(widths)
+	playerBottomOK = playerBottomOK && playerBottomChecked == 7*len(widths)
 
-	if !siteFiltersOK || !siteBadgesOK || !subGridNoBadgeOK ||
-		!xBadgesInSixPlaces || !fiveSegFilterOK || !xAccountNoLiveOK || !loginXRiskOK || !playerBottomOK {
+	if opts.scene == "" && (!siteFiltersOK || !siteBadgesOK || !subGridNoBadgeOK ||
+		!xBadgesInSixPlaces || !fiveSegFilterOK || !xAccountNoLiveOK || !loginXRiskOK || !playerBottomOK) {
 		allPassed = false
 	}
 
-	report := UIShotsReport{
+	report := UICheckReport{
 		GeneratedAt:                 time.Now().UTC().Format(time.RFC3339),
 		HeadlessTester:              true,
 		AudioMutedNullSink:          true,
@@ -867,7 +876,12 @@ func runParallelWorkersAndWriteReport(outDir string, opts uiShotsOptions) error 
 		Passed:                      allPassed,
 	}
 
-	rawJSON, err := json.MarshalIndent(report, "", "  ")
+	// Single-scene results do not claim suite-wide coverage.
+	var output any = report
+	if opts.scene != "" {
+		output = map[string]any{"scene": opts.scene, "passed": allPassed, "assertions": assertions, "composeGuardPassed": composeGuardPassed}
+	}
+	rawJSON, err := json.MarshalIndent(output, "", "  ")
 	if err != nil {
 		return err
 	}
@@ -875,8 +889,13 @@ func runParallelWorkersAndWriteReport(outDir string, opts uiShotsOptions) error 
 		return err
 	}
 	if !allPassed {
-		return fmt.Errorf("one or more UI assertions failed")
+		for _, a := range assertions {
+			if !a.Passed {
+				return fmt.Errorf("%s at %ddp: missing %v %v, forbidden %v %v, layout %v (see assertions.json)", a.Scene, a.Width, a.MissingLabels, a.MissingTexts, a.ForbiddenFound, a.ForbiddenTextsFound, a.LayoutIssues)
+			}
+		}
+		return fmt.Errorf("cross-scene UI assertions failed (see assertions.json)")
 	}
-	fmt.Printf("uishots: generated %d screenshots in %s (all passed)\n", len(assertions), outDir)
+	fmt.Printf("uicheck: verified %d layouts in %s (all passed)\n", len(assertions), outDir)
 	return nil
 }

@@ -78,7 +78,7 @@ var allowedMyGoPackages = map[string]bool{
 	internalPref + "player": true,
 	// The Chinese catalogs of MyGo's own strings and of the installer.
 	internalPref + "locales":       true,
-	modulePrefix + "tools/uishots": true,
+	modulePrefix + "tools/uicheck": true,
 }
 
 // Legacy packages permitted to directly import internal/site/bilibili.
@@ -943,7 +943,7 @@ func validatePackageDeps(pkg string, imports []string, deps []string) error {
 }
 
 func validatePackageDepsWithTests(pkg string, imports []string, deps []string, testImports []string) error {
-	// 1. MyGo UI boundary (INV-05): only shell, ui, player, locales, tools/uishots, and cmd/trace-mobile/... may depend on MyGo.
+	// 1. MyGo UI boundary (INV-05): only shell, ui, player, locales, tools/uicheck, and cmd/trace-mobile/... may depend on MyGo.
 	for _, dep := range deps {
 		if strings.HasPrefix(dep, "github.com/egoist/mygo") && !isAllowedMyGoPackage(pkg) {
 			return fmt.Errorf("INV-05 violation: package %s depends on %s", pkg, dep)

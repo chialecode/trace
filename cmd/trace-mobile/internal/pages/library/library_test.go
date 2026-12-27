@@ -18,8 +18,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -430,19 +428,6 @@ func assertNoHorizontalOverflow(t *testing.T, tt *ui.Tester, width int) {
 	}
 }
 
-func saveOptionalShot(t *testing.T, tt *ui.Tester, name string) {
-	t.Helper()
-	dir := strings.TrimSpace(os.Getenv("TRACE_MOBILE_SHOTS_DIR"))
-	if dir == "" {
-		return
-	}
-	testutil.NoError(t, os.MkdirAll(dir, 0o755))
-	f, err := os.Create(filepath.Join(dir, name+".png"))
-	testutil.NoError(t, err)
-	defer f.Close()
-	testutil.NoError(t, png.Encode(f, tt.Image()))
-}
-
 func TestColumnsForWidthBreakpoints(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
@@ -543,17 +528,14 @@ func TestLibrary5000ItemsGridFilterSheetViewerAndReadOnlyDetail(t *testing.T) {
 
 	// Verify responsive layout (2-col on 360/412, 3-col on 800) with zero horizontal overflow.
 	assertNoHorizontalOverflow(t, tt, 412)
-	saveOptionalShot(t, tt, "library-grid-412x915")
 
 	tt.SetSize(360, 800)
 	tt.Frame()
 	assertNoHorizontalOverflow(t, tt, 360)
-	saveOptionalShot(t, tt, "library-grid-360x800")
 
 	tt.SetSize(800, 1280)
 	tt.Frame()
 	assertNoHorizontalOverflow(t, tt, 800)
-	saveOptionalShot(t, tt, "library-grid-800x1280")
 
 	tt.SetSize(412, 915)
 	tt.Frame()
@@ -592,7 +574,6 @@ func TestLibrary5000ItemsGridFilterSheetViewerAndReadOnlyDetail(t *testing.T) {
 		}
 	}
 	assertNoHorizontalOverflow(t, tt, 412)
-	saveOptionalShot(t, tt, "library-detail-412x915")
 
 	// Return to grid.
 	if err := tt.Click("返回媒体库"); err != nil {
@@ -607,7 +588,6 @@ func TestLibrary5000ItemsGridFilterSheetViewerAndReadOnlyDetail(t *testing.T) {
 	}
 	settleAnim(tt)
 	tt.Frame()
-	saveOptionalShot(t, tt, "library-filter-sheet-412x915")
 
 	if err := tt.Click("类型 视频"); err != nil {
 		t.Fatalf("select type video: %v", err)

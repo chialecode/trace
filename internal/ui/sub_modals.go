@@ -565,7 +565,7 @@ func (a *App) renderSubLinksOverlay(c *ui.Context, w, h float32) {
 		func() {
 			ui.Column(c).FillWidth().Gap(4).ClipX().Children(func() {
 				ui.Text(c, "自定义链接").FontSize(18).FontWeight(600).TextColor(ColorTextMain).SingleLine()
-				ui.Text(c, fmt.Sprintf("为「%s」保存聚合页或个人主页（如 link3.cc、linktr.ee，仅支持 http:// 或 https://）。", st.SubName)).
+				ui.Text(c, fmt.Sprintf("为「%s」添加个人主页或聚合页。电脑会每天同步 lit.link、Linktree、Link3 等 HTTPS 聚合页。", st.SubName)).
 					FontSize(13).LineHeight(LineHeightCompact).TextColor(ColorTextMuted).MaxLines(2)
 			})
 

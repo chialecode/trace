@@ -444,6 +444,13 @@ type SubscriptionDetailResponse struct {
 	Subscription SubscriptionDTO `json:"subscription"`
 }
 
+// SubscriptionLinkRequest either appends one URL or refreshes existing sources.
+type SubscriptionLinkRequest struct {
+	Label   string `json:"label,omitempty"`
+	URL     string `json:"url,omitempty"`
+	Refresh bool   `json:"refresh,omitempty"`
+}
+
 // AllAccountsResponse is GET /api/v1/subscriptions/accounts.
 type AllAccountsResponse struct {
 	Items []SubscriptionAccountDTO `json:"items"`
@@ -466,6 +473,9 @@ type SubscriptionDTO struct {
 	Tags                              []string                 `json:"tags,omitempty"`
 	TagLabels                         []string                 `json:"tagLabels,omitempty"`
 	HasAutoCacheWithoutScheduledCheck bool                     `json:"hasAutoCacheWithoutScheduledCheck,omitempty"`
+	Profiles                          []CustomLinkDTO          `json:"profiles,omitempty"`
+	HasProfileSource                  bool                     `json:"hasProfileSource,omitempty"`
+	ProfileStatus                     string                   `json:"profileStatus,omitempty"`
 	CanAddLink                        bool                     `json:"canAddLink,omitempty"`
 	Links                             []CustomLinkDTO          `json:"links,omitempty"`
 	Accounts                          []SubscriptionAccountDTO `json:"accounts,omitempty"`
@@ -476,6 +486,7 @@ type SubscriptionDTO struct {
 
 // SubscriptionAccountDTO describes one linked account with its cached live status.
 type SubscriptionAccountDTO struct {
+	CanViewBio    bool   `json:"canViewBio,omitempty"`
 	SubID         string `json:"subId"`
 	SubName       string `json:"subName"`
 	Site          string `json:"site"`
@@ -829,4 +840,12 @@ type MobileUpdateResponse struct {
 	MinProtocol    string   `json:"minProtocol,omitempty"`
 	TargetProtocol string   `json:"targetProtocol,omitempty"`
 	Notes          string   `json:"notes,omitempty"`
+}
+
+type AccountBioDTO struct {
+	Version    int    `json:"version"`
+	Latest     int    `json:"latest"`
+	ObservedAt string `json:"observedAt,omitempty"`
+	Text       string `json:"text,omitempty"`
+	Website    string `json:"website,omitempty"`
 }

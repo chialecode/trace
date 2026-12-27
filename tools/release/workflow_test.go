@@ -70,7 +70,7 @@ func workflowTriggers(t *testing.T, head string) map[string]string {
 // 40-char commit SHA with persist-credentials: false and no setup-go;
 // top-level permissions: {} and read-only permissions on every job (zero
 // write permissions); always runs docs check + vulnerability audit, runs heavy
-// Linux checks/uishots and Windows build/rehearsal on active weeks or manual
+// Linux checks/uicheck and Windows build/rehearsal on active weeks or manual
 // workflow_dispatch (Option A HEAD-changed gate, fail-open); signing secret
 // strictly once in build's release step; retains 7-day upload-artifact with
 // no download-artifact, gh release, or TRACE_RELEASE_PUBLISH.
@@ -149,7 +149,7 @@ func TestReleaseWorkflow(t *testing.T) {
 		"go run ./tools/deps -audit",
 		"go run ./tools/check -skip-test",
 		"go run ./tools/smoke -server",
-		"go run ./tools/uishots -out artifacts/uishots",
+		"go run ./tools/uicheck -out artifacts/uicheck",
 	} {
 		if !strings.Contains(checkJob, want) {
 			t.Errorf("check job missing required fragment %q", want)

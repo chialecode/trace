@@ -487,6 +487,8 @@ func (s *Server) routeAuthed(w http.ResponseWriter, r *http.Request, rel string,
 		s.handleSubscriptions(w, r)
 	case rel == "subscriptions/accounts" && r.Method == http.MethodGet:
 		s.handleSubscriptionsAccounts(w, r)
+	case strings.HasPrefix(rel, "subscriptions/") && strings.HasSuffix(rel, "/bio") && r.Method == http.MethodGet:
+		s.handleBio(w, r, strings.TrimSuffix(strings.TrimPrefix(rel, "subscriptions/"), "/bio"))
 	case strings.HasPrefix(rel, "subscriptions/") && strings.HasSuffix(rel, "/links") && r.Method == http.MethodPost:
 		id, err := url.PathUnescape(strings.TrimSuffix(strings.TrimPrefix(rel, "subscriptions/"), "/links"))
 		if err != nil || id == "" || strings.Contains(id, "/") {
@@ -1469,6 +1471,11 @@ func (s *Server) mapSubscriptions(ctx context.Context, subs []subscription.Subsc
 			subscription.HasTag(sub.Tags, subscription.TagCacheForward)
 		dto.HasAutoCacheWithoutScheduledCheck = hasAutoCache && !subscription.HasTag(sub.Tags, subscription.TagScheduledCheck)
 		dto.CanAddLink = true
+		dto.HasProfileSource = sub.HasProfileSource
+		dto.ProfileStatus = sub.ProfileStatus
+		for _, l := range sub.Profiles {
+			dto.Profiles = append(dto.Profiles, companionapi.CustomLinkDTO{Label: l.Label, URL: l.URL})
+		}
 		for _, l := range sub.Links {
 			dto.Links = append(dto.Links, companionapi.CustomLinkDTO{Label: l.DisplayLabel(), URL: l.URL})
 		}
@@ -1477,6 +1484,7 @@ func (s *Server) mapSubscriptions(ctx context.Context, subs []subscription.Subsc
 			acctKey := as + ":" + a.UID
 			liveSupported := as == string(site.Bilibili) || as == string(site.Douyin)
 			ad := companionapi.SubscriptionAccountDTO{
+				CanViewBio:    true,
 				SubID:         sub.ID,
 				SubName:       sub.Name,
 				Site:          as,
@@ -3247,9 +3255,17 @@ func (s *Server) handleSubscriptionLink(w http.ResponseWriter, r *http.Request, 
 	if !s.requireAnyLogin(w) {
 		return
 	}
-	var req companionapi.CustomLinkDTO
-	if json.Unmarshal(body, &req) != nil {
+	var req companionapi.SubscriptionLinkRequest
+	if json.Unmarshal(body, &req) != nil || req.Refresh == (strings.TrimSpace(req.URL) != "") {
 		writeError(w, http.StatusBadRequest, companionapi.CodeBadRequest, "链接格式不正确", nil)
+		return
+	}
+	if req.Refresh {
+		if err := s.backend.RefreshSubscriptionLinks(id); err != nil {
+			writeServiceError(w, err)
+			return
+		}
+		s.handleSubscriptionDetail(w, r, id)
 		return
 	}
 	link, err := subscription.NormalizeAndValidateCustomLink(subscription.CustomLink{Label: req.Label, URL: req.URL})
@@ -3270,4 +3286,30 @@ func (s *Server) handleSubscriptionLink(w http.ResponseWriter, r *http.Request, 
 	if r.Context().Err() == nil {
 		writeJSON(w, http.StatusOK, companionapi.SubscriptionDetailResponse{Subscription: mapped[0]})
 	}
+}
+
+func (s *Server) handleBio(w http.ResponseWriter, r *http.Request, id string) {
+	if !s.requireAnyLogin(w) {
+		return
+	}
+	q := r.URL.Query()
+	version, err := strconv.Atoi(q.Get("version"))
+	if err != nil || version < 0 || id == "" || strings.Contains(id, "/") {
+		writeError(w, http.StatusBadRequest, companionapi.CodeBadRequest, "简介版本或订阅编号无效", nil)
+		return
+	}
+	row, err := s.backend.AccountBio(id, q.Get("account"), version)
+	if errors.Is(err, subscription.ErrBioVersion) {
+		writeError(w, http.StatusNotFound, companionapi.CodeNotFound, err.Error(), nil)
+		return
+	}
+	if errors.Is(err, subscription.ErrBioAccount) {
+		writeError(w, http.StatusNotFound, companionapi.CodeNotFound, "未找到该订阅账号", nil)
+		return
+	}
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, companionapi.AccountBioDTO{Version: row.Version, Latest: row.Latest, ObservedAt: row.ObservedAt, Text: row.Text, Website: row.Website})
 }

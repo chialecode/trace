@@ -376,6 +376,15 @@ CREATE TABLE IF NOT EXISTS site_scheduler_state (
 	last_stop_at TEXT NOT NULL DEFAULT '',
 	token_timestamps_json TEXT NOT NULL DEFAULT '[]'
 );
+CREATE TABLE IF NOT EXISTS account_bio (
+ site TEXT NOT NULL,
+ uid TEXT NOT NULL,
+ version INTEGER NOT NULL,
+ observed_at TEXT NOT NULL,
+ body TEXT NOT NULL,
+ website TEXT NOT NULL,
+ PRIMARY KEY(site,uid,version)
+);
 CREATE TABLE IF NOT EXISTS account_works (
 	site TEXT NOT NULL,
 	uid TEXT NOT NULL,

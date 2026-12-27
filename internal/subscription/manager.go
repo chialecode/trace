@@ -66,7 +66,11 @@ type Subscription struct {
 	Avatar    AvatarRef    `json:"avatar"`
 	CreatedAt string       `json:"createdAt"`
 	Accounts  []AccountRef `json:"accounts"`
-	Links     []CustomLink `json:"links,omitempty"`
+	// Derived desktop view only. Never part of an edit, export or import.
+	Profiles         []CustomLink `json:"-"`
+	HasProfileSource bool         `json:"-"`
+	ProfileStatus    string       `json:"-"`
+	Links            []CustomLink `json:"links,omitempty"`
 	// Tags holds the atomic cache capability tags enabled on this subscription (DEC-070);
 	// empty ([]string{}) for new subscriptions by default.
 	Tags  []string `json:"tags"`

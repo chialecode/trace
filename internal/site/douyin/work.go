@@ -148,7 +148,7 @@ type rawDouyinAuthor struct {
 	ShortID        string           `json:"short_id"`
 	UniqueID       string           `json:"unique_id"`
 	Nickname       string           `json:"nickname"`
-	Signature      string           `json:"signature"`
+	Signature      *string          `json:"signature"`
 	AvatarLarger   *rawURLContainer `json:"avatar_larger"`
 	AvatarMedium   *rawURLContainer `json:"avatar_medium"`
 	AvatarThumb    *rawURLContainer `json:"avatar_thumb"`
@@ -1798,7 +1798,7 @@ func toAuthorSummary(a *rawDouyinAuthor, allowLocalhost bool) AuthorSummary {
 		UniqueID:  uniqueID,
 		ShortID:   shortID,
 		Nickname:  strings.TrimSpace(a.Nickname),
-		Signature: strings.TrimSpace(a.Signature),
+		Signature: site.BioText(a.Signature),
 		AvatarURL: pickAuthorAvatar(a, allowLocalhost),
 		RoomID:    a.roomIDString(),
 		WebRID:    a.embeddedWebRID(),

@@ -12,7 +12,7 @@ import (
 )
 
 // Desktop abstracts OS shell actions (opening URLs, folders, or revealing files).
-// Automated tests, prototypes, uishots, and smoke runs use MockDesktop or TRACE_QUIET
+// Automated tests, prototypes, uicheck, and smoke runs use MockDesktop or TRACE_QUIET
 // so no external browser or Explorer window is ever launched.
 type Desktop interface {
 	OpenExternalURL(rawURL string) error

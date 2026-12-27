@@ -72,8 +72,8 @@
 | `go run ./tools/check -skip-test` | 仅运行全部静态门禁与跨平台构建（供 CI 与单趟 `-race` 拆分复用）。 |
 | `go run ./tools/check -ci-scope` | CI 变更范围分类器：按 `GITHUB_EVENT_NAME` / `BASE_SHA` / `BEFORE_SHA` 判定 `docs_only=true\|false` 并写入 `GITHUB_OUTPUT`。 |
 | `go run ./tools/checkdocs` | 工作区与 Git Index 双快照校验 Markdown 相对链接/锚点、本机绝对路径、四站点凭据/签名 URL、参考索引词、动态同级仓库名防泄漏及文档新鲜度。 |
-| `go run ./tools/uishots -out artifacts/uishots` | 无头渲染全部 150 场景 × 3 宽度（450 张 PNG）并校验布局/无障碍断言（输出 `assertions.json`）。 |
-| `go run ./tools/uishots -readme-out docs/assets` | 按最高 PNG 压缩导出 4 张精选桌面端 README 合成截图至 `docs/assets/`（`trace-mobile.png` 由 `cmd/trace-mobile` 合成测试单独导出）。 |
+| `go run ./tools/uicheck -out artifacts/uicheck` | 全部界面场景与三档宽度的控件矩形、布局和交互检查，输出 `assertions.json`。 |
+| `go run ./tools/uicheck -scene home -width 720` | 只检查主页窄窗，可指定 720、1000 或 1280。 |
 | `go run ./tools/package [-install \| -install-only]` | 构建正式版 Windows 安装包。`-install` 自动导入旧版数据并安装，`-install-only` 安装已构建的包。`TRACE_AUTO_INSTALL=0` 可跳过本机安装。 |
 | `go run ./tools/package -mobile` | 构建 Android 正式包名 APK，默认同步到电脑端。`-stage=false` 仅打包。 |
 | `go run ./tools/package -server` | 交叉编译 `linux/amd64` 与 `linux/arm64` 的 `trace-server` 发布归档（输出至 `dist/trace-server/`）。 |
@@ -82,3 +82,30 @@
 | `go run ./tools/deps [-audit \| -check-notices]` | 依赖最新稳定版本盘点（无发布冷却期限制）；`-audit` 调用固定版本 `govulncheck` 检查被调用路径漏洞；`-check-notices` 校验宽松许可白名单与 `THIRD-PARTY-NOTICES.txt` 覆盖。 |
 | `go run ./tools/companiondev` | 在临时目录启动合成媒体库的桌面伴侣服务，方便 Android 端快速联调。 |
 | `go run ./tools/icons` | 按 `internal/brandicon` 重新生成 `assets/icon.png` 与 `assets/icon-test.png`。 |
+
+<a id="mygo-automation"></a>
+### MyGo Automation
+
+用项目锁定版本的 `go tool mygo-automation skills` 查阅操作指南。在 PowerShell 中为每次调试创建独立的本地测试目录与套接字。`e2e` 构建自动选择 `test` 身份。以下命令使用隐藏窗口和独立的退出控制目录。
+
+```powershell
+$traceDebug = Join-Path $env:TEMP ("trace-ui-" + [guid]::NewGuid().ToString('N').Substring(0,8))
+$env:TRACE_DATA_DIR = "$traceDebug/data"
+$env:TRACE_CACHE_DIR = "$traceDebug/cache"
+$env:TRACE_QUIET = 'hidden'
+$env:TRACE_SMOKE_DIR = "$traceDebug/control"
+$env:MYGO_AUTOMATION = "$traceDebug/ui.sock"
+go build -tags e2e -o "$traceDebug/trace-test.exe" .
+$traceDebug
+& "$traceDebug/trace-test.exe"
+```
+
+在另一个终端将 `$traceDebug` 设为上面输出的路径。每次从 `snapshot` 中读取本次会话的控件引用，按需执行 `click`、`press` 或 `fill`。操作后用 `wait` 等待预期元素，重新读取控件树验证结果。隐藏状态下若窗口不重绘，用对应 `ui.Tester` 用例复验状态转换。
+
+```powershell
+$traceSession = Split-Path $traceDebug -Leaf
+go tool mygo-automation open --session $traceSession --socket "$traceDebug/ui.sock"
+go tool mygo-automation snapshot -i --session $traceSession
+go tool mygo-automation close --session $traceSession
+Set-Content -LiteralPath "$traceDebug/control/command.txt" -Value quit -Encoding ascii
+```

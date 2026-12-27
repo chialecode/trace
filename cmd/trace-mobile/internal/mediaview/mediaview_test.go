@@ -15,8 +15,6 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -322,19 +320,6 @@ func assertNoHorizontalOverflow(t *testing.T, tt *ui.Tester, width int) {
 			t.Fatalf("horizontal overflow at width=%d on %q (%s): rect=%+v", width, info.Name, info.Value, info.Bounds)
 		}
 	}
-}
-
-func saveOptionalShot(t *testing.T, tt *ui.Tester, name string) {
-	t.Helper()
-	dir := strings.TrimSpace(os.Getenv("TRACE_MOBILE_SHOTS_DIR"))
-	if dir == "" {
-		return
-	}
-	testutil.NoError(t, os.MkdirAll(dir, 0o755))
-	f, err := os.Create(filepath.Join(dir, name+".png"))
-	testutil.NoError(t, err)
-	defer f.Close()
-	testutil.NoError(t, png.Encode(f, tt.Image()))
 }
 
 func TestFormatHelpersAndSafeLinks(t *testing.T) {
@@ -681,7 +666,6 @@ func TestImageViewerWeiboNoWatermarkOriginalAndLivePhoto(t *testing.T) {
 		t.Fatalf("missing expected viewer controls; texts=%v", tt.Texts())
 	}
 	assertNoHorizontalOverflow(t, tt, 412)
-	saveOptionalShot(t, tt, "mediaview-image-weibo-412x915")
 
 	// Toggle Weibo 无水印.
 	testutil.NoError(t, tt.Click("切换无水印"))
@@ -785,7 +769,6 @@ func TestVideoPlayerTwoLayerCodecCheckMultiPAndSequentialLive(t *testing.T) {
 		t.Fatalf("expected explicit AV1 unsupported message, got texts=%v", ttAV1.Texts())
 	}
 	assertNoHorizontalOverflow(t, ttAV1, 412)
-	saveOptionalShot(t, ttAV1, "mediaview-video-unsupported-av1-412x915")
 
 	// 2. Layer-2 runtime fallback: Android MediaPlayer silent video drop (Ready=true, Width=0, Height=0).
 	codeccheck.SetProbeForTest(nil) // simulate unknown pre-check
@@ -855,7 +838,6 @@ func TestVideoPlayerTwoLayerCodecCheckMultiPAndSequentialLive(t *testing.T) {
 	handles[0].emit(videoplayer.State{Ready: true, Playing: true, Width: 1920, Height: 1080, Duration: 600 * time.Second, Position: 120 * time.Second})
 	ttLive.Frame()
 	assertNoHorizontalOverflow(t, ttLive, 412)
-	saveOptionalShot(t, ttLive, "mediaview-video-player-412x915")
 
 	// Toggle landscape fullscreen.
 	testutil.NoError(t, ttLive.Click("横屏全屏"))
@@ -1018,7 +1000,6 @@ func TestVideoPlayerDanmakuSubtitlesChaptersAndLivePreview(t *testing.T) {
 	if !tt.HasText("欢迎收看第一章节") {
 		t.Fatalf("expected rendered subtitle caption in player view, texts=%v", tt.Texts())
 	}
-	saveOptionalShot(t, tt, "mediaview-video-danmaku-sub-chapters-412x915")
 
 	for _, sz := range [][2]int{{360, 800}, {412, 915}, {800, 1280}} {
 		tt.SetSize(sz[0], sz[1])
@@ -1454,7 +1435,7 @@ func TestVideoPlayerImmersiveControlsToggleAutoHideAndSystemBars(t *testing.T) {
 		t.Fatal("controls must be visible when playback starts")
 	}
 	assertNoHorizontalOverflow(t, tt, 412)
-	saveOptionalShot(t, tt, "mediaview-video-immersive-controls-412x915")
+
 	tt.Advance(playerControlsAutoHideDelay - 100*time.Millisecond)
 	if !controlsShown() {
 		t.Fatal("controls must still be visible before the auto-hide delay")
@@ -1466,7 +1447,6 @@ func TestVideoPlayerImmersiveControlsToggleAutoHideAndSystemBars(t *testing.T) {
 	if _, ok := tt.Find("暂停"); ok {
 		t.Fatal("play/pause button must be hidden with the controls")
 	}
-	saveOptionalShot(t, tt, "mediaview-video-immersive-hidden-412x915")
 
 	// Tap the video: controls come back, then auto-hide again after 3 s.
 	tapVideo()
@@ -1529,7 +1509,6 @@ func TestVideoPlayerImmersiveControlsToggleAutoHideAndSystemBars(t *testing.T) {
 		t.Fatal("controls must be visible right after the sheet closes")
 	}
 	assertNoHorizontalOverflow(t, tt, 915)
-	saveOptionalShot(t, tt, "mediaview-video-immersive-landscape-915x412")
 
 	// Closing restores the system bars exactly once.
 	vp.Close()

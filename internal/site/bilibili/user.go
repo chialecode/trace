@@ -21,6 +21,7 @@ var reSpaceRenderData = regexp.MustCompile(`<script\s+id=["']__RENDER_DATA__["']
 
 // UserSpace holds creator profile metadata fetched from /x/web-interface/card.
 type UserSpace struct {
+	BioPresent   bool   `json:"-"`
 	Mid          int64  `json:"mid"`
 	Name         string `json:"name"`
 	Sign         string `json:"sign"`
@@ -65,7 +66,7 @@ func (c *Client) UserCard(ctx context.Context, mid int64) (UserSpace, error) {
 		Card struct {
 			Mid       json.Number `json:"mid"`
 			Name      string      `json:"name"`
-			Sign      string      `json:"sign"`
+			Sign      *string     `json:"sign"`
 			Face      string      `json:"face"`
 			Fans      int         `json:"fans"`
 			Friend    int         `json:"friend"`
@@ -115,7 +116,8 @@ func (c *Client) UserCard(ctx context.Context, mid int64) (UserSpace, error) {
 	return UserSpace{
 		Mid:          parsedMid,
 		Name:         raw.Card.Name,
-		Sign:         raw.Card.Sign,
+		Sign:         site.BioText(raw.Card.Sign),
+		BioPresent:   raw.Card.Sign != nil && raw.Card.Mid != "",
 		Face:         NormalizeImageURL(raw.Card.Face),
 		TopPhoto:     NormalizeImageURL(topPhoto),
 		Level:        raw.Card.LevelInfo.CurrentLevel,

@@ -176,7 +176,6 @@ func (b *Backend) startDueFullCacheSweeps(ctx context.Context, now time.Time) []
 			list = "videos"
 		case site.Douyin:
 			list = "works"
-			b.refreshDouyinWorksTotal(ctx, c.acc.UID, now)
 		case site.Weibo:
 			list = "posts"
 		case site.X:
@@ -243,22 +242,4 @@ func subscriptionHasBilibiliDynamicAutoCache(s subscription.Subscription) bool {
 		}
 	}
 	return false
-}
-
-// refreshDouyinWorksTotal reads a Douyin account's works total for its sweep
-// (the works list does not report one). It is an automatic request: it is
-// skipped while the site is backing off or out of its hourly allowance.
-func (b *Backend) refreshDouyinWorksTotal(ctx context.Context, secUID string, now time.Time) {
-	if b.douyin == nil || b.queue == nil {
-		return
-	}
-	if blocked, _ := b.queue.siteBackoffOrQuotaEnd(site.Douyin, now); blocked {
-		return
-	}
-	prof, err := b.douyin.GetUserProfile(site.WithAutomaticRequests(ctx, "full_cache"), secUID)
-	if err != nil {
-		b.logError("FullCacheSweep.Profile", err)
-		return
-	}
-	b.recordAccountWorks(site.Douyin, firstNonEmpty(prof.SecUID, secUID), prof.AwemeCount)
 }

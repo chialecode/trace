@@ -24,7 +24,7 @@ type MediaDecoder interface {
 	Close() error
 }
 
-// SynthDecoder is a deterministic in-memory MediaDecoder for unit tests, uishots, and fallback.
+// SynthDecoder is a deterministic in-memory MediaDecoder for unit tests, uicheck, and fallback.
 type SynthDecoder struct {
 	mu          sync.Mutex
 	hasVideo    bool

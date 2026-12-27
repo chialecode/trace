@@ -192,7 +192,9 @@ func (b *Backend) ApplySubscriptionImport(path string, choices subscription.Impo
 	if err != nil {
 		return subscription.ImportPreview{}, err
 	}
+	b.linkMu.Lock()
 	res, err := b.subs.ApplyImport(snap, choices)
+	b.linkMu.Unlock()
 	if err != nil {
 		return res, err
 	}

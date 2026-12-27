@@ -8,13 +8,10 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
-	"image/png"
 	"math/big"
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -124,20 +121,6 @@ func assertNoHorizontalOverflow(t *testing.T, tt *ui.Tester, width int) {
 	}
 }
 
-func writeTestShot(t *testing.T, tt *ui.Tester, name string) {
-	t.Helper()
-	if os.Getenv("TRACE_MOBILE_UISHOTS") != "1" {
-		return
-	}
-	// Write under repo-root/artifacts/mobile-uishots/ (gitignored).
-	dir := filepath.Join("..", "..", "..", "..", "artifacts", "mobile-uishots")
-	testutil.NoError(t, os.MkdirAll(dir, 0o755))
-	f, err := os.Create(filepath.Join(dir, name+".png"))
-	testutil.NoError(t, err)
-	defer f.Close()
-	testutil.NoError(t, png.Encode(f, tt.Image()))
-}
-
 type testUpdateQueue struct {
 	mu     sync.Mutex
 	fns    []func()
@@ -231,7 +214,6 @@ func TestPairingGuideManualIdentityConfirmAndIMEGuard(t *testing.T) {
 	if logo, ok := tt.Find("TRACE 标志"); !ok || logo.W != 74 || logo.H != 74 {
 		t.Fatalf("missing pairing logo: %+v", logo)
 	}
-	writeTestShot(t, tt, "pairing-guide-412x915")
 
 	// Open manual input form.
 	testutil.NoError(t, tt.Click("手动输入"))
@@ -254,7 +236,6 @@ func TestPairingGuideManualIdentityConfirmAndIMEGuard(t *testing.T) {
 	a.pair.manualAddr = addr
 	a.pair.manualCode = "3F7K-9Q2M"
 	tt.Frame()
-	writeTestShot(t, tt, "pairing-manual-412x915")
 
 	// Click 下一步 -> probes identity WITHOUT sending POST /api/v1/pair.
 	testutil.NoError(t, tt.Click("下一步核对身份码"))
@@ -268,7 +249,6 @@ func TestPairingGuideManualIdentityConfirmAndIMEGuard(t *testing.T) {
 	if !tt.HasText(wantIDCode) {
 		t.Fatalf("expected identity code %q on screen", wantIDCode)
 	}
-	writeTestShot(t, tt, "pairing-identity-confirm-412x915")
 
 	// Abort on mismatch ("不一致，取消") -> zero /pair hits.
 	testutil.NoError(t, tt.Click("不一致，取消配对"))
@@ -452,9 +432,6 @@ func TestConnectionGateAllReasonsAndResponsiveSizes(t *testing.T) {
 				}
 			}
 			assertNoHorizontalOverflow(t, tt, sz[0])
-			if sz[0] == 412 && (tc.name == "tcp_refused" || tc.name == "protocol_mismatch_409") {
-				writeTestShot(t, tt, "conn-"+tc.name+"-412x915")
-			}
 		}
 	}
 }
@@ -593,7 +570,6 @@ func TestConnectedTabsComputerPageAndUnpair(t *testing.T) {
 			t.Fatalf("%dx%d: expected 主页 placeholder", sz[0], sz[1])
 		}
 		assertNoHorizontalOverflow(t, tt, sz[0])
-		writeTestShot(t, tt, "tab-home-"+itoa(sz[0])+"x"+itoa(sz[1]))
 
 		// Switch to 我的电脑 tab
 		a.activeTab = int(pagekit.TabComputer)
@@ -604,7 +580,7 @@ func TestConnectedTabsComputerPageAndUnpair(t *testing.T) {
 			}
 		}
 		assertNoHorizontalOverflow(t, tt, sz[0])
-		writeTestShot(t, tt, "tab-computer-"+itoa(sz[0])+"x"+itoa(sz[1]))
+
 	}
 
 	// A short viewport forces scrolling even without optional update rows.
@@ -687,20 +663,6 @@ func TestForegroundBackgroundAndNetworkLifecycle(t *testing.T) {
 		t.Fatalf("expected KindPhoneOffline, got %+v", a.lastErr)
 	}
 	a.SetForeground(false)
-}
-
-func itoa(n int) string {
-	if n == 0 {
-		return "0"
-	}
-	var b [12]byte
-	i := len(b)
-	for n > 0 {
-		i--
-		b[i] = byte('0' + n%10)
-		n /= 10
-	}
-	return string(b[i:])
 }
 
 func makeSelfSignedTLSServerWith(t *testing.T, cache *cachedCert, handler http.HandlerFunc) (*httptest.Server, string, string) {

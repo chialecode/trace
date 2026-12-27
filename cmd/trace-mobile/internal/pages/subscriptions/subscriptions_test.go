@@ -16,8 +16,6 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -272,19 +270,6 @@ func assertNoForbiddenEntries(t *testing.T, tt *ui.Tester) {
 	}
 }
 
-func saveShotIfRequested(t *testing.T, tt *ui.Tester, name string) {
-	t.Helper()
-	dir := strings.TrimSpace(os.Getenv("TRACE_OPS_SHOTS_DIR"))
-	if dir == "" {
-		return
-	}
-	testutil.NoError(t, os.MkdirAll(dir, 0o755))
-	f, err := os.Create(filepath.Join(dir, name+".png"))
-	testutil.NoError(t, err)
-	defer f.Close()
-	testutil.NoError(t, png.Encode(f, tt.Image()))
-}
-
 func sampleSubscriptionsFixture() ([]companionapi.SubscriptionDTO, []companionapi.CheckPlanRowDTO, []companionapi.FeedItem) {
 	subs := []companionapi.SubscriptionDTO{
 		{
@@ -296,6 +281,7 @@ func sampleSubscriptionsFixture() ([]companionapi.SubscriptionDTO, []companionap
 			Tags:        []string{"scheduled_check", "cache_video", "cache_draw", "auto_record"},
 			TagLabels:   []string{"定时检查", "自动缓存视频", "自动缓存图文", "开播录制"},
 			CanAddLink:  true,
+			Profiles:    []companionapi.CustomLinkDTO{{Label: "Instagram", URL: "https://instagram.com/sample"}, {Label: "Facebook", URL: "https://facebook.com/sample"}, {Label: "YouTube", URL: "https://youtube.com/@sample"}},
 			Links: []companionapi.CustomLinkDTO{
 				{Label: "个人主页", URL: "https://example.com/creator"},
 			},
@@ -554,7 +540,6 @@ func TestSubscriptionsAllSegmentsDetailControlsAndErrors(t *testing.T) {
 	}
 	assertNoHorizontalOverflow(t, tt, 412)
 	assertNoForbiddenEntries(t, tt)
-	saveShotIfRequested(t, tt, "subs-grid-412x915")
 
 	// 2. 全部账号 segment: fixed site order B站 -> 抖音 -> 微博 -> X & works/cached counts.
 	pg.activeSeg = segAllAccounts
@@ -574,7 +559,7 @@ func TestSubscriptionsAllSegmentsDetailControlsAndErrors(t *testing.T) {
 	}
 	assertNoHorizontalOverflow(t, tt, 412)
 	assertNoForbiddenEntries(t, tt)
-	saveShotIfRequested(t, tt, "subs-accounts-412x915")
+
 	testutil.NoError(t, tt.Click("筛选站点：微博"))
 	tt.Frame()
 	if !tt.HasText("1 个账号") || !tt.HasText("微博（1）") || tt.HasText("B 站（2）") {
@@ -600,7 +585,6 @@ func TestSubscriptionsAllSegmentsDetailControlsAndErrors(t *testing.T) {
 		}
 	}
 	assertNoHorizontalOverflow(t, tt, 412)
-	saveShotIfRequested(t, tt, "subs-plan-412x915")
 
 	// Click "检查全部" -> starts check + shows live progress banner with "取消".
 	testutil.NoError(t, tt.Click("检查全部订阅"))
@@ -682,14 +666,13 @@ func TestSubscriptionsAllSegmentsDetailControlsAndErrors(t *testing.T) {
 	}
 	assertNoHorizontalOverflow(t, tt, 412)
 	assertNoForbiddenEntries(t, tt)
-	saveShotIfRequested(t, tt, "subs-detail-content-412x915")
 
 	testutil.NoError(t, tt.Click("添加自定义链接"))
 	settleAnim(tt)
 	if _, ok := tt.Find("链接地址"); !ok {
 		t.Fatal("missing URL input")
 	}
-	saveShotIfRequested(t, tt, "subs-add-link-412x915")
+
 	testutil.NoError(t, tt.Click("取消添加链接"))
 	settleAnim(tt)
 	// Tap custom external link -> calls Host.OpenExternal.
@@ -699,6 +682,14 @@ func TestSubscriptionsAllSegmentsDetailControlsAndErrors(t *testing.T) {
 	host.mu.Unlock()
 	if len(gotURLs) != 1 || gotURLs[0] != "https://example.com/creator" {
 		t.Fatalf("expected OpenExternal(https://example.com/creator), got %v", gotURLs)
+	}
+
+	testutil.NoError(t, tt.Click("打开社交主页：Instagram · instagram.com/sample"))
+	host.mu.Lock()
+	last := host.openedURLs[len(host.openedURLs)-1]
+	host.mu.Unlock()
+	if last != "https://instagram.com/sample" {
+		t.Fatal(last)
 	}
 
 	// Tap "⋯" -> "检查更新" calls POST /api/v1/checks with subIds:[sub-1].
@@ -785,7 +776,6 @@ func TestSubscriptionsAllSegmentsDetailControlsAndErrors(t *testing.T) {
 	}
 	assertNoHorizontalOverflow(t, tt, 412)
 	assertNoForbiddenEntries(t, tt)
-	saveShotIfRequested(t, tt, "subs-detail-accounts-412x915")
 
 	// Trigger live start on B站 and live stop on 抖音.
 	testutil.NoError(t, tt.Click("开始录制：科技评测B站"))
@@ -821,12 +811,6 @@ func TestSubscriptionsAllSegmentsDetailControlsAndErrors(t *testing.T) {
 		rTT.SetSize(sz[0], sz[1])
 		settleAnim(rTT)
 		assertNoHorizontalOverflow(t, rTT, sz[0])
-		if sz[0] == 360 {
-			saveShotIfRequested(t, rTT, "subs-detail-360x800")
-		}
-		if sz[0] == 800 {
-			saveShotIfRequested(t, rTT, "subs-detail-800x1280")
-		}
 		pg.detailTab = detailTabAccounts
 		rTT.Frame()
 		assertNoHorizontalOverflow(t, rTT, sz[0])
@@ -1189,7 +1173,6 @@ func TestSubscriptionTagsEditorPresetsDependencyWarningAndSave(t *testing.T) {
 	if !tt.HasText("仅在手动检查更新时才会自动缓存") {
 		t.Fatalf("expected gentle dependency warning, texts=%v", tt.Texts())
 	}
-	saveShotIfRequested(t, tt, "subs-tags-editor-412x915")
 
 	// Tap 1-tap fix "开启定时检查".
 	if err := tt.Click("开启定时检查"); err != nil {

@@ -494,6 +494,9 @@ func (m *Manager) cleanupExpiredUnlinkedAccountsLocked() {
 		if _, err := tx.Exec(`DELETE FROM account_baseline_pinned WHERE site = ? AND uid = ?`, c.site, c.uid); err != nil {
 			return
 		}
+		if _, err := tx.Exec(`DELETE FROM account_bio WHERE site = ? AND uid = ?`, c.site, c.uid); err != nil {
+			return
+		}
 		if _, err := tx.Exec(`DELETE FROM account_works WHERE site = ? AND uid = ?`, c.site, c.uid); err != nil {
 			return
 		}

@@ -17,8 +17,6 @@ Runs natively on your desktop, with an optional unattended Linux server and LAN 
 
 <br>
 
-<img src="docs/assets/trace-home.png" width="900" alt="TRACE home feed: filter locally archived videos, posts, galleries, and articles from Bilibili, Douyin, Weibo, and X by creator or platform">
-
 </div>
 
 <br>
@@ -58,8 +56,6 @@ $env:TRACE_CHANNEL='test'; $env:TRACE_DATA_DIR='tmp/dev-data'; $env:TRACE_CACHE_
 
 Group all of a creator's accounts across platforms under one subscription, or import your existing following lists in bulk. Start with four built-in presets—**Full Archive**, **Follow & Save**, **Updates Only**, or **Manual**—or fine-tune automatic caching per content type.
 
-<img src="docs/assets/trace-subscriptions.png" width="900" alt="TRACE subscriptions view: manage cross-platform creators, last update times, live recording indicators, and policy filters">
-
 | | |
 | :-- | :-- |
 | **Bilibili** | QR sign-in with automatic renewal; multi-part max-quality video, posts, original & live photos, danmaku, subtitles, and chapters, plus live recording and follow-group import |
@@ -70,8 +66,6 @@ Group all of a creator's accounts across platforms under one subscription, or im
 ### Native playback & safe archiving
 
 Play cached videos and browse original photos or live photos straight from your offline library. The built-in native player supports pitch-preserving `0.5x`–`3.0x` speed, hold right-click or `→` for temporary `3.0x`, and offline danmaku, subtitles, and chapter navigation.
-
-<img src="docs/assets/trace-player.png" width="900" alt="TRACE built-in native player: playback speed, danmaku, subtitles, volume, and fullscreen controls">
 
 | | |
 | :-- | :-- |
@@ -84,15 +78,9 @@ Play cached videos and browse original photos or live photos straight from your 
 
 Record as many Bilibili and Douyin streams simultaneously as you want—either automatically when a followed creator goes live or manually on demand. Drops auto-resume into clean segments, any recording glitch is logged inline on the task card, and clicking **Live Preview** plays straight from the growing local file without opening an extra stream connection.
 
-<img src="docs/assets/trace-tasks-live.png" width="900" alt="TRACE live recording tasks view: concurrent Bilibili and Douyin streams with inline incident details and local live preview">
-
 ### Headless server & Android companion
 
 Don't want to leave your desktop running all day, or want to browse your archive from the couch? Pair the desktop app with the optional server and phone companion:
-
-<table>
-<tr>
-<td valign="top">
 
 **Unattended Linux server (`trace-server`)**
 
@@ -103,13 +91,6 @@ Deploy on a Debian or Ubuntu VPS (amd64 / arm64) to sync your subscriptions and 
 **Zero-disk-cache Android companion**
 
 Pair over your LAN or VPN via QR code with your running desktop to browse the unified timeline, view original photos, stream videos (with danmaku, subtitles, and chapters), adjust subscription rules, manage tasks, preview live recordings, or send links from Android's share sheet straight to desktop. The phone never signs in, never contacts platforms directly, and never saves media to phone storage. See the **[Android Companion Guide (zh-CN)](docs/guides/android-companion.md)**.
-
-</td>
-<td width="280" align="center" valign="middle">
-<img src="docs/assets/trace-mobile.png" width="240" alt="TRACE Android companion home feed: platform filters, subscription avatars, and streaming access to your desktop offline archive">
-</td>
-</tr>
-</table>
 
 ```sh
 trace-server init --data /var/lib/trace/data --export /srv/trace/export --public-address <VPS>  # Generate pairing code

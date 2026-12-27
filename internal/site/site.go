@@ -197,3 +197,11 @@ func DouyinAuthorDir(secUID string) string {
 	sum := sha256.Sum256([]byte(secUID))
 	return hex.EncodeToString(sum[:6])
 }
+
+// BioText unwraps a profile field after its presence has been checked separately.
+func BioText(raw *string) string {
+	if raw == nil {
+		return ""
+	}
+	return strings.TrimSpace(*raw)
+}

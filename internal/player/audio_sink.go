@@ -39,7 +39,7 @@ func scaleDuration(d time.Duration, rate float64) time.Duration {
 	return time.Duration(math.Round(float64(d) * rate))
 }
 
-// AudioSink abstracts audio playback so automated tests, prototypes, uishots, and smoke
+// AudioSink abstracts audio playback so automated tests, prototypes, uicheck, and smoke
 // use NullAudioSink without ever opening a hardware audio device or emitting sound.
 type AudioSink interface {
 	Open(dec audio.Decoder) error

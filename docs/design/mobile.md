@@ -92,7 +92,8 @@
 | `POST live/start`（`accountKey`）、`POST live/recordings/{id}/stop` | `LiveService.Start`、`Stop`；微博与 X 账号按现有规则拒绝 |
 | `POST checks`（`subIds`，空为全部）、`POST checks/account`、`POST checks/cancel` | `UpdateService.Check`、`CheckAccount`、`Cancel` |
 | `POST parse-and-cache`（`input`，FR-MOB-030） | 由电脑端解析链接/分享文案并直接加入缓存队列（支持已缓存检测；绝不返回在线预览流、站点签名 URL 或 Cookie） |
-| `POST subscriptions/{id}/links` | 追加一条自定义链接（`url` 与可选的 `label`），返回更新后的订阅，重复地址返回 409 |
+| `GET subscriptions/{id}/bio?account=站点:UID&version=N` | 已配对手机按需读取该订阅所属账号的单个简介版本，0 为最新；`canViewBio` 标记可用 |
+| `POST subscriptions/{id}/links`（`url`、可选 `label` 或 `refresh`） | 配对后追加单个主页或请求电脑端同步。订阅 DTO 以 `canAddLink` 标识支持，`profiles`、`hasProfileSource`、`profileStatus` 用于显示图标和同步状态。完成后触发 `subs:changed` |
 | `PUT subscriptions/{id}/tags`（`tags` / `preset`+`autoRecord`，FR-MOB-030） | 经 `SubscriptionService` 更新订阅能力标签并触发 `subs:changed` |
 | `POST conflicts/{id}/resolve`（`choice: keep_both \| keep_local \| use_remote`，FR-MOB-030） | 经 `CacheService` 按归档优先规则处理内容冲突并触发 `conflicts:changed` |
 | `GET/HEAD live/recordings/{id}/preview` 与 `preview.m3u8`（FR-MOB-030） | 录制中 `.part` 文件 Range 代理与 RFC 8216 v7 fMP4 HLS 字节范围播放列表（`Cache-Control: no-store`，用于手机端系统播放器连续实时预览） |
@@ -238,7 +239,7 @@
 
 - **单元**：配对码一次性与过期、手动配对时身份码不符就中止且不发送短码、`pairId` 不带发起时的 `pairSecret` 拿不到令牌、令牌只能取一次、通道校验、令牌哈希与撤销、监听地址的选择（物理网卡上的 `100.64.0.0/10` 不监听）、私有来源过滤、失败限流、协议版本、`MediaPath` 越界、事件队列满时不阻塞、`companion.json` 损坏恢复；令牌、配对码不进日志与响应的哨兵测试。
 - **回环集成**：用 `internal/companionclient` 当作手机，对接真实 `Backend` 与合成媒体库：配对 → 读信息流与媒体库 → Range 读视频 → 控制下载任务 → 电脑端退出时收到 `bye`。
-- **界面**：手机端用 `ui.Tester` 在 360×800、412×915、800×1280 截图与断言（连接页的每种原因、主页、媒体库、看图、任务、订阅）；电脑端“设置 › 移动端”进 `tools/uishots` 三档宽度。
+- **界面**：手机端用 `ui.Tester` 在 360×800、412×915、800×1280 布局与交互断言（连接页的每种原因、主页、媒体库、看图、任务、订阅）；电脑端“设置 › 移动端”进 `tools/uicheck` 三档宽度。
 - **模拟器冒烟**（有构建环境时）：`mygo dev -platform android` 安装后用自动化插件走一遍配对与浏览；CI 暂不跑。
 - **实机**：`needs-user` 检查，没做保持 `not-run`。
 

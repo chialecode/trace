@@ -309,7 +309,7 @@ func parseFollowingUsers(rawList []rawWeiboUser, seen map[string]bool, allowLoca
 			ScreenName:     strings.TrimSpace(u.ScreenName),
 			Remark:         strings.TrimSpace(u.Remark),
 			AvatarURL:      pickBestAvatarURL(u, allowLocalhost),
-			Description:    strings.TrimSpace(u.Description),
+			Description:    site.BioText(u.Description),
 			FollowersCount: parseJSONInt64(u.FollowersCount),
 			Verified:       u.Verified,
 			VerifiedReason: strings.TrimSpace(u.VerifiedReason),

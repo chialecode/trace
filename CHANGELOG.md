@@ -23,4 +23,4 @@ TRACE 正式版每个版本的变更。以版本号为二级标题的一节就�
 
 ### 工程门禁、安全与打包发布
 - **NSIS 3.13 打包与签名更新**：桌面与手机统一使用 TRACE 品牌和青蓝播放图标。正式版自动导入旧资料，保留 `trace-test` 演练隔离、Ed25519 应用内更新签名与版本绑定证明、`tools/package` 本机正式版静默更新与 `tools/release` 全链路演练。
-- **自动化验证与合规门禁**：提供 `tools/check`（`-fast` 增量与依赖方向门禁）、`tools/uishots`（150 场景 / 450 张合成 PNG 与布局无障碍断言 + `-readme-out` 精选导出）、`tools/smoke`、根目录 `THIRD-PARTY-NOTICES.txt`、CI DCO `Signed-off-by` 机械校验与动态同级仓库防泄漏门禁。
+- **自动化验证与合规门禁**：提供 `tools/check`（`-fast` 增量与依赖方向门禁）、`tools/uicheck`（MyGo 控件、布局和交互断言，支持按场景和宽度筛选）、测试通道专用的 MyGo Automation、`tools/smoke`、根目录 `THIRD-PARTY-NOTICES.txt`、CI DCO `Signed-off-by` 机械校验与动态同级仓库防泄漏门禁。

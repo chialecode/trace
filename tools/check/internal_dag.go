@@ -20,6 +20,7 @@ import (
 // internal/shell).
 var internalLayerRank = map[string]int{
 	// Layer 0: Foundation (zero internal dependencies)
+	internalPref + "social":            0,
 	internalPref + "appdirs":           0,
 	internalPref + "brandicon":         0,
 	internalPref + "companionapi":      0,

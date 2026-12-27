@@ -178,7 +178,7 @@ func (a *App) resetSubPolicyFilter() {
 }
 
 // ResetSubPolicyFilter clears and collapses the session-only /subscriptions
-// policy filter (used by tests and uishots scene setup).
+// policy filter (used by tests and uicheck scene setup).
 func (a *App) ResetSubPolicyFilter() {
 	st := a.fs()
 	st.subPolicyOpen = false

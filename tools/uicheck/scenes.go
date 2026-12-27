@@ -34,7 +34,7 @@ type sceneSpec struct {
 	// restored reading position does (DEC-053 ①).
 	Frames int
 	// InitialScrollY optionally scrolls the center column vertically before
-	// capturing the screenshot and running RequiredLabels assertions.
+	// running RequiredLabels assertions.
 	InitialScrollY float32
 	// SetupOnce runs Setup once before evaluating all 3 widths instead of
 	// repeating expensive immutable setup (e.g. Media Foundation player open)
@@ -617,6 +617,7 @@ func buildCoreScenes(env *fixtureEnv, app *ui.App, clickAt1280 func(labels ...st
 				"订阅标签：账号",
 				"订阅缓存标签菜单",
 				"订阅详情缓存标签栏",
+				"添加自定义链接",
 				"订阅管理菜单",
 				"订阅自定义链接栏",
 				"打开订阅链接：link3.cc/alpha_tech",
@@ -705,9 +706,10 @@ func buildCoreScenes(env *fixtureEnv, app *ui.App, clickAt1280 func(labels ...st
 			RequiredLabels: []string{
 				"订阅标签：内容",
 				"订阅标签：账号",
+				"添加自定义链接",
 				"订阅管理菜单",
 				"订阅内容账号切换栏",
-				"订阅内容单账号：douyin:MS4wLjABAAAA_uishots_creator_02",
+				"订阅内容单账号：douyin:MS4wLjABAAAA_uicheck_creator_02",
 				"打开账号主页",
 				"订阅内容空状态说明",
 			},
