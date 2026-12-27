@@ -115,6 +115,10 @@ func (p *Page) View(c *ui.Context, h pagekit.Host) {
 								ui.Text(c, firstNonEmpty(snap.ComputerName, "未命名电脑")).
 									FontSize(17).FontWeight(700).TextColor(theme.ColorTextMain).SingleLine()
 								ui.Row(c).AlignItems(ui.Center).Gap(6).ClipX().Children(func() {
+									if h.ConnState() != pagekit.ConnConnected {
+										ui.Text(c, "离线").FontSize(11).TextColor(theme.ColorWarnText)
+										return
+									}
 									ui.Row(c).Padding(2, 8).Radius(999).Background(theme.ColorSuccessBg).AlignItems(ui.Center).Gap(5).Shrink(0).Children(func() {
 										ui.Box(c).Size(6, 6).Radius(3).Background(theme.ColorDotGreen)
 										ui.Text(c, "已连接").FontSize(11).FontWeight(600).TextColor(theme.ColorSuccessText).SingleLine()

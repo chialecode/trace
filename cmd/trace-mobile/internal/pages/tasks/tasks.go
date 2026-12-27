@@ -143,14 +143,14 @@ func (p *Page) throttleInterval() time.Duration {
 // OnConnected resets transient errors and loads all task groups.
 func (p *Page) OnConnected(h pagekit.Host) {
 	p.sessionGen++
+	p.cancelThrottleTimer()
+	p.busyActionKey = ""
 	p.initTriggered = true
 	p.actionErr = ""
 	p.actionInfo = ""
 	p.removeConfirmID = ""
 	p.acceptPartialConfirmID = ""
 	p.conflictConfirmID = ""
-	p.downloadSheetOpen = false
-	p.queueSheetOpen = false
 	p.lastBadgePosted = -1
 	p.loadAll(h)
 	if p.isDetailActive(h) {

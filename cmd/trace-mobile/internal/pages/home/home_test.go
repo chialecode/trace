@@ -443,6 +443,11 @@ func TestAvatarStripOnlyBuildsViewportAndReachesLastSubscription(t *testing.T) {
 	if !ok || last.X < 0 || last.X+last.W > 360 || tt.HasText("订阅0") || p.stripScroll.MaxX != maxX {
 		t.Fatalf("unexpected last avatar bounds=%+v offset=%v maxX=%v", last, p.stripScroll.X, p.stripScroll.MaxX)
 	}
+	host.client = nil
+	tt.Frame()
+	if !tt.HasText("订阅299") || p.stripScroll.X != maxX {
+		t.Fatal("connection loss replaced the scrolled feed")
+	}
 	p.subs = p.subs[:2]
 	tt.Frame()
 	if p.stripScroll.X != 0 || !tt.HasText("订阅0") || !tt.HasText("订阅1") {

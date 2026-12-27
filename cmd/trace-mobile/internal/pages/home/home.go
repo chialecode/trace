@@ -132,11 +132,30 @@ func (p *Page) OnConnected(h pagekit.Host) {
 		site = "all"
 		p.activeSite = site
 	}
-	p.positionsReady = false
+	// The previous generation's requests can no longer clear their busy flags.
+	for _, st := range p.feeds {
+		st.loading = false
+		st.loadingMore = false
+		st.refreshState.Refreshing = false
+	}
+	sf := p.subFeedLocked()
+	sf.loading = false
+	sf.loadingMore = false
+	sf.refreshState.Refreshing = false
+	subID := p.activeSubID
+	needSub := subID != "" && len(sf.items) == 0
+	keepFeed := len(p.feedForLocked(site).items) > 0
+	if !keepFeed {
+		p.positionsReady = false
+	}
 	p.mu.Unlock()
-
-	p.fetchSubscriptions(h, site, gen, false)
-	p.fetchPositionsAndInitialFeed(h, site, gen)
+	p.fetchSubscriptions(h, site, gen, keepFeed)
+	if !keepFeed {
+		p.fetchPositionsAndInitialFeed(h, site, gen)
+	}
+	if needSub {
+		p.loadSubFeedPage(h, subID, site, gen, true)
+	}
 }
 
 // OnDisconnected immediately clears all in-memory feed data, decoded images,
@@ -642,9 +661,10 @@ func (p *Page) View(c *ui.Context, h pagekit.Host) {
 func (p *Page) renderMainRoute(c *ui.Context, h pagekit.Host, r *ui.Router, route *ui.Route) {
 	route.Title(p.Title())
 
-	// When connected without a live Client (e.g., static shell snapshot in app_test.go),
-	// keep a clean ready state that includes "主页信息流" and zero overflow.
-	if h.Client() == nil {
+	p.mu.Lock()
+	hasSnapshot := p.feedForLocked(p.activeSite).loadedOnce || len(p.subs) > 0
+	p.mu.Unlock()
+	if h.Client() == nil && !hasSnapshot {
 		ui.Column(c).Fill().Background(theme.ColorCanvas).Children(func() {
 			theme.GlassTopBar(c, theme.GlassTopBarOptions{Title: p.Title()})
 			theme.Scroll(c).Grow(1).Basis(0).FillWidth().Children(func() {
@@ -654,6 +674,10 @@ func (p *Page) renderMainRoute(c *ui.Context, h pagekit.Host, r *ui.Router, rout
 							theme.DrawIcon(c, "home", 26, theme.ColorAccent, 1.8)
 						})
 						ui.Text(c, "主页信息流").FontSize(17).FontWeight(700).TextColor(theme.ColorTextMain)
+						if h.ConnState() != pagekit.ConnConnected {
+							ui.Text(c, "暂无已缓存内容").FontSize(13).TextColor(theme.ColorTextMuted)
+							return
+						}
 						if name := h.Desktop().ComputerName; name != "" {
 							ui.Text(c, "已连接："+name).FontSize(13).FontWeight(500).TextColor(theme.ColorAccent)
 						}

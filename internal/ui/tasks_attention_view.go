@@ -113,7 +113,7 @@ func (a *App) renderTasksAttentionView(c *ui.Context) {
 					})
 				}
 
-				if activeTab == TasksAttentionTabDownloads && a.renderWatchLaterTaskStatus(c) && !hasAny {
+				if activeTab == TasksAttentionTabDownloads && a.renderWatchLaterTaskStatus(c, dlN == 0 && qN == 0) {
 					return
 				}
 				if !hasAny {

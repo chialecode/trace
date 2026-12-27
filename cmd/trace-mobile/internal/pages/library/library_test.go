@@ -567,6 +567,18 @@ func TestLibrary5000ItemsGridFilterSheetViewerAndReadOnlyDetail(t *testing.T) {
 	if !tt.HasText("分 P 列表（2）") || !tt.HasText("本机只读详情") {
 		t.Fatalf("expected multi-P list and read-only footer on detail; texts=%v", tt.Texts())
 	}
+	// Losing the client must not replace the current detail or grid snapshot.
+	offline := &libTestHost{router: host.router, connSet: true, connState: pagekit.ConnConnecting, imgCache: host.imgCache}
+	offlineView := newMobileTester(func(c *ui.Context) { p.View(c, offline) }, 412, 915)
+	offlineView.Frame()
+	if !offlineView.HasText("这是 媒体库条目 #0 的离线只读详情正文。") {
+		t.Fatal("lost cached library detail during reconnect")
+	}
+	p.OnConnected(host)
+	tt.Frame()
+	if !tt.HasText("这是 媒体库条目 #0 的离线只读详情正文。") {
+		t.Fatal("lost detail after reconnect")
+	}
 	// Strictly verify FR-MOB-025: no delete, export, import, or online parse actions.
 	for _, forbidden := range []string{"删除", "导出", "导入", "在解析页打开"} {
 		if _, found := tt.Find(forbidden); found {
@@ -582,6 +594,10 @@ func TestLibrary5000ItemsGridFilterSheetViewerAndReadOnlyDetail(t *testing.T) {
 	settleAnim(tt)
 	tt.Frame()
 
+	offlineView.Frame()
+	if !offlineView.HasText("媒体库条目 #0") {
+		t.Fatal("lost cached library grid during reconnect")
+	}
 	// Open filter bottom sheet and apply type=video + site=bilibili + source=sub-0.
 	if err := tt.Click("打开筛选"); err != nil {
 		t.Fatalf("open filter sheet: %v", err)
@@ -620,8 +636,11 @@ func TestLibrary5000ItemsGridFilterSheetViewerAndReadOnlyDetail(t *testing.T) {
 		t.Fatalf("unexpected filter query: %v", lastQ)
 	}
 
-	// Disconnect clears all in-memory data (NFR-MOB-DATA-001).
+	// Ending a pairing clears all in-memory data, including source filters.
 	p.OnDisconnected()
+	if p.filter != defaultFilter() {
+		t.Fatalf("filter survived unpair: %+v", p.filter)
+	}
 	p.mu.Lock()
 	remItems := len(p.items)
 	remDetail := p.detail

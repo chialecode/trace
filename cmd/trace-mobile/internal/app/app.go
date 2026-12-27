@@ -147,9 +147,8 @@ func New(opts Options) *App {
 		tasks.New(),
 		computer.New(),
 	}
-	defaultRoutes := [5]string{"/", "/", "/", "/", "/"}
 	for i := range a.routers {
-		a.routers[i] = ui.NewRouter(defaultRoutes[i])
+		a.routers[i] = ui.NewRouter("/")
 	}
 	if _, ok := a.store.LoadPairing(); !ok {
 		a.connState = pagekit.ConnUnpaired
@@ -251,7 +250,9 @@ func (a *App) View(c *ui.Context) {
 	c.SetTheme(theme.TraceTheme())
 	c.Root().Background(theme.ColorCanvas)
 	a.mu.Lock()
-	showTabs := (a.connState == pagekit.ConnConnected || (a.connState == pagekit.ConnError && a.everConnected)) && !a.pair.rescanning
+	state := a.connState
+	offline := state == pagekit.ConnError || state == pagekit.ConnConnecting
+	showTabs := (state == pagekit.ConnConnected || (offline && a.everConnected)) && !a.pair.rescanning
 	idx := a.activeTab
 	badgeCount := a.tasksBadge
 	a.mu.Unlock()
@@ -269,50 +270,52 @@ func (a *App) View(c *ui.Context) {
 	showUpdateIndicator := updSnap.ShowUpdateIndicator()
 	showUpdateBanner := showUpdateIndicator && idx != int(pagekit.TabComputer) && showDock
 
-	ui.Box(c).Fill().Background(theme.ColorCanvas).Children(func() {
-		ui.Column(c).Fill().Children(func() {
-			if showUpdateBanner {
-				a.renderGlobalUpdateBanner(c, updSnap)
-			}
-			ui.Box(c.Key(idx)).Grow(1).Basis(0).FillWidth().Children(func() {
-				a.pages[idx].View(c, host)
+	ui.Column(c).Fill().Background(theme.ColorCanvas).Children(func() {
+		ui.Box(c).FillWidth().Grow(1).Basis(0).Children(func() {
+			ui.Column(c).Fill().Children(func() {
+				if showUpdateBanner {
+					a.renderGlobalUpdateBanner(c, updSnap)
+				}
+				ui.Box(c.Key(idx)).Grow(1).Basis(0).FillWidth().Children(func() {
+					a.pages[idx].View(c, host)
+				})
 			})
-			if a.connState == pagekit.ConnError {
-				a.renderOfflineBanner(c)
+
+			if showDock {
+				badgeStr := ""
+				if badgeCount > 0 {
+					badgeStr = fmt.Sprint(badgeCount)
+				}
+				iconNames := [5]string{"home", "library", "subscriptions", "tasks", "computer"}
+				dockItems := make([]theme.FloatingTabItem, 5)
+				for i, p := range a.pages {
+					it := theme.FloatingTabItem{
+						Label:    p.Title(),
+						IconName: iconNames[i],
+					}
+					if i == int(pagekit.TabTasks) {
+						it.Badge = badgeStr
+					}
+					if i == int(pagekit.TabComputer) {
+						it.Dot = showUpdateIndicator
+					}
+					dockItems[i] = it
+				}
+				sel := idx
+				theme.FloatingTabBar(c, &sel, dockItems...)
+				if sel != idx {
+					a.closeActiveMediaAndChildren()
+					a.mu.Lock()
+					a.activeTab = sel
+					a.mu.Unlock()
+				}
 			}
+
+			a.shareSheet.View(c, host)
 		})
-
-		if showDock {
-			badgeStr := ""
-			if badgeCount > 0 {
-				badgeStr = fmt.Sprint(badgeCount)
-			}
-			iconNames := [5]string{"home", "library", "subscriptions", "tasks", "computer"}
-			dockItems := make([]theme.FloatingTabItem, 5)
-			for i, p := range a.pages {
-				it := theme.FloatingTabItem{
-					Label:    p.Title(),
-					IconName: iconNames[i],
-				}
-				if i == int(pagekit.TabTasks) {
-					it.Badge = badgeStr
-				}
-				if i == int(pagekit.TabComputer) {
-					it.Dot = showUpdateIndicator
-				}
-				dockItems[i] = it
-			}
-			sel := idx
-			theme.FloatingTabBar(c, &sel, dockItems...)
-			if sel != idx {
-				a.closeActiveMediaAndChildren()
-				a.mu.Lock()
-				a.activeTab = sel
-				a.mu.Unlock()
-			}
+		if offline {
+			a.renderOfflineBanner(c, state == pagekit.ConnConnecting)
 		}
-
-		a.shareSheet.View(c, host)
 	})
 }
 
@@ -484,13 +487,7 @@ func (a *App) startForegroundConnect(retry *time.Timer) {
 	}
 	tok, err := a.store.LoadToken()
 	if err != nil || tok == "" {
-		a.Update(func() {
-			a.mu.Lock()
-			a.connState = pagekit.ConnError
-			a.lastErr = &companionclient.Error{Kind: companionclient.KindUnauthorized}
-			a.mu.Unlock()
-			a.syncGateVisibility()
-		})
+		a.stopConnection(context.Background(), &companionclient.Error{Kind: companionclient.KindUnauthorized})
 		return
 	}
 	if !a.onlineFn() {
@@ -744,6 +741,12 @@ func (a *App) stopConnection(ctx context.Context, ce *companionclient.Error) boo
 	if _, ok := a.store.LoadPairing(); ok {
 		a.connState = pagekit.ConnError
 		a.lastErr = ce
+		if ce != nil {
+			switch ce.Kind {
+			case companionclient.KindByeRevoked, companionclient.KindUnauthorized, companionclient.KindCertChanged, companionclient.KindProtocolMismatch:
+				a.everConnected = false
+			}
+		}
 	} else {
 		a.connState = pagekit.ConnUnpaired
 		a.lastErr = nil
@@ -976,6 +979,21 @@ func (a *App) RefreshStatus() {
 	}()
 }
 
+// resetPairedPages runs on the UI thread when a pairing ends or is replaced.
+func (a *App) resetPairedPages() {
+	a.mu.Lock()
+	a.everConnected = false
+	a.activeTab = 0
+	a.desktop = pagekit.DesktopSnapshot{}
+	a.tasksBadge = 0
+	a.mu.Unlock()
+	a.imgCache.Clear()
+	for i, pg := range a.pages {
+		pg.OnDisconnected()
+		a.routers[i] = ui.NewRouter("/")
+	}
+}
+
 // Unpair calls DELETE /api/v1/devices/self (best-effort), clears local pairing
 // record and secret token, and returns to the pairing guide (design §4.6).
 func (a *App) Unpair() {
@@ -996,9 +1014,7 @@ func (a *App) Unpair() {
 		a.pendingShareText = ""
 		a.pair = pairingState{step: pairStepGuide}
 		a.mu.Unlock()
-		for _, pg := range a.pages {
-			pg.OnDisconnected()
-		}
+		a.resetPairedPages()
 	})
 	a.stopConnection(context.Background(), nil)
 }
@@ -1173,6 +1189,11 @@ func (h *tabHost) FetchImage(ctx context.Context, path string) ([]byte, error) {
 	raw, err := cli.FetchBytes(ctx, requestPath)
 	if err != nil {
 		return nil, err
+	}
+	h.app.mu.Lock()
+	defer h.app.mu.Unlock()
+	if h.app.client != cli {
+		return nil, context.Canceled
 	}
 	h.app.imgCache.Put(path, raw)
 	return raw, nil

@@ -396,13 +396,16 @@ func (a *App) renderPendingShareBanner(c *ui.Context, unpaired bool) {
 		})
 }
 
-func (a *App) renderOfflineBanner(c *ui.Context) {
-	ui.Box(c).FillWidth().Padding(6, 12).Shrink(0).Background(theme.ColorWarnBg).Children(func() {
+func (a *App) renderOfflineBanner(c *ui.Context, reconnecting bool) {
+	ui.Box(c).Label("离线提示").FillWidth().Padding(6, 12).Shrink(0).Background(theme.ColorWarnBg).Children(func() {
 		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
 			ui.Text(c, "无连接").FontSize(12).FontWeight(600).TextColor(theme.ColorWarnText).Grow(1)
-			ui.Text(c, "正在显示已缓存内容").FontSize(12).TextColor(theme.ColorTextMuted)
-			if theme.SecondaryPillButton(c, "重试", "重试连接").Clicked() {
-				go a.StartForegroundConnect()
+			label := "重试"
+			if reconnecting {
+				label = "重连中…"
+			}
+			if theme.SecondaryPillButton(c, label, "重试连接").Disabled(reconnecting).Clicked() {
+				go a.RetryNow()
 			}
 		})
 	})

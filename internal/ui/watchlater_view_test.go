@@ -522,6 +522,9 @@ func (s *watchLaterTestStub) SetWatchLaterState(key string, patch service.WatchL
 			if patch.InboxState != nil {
 				s.items[i].InboxState = *patch.InboxState
 			}
+			if patch.TaskAction != nil {
+				s.items[i].TaskAction = *patch.TaskAction
+			}
 			if patch.Pinned != nil {
 				s.items[i].Pinned = *patch.Pinned
 			}
@@ -1886,21 +1889,14 @@ func TestWatchLaterCachingProgressViewAndActions(t *testing.T) {
 		t.Fatalf("cancelTaskCalls = %v, want [dl-wl-queued-2]", gotCancel)
 	}
 
-	// Clicking "移出" on a rescued-offline partial item MUST open orphan delete protection modal
-	// with locally downloaded Bytes (not un-downloaded TotalBytes)!
-	testutil.NoError(t, tt.Click("移出稍后再看条目：weibo:dynamic:5090000005"))
-	tt.Frame()
-	if !app.WatchLater.OrphanDelete.Open {
-		t.Fatal("expected orphan delete protection modal when removing rescued offline partial entry")
+	for label, want := range map[string]string{"移除": service.WatchLaterRetryOnSync, "忽略": service.WatchLaterIgnored} {
+		testutil.NoError(t, tt.Click(label+"稍后再看任务：dl-wl-partial-5"))
+		tt.Frame()
+		action := stub.statePatches["weibo:dynamic:5090000005"].TaskAction
+		if action == nil || *action != want || app.WatchLater.OrphanDelete.Open || len(stub.deleteCalls) > 0 {
+			t.Fatalf("%s should only change the task action", label)
+		}
 	}
-	if len(app.WatchLater.OrphanDelete.Items) != 1 || app.WatchLater.OrphanDelete.Items[0].SizeBytes != 18<<20 {
-		t.Fatalf("orphan delete modal SizeBytes = %+v, want actual downloaded Bytes (18 MiB)", app.WatchLater.OrphanDelete.Items)
-	}
-	if _, ok := tt.Find("孤本保护删除弹窗"); !ok {
-		t.Fatal("missing orphan delete protection modal UI")
-	}
-	app.WatchLater.OrphanDelete.Open = false
-	tt.Frame()
 
 	// Item-only partial entry (TotalBytes == 0, Bytes > 0) renders "已下载 18 MB" rather than "0% (18 MB / 18 MB)".
 	stub.mu.Lock()
@@ -2078,5 +2074,50 @@ func TestWatchLaterProgressLastActionsVisible(t *testing.T) {
 		if !ok || last.H <= 0 || last.Y < list.Y || last.X < list.X || last.X+last.W > list.X+list.W || last.Y+last.H > 650 || last.Y+last.H > list.Y+list.H {
 			t.Errorf("width %d list %+v last %+v found %v", width, list, last, ok)
 		}
+	}
+}
+
+func TestWatchLaterIgnoredBookmarkCanBeRestoredFromInbox(t *testing.T) {
+	t.Parallel()
+	app, stub, cleanup := newWatchLaterTestApp(t)
+	defer cleanup()
+	item := &stub.items[0]
+	item.CacheState = service.WatchLaterCachePartial
+	item.TaskAction = service.WatchLaterIgnored
+	app.Navigate(RouteWatchLater)
+	tt := newTestTester(app.View, 720, 560)
+	tt.Frame()
+	if !tt.HasText("已忽略缓存") || !tt.HasText("请到原站网页取消这条收藏") {
+		t.Fatal("ignored bookmark missing cleanup reminder")
+	}
+	testutil.NoError(t, tt.Click("恢复稍后再看任务："+item.ItemKey))
+	tt.Frame()
+	if item.TaskAction != "" || !tt.HasText("部分缓存") || tt.HasText("已忽略缓存") {
+		t.Fatal("undo did not restore partial bookmark")
+	}
+}
+
+func TestWatchLaterEmptySnapshotRefreshStaysSilent(t *testing.T) {
+	t.Parallel()
+	app, stub, cleanup := newWatchLaterTestApp(t)
+	defer cleanup()
+	stub.tasksSnapshot = service.WatchLaterTasksSnapshot{}
+	app.Navigate(RouteTasks)
+	app.selectTasksDownloads()
+	app.refreshWatchLaterTasksSync()
+	tt := newTestTester(app.View, 1080, 720)
+	tt.Frame()
+	mainQueue := make(chan func(), 64)
+	app.BindEventLoop(func(fn func()) { mainQueue <- fn })
+	defer app.BindEventLoop(nil)
+	before := app.watchLaterTasksDirtyGen
+	app.handleBackendEvent(service.Event{Type: service.EventLiveUpdated, Site: "bilibili"})
+	if app.watchLaterTasksDirtyGen != before {
+		t.Fatal("live tick unnecessarily reloaded an empty download queue")
+	}
+	app.scheduleWatchLaterTasksRefresh()
+	tt.Frame()
+	if app.WatchLater.TasksLoading || tt.HasText("正在加载稍后再看任务…") || tt.HasText("正在加载…") {
+		t.Fatal("background refresh replaced the empty snapshot")
 	}
 }

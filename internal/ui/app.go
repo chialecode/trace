@@ -390,6 +390,7 @@ type App struct {
 	imageQueue chan struct{}
 
 	// Navigation & per-site auth guard
+	navItems               []navItem
 	CurrentRoute           string
 	SavedRoute             string
 	PreviousRoute          string
@@ -910,6 +911,7 @@ func newApp(backend service.BackendAPI, audioSink player.AudioSink, deferred boo
 		viewerPlayer:             viewerCtrl,
 		livePreviewPlayer:        livePreviewCtrl,
 		CurrentRoute:             initialRoute,
+		navItems:                 orderedNavItems(uiSt.NavOrder),
 		LoginSite:                loginSite,
 		LoginTab:                 "qr",
 		WeiboLoginTab:            "qr",
@@ -1187,7 +1189,9 @@ func (a *App) handleBackendEvent(ev service.Event) {
 		if strings.HasSuffix(ev.Message, ":storage") {
 			a.notifyError("任务状态写入失败，请检查存储后重试", "")
 		}
-		a.scheduleTasksRefresh()
+		if ev.Type != service.EventLiveUpdated {
+			a.scheduleTasksRefresh()
+		}
 		if ev.Type == service.EventLibraryChanged {
 			a.libraryRev++
 			a.purgeMissingImages()
@@ -1224,7 +1228,12 @@ func (a *App) handleBackendEvent(ev service.Event) {
 			a.syncLivePreviewState()
 		}
 		if ev.Type == service.EventLiveUpdated && a.CurrentRoute == RouteTasks {
-			a.scheduleWatchLaterTasksRefresh()
+			for _, entry := range a.WatchLater.TasksSnapshot.Active {
+				if entry.Status == "queued" && (ev.Site == "" || entry.Site == ev.Site) {
+					a.scheduleWatchLaterTasksRefresh()
+					break
+				}
+			}
 		}
 	}
 }

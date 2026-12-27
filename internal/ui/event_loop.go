@@ -333,9 +333,7 @@ func (a *App) ensureWatchLaterTasksFresh() {
 		return
 	}
 	a.watchLaterTasksRequestedGen = a.watchLaterTasksDirtyGen
-	if len(a.WatchLater.TasksSnapshot.Active) == 0 && len(a.WatchLater.TasksSnapshot.Failed) == 0 {
-		a.WatchLater.TasksLoading = true
-	}
+	a.WatchLater.TasksLoading = !a.WatchLater.TasksLoaded
 	a.scheduleAsyncRefresh(bgRefreshSpec{
 		wantWatchLaterTasks: true,
 		wlTasksDirtyGen:     a.watchLaterTasksDirtyGen,
@@ -464,7 +462,7 @@ func (a *App) StartInitialAsyncRefresh() {
 	needLibItems := a.libraryItemsDirty && (a.CurrentRoute == RouteLibrary || a.CurrentRoute == RouteLibraryItem)
 	if a.hasDispatcher() {
 		a.watchLaterTasksRequestedGen = a.watchLaterTasksDirtyGen
-		a.WatchLater.TasksLoading = true
+		a.WatchLater.TasksLoading = !a.WatchLater.TasksLoaded
 		spec := bgRefreshSpec{wantWatchLaterTasks: true, wlTasksDirtyGen: a.watchLaterTasksDirtyGen, wlExpandedTaskID: a.WatchLater.ExpandedTaskID}
 		if needStats {
 			a.libraryStatsRequestedGen = a.libraryStatsDirtyGen

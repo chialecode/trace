@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -11,6 +12,7 @@ import (
 	"trace.invalid/trace/internal/credential"
 	"trace.invalid/trace/internal/library"
 	"trace.invalid/trace/internal/subscription"
+	"trace.invalid/trace/internal/uistate"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -132,6 +134,33 @@ var railLogo = sync.OnceValue(func() *ui.Bitmap {
 	return ui.NewBitmap(brandicon.Draw(64, brandicon.Options{}))
 })
 
+type navDrag string
+
+func orderedNavItems(routes []string) []navItem {
+	remaining := slices.Clone(mainNavItems)
+	result := make([]navItem, 0, len(remaining))
+	for _, route := range routes {
+		i := slices.IndexFunc(remaining, func(n navItem) bool { return n.Route == route })
+		if i >= 0 {
+			result = append(result, remaining[i])
+			remaining = slices.Delete(remaining, i, i+1)
+		}
+	}
+	return append(result, remaining...)
+}
+
+func (a *App) saveNavOrder(items []navItem) {
+	var routes []string
+	for _, n := range items {
+		routes = append(routes, n.Route)
+	}
+	if _, err := a.backend.MutateUIState(func(st *uistate.State) { st.NavOrder = routes }); err != nil {
+		a.showError(err)
+		return
+	}
+	a.navItems = orderedNavItems(routes)
+}
+
 // renderRail draws the icon rail: the pages, then the account and Settings
 // at the bottom. Every entry is an icon with its name as tooltip and label.
 func (a *App) renderRail(c *ui.Context) {
@@ -142,7 +171,11 @@ func (a *App) renderRail(c *ui.Context) {
 	ui.Column(c).Fill().Padding(12, 0, 12, 0).AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
 		ui.Column(c).AlignItems(ui.Center).Gap(6).Children(func() {
 			ui.Image(c, railLogo()).Label("TRACE 标志").Size(40, 32).Fit(ui.Contain)
-			for _, item := range mainNavItems {
+			items := a.navItems
+			if len(items) == 0 {
+				items = mainNavItems
+			}
+			for i, item := range items {
 				nav := item
 				active := a.CurrentRoute == nav.Route ||
 					(nav.Route == RouteLibrary && a.CurrentRoute == RouteLibraryItem) ||
@@ -155,7 +188,17 @@ func (a *App) renderRail(c *ui.Context) {
 						tip = fmt.Sprintf("任务 · %d 个下载排队或进行中", badge)
 					}
 				}
-				if railButtonTip(c, nav.Icon, nav.Label, tip, active, badge) {
+				button := railButtonTip(c.Key(nav.Route), nav.Icon, nav.Label, tip, active, badge).Drag(navDrag(nav.Route))
+				if drag, ok := ui.DragOver[navDrag](button); ok && string(drag) != nav.Route {
+					button.Background(ColorAccentBg).Border(2, ColorAccent)
+				}
+				if drag, ok := ui.Drop[navDrag](button); ok {
+					from := slices.IndexFunc(items, func(n navItem) bool { return n.Route == string(drag) })
+					if from >= 0 && from != i {
+						next := slices.Delete(slices.Clone(items), from, from+1)
+						a.saveNavOrder(slices.Insert(next, i, items[from]))
+					}
+				} else if button.Clicked() {
 					a.Navigate(nav.Route)
 				}
 			}
@@ -208,11 +251,11 @@ func (a *App) renderRail(c *ui.Context) {
 }
 
 func railButton(c *ui.Context, icon, label string, active bool, badge int) bool {
-	return railButtonTip(c, icon, label, label, active, badge)
+	return railButtonTip(c, icon, label, label, active, badge).Clicked()
 }
 
 // railButtonTip is railButton with a tooltip that can explain the mark.
-func railButtonTip(c *ui.Context, icon, label, tooltip string, active bool, badge int) bool {
+func railButtonTip(c *ui.Context, icon, label, tooltip string, active bool, badge int) ui.Element {
 	btn := ui.ButtonBase(c).Label(label).Tooltip(tooltip).Size(40, 40).Radius(10).Center()
 	if active {
 		btn.Background(ColorAccentBg)
@@ -231,7 +274,7 @@ func railButtonTip(c *ui.Context, icon, label, tooltip string, active bool, badg
 			})
 		}
 	})
-	return btn.Clicked()
+	return btn
 }
 
 // renderContextPanel draws the panel beside the rail: what to look at

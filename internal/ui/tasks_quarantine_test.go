@@ -75,6 +75,15 @@ func TestTasksAttentionQuarantineNoticesRenderDismissAndResponsiveLayout(t *test
 		t.Fatalf("attentionItemCount() = %d, want 1", got)
 	}
 
+	// Quarantine notices remain actionable even if Watch Later could not load.
+	app.WatchLater.TasksLoadError = "测试错误"
+	ttErr := newTestTester(app.View, 1000, 760)
+	ttErr.Frame()
+	if _, ok := ttErr.Find("待处理分节：已隔离文件提醒"); !ok || !ttErr.HasText("重新加载") {
+		t.Fatal("missing quarantine notice or retry after task loading error")
+	}
+	app.WatchLater.TasksLoadError = ""
+
 	// Render at 720, 1000, and 1280 widths and assert quarantine section is present with zero overflow.
 	for _, w := range []int{720, 1000, 1280} {
 		tt := newTestTester(app.View, w, 760)

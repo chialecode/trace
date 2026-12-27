@@ -590,7 +590,7 @@ func (a *App) renderTasksDownloadsView(c *ui.Context) {
 			})
 		}
 
-		if a.renderWatchLaterTaskStatus(c) && len(tasks) == 0 {
+		if a.renderWatchLaterTaskStatus(c, len(tasks) == 0) {
 			return
 		}
 		if len(tasks) == 0 && a.taskSource != "" {

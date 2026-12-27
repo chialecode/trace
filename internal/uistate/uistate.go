@@ -35,6 +35,7 @@ var HomePositionSites = []string{"all", "bilibili", "douyin", "weibo", "x"}
 
 // State represents the persistent UI state stored in ui-state.json.
 type State struct {
+	NavOrder     []string         `json:"navOrder,omitempty"`
 	Version      int              `json:"version"`
 	Window       WindowState      `json:"window"`
 	LastRoute    string           `json:"lastRoute"`
@@ -499,6 +500,7 @@ func (s *Store) Get() State {
 
 func cloneState(st State) State {
 	out := st
+	out.NavOrder = append([]string(nil), st.NavOrder...)
 	if len(st.HomeSeen) > 0 {
 		out.HomeSeen = make(map[string]int64, len(st.HomeSeen))
 		for k, v := range st.HomeSeen {

@@ -815,8 +815,8 @@ func (r *hlsSegmentRecorder) recordValidatedSegment(
 					Reason:       fmt.Sprintf("HLS 媒体分片序号跳号，丢失 %d 段", dropped),
 				}, true)
 				incidentRecorded = true
-				r.m.logEvent("WARN", "live hls lost_segments: site=%s room=%s part=%s dropped=%d from_seq=%d to_seq=%d est_sec=%.1f elapsed_sec=%.1f host=%s",
-					liveLogSite(r.sess), liveLogRoom(r.sess), r.partBase, dropped, prevSeq, segment.seq, roundDurationSec(lostSec), roundDurationSec(elapsedSec), liveLogHost(segment.uri))
+				r.m.logEvent("WARN", "live hls lost_segments: site=%s room=%s part=%s dropped=%d from_seq=%d to_seq=%d est_sec=%.1f elapsed_sec=%.1f fetch_ms=%d resumed=%t host=%s",
+					liveLogSite(r.sess), liveLogRoom(r.sess), r.partBase, dropped, prevSeq, segment.seq, roundDurationSec(lostSec), roundDurationSec(elapsedSec), fetchEnd.Sub(fetchStart).Milliseconds(), refTime.Before(r.sess.startedAt), liveLogHost(segment.uri))
 			}
 		}
 	}

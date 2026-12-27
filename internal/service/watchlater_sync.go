@@ -388,15 +388,9 @@ func (rt *watchLaterRuntime) syncSite(
 				oldestSeenPubTs = entry.PubTs
 			}
 
-			// Respect local tombstone so locally dismissed/promoted items are never re-pulled.
-			if dismissed, dErr := rt.store.IsDismissed(entry.ItemKey, siteName, entry.AltID); dErr == nil && dismissed {
-				res.SkippedDismissedCount++
-				continue
-			}
-
 			// Check if already known active for incremental early-stop.
 			prevItem, existed, _ := rt.store.GetItem(entry.ItemKey)
-			if existed && prevItem.RemoteState == WatchLaterRemoteActive &&
+			if existed && prevItem.TaskAction != WatchLaterRetryOnSync && prevItem.RemoteState == WatchLaterRemoteActive &&
 				prevItem.InboxState != WatchLaterInboxDismissed && prevItem.InboxState != WatchLaterInboxPromoted {
 				consecutiveKnownActive++
 			} else {
@@ -454,6 +448,9 @@ func (rt *watchLaterRuntime) syncSite(
 				LibraryRefKey:  libRefKey,
 			})
 			if uErr != nil {
+				rt.b.logError("watchlater save discovered bookmark", uErr)
+				hadError = true
+				res.Error = "保存收藏失败"
 				continue
 			}
 			if isNew {
@@ -461,27 +458,22 @@ func (rt *watchLaterRuntime) syncSite(
 			}
 
 			// Auto-enqueue active bookmarks against the shared site budget.
-			if upserted.InboxState != WatchLaterInboxDismissed &&
-				upserted.InboxState != WatchLaterInboxPromoted &&
-				upserted.CacheState == WatchLaterCacheQueued &&
-				upserted.LibraryRefKey == "" {
+			needsCache := upserted.CacheState == WatchLaterCacheQueued || upserted.TaskAction == WatchLaterRetryOnSync
+			if needsCache && upserted.TaskAction != WatchLaterIgnored && upserted.LibraryRefKey == "" {
 				if allowed, _ := rt.canDispatch(sid); allowed {
 					// Always use non-manual Watch-Later automatic context for auto-enqueued cache tasks
 					// so enqueue-time lookups and downloads charge the same site budget.
 					enqCtx := site.WithAutomaticRequests(ctx, "watchlater")
-					if rt.enqueueAutomatic(enqCtx, upserted, entry) {
+					if rt.enqueueDiscovered(enqCtx, upserted, entry) {
 						res.AutoEnqueuedCount++
 					}
 				}
 			}
-
-			if !full && consecutiveKnownActive >= wlIncrementalStopKnownActive {
-				res.StoppedEarly = true
-				break
-			}
 		}
 
-		if res.StoppedEarly {
+		// Process every bookmark already returned before stopping pagination.
+		if !full && consecutiveKnownActive >= wlIncrementalStopKnownActive {
+			res.StoppedEarly = true
 			break
 		}
 		if !page.HasMore {
@@ -614,8 +606,10 @@ func (rt *watchLaterRuntime) applyRemoteTombstone(sid site.ID, entry wlRemoteEnt
 		return ""
 	}
 	_, _, _ = rt.store.UpdateItem(target.ItemKey, func(cur *WatchLaterItemDTO) error {
-		if cur.RemoteState == WatchLaterRemoteLocalOnly {
-			return nil
+		if cur.InboxState == WatchLaterInboxDismissed || cur.InboxState == WatchLaterInboxPromoted {
+			cur.InboxState = WatchLaterInboxUnread
+			cur.CacheState = WatchLaterCacheNeverCachedDead
+			cur.LibraryRefKey = ""
 		}
 		cur.RemoteState = entry.TombstoneRemoteState
 		if cur.CacheState == WatchLaterCacheQueued || cur.CacheState == WatchLaterCacheFailed {
@@ -1087,6 +1081,35 @@ func (rt *watchLaterRuntime) repairEntry(ctx context.Context, entry WatchLaterTa
 	return "enqueue_failed"
 }
 
+// Reuse failed task rows so a retry keeps its checkpoints and file ownership.
+func (rt *watchLaterRuntime) enqueueDiscovered(ctx context.Context, it WatchLaterItemDTO, remote wlRemoteEntry) bool {
+	if it.TaskAction != WatchLaterRetryOnSync {
+		return rt.enqueueAutomatic(ctx, it, remote)
+	}
+	tasks, err := rt.dl.ListFailedOrPartialTasksBySite(site.ID(it.Site))
+	if err != nil {
+		rt.b.logError("watchlater list retry tasks", err)
+		return false
+	}
+	matched, resumed := false, false
+	for _, task := range tasks {
+		if watchLaterTaskItemKey(task) != it.ItemKey {
+			continue
+		}
+		matched = true
+		queued, err := rt.dl.RequeueSelfHealTask(task.TaskID)
+		if err != nil {
+			rt.b.logError("watchlater retry on sync", err)
+			continue
+		}
+		resumed = resumed || queued
+	}
+	if matched {
+		return resumed
+	}
+	return rt.enqueueAutomatic(ctx, it, remote)
+}
+
 func (rt *watchLaterRuntime) enqueueAutomatic(ctx context.Context, item WatchLaterItemDTO, remote wlRemoteEntry) bool {
 	err := rt.enqueueWatchLaterDownload(ctx, item, "auto", remote)
 	if err == nil {
@@ -1110,7 +1133,7 @@ func (rt *watchLaterRuntime) enqueueAutomatic(ctx context.Context, item WatchLat
 // is not proof that the bookmark disappeared from the remote collection.
 func (rt *watchLaterRuntime) recordEnqueueFailure(item WatchLaterItemDTO, source string, err error) WatchLaterItemDTO {
 	kind := site.KindOf(err)
-	retry := source == "auto" && item.LastError == "" && (kind == site.ErrKindNetwork || kind == site.ErrKindSchemaChanged)
+	retry := source == "auto" && item.CacheState == WatchLaterCacheQueued && item.LastError == "" && (kind == site.ErrKindNetwork || kind == site.ErrKindSchemaChanged)
 	if source == "manual" {
 		rt.b.recordManualSiteProbeFailure(site.ID(item.Site), err)
 	}
@@ -1119,9 +1142,10 @@ func (rt *watchLaterRuntime) recordEnqueueFailure(item WatchLaterItemDTO, source
 		message = "缓存排队失败，等待重试：" + message
 	}
 	updated, found, saveErr := rt.store.UpdateItem(item.ItemKey, func(cur *WatchLaterItemDTO) error {
-		if cur.CacheState != item.CacheState || cur.InboxState != item.InboxState || cur.RemoteState != item.RemoteState || cur.LastError != item.LastError {
+		if cur.CacheState != item.CacheState || cur.InboxState != item.InboxState || cur.RemoteState != item.RemoteState || cur.LastError != item.LastError || cur.TaskAction != item.TaskAction {
 			return nil
 		}
+		cur.TaskAction = ""
 		if !retry && cur.CacheState != WatchLaterCachePartial {
 			cur.CacheState = WatchLaterCacheFailed
 		}

@@ -163,3 +163,38 @@ func TestRailSubscriptionOmitsPassiveLiveDotAndKeepsProactiveIndicators(t *testi
 		t.Fatal("expected Tasks › 直播录制 to keep proactive recording status")
 	}
 }
+
+func TestRailDragPersistsWithoutNavigating(t *testing.T) {
+	t.Parallel()
+	app, _, cleanup := newTestUIApp(t)
+	defer cleanup()
+	seedUIFeed(t, app, 1)
+	app.Navigate(RouteHome)
+	tt := newTestTester(app.View, 1280, 860)
+	tt.Frame()
+	wl, ok := tt.Find("稍后再看")
+	tasks, found := tt.Find("任务")
+	if !ok || !found || wl.Y >= tasks.Y {
+		t.Fatalf("default rail: %+v %+v", wl, tasks)
+	}
+	x, y := wl.X+wl.W/2, wl.Y+wl.H/2
+	dest := tasks.Y + tasks.H/2
+	tt.PressButton(0, x, y)
+	tt.Move(x, y+10)
+	tt.Move(x, dest)
+	tt.ReleaseButton(0, x, dest)
+	tt.Frame()
+	st := app.backend.GetUIState()
+	saved := orderedNavItems(st.NavOrder)
+	if app.CurrentRoute != RouteHome || saved[len(saved)-1].Route != RouteWatchLater {
+		t.Fatalf("after drag route=%s order=%v", app.CurrentRoute, st.NavOrder)
+	}
+	wl, _ = tt.Find("稍后再看")
+	if wl.Y != tasks.Y {
+		t.Fatalf("dragged position %v, want %v", wl.Y, tasks.Y)
+	}
+	app.saveNavOrder(nil)
+	if len(app.backend.GetUIState().NavOrder) != 0 || app.navItems[len(app.navItems)-1].Route != RouteTasks {
+		t.Fatal("reset failed")
+	}
+}

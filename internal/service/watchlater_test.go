@@ -348,19 +348,28 @@ func TestWatchLaterSyncBilibiliDefaultFolderOnlyAndTombstone(t *testing.T) {
 		t.Fatalf("DeleteWatchLaterItems BV1wlDism002: %v", err)
 	}
 
+	// Simulate upgrading the old schema with an existing exclusion record.
+	_, err = b.wl.db.Exec("ALTER TABLE wl_items DROP COLUMN task_action")
+	testutil.NoError(t, err)
+	_, err = b.wl.db.Exec("CREATE TABLE wl_dismissed (item_key TEXT PRIMARY KEY, site TEXT, alt_id TEXT)")
+	testutil.NoError(t, err)
+	_, err = b.wl.db.Exec("INSERT INTO wl_dismissed VALUES ('bilibili:video:BV1wlDism002','bilibili','90002')")
+	testutil.NoError(t, err)
+	testutil.NoError(t, b.wl.store.initSchema())
+
 	// Sync #2 (full): BV1wlTomb001 becomes attr=9 tombstone with aid=90001 only (blank bvid),
-	// and BV1wlDism002 is still in remote favorites -> must NOT be re-pulled!
+	// and BV1wlDism002 is still in remote favorites -> must be rediscovered.
 	detailHitsBeforeTomb := detailHits.Load()
 	returnTomb.Store(true)
 	syncRes2, err := b.SyncWatchLaterNow(context.Background(), "bilibili", true)
 	if err != nil {
 		t.Fatalf("SyncWatchLaterNow #2: %v", err)
 	}
-	if syncRes2.TotalTombstones != 1 || syncRes2.Sites[0].SkippedDismissedCount != 1 {
+	if syncRes2.TotalTombstones != 1 {
 		t.Fatalf("syncRes2 = %+v", syncRes2)
 	}
-	if got := detailHits.Load() - detailHitsBeforeTomb; got != 0 {
-		t.Fatalf("remote tombstone sync triggered %d detail API calls, want 0", got)
+	if got := detailHits.Load() - detailHitsBeforeTomb; got != 1 {
+		t.Fatalf("expected one detail lookup for the active bookmark, got %d", got)
 	}
 
 	// Verify BV1wlTomb001 immediately became upstream_deleted + RescuedOffline == true!
@@ -373,10 +382,72 @@ func TestWatchLaterSyncBilibiliDefaultFolderOnlyAndTombstone(t *testing.T) {
 			gotTomb.RemoteState, gotTomb.CacheState, gotTomb.RescuedOffline)
 	}
 
-	// Verify BV1wlDism002 stayed dismissed (never re-pulled into active list!).
-	gotDism, _, _ := b.GetWatchLaterItem("bilibili:video:BV1wlDism002")
-	if gotDism.InboxState != WatchLaterInboxDismissed {
-		t.Fatalf("dismissed item inbox_state = %q, want dismissed", gotDism.InboxState)
+	const restored = "bilibili:video:BV1wlDism002"
+	gotDism, _, _ := b.GetWatchLaterItem(restored)
+	if gotDism.InboxState != WatchLaterInboxUnread || gotDism.CacheState != WatchLaterCacheFailed {
+		t.Fatalf("rediscovered item = %+v", gotDism)
+	}
+	for _, action := range []string{WatchLaterIgnored, WatchLaterRetryOnSync} {
+		_, err := b.SetWatchLaterState(restored, WatchLaterStatePatch{TaskAction: &action})
+		testutil.NoError(t, err)
+		snap, err := b.ListWatchLaterTasks(context.Background())
+		testutil.NoError(t, err)
+		if len(snap.Failed) != 0 {
+			t.Fatalf("hidden task: %+v", snap)
+		}
+		before := detailHits.Load()
+		_, err = b.SyncWatchLaterNow(context.Background(), "bilibili", false)
+		testutil.NoError(t, err)
+		item, _, err := b.GetWatchLaterItem(restored)
+		testutil.NoError(t, err)
+		if item.InboxState != WatchLaterInboxUnread {
+			t.Fatal(item)
+		}
+		if action == WatchLaterIgnored {
+			if item.TaskAction != action || detailHits.Load() != before {
+				t.Fatalf("ignored bookmark retried: %+v", item)
+			}
+		} else if item.TaskAction != "" || detailHits.Load() != before+1 {
+			t.Fatalf("removed task did not retry: %+v", item)
+		}
+	}
+
+	// A failed multi-part item retains completed files and reuses its task IDs.
+	_, _, err = b.wl.store.UpdateItem(restored, func(it *WatchLaterItemDTO) error {
+		it.CacheState = WatchLaterCachePartial
+		it.RemoteState = WatchLaterRemoteRemovedFromAccount
+		it.SizeBytes = 123
+		return nil
+	})
+	testutil.NoError(t, err)
+	for i, id := range []string{"part-1", "part-2"} {
+		insertWLTestDownloadTask(t, b, download.Task{
+			TaskID: id, ItemKey: restored, Site: "bilibili", Kind: "video", TargetID: "BV1wlDism002",
+			Page: i + 1, CID: int64(i + 100), Source: "manual", Status: "partial",
+			Files: []download.TaskFileProgress{{Role: "video_stream", Path: "video.m4s", Status: "completed", DownloadedBytes: 123, TotalBytes: 123}},
+		})
+	}
+	action := WatchLaterRetryOnSync
+	_, err = b.SetWatchLaterState(restored, WatchLaterStatePatch{TaskAction: &action})
+	testutil.NoError(t, err)
+	snap, err := b.ListWatchLaterTasks(context.Background())
+	testutil.NoError(t, err)
+	if len(snap.Failed) != 0 || len(snap.Active) != 0 {
+		t.Fatalf("removed parts: %+v", snap)
+	}
+	_, err = b.SyncWatchLaterNow(context.Background(), "bilibili", false)
+	testutil.NoError(t, err)
+	snap, err = b.ListWatchLaterTasks(context.Background())
+	testutil.NoError(t, err)
+	if len(snap.Active) != 2 || len(snap.Failed) != 0 {
+		t.Fatalf("resumed parts: %+v", snap)
+	}
+	for _, id := range []string{"part-1", "part-2"} {
+		task, err := b.GetWatchLaterTaskDetail(context.Background(), id)
+		testutil.NoError(t, err)
+		if task.Status != "queued" || task.Source != "auto" || len(task.Files) != 1 || task.Files[0].DownloadedBytes != 123 {
+			t.Fatalf("resume lost progress: %+v", task)
+		}
 	}
 
 	// Sync #3 (incremental early stop): seed 5 known active items and verify page 2 is never fetched.
@@ -1921,7 +1992,7 @@ func TestWatchLaterDismissedLocalOnlyRestoredOnRemoteSyncAndErrorSanitization(t 
 		t.Fatal(err)
 	}
 
-	// Seed a local_only item and delete it (inbox_state='dismissed', NOT added to wl_dismissed).
+	// Seed a local_only item and delete it (inbox_state='dismissed').
 	_, _, err = b.wl.store.UpsertDiscovered(WatchLaterItemDTO{
 		Site: "bilibili", Kind: "video", RawID: "BV1loc2rem01", Title: "手动项",
 		InboxState: WatchLaterInboxUnread, CacheState: WatchLaterCacheQueued, RemoteState: WatchLaterRemoteLocalOnly,

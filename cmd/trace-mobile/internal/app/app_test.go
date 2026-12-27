@@ -1114,3 +1114,32 @@ func TestAppLifecycleRoutesAndTabsStopActiveMedia(t *testing.T) {
 		t.Fatalf("Back must close active video player")
 	}
 }
+
+func TestBackgroundReconnectKeepsPageAndDock(t *testing.T) {
+	a := makePairedConnectedTestApp()
+	a.everConnected = true
+	a.activeTab = int(pagekit.TabComputer)
+	tt := newMobileTester(a.View, 360, 800)
+	tt.Frame()
+	a.OnNetworkChanged(false)
+	for _, state := range []pagekit.ConnState{pagekit.ConnError, pagekit.ConnConnecting, pagekit.ConnError, pagekit.ConnConnected} {
+		a.connState = state
+		tt.Frame()
+		offline := state != pagekit.ConnConnected
+		if !tt.HasText("Desk-PC") || tt.HasText("无连接") != offline || a.activeTab != int(pagekit.TabComputer) {
+			t.Fatalf("lost computer tab during state %v", state)
+		}
+		if offline {
+			banner, ok := tt.Find("离线提示")
+			dock, found := tt.Find("主页")
+			if !ok || !found || dock.Y+dock.H > banner.Y {
+				t.Fatalf("dock=%+v banner=%+v", dock, banner)
+			}
+		}
+		assertNoHorizontalOverflow(t, tt, 360)
+	}
+	a.Unpair()
+	if a.everConnected {
+		t.Fatal("unpair retained session")
+	}
+}

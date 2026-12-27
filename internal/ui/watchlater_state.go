@@ -94,6 +94,7 @@ type WatchLaterUIState struct {
 	AuthorsListState *ui.ListState
 
 	TasksSnapshot     service.WatchLaterTasksSnapshot
+	TasksLoaded       bool
 	TasksLoading      bool
 	TasksLoadError    string
 	ExpandedTaskID    string

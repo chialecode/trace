@@ -26,6 +26,11 @@ const (
 	WatchLaterInboxPromoted   = "promoted"
 )
 
+const (
+	WatchLaterRetryOnSync = "retry_on_sync"
+	WatchLaterIgnored     = "ignored"
+)
+
 // Watch-Later cache_state values (offline payload axis).
 const (
 	WatchLaterCacheQueued          = "queued"
@@ -125,6 +130,7 @@ func isWatchLaterEditableInboxState(v string) bool {
 
 // WatchLaterItemDTO represents one Watch-Later inbox entry exposed to Desktop UI.
 type WatchLaterItemDTO struct {
+	TaskAction          string                `json:"taskAction,omitempty"`
 	ItemKey             string                `json:"itemKey"`
 	Site                string                `json:"site"`
 	Kind                string                `json:"kind"`
@@ -255,7 +261,6 @@ type WatchLaterSyncSiteResult struct {
 	TombstoneUnavailableCount int    `json:"tombstoneUnavailableCount,omitempty"`
 	BeyondWindowCount         int    `json:"beyondWindowCount,omitempty"`
 	DisappearedCount          int    `json:"disappearedCount,omitempty"`
-	SkippedDismissedCount     int    `json:"skippedDismissedCount,omitempty"`
 	StoppedEarly              bool   `json:"stoppedEarly,omitempty"`
 	Error                     string `json:"error,omitempty"`
 }
@@ -303,6 +308,7 @@ type WatchLaterProgressUpdate struct {
 
 // WatchLaterStatePatch updates user-editable triage metadata on a Watch-Later item.
 type WatchLaterStatePatch struct {
+	TaskAction *string `json:"taskAction,omitempty"`
 	InboxState *string `json:"inboxState,omitempty"`
 	Pinned     *bool   `json:"pinned,omitempty"`
 	Note       *string `json:"note,omitempty"`
@@ -337,7 +343,7 @@ type WatchLaterCleanBatchResult struct {
 
 // WatchLaterPromoteOptions configures zero-re-download atomic promotion into the main Media Library.
 type WatchLaterPromoteOptions struct {
-	// RemoveFromWatchLater marks promoted items as "promoted" (and adds to wl_dismissed)
+	// RemoveFromWatchLater marks promoted items as "promoted"
 	// when nil or true; when explicitly false, keeps the inbox item as a todo with
 	// cache_state="library_ref" pointing to the main Media Library.
 	RemoveFromWatchLater *bool            `json:"removeFromWatchLater,omitempty"`

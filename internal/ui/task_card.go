@@ -408,11 +408,11 @@ func (a *App) laterTasks(attention bool) iter.Seq[*service.WatchLaterTaskEntry] 
 	}
 }
 
-func (a *App) renderWatchLaterTaskStatus(c *ui.Context) bool {
+func (a *App) renderWatchLaterTaskStatus(c *ui.Context, empty bool) bool {
 	if a.taskSource != "" && a.taskSource != "稍后再看" {
 		return false
 	}
-	if a.WatchLater.TasksLoading {
+	if empty && a.WatchLater.TasksLoading {
 		ui.Text(c, "正在加载稍后再看任务…").Padding(12).TextColor(ColorTextMuted)
 		return true
 	}
@@ -422,7 +422,7 @@ func (a *App) renderWatchLaterTaskStatus(c *ui.Context) bool {
 				a.scheduleWatchLaterTasksRefresh()
 			}
 		})
-		return true
+		return empty
 	}
 	return false
 }

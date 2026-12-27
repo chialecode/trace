@@ -130,6 +130,17 @@ func TestPostUnwrapOrderPreviewDisplayTombstoneUnavailableAndVisibilityResults(t
 		}
 	})
 
+	t.Run("empty detail gives no deletion evidence", func(t *testing.T) {
+		_, client := newSynthFrontendHarnessWithOpts(t, func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(wrapTweetDetailEntries("")))
+		}, store, nil)
+		_, err := client.GetPost(context.Background(), "1791257321273778512")
+		if !site.IsKind(err, site.ErrKindNetwork) || isQuotedPostGone(err) {
+			t.Fatalf("empty detail should remain retryable: %v", err)
+		}
+	})
+
 	t.Run("TweetTombstone returns unavailable", func(t *testing.T) {
 		statusID := "1791257321273778512"
 		tombJSON := `{"__typename":"TweetTombstone","tombstone":{"text":{"text":"This Post was deleted by the Post author."}}}`

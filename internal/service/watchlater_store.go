@@ -67,6 +67,7 @@ func (s *watchLaterStore) initSchema() error {
 			inbox_state TEXT NOT NULL DEFAULT 'unread',
 			cache_state TEXT NOT NULL DEFAULT 'queued',
 			remote_state TEXT NOT NULL DEFAULT 'active',
+			task_action TEXT NOT NULL DEFAULT '',
 			resume_sec REAL NOT NULL DEFAULT 0,
 			resume_part INTEGER NOT NULL DEFAULT 0,
 			resume_page INTEGER NOT NULL DEFAULT 0,
@@ -97,15 +98,6 @@ func (s *watchLaterStore) initSchema() error {
 			sudden_empty_count INTEGER NOT NULL DEFAULT 0,
 			updated_at TEXT NOT NULL DEFAULT ''
 		);`,
-		`CREATE TABLE IF NOT EXISTS wl_dismissed (
-			item_key TEXT PRIMARY KEY,
-			site TEXT NOT NULL,
-			raw_id TEXT NOT NULL DEFAULT '',
-			alt_id TEXT NOT NULL DEFAULT '',
-			reason TEXT NOT NULL DEFAULT 'dismissed',
-			dismissed_at TEXT NOT NULL DEFAULT ''
-		);`,
-		`CREATE INDEX IF NOT EXISTS idx_wl_dismissed_site_alt ON wl_dismissed(site, alt_id);`,
 		`CREATE TABLE IF NOT EXISTS wl_verify_tasks (
 			task_id TEXT PRIMARY KEY,
 			site TEXT NOT NULL DEFAULT '',
@@ -144,6 +136,15 @@ func (s *watchLaterStore) initSchema() error {
 			return fmt.Errorf("watchlater: init schema: %w", err)
 		}
 	}
+	var present bool
+	if err := s.db.QueryRow("SELECT EXISTS(SELECT 1 FROM pragma_table_info('wl_items') WHERE name='task_action')").Scan(&present); err != nil {
+		return err
+	}
+	if !present {
+		if _, err := s.db.Exec("ALTER TABLE wl_items ADD COLUMN task_action TEXT NOT NULL DEFAULT ''"); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -156,7 +157,7 @@ const wlItemSelectCols = `
 	resume_sec, resume_part, resume_page,
 	pinned, note, size_bytes, duration_sec,
 	missing_strikes, library_ref_key, last_error,
-	discovered_at, updated_at
+	discovered_at, updated_at, task_action
 `
 
 func scanWatchLaterItem(scanner interface{ Scan(dest ...any) error }) (WatchLaterItemDTO, error) {
@@ -173,7 +174,7 @@ func scanWatchLaterItem(scanner interface{ Scan(dest ...any) error }) (WatchLate
 		&it.ResumeSec, &it.ResumePart, &it.ResumePage,
 		&pinned, &it.Note, &it.SizeBytes, &it.DurationSec,
 		&it.MissingStrikes, &it.LibraryRefKey, &it.LastError,
-		&it.DiscoveredAt, &it.UpdatedAt,
+		&it.DiscoveredAt, &it.UpdatedAt, &it.TaskAction,
 	)
 	if err != nil {
 		return WatchLaterItemDTO{}, err
@@ -375,17 +376,7 @@ func (s *watchLaterStore) UpsertDiscovered(in WatchLaterItemDTO) (WatchLaterItem
 			pinnedInt = 1
 		}
 		_, err := s.db.Exec(`
-			INSERT INTO wl_items (
-				item_key, site, kind, raw_id, alt_id,
-				author_uid, author_name, author_unique_id,
-				title, canonical_url, media_kind, cover_rel,
-				bookmarked_at, pub_ts,
-				inbox_state, cache_state, remote_state,
-				resume_sec, resume_part, resume_page,
-				pinned, note, size_bytes, duration_sec,
-				missing_strikes, library_ref_key, last_error,
-				discovered_at, updated_at
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			INSERT INTO wl_items (`+wlItemSelectCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		`,
 			norm.ItemKey, norm.Site, norm.Kind, norm.RawID, norm.AltID,
 			norm.AuthorUID, norm.AuthorName, norm.AuthorUniqueID,
@@ -395,7 +386,7 @@ func (s *watchLaterStore) UpsertDiscovered(in WatchLaterItemDTO) (WatchLaterItem
 			norm.ResumeSec, norm.ResumePart, norm.ResumePage,
 			pinnedInt, norm.Note, norm.SizeBytes, norm.DurationSec,
 			norm.MissingStrikes, norm.LibraryRefKey, norm.LastError,
-			norm.DiscoveredAt, norm.UpdatedAt,
+			norm.DiscoveredAt, norm.UpdatedAt, norm.TaskAction,
 		)
 		if err != nil {
 			return WatchLaterItemDTO{}, false, err
@@ -439,28 +430,29 @@ func (s *watchLaterStore) UpsertDiscovered(in WatchLaterItemDTO) (WatchLaterItem
 		merged.DurationSec = norm.DurationSec
 	}
 	if norm.RemoteState == WatchLaterRemoteActive {
-		if merged.InboxState == WatchLaterInboxDismissed && merged.RemoteState == WatchLaterRemoteLocalOnly {
-			// A previously deleted local_only entry is now bookmarked remotely (and not in wl_dismissed):
-			// restore it as an active unread item instead of leaving it invisibly dismissed.
+		// A removal applies to this local copy only. Old dismissal records have
+		// no authority over a bookmark observed again at the source.
+		if merged.InboxState == WatchLaterInboxDismissed || merged.InboxState == WatchLaterInboxPromoted {
 			merged.InboxState = WatchLaterInboxUnread
-			merged.RemoteState = WatchLaterRemoteActive
-			merged.MissingStrikes = 0
+			merged.CacheState = WatchLaterCacheQueued
+			merged.LibraryRefKey = ""
 			merged.LastError = ""
-			if norm.CacheState == WatchLaterCacheLibraryRef && norm.LibraryRefKey != "" {
-				merged.CacheState = WatchLaterCacheLibraryRef
-				merged.LibraryRefKey = norm.LibraryRefKey
-				merged.SizeBytes = 0
-			} else if merged.CacheState != WatchLaterCacheCached && merged.CacheState != WatchLaterCachePartial {
-				merged.CacheState = WatchLaterCacheQueued
-				merged.LibraryRefKey = ""
-			}
-		} else if merged.RemoteState != WatchLaterRemoteLocalOnly {
-			merged.RemoteState = WatchLaterRemoteActive
-			merged.MissingStrikes = 0
+			merged.TaskAction = ""
 		}
+		readded := merged.RemoteState == WatchLaterRemoteRemovedFromAccount
+		if readded && merged.TaskAction == WatchLaterIgnored {
+			merged.TaskAction = ""
+		}
+		if merged.TaskAction == "" && (merged.CacheState == WatchLaterCacheNeverCachedDead || (readded && merged.CacheState == WatchLaterCacheFailed)) {
+			merged.CacheState = WatchLaterCacheQueued
+			merged.LastError = ""
+		}
+		merged.RemoteState = WatchLaterRemoteActive
+		merged.MissingStrikes = 0
 	}
 	if norm.CacheState == WatchLaterCacheLibraryRef && norm.LibraryRefKey != "" &&
 		merged.CacheState != WatchLaterCacheCached && merged.CacheState != WatchLaterCachePartial {
+		merged.TaskAction = ""
 		merged.CacheState = WatchLaterCacheLibraryRef
 		merged.LibraryRefKey = norm.LibraryRefKey
 		merged.SizeBytes = 0
@@ -501,7 +493,7 @@ func (s *watchLaterStore) updateItemLocked(it WatchLaterItemDTO) error {
 			resume_sec = ?, resume_part = ?, resume_page = ?,
 			pinned = ?, note = ?, size_bytes = ?, duration_sec = ?,
 			missing_strikes = ?, library_ref_key = ?, last_error = ?,
-			updated_at = ?
+			updated_at = ?, task_action = ?
 		WHERE item_key = ?
 	`,
 		it.AltID, it.AuthorUID, it.AuthorName, it.AuthorUniqueID,
@@ -511,7 +503,7 @@ func (s *watchLaterStore) updateItemLocked(it WatchLaterItemDTO) error {
 		it.ResumeSec, it.ResumePart, it.ResumePage,
 		pinnedInt, it.Note, it.SizeBytes, it.DurationSec,
 		it.MissingStrikes, it.LibraryRefKey, it.LastError,
-		it.UpdatedAt, it.ItemKey,
+		it.UpdatedAt, it.TaskAction, it.ItemKey,
 	)
 	return err
 }
@@ -530,6 +522,9 @@ func (s *watchLaterStore) UpdateItem(itemKey string, mutate func(it *WatchLaterI
 	if err := mutate(&it); err != nil {
 		return WatchLaterItemDTO{}, true, err
 	}
+	if it.CacheState == WatchLaterCacheCached || it.CacheState == WatchLaterCacheLibraryRef || it.InboxState == WatchLaterInboxDismissed || it.InboxState == WatchLaterInboxPromoted {
+		it.TaskAction = ""
+	}
 	it.Note = sanitizeWatchLaterNote(it.Note)
 	it.LastError = sanitizeWatchLaterError(it.LastError)
 	it.CoverRel = sanitizeWatchLaterCoverRel(it.CoverRel)
@@ -539,67 +534,6 @@ func (s *watchLaterStore) UpdateItem(itemKey string, mutate func(it *WatchLaterI
 		return WatchLaterItemDTO{}, true, err
 	}
 	return it, true, nil
-}
-
-func (s *watchLaterStore) IsDismissed(itemKey, siteID, altID string) (bool, error) {
-	itemKey = strings.TrimSpace(itemKey)
-	siteID = strings.ToLower(strings.TrimSpace(siteID))
-	altID = strings.TrimSpace(altID)
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	if itemKey != "" {
-		var dummy int
-		err := s.db.QueryRow(`SELECT 1 FROM wl_dismissed WHERE item_key = ? LIMIT 1`, itemKey).Scan(&dummy)
-		if err == nil {
-			return true, nil
-		}
-		if !errors.Is(err, sql.ErrNoRows) {
-			return false, err
-		}
-	}
-	if siteID != "" && altID != "" {
-		var dummy int
-		err := s.db.QueryRow(`SELECT 1 FROM wl_dismissed WHERE site = ? AND alt_id = ? LIMIT 1`, siteID, altID).Scan(&dummy)
-		if err == nil {
-			return true, nil
-		}
-		if !errors.Is(err, sql.ErrNoRows) {
-			return false, err
-		}
-	}
-	return false, nil
-}
-
-func (s *watchLaterStore) AddDismissed(itemKey, siteID, rawID, altID, reason string) error {
-	itemKey = strings.TrimSpace(itemKey)
-	if itemKey == "" {
-		return nil
-	}
-	if reason == "" {
-		reason = WatchLaterInboxDismissed
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	_, err := s.db.Exec(`
-		INSERT INTO wl_dismissed (item_key, site, raw_id, alt_id, reason, dismissed_at)
-		VALUES (?, ?, ?, ?, ?, ?)
-		ON CONFLICT(item_key) DO UPDATE SET
-			alt_id = CASE WHEN excluded.alt_id != '' THEN excluded.alt_id ELSE wl_dismissed.alt_id END,
-			reason = excluded.reason,
-			dismissed_at = excluded.dismissed_at
-	`, itemKey, strings.ToLower(strings.TrimSpace(siteID)), strings.TrimSpace(rawID), strings.TrimSpace(altID), reason, s.nowRFC3339())
-	return err
-}
-
-func (s *watchLaterStore) RemoveDismissed(itemKey string) error {
-	itemKey = strings.TrimSpace(itemKey)
-	if itemKey == "" {
-		return nil
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	_, err := s.db.Exec(`DELETE FROM wl_dismissed WHERE item_key = ?`, itemKey)
-	return err
 }
 
 // ListItems queries Watch-Later items matching filter with pagination and sorting.
@@ -680,7 +614,7 @@ func buildWatchLaterFilterSQL(f WatchLaterListFilter) (string, []any) {
 	case WatchLaterGroupUnconfirmed:
 		clauses = append(clauses, `inbox_state NOT IN ('dismissed', 'promoted') AND remote_state = 'missing_unconfirmed'`)
 	case WatchLaterGroupCaching:
-		clauses = append(clauses, `inbox_state NOT IN ('dismissed', 'promoted') AND cache_state IN ('queued', 'downloading', 'failed', 'partial')`)
+		clauses = append(clauses, `inbox_state NOT IN ('dismissed', 'promoted') AND task_action='' AND cache_state IN ('queued', 'downloading', 'failed', 'partial')`)
 	default:
 		clauses = append(clauses, `inbox_state NOT IN ('dismissed', 'promoted')`)
 	}
@@ -996,8 +930,8 @@ func (s *watchLaterStore) Stats() (WatchLaterStatsDTO, error) {
 			COALESCE(SUM(CASE WHEN cache_state IN ('cached', 'partial') AND remote_state IN ('upstream_deleted', 'upstream_private_or_unavailable') THEN 1 ELSE 0 END), 0),
 			COALESCE(SUM(CASE WHEN remote_state = 'removed_from_account' THEN 1 ELSE 0 END), 0),
 			COALESCE(SUM(CASE WHEN remote_state = 'missing_unconfirmed' THEN 1 ELSE 0 END), 0),
-			COALESCE(SUM(CASE WHEN cache_state IN ('queued', 'downloading') THEN 1 ELSE 0 END), 0),
-			COALESCE(SUM(CASE WHEN cache_state IN ('failed', 'partial') THEN 1 ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN task_action='' AND cache_state IN ('queued', 'downloading') THEN 1 ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN task_action='' AND cache_state IN ('failed', 'partial') THEN 1 ELSE 0 END), 0),
 			COALESCE(SUM(CASE WHEN cache_state = 'library_ref' THEN 1 ELSE 0 END), 0),
 			COALESCE(SUM(CASE WHEN cache_state != 'library_ref' THEN size_bytes ELSE 0 END), 0)
 		FROM wl_items

@@ -153,6 +153,11 @@ func (p *Page) throttleInterval() time.Duration {
 // OnConnected resets transient flags and loads initial subscription data.
 func (p *Page) OnConnected(h pagekit.Host) {
 	p.sessionGen++
+	p.cancelThrottleTimer()
+	p.checking = false
+	p.checkingAccountKey = ""
+	p.busyLiveKey = ""
+	p.tagsSaving = false
 	p.initTriggered = true
 	p.actionErr = ""
 	p.actionInfo = ""
@@ -161,7 +166,10 @@ func (p *Page) OnConnected(h pagekit.Host) {
 	p.planErr = ""
 	p.loadAllMain(h)
 	if p.isDetailActive(h) {
-		p.loadDetail(h, p.detailSubID, true)
+		p.detailFeedLoading = false
+		p.detailFeedMoreing = false
+		p.detailFeedRefresh.Refreshing = false
+		p.loadDetail(h, p.detailSubID, len(p.detailFeed) == 0)
 	}
 }
 
@@ -201,24 +209,7 @@ func (p *Page) OnDisconnected() {
 	p.actionInfo = ""
 	p.busyLiveKey = ""
 
-	p.detailSub = nil
-	p.detailLoading = false
-	p.detailErr = ""
-	p.detailMenuOpen = false
-	p.linkEditor = linkEditor{}
-	p.bio = nil
-	p.tagsSheetOpen = false
-	p.tagsDraft = nil
-	p.tagsShowAdvanced = false
-	p.tagsSaving = false
-	p.tagsSaveErr = ""
-	p.detailFeed = nil
-	p.detailFeedNext = nil
-	p.detailFeedHasMore = false
-	p.detailFeedLoading = false
-	p.detailFeedMoreing = false
-	p.detailFeedErr = ""
-	p.detailFeedRefresh.Refreshing = false
+	p.clearDetailState()
 
 	p.clearBitmaps()
 }

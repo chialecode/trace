@@ -66,6 +66,8 @@ type filterState struct {
 	SourceName string
 }
 
+func defaultFilter() filterState { return filterState{Type: "all", Site: "all"} }
+
 func (f filterState) activeCount() int {
 	n := 0
 	if f.Type != "" && f.Type != "all" {
@@ -133,7 +135,7 @@ type Page struct {
 func New() *Page {
 	return &Page{
 		loader:    mediaview.NewImageLoader(120),
-		filter:    filterState{Type: "all", Site: "all"},
+		filter:    defaultFilter(),
 		listState: &ui.ListState{},
 		nowFn:     time.Now,
 	}
@@ -156,8 +158,20 @@ func (p *Page) OnConnected(h pagekit.Host) {
 	p.mu.Lock()
 	p.gen++
 	gen := p.gen
+	p.loading = false
+	p.loadingMore = false
+	p.refreshState.Refreshing = false
+	p.detailLoading = false
+	needPage := len(p.items) == 0
+	key := p.detailKey
+	needDetail := key != "" && p.detail == nil
 	p.mu.Unlock()
-	p.loadPage(h, gen, true)
+	if needPage {
+		p.loadPage(h, gen, true)
+	}
+	if needDetail {
+		p.fetchDetail(h, key, gen)
+	}
 }
 
 func (p *Page) OnDisconnected() {
@@ -167,6 +181,9 @@ func (p *Page) OnDisconnected() {
 	p.mu.Lock()
 	p.gen++
 	p.openMediaGen++
+	p.filter = defaultFilter()
+	p.refreshState = ui.RefreshState{}
+	p.detailEditHistoryCollapsed = false
 	p.sheetOpen = false
 	p.items = nil
 	p.authors = nil
@@ -465,7 +482,10 @@ func (p *Page) View(c *ui.Context, h pagekit.Host) {
 func (p *Page) renderGridRoute(c *ui.Context, h pagekit.Host, r *ui.Router, route *ui.Route) {
 	route.Title(p.Title())
 
-	if h.Client() == nil {
+	p.mu.Lock()
+	hasSnapshot := p.loadedOnce
+	p.mu.Unlock()
+	if h.Client() == nil && !hasSnapshot {
 		ui.Column(c).Fill().Background(theme.ColorCanvas).Children(func() {
 			theme.GlassTopBar(c, theme.GlassTopBarOptions{Title: p.Title()})
 			theme.Scroll(c).Grow(1).Basis(0).FillWidth().Children(func() {
@@ -475,6 +495,10 @@ func (p *Page) renderGridRoute(c *ui.Context, h pagekit.Host, r *ui.Router, rout
 							theme.DrawIcon(c, "library", 26, theme.ColorAccent, 1.8)
 						})
 						ui.Text(c, "媒体库").FontSize(17).FontWeight(700).TextColor(theme.ColorTextMain)
+						if h.ConnState() != pagekit.ConnConnected {
+							ui.Text(c, "暂无已缓存内容").FontSize(13).TextColor(theme.ColorTextMuted)
+							return
+						}
 						if name := h.Desktop().ComputerName; name != "" {
 							ui.Text(c, "已连接："+name).FontSize(13).FontWeight(500).TextColor(theme.ColorAccent)
 						}
@@ -535,7 +559,7 @@ func (p *Page) renderGridRoute(c *ui.Context, h pagekit.Host, r *ui.Router, rout
 								ui.Text(c, "清除").FontSize(11.5).FontWeight(600).TextColor(theme.ColorTextMain).SingleLine()
 							})
 							if clearBtn.Clicked() {
-								p.applyFilter(h, filterState{Type: "all", Site: "all"})
+								p.applyFilter(h, defaultFilter())
 							}
 						})
 				}
@@ -581,7 +605,7 @@ func (p *Page) renderGridRoute(c *ui.Context, h pagekit.Host, r *ui.Router, rout
 						ui.Text(c, sub).FontSize(13).LineHeight(theme.LineHeightCompact).TextColor(theme.ColorTextMuted).TextAlign(ui.Center)
 						if activeFilters > 0 {
 							if theme.SecondaryPillButton(c, "清除筛选", "清除全部筛选").Clicked() {
-								p.applyFilter(h, filterState{Type: "all", Site: "all"})
+								p.applyFilter(h, defaultFilter())
 							}
 						}
 					})
@@ -835,7 +859,7 @@ func (p *Page) renderFilterSheet(
 						ui.Text(c, "重置").FontSize(13).FontWeight(500).TextColor(theme.ColorTextMain)
 					})
 					if resetBtn.Clicked() {
-						p.applyFilter(h, filterState{Type: "all", Site: "all"})
+						p.applyFilter(h, defaultFilter())
 					}
 				}
 				doneBtn := ui.PrimaryButton(c, "").

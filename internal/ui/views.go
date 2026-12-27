@@ -12,16 +12,15 @@ type navItem struct {
 	Label string
 }
 
-// Main navigation has 7 items (DEC-109 adds Watch Later as the 7th item, with
-// zero unread badge per DEC-072); Settings is pinned in the bottom-left rail.
+// User-reorderable pages. Account and Settings stay pinned at the bottom.
 var mainNavItems = []navItem{
 	{Route: RouteHome, Icon: "home", Label: "主页"},
 	{Route: RouteSubscriptions, Icon: "subscriptions", Label: "订阅"},
 	{Route: RouteMine, Icon: "mine", Label: "我的"},
 	{Route: RouteParse, Icon: "parse", Label: "解析"},
 	{Route: RouteLibrary, Icon: "library", Label: "媒体库"},
-	{Route: RouteTasks, Icon: "tasks", Label: "任务"},
 	{Route: RouteWatchLater, Icon: "watchlater", Label: "稍后再看"},
+	{Route: RouteTasks, Icon: "tasks", Label: "任务"},
 }
 
 func (a *App) activeWorkCount() int {
@@ -116,8 +115,8 @@ func (a *App) renderCenterColumn(c *ui.Context, width float32) {
 						a.renderAccountAvatar(c, actor.Site, actor.Name, actor.UID, actor.Mid, 28, a.isActorLive(actor), "", nil, actor.Face)
 					}
 					ui.Text(c, a.routeTitle()).FontSize(18).FontWeight(600).TextColor(ColorTextMain).SingleLine().Shrink(1)
-					// Never show unrelated background loading state on RouteParse; keep it inline so the top bar height stays fixed.
-					if a.hasForegroundPending() && a.CurrentRoute != RouteParse {
+					// Parse and Tasks report progress inline.
+					if a.CurrentRoute != RouteTasks && a.CurrentRoute != RouteParse && a.hasForegroundPending() {
 						ui.Text(c, "正在加载…").Label("请求进行中").FontSize(12).TextColor(ColorInfoBlue).SingleLine().Shrink(0)
 					}
 				})

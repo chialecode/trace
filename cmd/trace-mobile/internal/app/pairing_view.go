@@ -635,9 +635,11 @@ func (a *App) beginPairFlow(addrs []string, fp, code, expectedNode, expectedName
 				a.pair.step = pairStepGuide
 				return
 			}
+			a.stopConnection(context.Background(), nil)
 			a.mu.Lock()
 			a.pair = pairingState{}
 			a.mu.Unlock()
+			a.resetPairedPages()
 			a.syncGateVisibility()
 			a.RetryNow()
 		})

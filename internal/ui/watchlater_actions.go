@@ -90,6 +90,10 @@ func watchLaterSnapshotHasTaskID(snap service.WatchLaterTasksSnapshot, taskID st
 
 func (a *App) applyWatchLaterTasksBgRefreshResult(res bgRefreshResult) {
 	a.WatchLater.TasksLoading = false
+	a.WatchLater.TasksLoaded = true
+	if res.wlTasksDirtyGen >= a.watchLaterTasksDirtyGen {
+		a.watchLaterTasksDirty = false
+	}
 	if errors.Is(res.wlTasksErr, service.ErrRemoteUnsupported) {
 		return
 	}
@@ -116,9 +120,6 @@ func (a *App) applyWatchLaterTasksBgRefreshResult(res bgRefreshResult) {
 			a.WatchLater.TaskDetailID = res.wlExpandedTaskID
 			a.WatchLater.TaskDetail = res.wlTaskDetail
 		}
-	}
-	if res.wlTasksDirtyGen >= a.watchLaterTasksDirtyGen {
-		a.watchLaterTasksDirty = false
 	}
 }
 
@@ -804,27 +805,28 @@ func (a *App) setWatchLaterForceContinue(on bool) {
 	})
 }
 
-func (a *App) requestDeleteWatchLaterTaskEntry(entry service.WatchLaterTaskEntry) {
-	if strings.TrimSpace(entry.ItemKey) == "" {
-		return
-	}
-	dto := service.WatchLaterItemDTO{
-		ItemKey:        entry.ItemKey,
-		Site:           entry.Site,
-		Kind:           entry.Kind,
-		RawID:          entry.RawID,
-		AuthorUID:      entry.AuthorUID,
-		AuthorName:     entry.AuthorName,
-		AuthorUniqueID: entry.AuthorUniqueID,
-		Title:          entry.Title,
-		CanonicalURL:   entry.URL,
-		CoverRel:       entry.CoverPath,
-		CacheState:     entry.CacheState,
-		RescuedOffline: entry.RescuedOffline,
-		SizeBytes:      entry.Bytes,
-		LastError:      entry.ErrorMessage,
-	}
-	a.requestDeleteWatchLaterItem(dto)
+func (a *App) setWatchLaterTaskAction(key, action string) {
+	backend := a.backend
+	requestGuarded(a, "wl-disposition:"+key, nil, func(context.Context) (service.WatchLaterItemDTO, error) {
+		return backend.SetWatchLaterState(key, service.WatchLaterStatePatch{TaskAction: &action})
+	}, func(item service.WatchLaterItemDTO) {
+		a.invalidateWatchLaterCache()
+		a.scheduleWatchLaterTasksRefresh()
+		a.scheduleWatchLaterRefresh()
+		a.clearTaskFocus()
+		switch action {
+		case service.WatchLaterRetryOnSync:
+			a.notifyInfo("已移除任务，下次同步识别到该收藏后重新缓存")
+		case service.WatchLaterIgnored:
+			if item.RemoteState == service.WatchLaterRemoteLocalOnly || item.RemoteState == service.WatchLaterRemoteRemovedFromAccount {
+				a.notifyInfo("已忽略缓存，条目保留在待整理中")
+			} else {
+				a.notifyInfo("已标记在待整理中，请到原站网页取消收藏")
+			}
+		default:
+			a.notifyInfo("已恢复缓存任务")
+		}
+	}, func(err error) { a.showError(err) })
 }
 
 func firstWatchLaterPromoteError(res service.WatchLaterPromoteResult) string {

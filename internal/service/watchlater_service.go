@@ -344,7 +344,7 @@ func buildWatchLaterItemOnlyTaskEntry(it WatchLaterItemDTO, status string) Watch
 }
 
 func (entry WatchLaterTaskEntry) BatchRetryable() bool {
-	return download.IsBatchRetryableTask(download.Task{Status: entry.Status, PauseReason: entry.PauseReason, ErrorKind: entry.ErrorKind, ErrorMessage: entry.ErrorMessage})
+	return entry.CacheState != WatchLaterCacheNeverCachedDead && download.IsBatchRetryableTask(download.Task{Status: entry.Status, PauseReason: entry.PauseReason, ErrorKind: entry.ErrorKind, ErrorMessage: entry.ErrorMessage})
 }
 
 func watchLaterActiveSortRank(e WatchLaterTaskEntry) int {
@@ -406,6 +406,7 @@ func (b *Backend) ListWatchLaterTasks(ctx context.Context) (WatchLaterTasksSnaps
 			return &cp, true
 		}
 		if it, ok, gErr := rt.store.GetItem(itemKey); gErr == nil && ok {
+			itemByKey[itemKey] = it
 			cp := it
 			return &cp, true
 		}
@@ -416,13 +417,14 @@ func (b *Backend) ListWatchLaterTasks(ctx context.Context) (WatchLaterTasksSnaps
 		itemKey := watchLaterTaskItemKey(t)
 		wlItem, hasItem := lookupItem(itemKey)
 		if hasItem {
-			if wlItem.InboxState == WatchLaterInboxDismissed ||
-				wlItem.InboxState == WatchLaterInboxPromoted ||
-				wlItem.CacheState == WatchLaterCacheLibraryRef ||
-				wlItem.CacheState == WatchLaterCacheNeverCachedDead {
+			if wlItem.InboxState == WatchLaterInboxDismissed || wlItem.InboxState == WatchLaterInboxPromoted || wlItem.CacheState == WatchLaterCacheLibraryRef {
 				continue
 			}
-			if wlItem.CacheState == WatchLaterCacheCached && (t.Status == "failed" || t.Status == "partial") {
+			failure := t.Status == "failed" || t.Status == "partial"
+			if failure && (wlItem.TaskAction != "" || wlItem.CacheState == WatchLaterCacheCached) {
+				continue
+			}
+			if wlItem.CacheState == WatchLaterCacheNeverCachedDead && !failure {
 				continue
 			}
 		}
@@ -464,7 +466,7 @@ func (b *Backend) ListWatchLaterTasks(ctx context.Context) (WatchLaterTasksSnaps
 	cfg := b.settings.Get().WatchLater
 	reasons := make(map[string]string)
 	for _, it := range items {
-		if coveredItemKeys[it.ItemKey] {
+		if coveredItemKeys[it.ItemKey] || it.TaskAction != "" {
 			continue
 		}
 		switch it.CacheState {
@@ -926,9 +928,6 @@ func (b *Backend) AddLinkToWatchLater(ctx context.Context, rawInput string) (Wat
 		b.rememberAccountAvatar(entry.Site, entry.AuthorUID, entry.AuthorFace)
 	}
 
-	// Explicit user add clears any prior dismissal tombstone.
-	_ = rt.store.RemoveDismissed(entry.ItemKey)
-
 	cacheState := WatchLaterCacheQueued
 	libRefKey := ""
 	coverRel := ""
@@ -1331,7 +1330,7 @@ func (b *Backend) UpdateWatchLaterProgress(key string, req WatchLaterProgressUpd
 	return b.enrichWatchLaterItem(rt, updated), nil
 }
 
-// SetWatchLaterState updates user triage metadata (inboxState, pinned, note).
+// SetWatchLaterState updates inbox state, task disposition, pin or note.
 func (b *Backend) SetWatchLaterState(key string, patch WatchLaterStatePatch) (WatchLaterItemDTO, error) {
 	rt, err := b.requireWatchLater()
 	if err != nil {
@@ -1343,7 +1342,20 @@ func (b *Backend) SetWatchLaterState(key string, patch WatchLaterStatePatch) (Wa
 			Message: "无效的稍后再看状态，仅支持 unread / in_progress",
 		}
 	}
+	if patch.TaskAction != nil && *patch.TaskAction != "" && rt.hasActiveDownloadTaskForItem(key) {
+		return WatchLaterItemDTO{}, &site.Error{Kind: site.ErrKindConflict, Message: "已有进行中的任务，请刷新后再试"}
+	}
 	updated, ok, err := rt.store.UpdateItem(key, func(it *WatchLaterItemDTO) error {
+		if patch.TaskAction != nil {
+			action := *patch.TaskAction
+			if action != "" && action != WatchLaterIgnored && action != WatchLaterRetryOnSync {
+				return &site.Error{Kind: site.ErrKindBadRequest, Message: "无效的任务操作"}
+			}
+			if it.InboxState == WatchLaterInboxDismissed || it.InboxState == WatchLaterInboxPromoted || (it.CacheState != WatchLaterCachePartial && it.CacheState != WatchLaterCacheFailed && it.CacheState != WatchLaterCacheNeverCachedDead) {
+				return &site.Error{Kind: site.ErrKindConflict, Message: "缓存状态已变化，请刷新后再试"}
+			}
+			it.TaskAction = action
+		}
 		if patch.InboxState != nil {
 			it.InboxState = strings.ToLower(strings.TrimSpace(*patch.InboxState))
 		}
@@ -1478,6 +1490,7 @@ func (b *Backend) RetryWatchLaterCache(ctx context.Context, keys []string) (int,
 		if err := rt.enqueueWatchLaterDownload(ctx, it, "manual", wlRemoteEntry{}); err == nil {
 			_, _, _ = rt.store.UpdateItem(it.ItemKey, func(cur *WatchLaterItemDTO) error {
 				if cur.CacheState == it.CacheState && cur.InboxState == it.InboxState && cur.CacheState != WatchLaterCachePartial {
+					cur.TaskAction = ""
 					cur.CacheState = WatchLaterCacheQueued
 					cur.LastError = ""
 				}
@@ -1634,9 +1647,6 @@ func (b *Backend) DeleteWatchLaterItems(keys []string, allowDeleteOrphans bool) 
 			return res, uErr
 		}
 
-		if fresh.RemoteState != WatchLaterRemoteLocalOnly {
-			_ = rt.store.AddDismissed(fresh.ItemKey, fresh.Site, fresh.RawID, fresh.AltID, WatchLaterInboxDismissed)
-		}
 		res.DeletedKeys = append(res.DeletedKeys, fresh.ItemKey)
 		res.FreedBytes += freed
 	}

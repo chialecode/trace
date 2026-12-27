@@ -852,7 +852,6 @@ func (rt *watchLaterRuntime) finalizePromotedWLItem(
 			it.LastError = ""
 			return nil
 		})
-		_ = rt.store.AddDismissed(wlRow.ItemKey, wlRow.Site, wlRow.RawID, wlRow.AltID, WatchLaterInboxPromoted)
 	} else {
 		_, _, _ = rt.store.UpdateItem(wlRow.ItemKey, func(it *WatchLaterItemDTO) error {
 			it.CacheState = WatchLaterCacheLibraryRef

@@ -36,7 +36,7 @@ func formatWatchLaterTaskDisplayTitle(entry service.WatchLaterTaskEntry) string 
 func (a *App) renderWatchLaterTaskActions(c *ui.Context, entry service.WatchLaterTaskEntry) {
 	id := entry.TaskID
 	key := firstNonEmptyStrUI(id, entry.ItemKey)
-	busy := a.isPending("wl-task-ctl:"+id) || a.isPending("wl-retry:"+entry.ItemKey)
+	busy := a.isPending("wl-disposition:"+entry.ItemKey) || a.isPending("wl-task-ctl:"+id) || a.isPending("wl-retry:"+entry.ItemKey)
 	ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Wrap().ClipX().Children(func() {
 		switch entry.Status {
 		case "failed", "partial":
@@ -81,8 +81,13 @@ func (a *App) renderWatchLaterTaskActions(c *ui.Context, entry service.WatchLate
 			if entry.URL != "" && OutlinePillButton(c, "打开原链接", "打开稍后再看原链接："+entry.ItemKey).Clicked() {
 				a.openExternalURL(entry.URL)
 			}
-			if entry.ItemKey != "" && DangerOutlinePillButton(c, "移出", "移出稍后再看条目："+entry.ItemKey).Clicked() {
-				a.requestDeleteWatchLaterTaskEntry(entry)
+			if entry.ItemKey != "" && (entry.Status == "failed" || entry.Status == "partial") {
+				if OutlinePillButton(c, "移除任务", "移除稍后再看任务："+key).Tooltip("保留条目和已有文件，下次同步识别到收藏后重新缓存").Disabled(busy).Clicked() {
+					a.setWatchLaterTaskAction(entry.ItemKey, service.WatchLaterRetryOnSync)
+				}
+				if OutlinePillButton(c, "忽略", "忽略稍后再看任务："+key).Tooltip("保留在待整理，标记为需要去原站清理").Disabled(busy).Clicked() {
+					a.setWatchLaterTaskAction(entry.ItemKey, service.WatchLaterIgnored)
+				}
 			}
 		}
 	})

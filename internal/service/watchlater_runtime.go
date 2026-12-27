@@ -727,11 +727,13 @@ func (rt *watchLaterRuntime) onDownloadTaskUpdated(t download.Task) {
 		}
 		switch t.Status {
 		case "queued":
+			it.TaskAction = ""
 			if it.CacheState != WatchLaterCacheCached && it.CacheState != WatchLaterCachePartial {
 				it.CacheState = WatchLaterCacheQueued
 			}
 			it.LastError = ""
 		case "running":
+			it.TaskAction = ""
 			if it.CacheState != WatchLaterCacheCached && it.CacheState != WatchLaterCachePartial {
 				it.CacheState = WatchLaterCacheDownloading
 			}

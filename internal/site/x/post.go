@@ -429,7 +429,7 @@ func quoteFetchError(err error) error {
 		return err
 	}
 	switch se.Kind {
-	case site.ErrKindUnavailable, site.ErrKindForbidden, site.ErrKindBlocked, site.ErrKindBadRequest:
+	case site.ErrKindUnavailable, site.ErrKindForbidden, site.ErrKindBlocked, site.ErrKindBadRequest, site.ErrKindNetwork:
 	default:
 		return err
 	}
@@ -679,9 +679,9 @@ func (c *Client) parseTweetDetailData(rawData json.RawMessage, expectedStatusID 
 		}
 		return nil, &site.Error{
 			Site:     SiteID,
-			Kind:     site.ErrKindUnavailable,
+			Kind:     site.ErrKindNetwork,
 			Endpoint: endpoint,
-			Message:  "该 X 帖子不存在或已被删除",
+			Message:  "X 帖子详情为空，暂时无法确认是否失效",
 		}
 	}
 

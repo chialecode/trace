@@ -783,14 +783,24 @@ func (a *App) renderWatchLaterItemRow(c *ui.Context, item service.WatchLaterItem
 					if strings.TrimSpace(item.Note) != "" {
 						ui.Text(c, "备注："+strings.TrimSpace(item.Note)).FontSize(12).TextColor(ColorTextMuted).MaxLines(1)
 					}
-					if item.CacheState == service.WatchLaterCacheFailed && strings.TrimSpace(item.LastError) != "" {
+					if (item.TaskAction == service.WatchLaterIgnored || item.CacheState == service.WatchLaterCacheNeverCachedDead) && item.RemoteState != service.WatchLaterRemoteRemovedFromAccount && item.RemoteState != service.WatchLaterRemoteLocalOnly {
+						ui.Text(c, "请到原站网页取消这条收藏").FontSize(12).TextColor(ColorWarnText).MaxLines(2)
+					} else if item.TaskAction == "" && item.CacheState == service.WatchLaterCacheFailed && strings.TrimSpace(item.LastError) != "" {
 						ui.Text(c, "缓存失败："+strings.TrimSpace(item.LastError)).FontSize(11).TextColor(ColorError).MaxLines(1)
 					}
 				})
 
 				// Right: Quick safe action + "⋯" popover menu.
 				ui.Row(c).Shrink(0).AlignItems(ui.Center).Gap(4).Children(func() {
-					if item.CacheState == service.WatchLaterCacheFailed {
+					if item.TaskAction != "" {
+						label := "恢复任务"
+						if item.TaskAction == service.WatchLaterIgnored {
+							label = "取消忽略"
+						}
+						if OutlinePillButton(c, label, "恢复稍后再看任务："+item.ItemKey).Disabled(a.isPending("wl-disposition:" + item.ItemKey)).Clicked() {
+							a.setWatchLaterTaskAction(item.ItemKey, "")
+						}
+					} else if item.CacheState == service.WatchLaterCacheFailed {
 						if OutlinePillButton(c, "重试", "重试稍后再看缓存："+item.ItemKey).Padding(4, 10).Clicked() {
 							a.retryWatchLaterCache([]string{item.ItemKey})
 						}
@@ -833,7 +843,7 @@ func (a *App) renderWatchLaterItemRow(c *ui.Context, item service.WatchLaterItem
 						if m.Item("编辑备注…").Chosen() {
 							a.openWatchLaterNoteModal(item)
 						}
-						if item.CacheState == service.WatchLaterCacheFailed || item.CacheState == service.WatchLaterCachePartial || item.CacheState == service.WatchLaterCacheQueued {
+						if item.TaskAction == "" && (item.CacheState == service.WatchLaterCacheFailed || item.CacheState == service.WatchLaterCachePartial || item.CacheState == service.WatchLaterCacheQueued) {
 							if m.Item("重试缓存").Chosen() {
 								a.retryWatchLaterCache([]string{item.ItemKey})
 							}
@@ -893,6 +903,14 @@ func (a *App) renderWatchLaterItemBadges(c *ui.Context, item service.WatchLaterI
 		}
 		if item.RemoteState == service.WatchLaterRemoteBeyondWindow {
 			renderWatchLaterPillBadge(c, "超出列表窗口", ColorBgSecondary, ColorBorder, ColorTextMuted)
+		}
+		switch item.TaskAction {
+		case service.WatchLaterIgnored:
+			renderWatchLaterPillBadge(c, "已忽略缓存", ColorWarnBg, ColorWarnBorder, ColorWarnText)
+			return
+		case service.WatchLaterRetryOnSync:
+			renderWatchLaterPillBadge(c, "下次识别时重试", ColorBgSecondary, ColorBorder, ColorTextMuted)
+			return
 		}
 		switch item.CacheState {
 		case service.WatchLaterCacheLibraryRef:

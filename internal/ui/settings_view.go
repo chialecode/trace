@@ -270,6 +270,12 @@ func (a *App) renderGeneralSettings(c *ui.Context) {
 		if settingSwitchRowDisabled(c, "开机自动启动（默认最小化到托盘）", desc, "开机自动启动开关", &autoStart, disabled) {
 			a.toggleAutostart(autoStart)
 		}
+		ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Wrap().Children(func() {
+			ui.Text(c, "拖动左侧导航图标可调整顺序").FontSize(13).TextColor(ColorTextMuted).Grow(1).Shrink(1)
+			if OutlinePillButton(c, "恢复默认顺序", "恢复导航默认顺序").Clicked() {
+				a.saveNavOrder(nil)
+			}
+		})
 		if strings.TrimSpace(a.GeneralAutostartError) != "" {
 			ui.Box(c).Label("开机自动启动错误").FillWidth().Children(func() {
 				ui.Text(c, a.GeneralAutostartError).
