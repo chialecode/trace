@@ -174,28 +174,40 @@ func validateItemDirRead(root string) (string, error) {
 	return root, nil
 }
 
-func safeRelativeSegments(root, rel string) bool {
+// Check each parent without following links. The caller inspects the leaf
+// once, either for the link check alone or together with the file size.
+func checkedRelativeLeaf(root, rel string) (string, bool) {
+	if strings.TrimSpace(root) == "" {
+		return "", false
+	}
 	if rel == "" || filepath.IsAbs(rel) || strings.ContainsAny(rel, "\\:\x00") {
-		return false
+		return "", false
 	}
 	current := root
-	for _, part := range strings.Split(rel, "/") {
+	for {
+		part, rest, more := strings.Cut(rel, "/")
 		if part == "" || part == "." || part == ".." {
-			return false
+			return "", false
 		}
 		current = filepath.Join(current, part)
+		if !more {
+			return current, true
+		}
 		exists, _, isLink, err := inspectPathNoFollow(current)
-		if err != nil {
-			return false
+		if err != nil || exists && isLink {
+			return "", false
 		}
-		if !exists {
-			continue
-		}
-		if isLink {
-			return false
-		}
+		rel = rest
 	}
-	return true
+}
+
+func safeRelativeSegments(root, rel string) bool {
+	full, ok := checkedRelativeLeaf(root, rel)
+	if !ok {
+		return false
+	}
+	_, _, link, err := inspectPathNoFollow(full)
+	return err == nil && !link
 }
 
 func safeRegisteredPathChecked(root, rel string, allowAncestorCache bool) bool {

@@ -81,6 +81,7 @@ type Backend struct {
 	fullCacheUseFeatureOriginal bool
 	registry                    *site.Registry
 	lib                         *library.Store
+	libraryRefresh              library.RefreshSession
 	dl                          *download.Manager
 	queue                       *cacheQueueManager
 	conflicts                   *cacheConflictStore
@@ -1034,6 +1035,7 @@ func (b *Backend) Close() error {
 		b.remote.closeClient()
 	}
 	b.closeWeiboPreviewHTTPClients()
+	b.libraryRefresh.Close()
 	if b.previewDir != "" {
 		_ = os.RemoveAll(b.previewDir)
 	}

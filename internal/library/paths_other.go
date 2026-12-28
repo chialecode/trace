@@ -8,6 +8,10 @@ import (
 	"path/filepath"
 )
 
+func regularMediaFile(info os.FileInfo) bool {
+	return info.Mode().IsRegular()
+}
+
 func inspectPathNoFollow(p string) (exists, isDir, isLink bool, err error) {
 	info, err := os.Lstat(p)
 	if err != nil {

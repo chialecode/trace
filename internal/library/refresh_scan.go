@@ -2,10 +2,10 @@ package library
 
 import (
 	"hash/maphash"
+	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 
 	"trace.invalid/trace/internal/storage"
 )
@@ -27,6 +27,7 @@ type manifestCandidate struct {
 type directoryListing struct {
 	children  []string
 	manifests []manifestCandidate
+	dirty     bool
 	err       error
 }
 
@@ -74,33 +75,42 @@ func listLibraryDir(root, dir, manifest string, quick bool) directoryListing {
 	return out
 }
 
-// Limit both outstanding I/O and buffered directory entries. Consume in stable
-// order even if workers finish in a different order (duplicate item keys).
-func walkLibrary(root, manifest string, quick bool, visit func(manifestCandidate) error) error {
+// Read one directory at a time to avoid competing seeks on spinning disks.
+// Keep breadth-first order for duplicate item keys.
+func walkLibrary(root, manifest string, quick bool, session *RefreshSession, visit func(manifestCandidate) error) error {
+	var tree *refreshTree
+	if session != nil {
+		tree, _ = session.prepare(root)
+	}
 	dirs := []string{root}
 	for len(dirs) > 0 {
-		batch := dirs[:min(128, len(dirs))]
-		dirs = dirs[len(batch):]
-		results := make([]directoryListing, len(batch))
-		var wg sync.WaitGroup
-		workers := min(6, len(batch))
-		for w := range workers {
-			wg.Go(func() {
-				for i := w; i < len(batch); i += workers {
-					results[i] = listLibraryDir(root, batch[i], manifest, quick)
-				}
-			})
+		if session != nil && session.closed.Load() {
+			return os.ErrClosed
 		}
-		wg.Wait()
-		for _, listing := range results {
+		dir := dirs[0]
+		dirs = dirs[1:]
+		var listing directoryListing
+		var cached bool
+		if tree != nil {
+			listing, cached = tree.dirs[dir]
+		}
+		if !cached || listing.dirty {
+			listing = listLibraryDir(root, dir, manifest, quick && tree == nil)
 			if listing.err != nil {
 				return listing.err
 			}
-			dirs = append(dirs, listing.children...)
-			for _, candidate := range listing.manifests {
-				if err := visit(candidate); err != nil {
-					return err
+			if tree != nil {
+				// Invalidated with this listing, including nested media changes.
+				for i := range listing.manifests {
+					listing.manifests[i].signature = rand.Uint64()
 				}
+				tree.dirs[dir] = listing
+			}
+		}
+		dirs = append(dirs, listing.children...)
+		for _, candidate := range listing.manifests {
+			if err := visit(candidate); err != nil {
+				return err
 			}
 		}
 	}

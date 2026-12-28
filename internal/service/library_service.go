@@ -1306,7 +1306,7 @@ func (b *Backend) RefreshLibrary() (library.RebuildReport, error) {
 	if err := b.cacheMigrationBlockErr(); err != nil {
 		return library.RebuildReport{}, err
 	}
-	rep, err := b.lib.RefreshIndex()
+	rep, err := b.libraryRefresh.Refresh(b.lib)
 	if len(rep.CorruptBackedUp) > 0 {
 		b.logMu.Lock()
 		b.corruptFiles = append(b.corruptFiles, rep.CorruptBackedUp...)

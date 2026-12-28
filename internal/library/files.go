@@ -269,13 +269,18 @@ func verifyItemFilesCore(
 			note(rel)
 			return "", nil, false
 		}
-		full, err := resolveVerifiedItemPathRead(verifiedDir, rel)
+		leaf, ok := checkedRelativeLeaf(verifiedDir, rel)
+		if !ok {
+			note(rel)
+			return "", nil, false
+		}
+		full, err := EnsureWithinRoot(verifiedDir, leaf)
 		if err != nil {
 			note(rel)
 			return "", nil, false
 		}
 		info, err := os.Lstat(full)
-		if err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
+		if err != nil || !regularMediaFile(info) || info.Size() == 0 {
 			note(rel)
 			return "", nil, false
 		}

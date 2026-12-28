@@ -8,9 +8,17 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 
 	"golang.org/x/sys/windows"
 )
+
+// Lstat reports some reparse tags (including deduplication) as regular files.
+// Reuse the returned attributes instead of asking Windows twice per file.
+func regularMediaFile(info os.FileInfo) bool {
+	attrs, ok := info.Sys().(*syscall.Win32FileAttributeData)
+	return ok && attrs.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT == 0 && info.Mode().IsRegular()
+}
 
 // inspectPathNoFollow inspects p without following symlinks or Windows
 // directory junctions. Using GetFileAttributes directly avoids Go's

@@ -18,14 +18,14 @@ import (
 // RebuildIndex walks all registered library roots for item.json files, backs up corrupt files,
 // checks media file integrity (including hashes), and rebuilds the SQLite library_items index.
 func (s *Store) RebuildIndex() (RebuildReport, error) {
-	return s.rebuildIndex(true)
+	return s.rebuildIndex(true, nil)
 }
 
 // RefreshIndex is the media library's "刷新": the same scan as RebuildIndex,
 // but files are only checked for presence and size (no hashing), so it stays
 // quick on large libraries. The report lists what changed on disk.
 func (s *Store) RefreshIndex() (RebuildReport, error) {
-	return s.rebuildIndex(false)
+	return s.rebuildIndex(false, nil)
 }
 
 type indexedItem struct {
@@ -72,10 +72,13 @@ func (s *Store) readIndexedItemsLocked(out map[string]indexedItem, where string,
 
 // Yield the database and reader lock between chunks, as in Statistics.
 // A concurrent write is checked again for each candidate before commit.
-func (s *Store) refreshSnapshot() (map[string]indexedItem, error) {
+func (s *Store) refreshSnapshot(session *RefreshSession) (map[string]indexedItem, error) {
 	out := make(map[string]indexedItem)
 	var cursor int64
 	for first := true; ; first = false {
+		if session != nil && session.closed.Load() {
+			return nil, os.ErrClosed
+		}
 		s.mu.RLock()
 		lo, hi, ok, done, err := s.nextRowIDChunkLocked(!first, cursor, int64(s.rawScanChunkSize()))
 		if err == nil && ok {
@@ -145,7 +148,7 @@ func isWatchLaterRootSubdir(root, path, name string) bool {
 	return strings.EqualFold(name, WatchLaterRootDirName) && samePath(filepath.Dir(path), root)
 }
 
-func (s *Store) rebuildIndex(checkHash bool) (RebuildReport, error) {
+func (s *Store) rebuildIndex(checkHash bool, session *RefreshSession) (RebuildReport, error) {
 	// Serialize overlapping scans without holding s.mu across disk I/O so UI
 	// reads (GetItem, FeedPage, Statistics, CountCachedWorks) never block.
 	s.rebuildMu.Lock()
@@ -163,11 +166,26 @@ func (s *Store) rebuildIndex(checkHash bool) (RebuildReport, error) {
 		return report, err
 	}
 	walkHook := s.onRebuildWalk
+	deferredDeletes := s.pendingDeletesDeferred
 	deferSwapRecovery := s.deferSwapRecovery
 	itemLocker := s.itemLocker
 	s.mu.RUnlock()
 
-	previous, err := s.refreshSnapshot()
+	var index refreshVersion
+	var canReuse bool
+	if session != nil {
+		session.prune(roots)
+		last := session.last
+		session.last = nil
+		if len(pending) == 0 && !deferredDeletes && len(roots) > 0 {
+			index, canReuse = s.refreshVersion(startSeq)
+			if canReuse && session.unchanged(last, roots, index) {
+				session.last = last
+				return RebuildReport{Scanned: last.count, Indexed: last.count}, nil
+			}
+		}
+	}
+	previous, err := s.refreshSnapshot(session)
 	if err != nil {
 		return report, err
 	}
@@ -224,7 +242,7 @@ func (s *Store) rebuildIndex(checkHash bool) (RebuildReport, error) {
 		if err := rejectDirectoryLinks(root); err != nil {
 			return report, err
 		}
-		err := walkLibrary(root, manifestName, !checkHash, func(candidate manifestCandidate) error {
+		err := walkLibrary(root, manifestName, !checkHash, session, func(candidate manifestCandidate) error {
 			path := candidate.path
 			if report.Scanned >= 100000 {
 				return fmt.Errorf("library: 清单扫描超过单轮上限，索引清理未执行")
@@ -356,6 +374,9 @@ func (s *Store) rebuildIndex(checkHash bool) (RebuildReport, error) {
 	if hook := rebuildAfterWalkHook; hook != nil {
 		hook()
 	}
+	if session != nil && session.closed.Load() {
+		return report, os.ErrClosed
+	}
 
 	s.refreshCache = nextCache
 	var stale []string
@@ -383,6 +404,9 @@ func (s *Store) rebuildIndex(checkHash bool) (RebuildReport, error) {
 	var localMutations uint64
 	handledInPhaseA := make(map[string]bool)
 	for _, sc := range discovered {
+		if session != nil && session.closed.Load() {
+			return report, os.ErrClosed
+		}
 		if !sc.diskWriteNeeded {
 			continue
 		}
@@ -569,6 +593,11 @@ func (s *Store) rebuildIndex(checkHash bool) (RebuildReport, error) {
 	}
 
 	if len(toUpsert) == 0 && len(toDelete) == 0 {
+		if canReuse && !report.Changed && len(session.trees) == len(roots) && len(nextCache) == len(previous) && len(nextCache) == report.Scanned {
+			if end, ok := s.refreshVersion(s.mutationSeq); ok && end == index {
+				session.last = &cleanRefresh{roots: roots, index: index, count: report.Scanned}
+			}
+		}
 		if s.pendingDeletesDeferred && report.OfflineRoots == 0 {
 			if err := s.cleanupPendingDeletesLocked(); err != nil {
 				return report, err
