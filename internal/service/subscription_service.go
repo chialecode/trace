@@ -162,25 +162,33 @@ func (b *Backend) ListCapabilityTags() []subscription.CapabilityTag {
 func (b *Backend) TrackingPresets() []subscription.TrackingPreset {
 	return b.subs.TrackingPresets()
 }
-func (b *Backend) SavePreset(p subscription.TrackingPreset, remove bool) error {
+func (b *Backend) changeSubscriptionRules(change func() error) error {
 	if err := b.requireAnyLogin(); err != nil {
 		return err
 	}
-	if err := b.subs.SavePreset(p, remove); err != nil {
+	if err := change(); err != nil {
 		return err
 	}
 	b.events.Publish(EventSubscriptionChecked, "rules_updated")
 	return nil
 }
+
+func (b *Backend) SavePreset(p subscription.TrackingPreset, remove bool) error {
+	return b.changeSubscriptionRules(func() error { return b.subs.SavePreset(p, remove) })
+}
+
 func (b *Backend) ApplyPreset(ids []string, id string) error {
-	if err := b.requireAnyLogin(); err != nil {
+	return b.changeSubscriptionRules(func() error { return b.subs.ApplyPreset(ids, id) })
+}
+
+func (b *Backend) ApplyRuleChanges(edits []subscription.RuleChange) ([]subscription.RuleChange, error) {
+	var undo []subscription.RuleChange
+	err := b.changeSubscriptionRules(func() error {
+		var err error
+		undo, err = b.subs.ApplyRuleChanges(edits)
 		return err
-	}
-	if err := b.subs.ApplyPreset(ids, id); err != nil {
-		return err
-	}
-	b.events.Publish(EventSubscriptionChecked, "rules_updated")
-	return nil
+	})
+	return undo, err
 }
 
 // SetSubscriptionTags updates the capability tags on a single subscription, preserving AutoCache.Since.
@@ -197,26 +205,12 @@ func (b *Backend) SetSubscriptionTags(subID string, tags []string) (subscription
 
 // SetTagSubscriptions batch-assigns or unassigns a single capability tag across subscriptions in one atomic write.
 func (b *Backend) SetTagSubscriptions(tagID string, subIDs []string) error {
-	if err := b.requireAnyLogin(); err != nil {
-		return err
-	}
-	err := b.subs.SetTagSubscriptions(tagID, subIDs)
-	if err == nil {
-		b.events.Publish(EventSubscriptionChecked, "rules_updated")
-	}
-	return err
+	return b.changeSubscriptionRules(func() error { return b.subs.SetTagSubscriptions(tagID, subIDs) })
 }
 
 // BatchUpdateSubscriptionsTags batch-adds, removes, or replaces capability tags across the selected subscriptions in one atomic write.
 func (b *Backend) BatchUpdateSubscriptionsTags(subIDs []string, mode string, tags []string) error {
-	if err := b.requireAnyLogin(); err != nil {
-		return err
-	}
-	err := b.subs.BatchUpdateSubscriptionsTags(subIDs, mode, tags)
-	if err == nil {
-		b.events.Publish(EventSubscriptionChecked, "rules_updated")
-	}
-	return err
+	return b.changeSubscriptionRules(func() error { return b.subs.BatchUpdateSubscriptionsTags(subIDs, mode, tags) })
 }
 
 // PreviewAccount resolves a Bilibili, Douyin, or Weibo account input and checks whether it is already owned by a subscription.

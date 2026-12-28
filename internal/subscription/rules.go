@@ -536,7 +536,7 @@ func (m *Manager) SetSubscriptionTags(subID string, tags []string) (result Subsc
 // SetTagSubscriptions assigns a single capability tag across all subscriptions
 // in one atomic batch: subscriptions in subIDs gain tagID (keeping their other
 // tags), while subscriptions not in subIDs lose tagID (keeping their other tags).
-func (m *Manager) SetTagSubscriptions(tagID string, subIDs []string) (resultErr error) {
+func (m *Manager) SetTagSubscriptions(tagID string, subIDs []string) error {
 	tagID = strings.TrimSpace(tagID)
 	if !IsValidTag(tagID) {
 		return fmt.Errorf("%w: %q", ErrTagNotFound, tagID)
@@ -557,13 +557,7 @@ func (m *Manager) SetTagSubscriptions(tagID string, subIDs []string) (resultErr 
 		selected[matched] = true
 	}
 
-	defer func() {
-		if resultErr != nil {
-			resultErr = errors.Join(resultErr, m.restoreSubscriptionViewLocked(before))
-		}
-	}()
-
-	nowStr := m.nowFunc().UTC().Format(time.RFC3339)
+	var changes []Subscription
 	for i, sub := range before {
 		had := HasTag(sub.Tags, tagID)
 		want := selected[i]
@@ -581,12 +575,9 @@ func (m *Manager) SetTagSubscriptions(tagID string, subIDs []string) (resultErr 
 			}
 		}
 		m.applyTagsLocked(&sub, nextTags)
-		sub.UpdatedAt = nowStr
-		if err := m.upsertRowLocked(sub); err != nil {
-			return err
-		}
+		changes = append(changes, sub)
 	}
-	return m.writeSubscriptionsToDiskLocked()
+	return m.commitTagUpdatesLocked(before, changes)
 }
 
 // BatchUpdateSubscriptionsTags applies a multi-tag batch operation ("add",
@@ -603,7 +594,7 @@ func (m *Manager) ApplyPreset(subIDs []string, id string) error {
 	return m.updateTags(subIDs, TagBatchReplace, nil, id)
 }
 
-func (m *Manager) updateTags(subIDs []string, mode string, tags []string, presetID string) (resultErr error) {
+func (m *Manager) updateTags(subIDs []string, mode string, tags []string, presetID string) error {
 	mode = strings.ToLower(strings.TrimSpace(mode))
 	switch mode {
 	case TagBatchAdd, TagBatchRemove, TagBatchReplace:
@@ -648,13 +639,7 @@ func (m *Manager) updateTags(subIDs []string, mode string, tags []string, preset
 		}
 	}
 
-	defer func() {
-		if resultErr != nil {
-			resultErr = errors.Join(resultErr, m.restoreSubscriptionViewLocked(before))
-		}
-	}()
-
-	nowStr := m.nowFunc().UTC().Format(time.RFC3339)
+	changes := make([]Subscription, 0, len(selectedOrder))
 	removeSet := make(map[string]bool, len(normTags))
 	for _, t := range normTags {
 		removeSet[t] = true
@@ -681,6 +666,98 @@ func (m *Manager) updateTags(subIDs []string, mode string, tags []string, preset
 		}
 		m.applyTagsLocked(&sub, nextTags)
 		sub.Rules.PresetID = presetID
+		changes = append(changes, sub)
+	}
+	return m.commitTagUpdatesLocked(before, changes)
+}
+
+// RuleChoice stores the effective tags and an optional user-defined binding.
+// Built-in presets are inferred from tags and never persisted as bindings.
+type RuleChoice struct {
+	Tags     []string
+	PresetID string
+	// Only a saved choice may restore the original cache baseline on undo.
+	since string
+}
+
+func (s Subscription) RuleChoice() RuleChoice {
+	tags := s.Tags
+	if tags == nil {
+		tags = SubRulesToTags(s.Rules)
+	}
+	return RuleChoice{Tags: slices.Clone(tags), PresetID: s.Rules.PresetID, since: s.Rules.AutoCache.Since}
+}
+
+func (r RuleChoice) Equal(other RuleChoice) bool {
+	return r.PresetID == other.PresetID && r.since == other.since && slices.Equal(r.Tags, other.Tags)
+}
+
+type RuleChange struct {
+	SubID         string
+	Before, After RuleChoice
+}
+
+// ApplyRuleChanges validates the preview under the same lock as the write.
+// A stale selection must not silently overwrite a later edit from another UI.
+func (m *Manager) ApplyRuleChanges(edits []RuleChange) ([]RuleChange, error) {
+	if len(edits) == 0 {
+		return nil, errors.New("请至少选择一个订阅")
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	before, err := m.listSubsOnlyLocked()
+	if err != nil {
+		return nil, err
+	}
+	indices := make(map[string]int, len(before))
+	for i, sub := range before {
+		indices[sub.ID] = i
+		if sub.SubID != "" {
+			indices[sub.SubID] = i
+		}
+	}
+	changes := make([]Subscription, 0, len(edits))
+	undo := make([]RuleChange, 0, len(edits))
+	seen := make(map[int]bool, len(edits))
+	for _, edit := range edits {
+		i, ok := indices[edit.SubID]
+		if !ok || edit.SubID == "" || seen[i] {
+			return nil, errors.New("订阅列表已变更，请重新选择")
+		}
+		seen[i] = true
+		sub := before[i]
+		original := sub.RuleChoice()
+		if !original.Equal(edit.Before) {
+			return nil, errors.New("订阅规则已变更，请重新确认")
+		}
+		tags, err := ValidateTags(edit.After.Tags)
+		if err != nil {
+			return nil, err
+		}
+		rules := TagsToSubRules(tags)
+		rules.PresetID = edit.After.PresetID
+		if err := m.checkBindingLocked(rules); err != nil {
+			return nil, err
+		}
+		rules.AutoCache.Since = edit.After.since
+		m.applyRulesLocked(&sub, rules)
+		changes = append(changes, sub)
+		undo = append(undo, RuleChange{SubID: edit.SubID, Before: sub.RuleChoice(), After: original})
+	}
+	if err := m.commitTagUpdatesLocked(before, changes); err != nil {
+		return nil, err
+	}
+	return undo, nil
+}
+
+func (m *Manager) commitTagUpdatesLocked(before, changes []Subscription) (resultErr error) {
+	defer func() {
+		if resultErr != nil {
+			resultErr = errors.Join(resultErr, m.restoreSubscriptionViewLocked(before))
+		}
+	}()
+	nowStr := m.nowFunc().UTC().Format(time.RFC3339)
+	for _, sub := range changes {
 		sub.UpdatedAt = nowStr
 		if err := m.upsertRowLocked(sub); err != nil {
 			return err

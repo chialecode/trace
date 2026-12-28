@@ -213,6 +213,15 @@ func listCompiledModulePaths(root string) (map[string]bool, error) {
 //  4. Every downloaded required/compiled module's upstream license file passes
 //     the permissive license allowlist with zero GPL/AGPL/LGPL/SSPL violations.
 func AuditThirdPartyNotices(root string) error {
+	compiledPaths, err := listCompiledModulePaths(root)
+	if err != nil {
+		return err
+	}
+	return AuditThirdPartyNoticesForModules(root, compiledPaths)
+}
+
+// AuditThirdPartyNoticesForModules reuses a caller's go list -deps result.
+func AuditThirdPartyNoticesForModules(root string, compiledPaths map[string]bool) error {
 	tpnRaw, err := os.ReadFile(filepath.Join(root, "THIRD-PARTY-NOTICES.txt"))
 	if err != nil {
 		return fmt.Errorf("read THIRD-PARTY-NOTICES.txt: %w", err)
@@ -222,10 +231,6 @@ func AuditThirdPartyNotices(root string) error {
 		return fmt.Errorf("read go.mod: %w", err)
 	}
 	allMods, err := listAllGoModules(root)
-	if err != nil {
-		return err
-	}
-	compiledPaths, err := listCompiledModulePaths(root)
 	if err != nil {
 		return err
 	}

@@ -82,18 +82,35 @@ type goListPkgJSON struct {
 	XTestImports []string `json:"XTestImports"`
 }
 
-func decodePackages(raw string) ([]goListPkgJSON, error) {
+type packageGraph struct {
+	packages []goListPkgJSON
+	compiled map[string]bool
+}
+
+func decodeGraph(raw string) (packageGraph, error) {
 	dec := json.NewDecoder(strings.NewReader(raw))
-	var packages []goListPkgJSON
+	graph := packageGraph{compiled: make(map[string]bool)}
 	for {
-		var p goListPkgJSON
-		if err := dec.Decode(&p); err != nil {
-			if errors.Is(err, io.EOF) {
-				return packages, nil
+		var entry struct {
+			goListPkgJSON
+			DepOnly bool
+			Module  *struct {
+				Path string
+				Main bool
 			}
-			return nil, fmt.Errorf("parse go list output: %w", err)
 		}
-		packages = append(packages, p)
+		if err := dec.Decode(&entry); err != nil {
+			if errors.Is(err, io.EOF) {
+				return graph, nil
+			}
+			return packageGraph{}, fmt.Errorf("parse go list output: %w", err)
+		}
+		if m := entry.Module; m != nil && !m.Main {
+			graph.compiled[m.Path] = true
+		}
+		if !entry.DepOnly {
+			graph.packages = append(graph.packages, entry.goListPkgJSON)
+		}
 	}
 }
 

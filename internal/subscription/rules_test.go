@@ -459,6 +459,51 @@ func TestBatchUpdateSubscriptionsTagsAddRemoveReplaceAndRollback(t *testing.T) {
 	if len(subByID(t, m, s1.ID).Tags) != 0 {
 		t.Fatalf("failed BatchUpdateSubscriptionsTags mutated s1: %v", subByID(t, m, s1.ID).Tags)
 	}
+
+	// A group move must not apply either half on stale previews or write errors.
+	edits := []RuleChange{
+		{SubID: s1.ID, After: RuleChoice{Tags: []string{TagScheduledCheck, TagAutoRecord}}},
+		{SubID: s3.ID, Before: RuleChoice{Tags: []string{TagFullCache}}, After: RuleChoice{Tags: []string{TagScheduledCheck}}},
+	}
+	hookErr = errors.New("disk write fail")
+	if _, err := m.ApplyRuleChanges(edits); err == nil {
+		t.Fatal("expected group write failure")
+	}
+	hookErr = nil
+	if len(subByID(t, m, s1.ID).Tags) != 0 || !slices.Equal(subByID(t, m, s3.ID).Tags, edits[1].Before.Tags) {
+		t.Fatal("partial group move after write failure")
+	}
+	priorWrites := writes
+	if _, err := m.ApplyRuleChanges(edits); err != nil {
+		t.Fatal(err)
+	}
+	edits[0].Before, edits[0].After = edits[0].After, edits[0].Before
+	if _, err := m.ApplyRuleChanges(edits); err == nil || writes != priorWrites+1 || !subByID(t, m, s1.ID).LiveAutoRecord {
+		t.Fatal("stale second subscription must invalidate entire preview")
+	}
+
+	// Closing and undoing automatic caching after the clock advances must
+	// preserve eligibility for pending posts from the original interval.
+	video := RuleChoice{Tags: []string{TagScheduledCheck, TagCacheVideo}}
+	if _, err := m.ApplyRuleChanges([]RuleChange{{SubID: s2.ID, After: video}}); err != nil {
+		t.Fatal(err)
+	}
+	enabled := subByID(t, m, s2.ID).RuleChoice()
+	if enabled.since != t1.Format(time.RFC3339) {
+		t.Fatalf("first enable baseline %q", enabled.since)
+	}
+	m.SetNowFunc(func() time.Time { return t1.Add(time.Hour) })
+	undo, err := m.ApplyRuleChanges([]RuleChange{{SubID: s2.ID, Before: enabled, After: RuleChoice{Tags: []string{TagScheduledCheck}}}})
+	if err != nil || subByID(t, m, s2.ID).Rules.AutoCache.Since != "" {
+		t.Fatalf("disable: %v", err)
+	}
+	m.SetNowFunc(func() time.Time { return t1.Add(2 * time.Hour) })
+	if _, err := m.ApplyRuleChanges(undo); err != nil {
+		t.Fatal(err)
+	}
+	if got := subByID(t, m, s2.ID).RuleChoice(); !got.Equal(enabled) {
+		t.Fatalf("undo baseline=%q, want %q", got.since, enabled.since)
+	}
 }
 
 // Existing v1..v4 subscriptions.json files migrate losslessly to v5 capability

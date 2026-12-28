@@ -180,8 +180,8 @@ func TestCapabilityTagsToggleInSubscriptionDetailAndCountInSettings(t *testing.T
 	tt.Frame()
 
 	for _, tag := range subscription.AllCapabilityTags() {
-		if _, ok := tt.Find("缓存标签行：" + tag.ID); !ok {
-			t.Fatalf("missing capability tag row %s in Settings", tag.ID)
+		if _, ok := tt.Find("功能图标：full_archive/" + tag.ID); !ok {
+			t.Fatalf("missing capability icon %s in Settings", tag.ID)
 		}
 	}
 	for _, legacy := range []string{"缓存规则：默认", "新建缓存规则", "规则名称", "保存缓存规则"} {

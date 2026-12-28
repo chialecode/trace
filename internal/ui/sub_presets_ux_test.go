@@ -501,14 +501,15 @@ func TestSettingsSubscriptionRemovedGlobalToggleQuickPresetsAndResponsiveWidths(
 	app.saveSettings()
 	tt.Frame()
 
-	// Settings › 缓存标签 quick presets open MultiTagBatch pre-filled & dependency warning + one-click fix work.
+	// Use the scheme picker in replace mode and check dependency warnings.
 	app.SettingsCategory = "rules"
+	app.Navigate(RouteSettings)
 	tt.Frame()
-	if !hasLabel(tt, "缓存标签快速预设栏") || !hasLabel(tt, "快速应用预设："+subscription.PresetWorksArchive) {
-		t.Fatal("Settings › 缓存标签 missing quick preset strip")
-	}
-	testutil.NoError(t, tt.Click("快速应用预设："+subscription.PresetWorksArchive))
+	testutil.NoError(t, tt.Click("打开批量设置订阅标签"))
 	tt.Frame()
+	testutil.NoError(t, tt.Click("批量模式：replace"))
+	tt.Frame()
+	chooseCacheOption(t, tt, "批量选择方案", "作品存档")
 	if !app.MultiTagBatch.Open || app.MultiTagBatch.Mode != subscription.TagBatchReplace {
 		t.Fatalf("quick preset did not open MultiTagBatch in replace mode: open=%v mode=%q", app.MultiTagBatch.Open, app.MultiTagBatch.Mode)
 	}
@@ -554,7 +555,7 @@ func TestSettingsSubscriptionRemovedGlobalToggleQuickPresetsAndResponsiveWidths(
 		// Settings › 缓存标签
 		app.SettingsCategory = "rules"
 		tt.Frame()
-		assertNoHorizontalOverflow(t, tt, w, []string{"打开批量设置订阅标签", "缓存标签快速预设栏", "快速应用预设：full_archive"})
+		assertNoHorizontalOverflow(t, tt, w, []string{"打开批量设置订阅标签", "按功能筛选", "管理方案成员：full_archive"})
 
 		// Add Sub modal with expanded custom tags + dependency warning button
 		app.Navigate(RouteSubscriptions)

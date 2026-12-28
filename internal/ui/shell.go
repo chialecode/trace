@@ -52,6 +52,9 @@ func (a *App) pageWidth(contentW float32) float32 {
 			return min(contentW, 680)
 		}
 	case RouteSettings:
+		if a.SettingsCategory == "rules" {
+			return min(contentW, 1280)
+		}
 		return min(contentW, 860)
 	case RouteLibrary:
 		if a.Transfer.ImportPage {

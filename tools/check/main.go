@@ -240,10 +240,14 @@ func main() {
 	var testStep *checkStep
 	if !plan.docsOnly {
 		parallelSteps = []checkStep{
-			{"gofmt -l", checkGofmt},
-			{"go vet ./...", checkGoVet},
-			{"dependency direction & internal DAG", checkDependencyDirection},
-			{"third-party notices & licenses", checkThirdPartyNotices},
+			{"gofmt & git diff --check HEAD", checkFormatting},
+			{"dependency direction, internal DAG & licenses", checkDependencies},
+		}
+		vetFlag := "-vet=all"
+		if *skipTest || len(plan.testTargets) != 1 || plan.testTargets[0] != "./..." {
+			// Scoped tests cannot vet packages outside their target set.
+			parallelSteps = append(parallelSteps, checkStep{"go vet ./...", checkGoVet})
+			vetFlag = "-vet=off"
 		}
 		if !*fast && !(runtime.GOOS == "linux" && runtime.GOARCH == "amd64") {
 			parallelSteps = append(parallelSteps, checkStep{"linux go vet ./...", func() (string, error) {
@@ -254,16 +258,18 @@ func main() {
 			parallelSteps = append(parallelSteps, checkStep{"trace-server linux build", func() (string, error) { return "", checkServerBuild() }})
 		}
 		if !*skipTest {
-			label := "go test"
+			label := "go test " + vetFlag
 			if *fast {
 				label += " -short"
 			}
 			testStep = &checkStep{label + " " + strings.Join(plan.testTargets, " "), func() (string, error) {
-				return runPackageTests(plan.testTargets, *fast, *fast && plan.needNSISFullTest)
+				return runPackageTests(plan.testTargets, vetFlag, *fast, *fast && plan.needNSISFullTest)
 			}}
 		}
+	} else {
+		parallelSteps = append(parallelSteps, checkStep{"git diff --check HEAD", checkGitDiff})
 	}
-	parallelSteps = append(parallelSteps, checkStep{"tools/checkdocs", checkDocs}, checkStep{"git diff --check HEAD", checkGitDiff})
+	parallelSteps = append(parallelSteps, checkStep{"tools/checkdocs", checkDocs})
 	if err := runStepsParallel(parallelSteps, checkStepConcurrency(runtime.NumCPU()), os.Stdout, os.Stderr); err != nil {
 		os.Exit(1)
 	}
@@ -343,7 +349,10 @@ func runCmdStdoutWithEnv(extraEnv []string, name string, args ...string) (string
 	return stdout.String(), nil
 }
 
-func checkGofmt() (string, error) {
+func checkFormatting() (string, error) {
+	if _, err := checkGitDiff(); err != nil {
+		return "", err
+	}
 	out, err := runCmd("gofmt", "-l", "main.go", "cmd", "internal", "tools")
 	if err != nil {
 		return "", fmt.Errorf("gofmt failed: %w\n%s", err, out)
@@ -743,7 +752,7 @@ func buildFastPlan(baseRef string) (fastPlan, string) {
 		return plan, fmt.Sprintf("[check] %d changed files vs %s -> running full ./...", len(files), shortRef(base))
 	}
 
-	graphOut, err := hostPackages()
+	graph, err := hostPackages()
 	if err != nil {
 		plan.fullShort = true
 		plan.needServerBuild = true
@@ -751,7 +760,7 @@ func buildFastPlan(baseRef string) (fastPlan, string) {
 		return plan, fmt.Sprintf("[check] go list dependency graph failed (%v); falling back to full ./...", err)
 	}
 
-	targets, touchesServer, fellOpen := expandReverseDepPackages(plan.changedDirs, plan.extraPackages, graphOut)
+	targets, touchesServer, fellOpen := expandReverseDepPackages(plan.changedDirs, plan.extraPackages, graph.packages)
 	plan.testTargets = targets
 	if touchesServer {
 		plan.needServerBuild = true
@@ -770,12 +779,11 @@ func shortRef(ref string) string {
 	return ref
 }
 
-func runPackageTests(targets []string, short, extraNSIS bool) (string, error) {
+func runPackageTests(targets []string, vetFlag string, short, extraNSIS bool) (string, error) {
 	isCI := strings.EqualFold(strings.TrimSpace(os.Getenv("CI")), "true")
 	p := goTestParallelism(isCI, runtime.NumCPU())
 	par := goTestPerPackageParallel(isCI, runtime.NumCPU())
-	// The static stage has already run go vet ./... with the full analyzer set.
-	args := []string{"test", "-vet=off", "-p", strconv.Itoa(p), "-parallel", strconv.Itoa(par)}
+	args := []string{"test", vetFlag, "-p", strconv.Itoa(p), "-parallel", strconv.Itoa(par)}
 	if short {
 		args = append(args, "-short")
 	}
@@ -804,29 +812,36 @@ func dependencyCheckTargets(hostGOOS string) []string {
 	return []string{hostGOOS, "linux"}
 }
 
-// The scope planner and both architectural checks share one snapshot per
-// target. A failed or empty listing cannot pass the architectural gate.
-var hostPackages = sync.OnceValues(func() ([]goListPkgJSON, error) { return listPackages(runtime.GOOS) })
-
-func listPackages(goos string) ([]goListPkgJSON, error) {
-	extra := []string{"GOOS=" + goos}
-	if goos == "linux" {
-		extra = append(extra, "GOARCH=amd64")
-	}
-	out, err := runCmdStdoutWithEnv(extra, "go", "list", "-json=ImportPath,Imports,Deps,TestImports,XTestImports", "./...")
+// Share the host package graph across test selection, DAG and license checks.
+// DepOnly packages contribute modules, but are not repository test targets.
+var hostPackages = sync.OnceValues(func() (packageGraph, error) {
+	out, err := runCmdStdout("go", "list", "-deps", "-json=ImportPath,Imports,Deps,TestImports,XTestImports,Module,DepOnly", "./...")
 	if err != nil {
-		return nil, err
+		return packageGraph{}, err
 	}
-	return decodePackages(out)
-}
+	return decodeGraph(out)
+})
 
-func checkDependencyDirection() (string, error) {
-	return "", checkDependencyDirectionWith(dependencyCheckTargets(runtime.GOOS), func(goos string) ([]goListPkgJSON, error) {
-		if goos == runtime.GOOS {
-			return hostPackages()
+func checkDependencies() (string, error) {
+	graph, err := hostPackages()
+	if err != nil {
+		return "", fmt.Errorf("go list (GOOS=%s): %w", runtime.GOOS, err)
+	}
+	err = checkDependencyDirectionWith(dependencyCheckTargets(runtime.GOOS), func(goos string) ([]goListPkgJSON, error) {
+		if goos == runtime.GOOS && (goos != "linux" || runtime.GOARCH == "amd64") {
+			return graph.packages, nil
 		}
-		return listPackages(goos)
+		out, err := runCmdStdoutWithEnv([]string{"GOOS=" + goos, "GOARCH=amd64"}, "go", "list", "-json=ImportPath,Imports,Deps,TestImports,XTestImports", "./...")
+		if err != nil {
+			return nil, err
+		}
+		target, err := decodeGraph(out)
+		return target.packages, err
 	})
+	if err != nil {
+		return "", err
+	}
+	return "", build.AuditThirdPartyNoticesForModules(".", graph.compiled)
 }
 
 func checkDependencyDirectionWith(targets []string, list func(string) ([]goListPkgJSON, error)) error {
@@ -1072,13 +1087,6 @@ func checkServerBuild() error {
 		})
 	}
 	return runServerBuildTasks(tasks)
-}
-
-func checkThirdPartyNotices() (string, error) {
-	if err := build.AuditThirdPartyNotices("."); err != nil {
-		return "", err
-	}
-	return "", nil
 }
 
 func checkDocs() (string, error) {

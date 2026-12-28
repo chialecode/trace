@@ -22,6 +22,10 @@ const (
 // RuleBatchDialogState holds UI state for the per-tag "管理订阅…" batch
 // subscription assignment modal (DEC-051 ⑧, DEC-070, DEC-100).
 type RuleBatchDialogState struct {
+	Group           *subscription.TrackingPreset
+	SavedTags       map[string]subscription.RuleChoice
+	MoveTo          string
+	Preview         []subscription.RuleChange
 	Open            bool
 	TagID           string
 	TagName         string
@@ -44,7 +48,7 @@ type MultiTagBatchDialogState struct {
 	Open            bool
 	Mode            string // "add" | "remove" | "replace"
 	Filter          string // "all" | "context" (strictly by saved on-disk state)
-	SavedTags       map[string]savedBatchRules
+	SavedTags       map[string]subscription.RuleChoice
 	SelectedTags    map[string]bool
 	SearchInput     string
 	CommittedQuery  string
@@ -125,16 +129,11 @@ func (a *App) closeRuleBatchDialog() {
 	a.RuleBatch.SearchComposing = false
 }
 
-type savedBatchRules struct {
-	tags     []string
-	presetID string
-}
-
-func (a *App) snapshotSavedTagsMap() map[string]savedBatchRules {
-	saved := make(map[string]savedBatchRules, len(a.Subscriptions))
+func (a *App) snapshotSavedTagsMap() map[string]subscription.RuleChoice {
+	saved := make(map[string]subscription.RuleChoice, len(a.Subscriptions))
 	for _, sub := range a.Subscriptions {
 		if key := ruleBatchSubKey(sub); key != "" {
-			saved[key] = savedBatchRules{effectiveSubTags(sub), sub.Rules.PresetID}
+			saved[key] = sub.RuleChoice()
 		}
 	}
 	return saved
@@ -152,17 +151,6 @@ func (a *App) openMultiTagBatchDialog() {
 		SavedTags:    a.snapshotSavedTagsMap(),
 		SelectedTags: make(map[string]bool),
 		SelectedSubs: make(map[string]bool, len(a.Subscriptions)),
-	}
-}
-
-func (a *App) openMultiTagBatchDialogWithPreset(presetID string) {
-	a.openMultiTagBatchDialog()
-	a.MultiTagBatch.Mode = subscription.TagBatchReplace
-	if p, ok := a.presetByID(presetID); ok {
-		a.MultiTagBatch.PresetID = p.ID
-		for _, id := range p.Tags {
-			a.MultiTagBatch.SelectedTags[id] = true
-		}
 	}
 }
 
@@ -195,26 +183,26 @@ func (a *App) batchTargetPreset(tags []string) string {
 	return ""
 }
 
-func (saved savedBatchRules) matchesContext(mode string, selectedTags []string, presetID string) bool {
+func matchesBatchContext(saved subscription.RuleChoice, mode string, selectedTags []string, presetID string) bool {
 	switch mode {
 	case subscription.TagBatchRemove:
 		if len(selectedTags) == 0 {
 			return false
 		}
 		for _, tid := range selectedTags {
-			if subscription.HasTag(saved.tags, tid) {
+			if subscription.HasTag(saved.Tags, tid) {
 				return true
 			}
 		}
 		return false
 	case subscription.TagBatchReplace:
-		return saved.presetID != presetID || !slices.Equal(saved.tags, selectedTags)
+		return saved.PresetID != presetID || !slices.Equal(saved.Tags, selectedTags)
 	default: // TagBatchAdd
 		if len(selectedTags) == 0 {
 			return false
 		}
 		for _, tid := range selectedTags {
-			if !subscription.HasTag(saved.tags, tid) {
+			if !subscription.HasTag(saved.Tags, tid) {
 				return true
 			}
 		}
@@ -247,28 +235,28 @@ func ruleBatchMatchesQuery(sub subscription.Subscription, query string) bool {
 }
 
 func (a *App) renderRuleBatchDialogBody(c *ui.Context) {
-	if a.RuleBatch.Selected == nil {
-		a.RuleBatch.Selected = make(map[string]bool)
+	d := &a.RuleBatch
+	if d.Preview != nil {
+		a.renderRulePreview(c, d.Preview, &d.Error, func() { d.Preview = nil }, a.closeRuleBatchDialog)
+		return
 	}
-	tagDef, ok := subscription.CapabilityTagByID(a.RuleBatch.TagID)
-	tagName := firstNonEmptyStrUI(a.RuleBatch.TagName, tagDef.Name, a.RuleBatch.TagID)
-	tagDesc := firstNonEmptyStrUI(a.RuleBatch.TagDescription, tagDef.Description)
-	if !ok && tagName == "" {
-		tagName = "缓存标签"
+	if d.Selected == nil {
+		d.Selected = map[string]bool{}
 	}
-
-	ui.Column(c).FillWidth().Gap(4).Children(func() {
-		ui.Text(c, fmt.Sprintf("管理「%s」的订阅", tagName)).
-			FontSize(18).FontWeight(600).TextColor(ColorTextMain).SingleLine()
-		if tagDesc != "" {
-			ui.Text(c, tagDesc).
-				FontSize(12).LineHeight(LineHeightCompact).TextColor(ColorTextMuted).MaxLines(2)
-		}
-	})
-
+	placeholder := "搜索订阅名称、备注或账号昵称…"
+	missingText, enabledText := "当前未开启", "当前已开启"
+	if d.Group != nil {
+		ui.Text(c, "管理「"+d.Group.Name+"」成员").FontSize(18).FontWeight(600).TextColor(ColorTextMain).SingleLine()
+		renderFeatureIcons(c, "成员", d.Group.Tags, 7)
+		placeholder = "搜索订阅名称"
+		missingText, enabledText = "未加入", "已加入"
+	} else {
+		ui.Text(c, fmt.Sprintf("管理「%s」的订阅", d.TagName)).FontSize(18).FontWeight(600).TextColor(ColorTextMain).SingleLine()
+		ui.Text(c, d.TagDescription).FontSize(12).LineHeight(LineHeightCompact).TextColor(ColorTextMuted).MaxLines(2)
+	}
 	ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
 		inp := ui.TextInput(c, &a.RuleBatch.SearchInput).
-			Placeholder("搜索订阅名称、备注或账号昵称…").
+			Placeholder(placeholder).
 			Label("规则订阅搜索框").
 			Grow(1)
 		a.RuleBatch.SearchComposing = inp.Composing()
@@ -290,6 +278,9 @@ func (a *App) renderRuleBatchDialogBody(c *ui.Context) {
 	totalQ := 0
 	uncheckedQ := 0
 	checkedQ := 0
+	// Keep saved members first throughout editing, including after toggling a row.
+	var nonMembers []subscription.Subscription
+	query := strings.ToLower(strings.TrimSpace(d.CommittedQuery))
 	filtered := make([]subscription.Subscription, 0, len(a.Subscriptions))
 	selectedCount := 0
 	for _, sub := range a.Subscriptions {
@@ -297,7 +288,11 @@ func (a *App) renderRuleBatchDialogBody(c *ui.Context) {
 		if key != "" && a.RuleBatch.Selected[key] {
 			selectedCount++
 		}
-		if !ruleBatchMatchesQuery(sub, a.RuleBatch.CommittedQuery) {
+		if d.Group != nil {
+			if !strings.Contains(strings.ToLower(subDisplayName(sub)), query) {
+				continue
+			}
+		} else if !ruleBatchMatchesQuery(sub, a.RuleBatch.CommittedQuery) {
 			continue
 		}
 		totalQ++
@@ -317,14 +312,19 @@ func (a *App) renderRuleBatchDialogBody(c *ui.Context) {
 				continue
 			}
 		}
-		filtered = append(filtered, sub)
+		if d.Group != nil && !savedHas {
+			nonMembers = append(nonMembers, sub)
+		} else {
+			filtered = append(filtered, sub)
+		}
 	}
+	filtered = append(filtered, nonMembers...)
 
 	ui.Row(c).Label("单标签状态筛选栏").FillWidth().AlignItems(ui.Center).Wrap().ClipX().Children(func() {
 		renderSegmentedPills(c, filterMode, []segmentedChoice{
 			{Key: ruleBatchFilterAll, Text: fmt.Sprintf("全部 (%d)", totalQ), Label: "单标签筛选：全部"},
-			{Key: ruleBatchFilterUnchecked, Text: fmt.Sprintf("当前未开启 (%d)", uncheckedQ), Label: "单标签筛选：未开启"},
-			{Key: ruleBatchFilterChecked, Text: fmt.Sprintf("当前已开启 (%d)", checkedQ), Label: "单标签筛选：已开启"},
+			{Key: ruleBatchFilterUnchecked, Text: fmt.Sprintf("%s (%d)", missingText, uncheckedQ), Label: "单标签筛选：未开启"},
+			{Key: ruleBatchFilterChecked, Text: fmt.Sprintf("%s (%d)", enabledText, checkedQ), Label: "单标签筛选：已开启"},
 		}, func(next string) {
 			a.RuleBatch.Filter = normalizeRuleBatchFilter(next)
 			a.RuleBatch.ListState = ui.ListState{}
@@ -366,7 +366,7 @@ func (a *App) renderRuleBatchDialogBody(c *ui.Context) {
 			})
 		case len(filtered) == 0:
 			emptyMsg := "没有匹配的订阅"
-			if strings.TrimSpace(a.RuleBatch.CommittedQuery) == "" {
+			if d.Group == nil && strings.TrimSpace(a.RuleBatch.CommittedQuery) == "" {
 				if filterMode == ruleBatchFilterUnchecked {
 					emptyMsg = "全部订阅均已开启该标签"
 				} else if filterMode == ruleBatchFilterChecked {
@@ -404,6 +404,10 @@ func (a *App) renderRuleBatchDialogBody(c *ui.Context) {
 		renderErrorBanner(c, "", a.RuleBatch.Error, nil)
 	}
 
+	if d.Group != nil {
+		a.renderGroupActions(c)
+		return
+	}
 	applyLabel := fmt.Sprintf("应用到 %d 个订阅", selectedCount)
 	ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.End).Gap(8).Children(func() {
 		if OutlinePillButton(c, "取消", "取消选择规则订阅").Clicked() {
@@ -481,6 +485,7 @@ func (a *App) renderMultiTagBatchDialogBody(c *ui.Context) {
 					ui.Text(c, opt.title).FontSize(13).FontWeight(weight).TextColor(col).SingleLine()
 				})
 				if seg.Clicked() && a.MultiTagBatch.Mode != opt.mode {
+					a.MultiTagBatch.PresetID = ""
 					a.MultiTagBatch.Mode = opt.mode
 					a.MultiTagBatch.ListState = ui.ListState{}
 					a.MultiTagBatch.Error = ""
@@ -497,43 +502,32 @@ func (a *App) renderMultiTagBatchDialogBody(c *ui.Context) {
 		}
 		return out
 	}
-	selectedTagsSlice := collectSelectedTags()
-	matchedPreset := subscription.MatchTrackingPreset(selectedTagsSlice)
-	if isUserPreset(a.MultiTagBatch.PresetID) {
-		if p, ok := a.presetByID(a.MultiTagBatch.PresetID); ok && slices.Equal(p.Tags, selectedTagsSlice) {
-			matchedPreset = p.ID
-		} else {
-			a.MultiTagBatch.PresetID = ""
+	if a.MultiTagBatch.Mode == subscription.TagBatchReplace {
+		name := "选择方案"
+		if p, ok := a.presetByID(a.MultiTagBatch.PresetID); ok {
+			name = p.Name
 		}
-	}
-
-	ui.Row(c).Label("批量快速预设栏").FillWidth().Gap(6).AlignItems(ui.Center).Wrap().ClipX().Children(func() {
-		ui.Text(c, "快速预设：").FontSize(12).TextColor(ColorTextMuted).SingleLine()
-		for _, item := range a.backend.TrackingPresets() {
-			p := item
-			on := matchedPreset == p.ID && (p.ID != subscription.PresetManual || a.MultiTagBatch.Mode == subscription.TagBatchReplace)
-			chip := toggleChipSized(c, p.Name, "批量选择预设："+p.ID, on, 3, 9, 12).Tooltip(p.Description)
-			if chip.Clicked() {
-				a.MultiTagBatch.PresetID = p.ID
-				a.MultiTagBatch.SelectedTags = make(map[string]bool, len(p.Tags))
-				for _, tid := range p.Tags {
-					a.MultiTagBatch.SelectedTags[tid] = true
+		OutlinePillButton(c, name+" ▾", "批量选择方案").PopoverMenuButton(func(m *ui.Menu) {
+			for _, p := range a.backend.TrackingPresets() {
+				if m.Item(p.Name).Checked(p.ID == a.MultiTagBatch.PresetID).Chosen() {
+					a.MultiTagBatch.PresetID = p.ID
+					a.MultiTagBatch.SelectedTags = map[string]bool{}
+					for _, id := range p.Tags {
+						a.MultiTagBatch.SelectedTags[id] = true
+					}
+					a.MultiTagBatch.ListState = ui.ListState{}
+					a.MultiTagBatch.Error = ""
 				}
-				if (len(p.Tags) == 0 || isUserPreset(p.ID)) && a.MultiTagBatch.Mode != subscription.TagBatchReplace {
-					a.MultiTagBatch.Mode = subscription.TagBatchReplace
-				}
-				a.MultiTagBatch.ListState = ui.ListState{}
-				a.MultiTagBatch.Error = ""
 			}
-		}
-	})
-
+		})
+	}
 	ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Wrap().Children(func() {
 		for _, item := range allTags {
 			tag := item
 			on := a.MultiTagBatch.SelectedTags[tag.ID]
 			chip := toggleChipSized(c, tag.Name, "批量选择标签："+tag.Name, on, 4, 10, 12).Tooltip(tag.Description)
 			if chip.Clicked() {
+				a.MultiTagBatch.PresetID = ""
 				a.MultiTagBatch.SelectedTags[tag.ID] = !on
 				if a.MultiTagBatch.Filter == multiBatchFilterContext {
 					a.MultiTagBatch.ListState = ui.ListState{}
@@ -543,12 +537,13 @@ func (a *App) renderMultiTagBatchDialogBody(c *ui.Context) {
 		}
 	})
 
-	selectedTagsSlice = collectSelectedTags()
+	selectedTagsSlice := collectSelectedTags()
 	selectedTagCount := len(selectedTagsSlice)
 
 	if a.MultiTagBatch.Mode != subscription.TagBatchRemove && subscription.HasAutoCacheWithoutScheduledCheck(selectedTagsSlice) {
 		renderAutoCacheDependencyWarning(c, "批量设置自动缓存缺少定时检查提示", "", func() {
 			if OutlinePillButton(c, "开启定时检查", "批量一键开启定时检查").Clicked() {
+				a.MultiTagBatch.PresetID = ""
 				a.MultiTagBatch.SelectedTags[subscription.TagScheduledCheck] = true
 				if a.MultiTagBatch.Filter == multiBatchFilterContext {
 					a.MultiTagBatch.ListState = ui.ListState{}
@@ -628,9 +623,9 @@ func (a *App) renderMultiTagBatchDialogBody(c *ui.Context) {
 		totalQ++
 		saved, ok := a.MultiTagBatch.SavedTags[key]
 		if !ok {
-			saved = savedBatchRules{effectiveSubTags(sub), sub.Rules.PresetID}
+			saved = sub.RuleChoice()
 		}
-		matchesCtx := saved.matchesContext(a.MultiTagBatch.Mode, selectedTagsSlice, targetPreset)
+		matchesCtx := matchesBatchContext(saved, a.MultiTagBatch.Mode, selectedTagsSlice, targetPreset)
 		if matchesCtx {
 			contextQ++
 		}
@@ -875,6 +870,7 @@ func (a *App) applyRuleBatchSelection() {
 		return
 	}
 	tagName := a.RuleBatch.TagName
+	a.cacheGroups.undo = nil
 	a.closeRuleBatchDialog()
 	a.syncSelectedSubAfterTagBatch()
 	a.notifyInfo(fmt.Sprintf("已更新标签「%s」的关联订阅（共 %d 个）", tagName, len(selectedIDs)))
@@ -905,6 +901,7 @@ func (a *App) applyMultiTagBatchSelection() {
 		a.MultiTagBatch.Error = userErrorText(err)
 		return
 	}
+	a.cacheGroups.undo = nil
 	a.closeMultiTagBatchDialog()
 	a.syncSelectedSubAfterTagBatch()
 	switch mode {

@@ -660,6 +660,7 @@ type App struct {
 	bio               bioDialog
 	AddSubDialogOpen  bool
 	presetEditor      *presetEditor
+	cacheGroups       cacheGroupState
 	AddSubPreset      TrackingPresetPickerState
 	// SubscribePicker subscribes to an account: into an existing
 	// subscription or a new one (DEC-058).
@@ -1604,6 +1605,9 @@ func (a *App) View(c *ui.Context) {
 	if a.ImportSubModalOpen {
 		a.renderImportSubOverlay(c, w, h)
 	}
+	if a.presetEditor != nil {
+		a.renderPresetEditor(c, w, h)
+	}
 	if a.RuleBatch.Open {
 		a.renderRuleBatchOverlay(c, w, h)
 	}
@@ -1670,7 +1674,7 @@ func (a *App) hasOpenModalOverlay() bool {
 		a.AddSubDialogOpen ||
 		a.bio.open || a.SubLinks.Open ||
 		a.ImportSubModalOpen ||
-		a.RuleBatch.Open ||
+		a.presetEditor != nil || a.RuleBatch.Open ||
 		a.MultiTagBatch.Open ||
 		a.SubscribePicker.Open ||
 		a.LibraryRefresh.Open ||

@@ -87,7 +87,7 @@ func seedFiveSubscriptionsForTagBatch(t *testing.T, app *App) [5]subscription.Su
 	return subs
 }
 
-// In Settings › 缓存标签, clicking "管理订阅…" on a tag opens a searchable
+// In Settings › 缓存标签, clicking "管理此功能" on a tag opens a searchable
 // checklist (with IME composition guard,全选/全不选), applies the tag membership
 // in 1 atomic write while preserving each subscription's other tags, and syncs
 // tag counts + subscription detail immediately (DEC-051 ⑧, DEC-070).
@@ -118,6 +118,47 @@ func TestCapabilityTagBatchManageSubscriptions(t *testing.T) {
 	tt := newTestTester(app.View, 1280, 860)
 	tt.Frame()
 
+	checkCacheGroups(t, app, tt, subs)
+	chooseCacheOption(t, tt, "按功能筛选", "自动缓存视频")
+	// Retry from the same fixture after a failed write and dismissal.
+	testutil.NoError(t, tt.Click("管理标签订阅："+subscription.TagCacheVideo))
+	tt.Frame()
+	testutil.NoError(t, tt.Click("全选"))
+	tt.Frame()
+	if !tt.HasText("应用到 5 个订阅") {
+		t.Fatalf("expected 全选 to select all 5 subscriptions, texts=%v", tt.Texts())
+	}
+
+	spy.forceErr = errors.New("模拟写入失败：磁盘空间不足")
+	testutil.NoError(t, tt.Click("应用到 5 个订阅"))
+	tt.Frame()
+	if !app.RuleBatch.Open || !tt.HasText("模拟写入失败：磁盘空间不足") || !tt.HasText("应用到 5 个订阅") {
+		t.Fatalf("expected dialog to stay open, show error, and keep 5 selected; open=%v texts=%v", app.RuleBatch.Open, tt.Texts())
+	}
+	spy.forceErr = nil
+
+	// Escape closes per-tag modal without applying.
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	if app.RuleBatch.Open {
+		t.Fatal("expected Escape to close the per-tag batch dialog")
+	}
+	if app.tagUseCount(subscription.TagCacheVideo) != 2 {
+		t.Fatal("dismissing dialog should not alter tag membership")
+	}
+
+	// Backdrop click outside the centered multi-tag dialog closes it cleanly.
+	testutil.NoError(t, tt.Click("打开批量设置订阅标签"))
+	tt.Frame()
+	if !app.MultiTagBatch.Open {
+		t.Fatal("expected multi-tag batch dialog to open")
+	}
+	tt.ClickAt(12, 12)
+	tt.Frame()
+	if app.MultiTagBatch.Open {
+		t.Fatal("expected clicking backdrop to dismiss multi-tag batch dialog")
+	}
+	tt.Frame()
 	if app.tagUseCount(subscription.TagCacheVideo) != 2 {
 		t.Fatalf("expected 2 subscriptions with cache_video initially, got %d", app.tagUseCount(subscription.TagCacheVideo))
 	}
@@ -334,165 +375,6 @@ func TestCapabilityTagMultiBatchAddRemoveReplaceFromSettingsAndSubscriptionsMenu
 	}
 }
 
-func TestCapabilityTagBatchDialogsErrorRetentionAndDismissShortcuts(t *testing.T) {
-	t.Parallel()
-	app, _, cleanup := newTestUIApp(t)
-	defer cleanup()
-
-	spy := &tagBatchSpyBackend{BackendAPI: app.backend}
-	app.backend = spy
-
-	_ = seedFiveSubscriptionsForTagBatch(t, app)
-
-	app.SettingsCategory = "rules"
-	app.Navigate(RouteSettings)
-	tt := newTestTester(app.View, 1280, 860)
-	tt.Frame()
-
-	testutil.NoError(t, tt.Click("管理标签订阅："+subscription.TagCacheVideo))
-	tt.Frame()
-	testutil.NoError(t, tt.Click("全选"))
-	tt.Frame()
-	if !tt.HasText("应用到 5 个订阅") {
-		t.Fatalf("expected 全选 to select all 5 subscriptions, texts=%v", tt.Texts())
-	}
-
-	spy.forceErr = errors.New("模拟写入失败：磁盘空间不足")
-	testutil.NoError(t, tt.Click("应用到 5 个订阅"))
-	tt.Frame()
-	if !app.RuleBatch.Open || !tt.HasText("模拟写入失败：磁盘空间不足") || !tt.HasText("应用到 5 个订阅") {
-		t.Fatalf("expected dialog to stay open, show error, and keep 5 selected; open=%v texts=%v", app.RuleBatch.Open, tt.Texts())
-	}
-	spy.forceErr = nil
-
-	// Escape closes per-tag modal without applying.
-	tt.Key(0, ui.KeyEscape)
-	tt.Frame()
-	if app.RuleBatch.Open {
-		t.Fatal("expected Escape to close the per-tag batch dialog")
-	}
-	if app.tagUseCount(subscription.TagCacheVideo) != 2 {
-		t.Fatal("dismissing dialog should not alter tag membership")
-	}
-
-	// Backdrop click outside the centered multi-tag dialog closes it cleanly.
-	testutil.NoError(t, tt.Click("打开批量设置订阅标签"))
-	tt.Frame()
-	if !app.MultiTagBatch.Open {
-		t.Fatal("expected multi-tag batch dialog to open")
-	}
-	tt.ClickAt(12, 12)
-	tt.Frame()
-	if app.MultiTagBatch.Open {
-		t.Fatal("expected clicking backdrop to dismiss multi-tag batch dialog")
-	}
-}
-
-// DEC-038 ⑤ & Issue #101: Settings › 缓存标签 omits the top explanatory paragraph
-// and all 7 per-tag description subtitles while keeping the right-aligned
-// "批量设置标签…" button, all 7 tag names, subscription counts, and "管理订阅…"
-// actions functional across desktop and narrow widths.
-func TestSettingsCacheTagsOmitsExplanatorySubtitles(t *testing.T) {
-	t.Parallel()
-	app, _, cleanup := newTestUIApp(t)
-	defer cleanup()
-
-	_ = seedFiveSubscriptionsForTagBatch(t, app)
-
-	app.SettingsCategory = "rules"
-	app.Navigate(RouteSettings)
-
-	allTags := subscription.AllCapabilityTags()
-	if len(allTags) != 7 {
-		t.Fatalf("expected 7 capability tags, got %d", len(allTags))
-	}
-
-	forbiddenTop := []string{
-		"一个标签对应一项缓存能力",
-		"新增订阅默认没有任何标签",
-		"可在订阅详情单独开关",
-	}
-
-	wantCounts := map[string]int{
-		subscription.TagScheduledCheck: 4,
-		subscription.TagCacheVideo:     2,
-		subscription.TagCacheDraw:      0,
-		subscription.TagCacheWord:      0,
-		subscription.TagCacheForward:   0,
-		subscription.TagFullCache:      0,
-		subscription.TagAutoRecord:     2,
-	}
-
-	tt := newTestTester(app.View, 1280, 860)
-	for _, width := range []int{1280, 720} {
-		tt.SetSize(width, 860)
-
-		for _, phrase := range forbiddenTop {
-			if tt.HasText(phrase) {
-				t.Fatalf("width=%d: unexpected top explanatory subtitle %q in texts=%v", width, phrase, tt.Texts())
-			}
-		}
-
-		batchRect, ok := tt.Find("打开批量设置订阅标签")
-		if !ok || batchRect.W <= 0 || batchRect.H <= 0 || batchRect.X+batchRect.W > float32(width)+0.5 {
-			t.Fatalf("width=%d: top batch button not visible/in-bounds: ok=%v rect=%+v", width, ok, batchRect)
-		}
-		if !tt.HasText("批量设置标签…") {
-			t.Fatalf("width=%d: missing 批量设置标签… button text", width)
-		}
-
-		for _, tag := range allTags {
-			if tt.HasText(tag.Description) {
-				t.Fatalf("width=%d: tag %s description subtitle should not render on Settings › 缓存标签: %q", width, tag.ID, tag.Description)
-			}
-			rowRect, ok := tt.Find("缓存标签行：" + tag.ID)
-			if !ok || rowRect.W <= 0 || rowRect.H <= 0 || rowRect.X+rowRect.W > float32(width)+0.5 {
-				t.Fatalf("width=%d: tag row %s missing or out of bounds: ok=%v rect=%+v", width, tag.ID, ok, rowRect)
-			}
-			if !tt.HasText(tag.Name) {
-				t.Fatalf("width=%d: missing tag name %q", width, tag.Name)
-			}
-			countRect, ok := tt.Find("标签订阅数：" + tag.ID)
-			if !ok || countRect.W <= 0 || countRect.H <= 0 || countRect.Y < rowRect.Y-1 || countRect.Y+countRect.H > rowRect.Y+rowRect.H+1 {
-				t.Fatalf("width=%d: missing or misplaced count label for %s: ok=%v rect=%+v row=%+v", width, tag.ID, ok, countRect, rowRect)
-			}
-			if got := app.tagUseCount(tag.ID); got != wantCounts[tag.ID] {
-				t.Fatalf("width=%d: tag %s count=%d, want %d", width, tag.ID, got, wantCounts[tag.ID])
-			}
-			manageRect, ok := tt.Find("管理标签订阅：" + tag.ID)
-			if !ok || manageRect.W <= 0 || manageRect.H <= 0 || manageRect.X+manageRect.W > float32(width)+0.5 {
-				t.Fatalf("width=%d: manage button for %s missing or out of bounds: ok=%v rect=%+v", width, tag.ID, ok, manageRect)
-			}
-			diffRight := (batchRect.X + batchRect.W) - (manageRect.X + manageRect.W)
-			if diffRight < -2 || diffRight > 2 {
-				t.Fatalf("width=%d: top batch button right edge (%.1f) not aligned with %s manage button right edge (%.1f)",
-					width, batchRect.X+batchRect.W, tag.ID, manageRect.X+manageRect.W)
-			}
-		}
-
-		// Verify both interactive entry points still work cleanly.
-		if err := tt.Click("打开批量设置订阅标签"); err != nil {
-			t.Fatalf("width=%d: click batch button: %v", width, err)
-		}
-		tt.Frame()
-		if !app.MultiTagBatch.Open {
-			t.Fatalf("width=%d: expected multi-tag batch dialog to open", width)
-		}
-		app.closeMultiTagBatchDialog()
-		tt.Frame()
-
-		if err := tt.Click("管理标签订阅：" + subscription.TagCacheVideo); err != nil {
-			t.Fatalf("width=%d: click manage button: %v", width, err)
-		}
-		tt.Frame()
-		if !app.RuleBatch.Open || app.RuleBatch.TagID != subscription.TagCacheVideo {
-			t.Fatalf("width=%d: expected per-tag dialog for cache_video to open", width)
-		}
-		app.closeRuleBatchDialog()
-		tt.Frame()
-	}
-}
-
 // Regression test: both "管理「<标签>」的订阅" and "批量设置缓存标签" subscription
 // checklists render only [checkbox] [avatar] subscription name without inline
 // configured tag summary strings, giving subscription names ample width across
@@ -595,6 +477,7 @@ func TestTagBatchDialogsShowSubscriptionNamesWithoutTagSummaryAcrossWidths(t *te
 	tt := newTestTester(app.View, 1280, 860)
 	for _, width := range []int{1280, 1000, 720} {
 		tt.SetSize(width, 860)
+		chooseCacheOption(t, tt, "按功能筛选", "定时检查")
 
 		// 1. Per-tag dialog ("管理「定时检查」的订阅")
 		if err := tt.Click("管理标签订阅：" + subscription.TagScheduledCheck); err != nil {
@@ -617,7 +500,7 @@ func TestTagBatchDialogsShowSubscriptionNamesWithoutTagSummaryAcrossWidths(t *te
 			testutil.NoError(t, tt.Click("批量订阅搜索框"))
 			tt.Type("备注多标签防挤占")
 			tt.Frame()
-			if !tt.HasText("全标签创作者_长名称验证") || tt.HasText("无标签订阅示例") {
+			if !hasLabel(tt, "勾选批量订阅：全标签创作者_长名称验证") || hasLabel(tt, "勾选批量订阅：无标签订阅示例") {
 				t.Fatalf("expected note search in MultiTagBatch to match fullSub, texts=%v", tt.Texts())
 			}
 			testutil.NoError(t, tt.Click("清空批量订阅搜索"))
@@ -625,7 +508,7 @@ func TestTagBatchDialogsShowSubscriptionNamesWithoutTagSummaryAcrossWidths(t *te
 			testutil.NoError(t, tt.Click("批量订阅搜索框"))
 			tt.Type("FullTagX")
 			tt.Frame()
-			if !tt.HasText("全标签创作者_长名称验证") || tt.HasText("无标签订阅示例") {
+			if !hasLabel(tt, "勾选批量订阅：全标签创作者_长名称验证") || hasLabel(tt, "勾选批量订阅：无标签订阅示例") {
 				t.Fatalf("expected account nickname search in MultiTagBatch to match fullSub, texts=%v", tt.Texts())
 			}
 			testutil.NoError(t, tt.Click("清空批量订阅搜索"))
@@ -635,4 +518,139 @@ func TestTagBatchDialogsShowSubscriptionNamesWithoutTagSummaryAcrossWidths(t *te
 		app.closeMultiTagBatchDialog()
 		tt.Frame()
 	}
+}
+
+func chooseCacheOption(t *testing.T, tt *ui.Tester, label, name string) {
+	t.Helper()
+	testutil.NoError(t, tt.Click(label))
+	tt.Frame()
+	testutil.NoError(t, tt.ChooseMenuItem(name))
+	tt.Frame()
+}
+
+func checkCacheGroups(t *testing.T, app *App, tt *ui.Tester, subs [5]subscription.Subscription) {
+	t.Helper()
+	for _, width := range []int{720, 1000, 1280, 1600} {
+		tt.SetSize(width, 860)
+		assertNoHorizontalOverflow(t, tt, width, []string{"打开批量设置订阅标签", "按功能筛选", "新建订阅标签", "管理方案成员：live_only", "调整缓存订阅：" + subs[3].ID})
+		for _, text := range []string{"一个标签对应一项缓存能力", "新增订阅默认没有任何标签", "可在订阅详情单独开关", "快速预设：", "DeltaSinger", "备注歌回"} {
+			if tt.HasText(text) {
+				t.Fatalf("unexpected inline text %q", text)
+			}
+		}
+		if !tt.HasText("直播录制") || !tt.HasText("· 2") || !tt.HasText("作品存档") || !tt.HasText("· 0") || !tt.HasText("单独设置 · 2") || !tt.HasText("未设置 · 1") {
+			t.Fatalf("incorrect groups: %v", tt.Texts())
+		}
+		if width >= 1280 {
+			live, _ := tt.Find("缓存方案：live_only")
+			for _, id := range []string{"works_archive", "record_only"} {
+				card, ok := tt.Find("缓存方案：" + id)
+				title, _ := tt.Find("打开方案：" + id)
+				action, _ := tt.Find("管理方案成员：" + id)
+				delta := title.Y + title.H/2 - action.Y - action.H/2
+				if delta > 1 || delta < -1 {
+					t.Fatalf("header mismatch at %d: %s title=%v action=%v", width, id, title, action)
+				}
+				if !ok || live.Y != card.Y || live.H != card.H || live.W-card.W > 1 || card.W-live.W > 1 {
+					t.Fatalf("uneven cards %s: live=%v card=%v", id, live, card)
+				}
+			}
+		}
+		for _, p := range subscription.AllTrackingPresets() {
+			for _, tag := range subscription.AllCapabilityTags() {
+				label := "功能图标：" + p.ID + "/" + tag.ID
+				if hasLabel(tt, label) != slices.Contains(p.Tags, tag.ID) || tt.HasText(tag.Description) {
+					t.Fatalf("%d: incorrect icon or subtitle for %s", width, label)
+				}
+				if slices.Contains(p.Tags, tag.ID) {
+					assertNoHorizontalOverflow(t, tt, width, []string{label})
+				}
+			}
+		}
+	}
+	tt.SetSize(1280, 860)
+	for _, tag := range subscription.AllCapabilityTags() {
+		chooseCacheOption(t, tt, "按功能筛选", tag.Name)
+		assertNoHorizontalOverflow(t, tt, 1280, []string{"标签订阅数：" + tag.ID, "管理标签订阅：" + tag.ID})
+		want := 0
+		for _, s := range subs {
+			enabled := slices.Contains(s.Tags, tag.ID)
+			if enabled {
+				want++
+			}
+			if hasLabel(tt, "调整缓存订阅："+s.ID) != enabled {
+				t.Fatalf("%s: wrong membership for %s", tag.Name, s.Name)
+			}
+		}
+		if app.tagUseCount(tag.ID) != want {
+			t.Fatalf("bad count %s", tag.ID)
+		}
+	}
+	testutil.NoError(t, tt.Click("重置缓存筛选"))
+	tt.Frame()
+	testutil.NoError(t, tt.Click("搜索缓存订阅"))
+	tt.Compose("de", 2)
+	tt.Frame()
+	if !hasLabel(tt, "调整缓存订阅："+subs[1].ID) {
+		t.Fatal("composition filtered subscriptions")
+	}
+	tt.Compose("", 0)
+	tt.Type("德尔塔")
+	tt.Frame()
+	if !hasLabel(tt, "调整缓存订阅："+subs[3].ID) || hasLabel(tt, "调整缓存订阅："+subs[4].ID) {
+		t.Fatal("name filter")
+	}
+	testutil.NoError(t, tt.Click("重置缓存筛选"))
+	tt.Frame()
+	testutil.NoError(t, tt.Click("打开方案：live_only"))
+	tt.Frame()
+	if !tt.HasText("已选 2 个") || !app.RuleBatch.Selected[subs[3].ID] || !app.RuleBatch.Selected[subs[4].ID] {
+		t.Fatal("missing saved members")
+	}
+	member, ok := tt.Find("勾选规则订阅：艾普西隆")
+	other, visible := tt.Find("勾选规则订阅：阿尔法")
+	if !ok || !visible || member.Y >= other.Y {
+		t.Fatal("saved members should be first")
+	}
+	for _, name := range []string{"德尔塔", "阿尔法"} {
+		testutil.NoError(t, tt.Click("勾选规则订阅："+name))
+		tt.Frame()
+	}
+	chooseCacheOption(t, tt, "移出后的方案", "仅记录")
+	testutil.NoError(t, tt.Click("预览成员调整"))
+	tt.Frame()
+	if !tt.HasText("确认修改 2 个订阅") || app.tagUseCount(subscription.TagAutoRecord) != 2 {
+		t.Fatal("wrong preview")
+	}
+	testutil.NoError(t, tt.Click("确认调整订阅"))
+	tt.Frame()
+	if subscriptionPresetID(findSubByName(t, app, "德尔塔")) != subscription.PresetRecordOnly || subscriptionPresetID(findSubByName(t, app, "阿尔法")) != subscription.PresetLiveOnly {
+		t.Fatalf("group move failed: %v", tt.Texts())
+	}
+	testutil.NoError(t, tt.Click("撤销订阅方案"))
+	tt.Frame()
+	if subscriptionPresetID(findSubByName(t, app, "阿尔法")) != subscription.PresetManual {
+		t.Fatal("undo did not restore empty tags")
+	}
+	testutil.NoError(t, tt.Click("调整缓存订阅："+subs[3].ID))
+	tt.Frame()
+	testutil.NoError(t, tt.Click("调整功能"))
+	tt.Frame()
+	for _, tag := range subscription.AllCapabilityTags() {
+		rect, ok := tt.Find("标签能力：" + tag.ID)
+		if !ok || rect.H < 46 {
+			t.Fatalf("short checkbox row: %+v", rect)
+		}
+	}
+	testutil.NoError(t, tt.Click("标签能力：auto_record"))
+	tt.Frame()
+	testutil.NoError(t, tt.Click("预览订阅调整"))
+	tt.Frame()
+	testutil.NoError(t, tt.Click("确认调整订阅"))
+	tt.Frame()
+	if app.tagUseCount(subscription.TagAutoRecord) != 1 {
+		t.Fatal("single edit")
+	}
+	testutil.NoError(t, tt.Click("撤销订阅方案"))
+	tt.Frame()
 }

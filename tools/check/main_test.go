@@ -114,8 +114,14 @@ func TestCheckDependencyDirectionTargetsAndLinuxOnlyViolation(t *testing.T) {
 		t.Fatalf("dependencyCheckTargets(linux) = %q, want linux", got)
 	}
 
+	graph, err := decodeGraph(`{"ImportPath":"local/pkg","Module":{"Path":"local","Main":true}}
+    {"ImportPath":"fmt","DepOnly":true}
+    {"ImportPath":"dependency/sub","DepOnly":true,"Module":{"Path":"dependency"}}`)
+	if err != nil || len(graph.packages) != 1 || graph.packages[0].ImportPath != "local/pkg" || len(graph.compiled) != 1 || !graph.compiled["dependency"] {
+		t.Fatalf("incorrect repository packages or compiled modules: %+v, %v", graph, err)
+	}
 	var checked []string
-	err := checkDependencyDirectionWith(dependencyCheckTargets("windows"), func(goos string) ([]goListPkgJSON, error) {
+	err = checkDependencyDirectionWith(dependencyCheckTargets("windows"), func(goos string) ([]goListPkgJSON, error) {
 		checked = append(checked, goos)
 		if goos == "windows" {
 			return []goListPkgJSON{{ImportPath: sitePkg, Imports: []string{"context", "strings"}}}, nil
@@ -473,11 +479,11 @@ func TestClassifyCIScopeAndOutput(t *testing.T) {
 
 func TestInternalPackageDAGGuard(t *testing.T) {
 	validateInternalDAGJSON := func(raw string) error {
-		p, err := decodePackages(raw)
+		graph, err := decodeGraph(raw)
 		if err != nil {
 			return err
 		}
-		return validateInternalDAG(p)
+		return validateInternalDAG(graph.packages)
 	}
 	t.Run("valid unidirectional internal DAG passes", func(t *testing.T) {
 		stream := strings.Join([]string{
@@ -559,7 +565,7 @@ func TestRunCmdStdoutWithEnvSeparatesStderr(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := checkDependencyDirectionWith([]string{"linux"}, func(string) ([]goListPkgJSON, error) { return decodePackages(out) }); err != nil {
+		if err := checkDependencyDirectionWith([]string{"linux"}, func(string) ([]goListPkgJSON, error) { graph, err := decodeGraph(out); return graph.packages, err }); err != nil {
 			t.Fatal(err)
 		}
 	})

@@ -349,6 +349,7 @@ type SubscriptionService interface {
 	TrackingPresets() []subscription.TrackingPreset
 	SavePreset(subscription.TrackingPreset, bool) error
 	ApplyPreset([]string, string) error
+	ApplyRuleChanges([]subscription.RuleChange) ([]subscription.RuleChange, error)
 	SetSubscriptionTags(subID string, tags []string) (subscription.Subscription, error)
 	SetTagSubscriptions(tagID string, subIDs []string) error
 	BatchUpdateSubscriptionsTags(subIDs []string, mode string, tags []string) error

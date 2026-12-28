@@ -165,6 +165,7 @@ func (a *App) closeAllModalsAndOverlays() {
 	a.AddSubDialogOpen = false
 	a.bio = bioDialog{}
 	a.SubLinks.Open = false
+	a.presetEditor = nil
 	a.RuleBatch.Open = false
 	a.MultiTagBatch.Open = false
 	a.SubscribePicker.Open = false

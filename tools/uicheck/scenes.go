@@ -995,18 +995,13 @@ func buildCoreScenes(env *fixtureEnv, app *ui.App, clickAt1280 func(labels ...st
 			},
 			RequiredLabels: []string{
 				"打开批量设置订阅标签",
-				"缓存标签快速预设栏",
-				"快速应用预设：full_archive",
-				"新建订阅标签",
-				"缓存标签行：scheduled_check",
-				"缓存标签行：cache_video",
-				"缓存标签行：cache_draw",
-				"缓存标签行：cache_word",
-				"缓存标签行：cache_forward",
-				"缓存标签行：full_cache",
-				"缓存标签行：auto_record",
-				"查看未开启标签订阅：auto_record",
-				"管理标签订阅：cache_draw",
+				"按功能筛选", "搜索缓存订阅", "新建订阅标签",
+				"缓存方案：full_archive", "缓存方案：works_archive", "缓存方案：live_only", "缓存方案：record_only",
+				"管理方案成员：live_only", "打开方案：live_only",
+				"功能图标：full_archive/scheduled_check", "功能图标：full_archive/cache_video",
+				"功能图标：full_archive/cache_draw", "功能图标：full_archive/cache_word",
+				"功能图标：full_archive/cache_forward", "功能图标：full_archive/full_cache",
+				"功能图标：full_archive/auto_record", "功能图标：live_only/auto_record",
 			},
 			ForbiddenTexts: []string{
 				"一个标签对应一项缓存能力",
@@ -1027,7 +1022,7 @@ func buildCoreScenes(env *fixtureEnv, app *ui.App, clickAt1280 func(labels ...st
 				app.Navigate(ui.RouteSettings)
 				app.RuleBatch.Open = false
 				app.MultiTagBatch.Open = false
-				clickAt1280("管理标签订阅：cache_draw")
+				clickAt1280("管理方案成员：live_only")
 			},
 			RequiredLabels: []string{
 				"选择订阅对话框",
@@ -1044,7 +1039,7 @@ func buildCoreScenes(env *fixtureEnv, app *ui.App, clickAt1280 func(labels ...st
 				"规则订阅名称：独立游戏工坊",
 				"勾选规则订阅：数字影像志",
 				"规则订阅名称：数字影像志",
-				"应用到 2 个订阅",
+				"预览成员调整", "功能图标：成员/auto_record",
 				"取消选择规则订阅",
 			},
 			RequiredTexts: []string{
