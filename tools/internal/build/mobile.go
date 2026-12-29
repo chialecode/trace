@@ -103,7 +103,11 @@ func MobileLDFlags(version string) string {
 		}
 		return v
 	}
-	return strings.TrimSpace(fmt.Sprintf("-X main.channel=%s -X main.version=%s", companionapi.ChannelStable, quote(strings.TrimSpace(version))))
+	flags := strings.TrimSpace(fmt.Sprintf("-X main.channel=%s -X main.version=%s", companionapi.ChannelStable, quote(strings.TrimSpace(version))))
+	if repositoryName.MatchString(Repository) {
+		flags += " -X trace.invalid/trace/cmd/trace-mobile/internal/app.githubReleasesURL=https://github.com/" + Repository + "/releases"
+	}
+	return flags
 }
 
 // MobileChannelConfig produces a temporary cmd/trace-mobile/mygo.json with the

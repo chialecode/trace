@@ -152,7 +152,11 @@ func buildDesktop(now time.Time) error {
 	if err := update.VerifyReleaseKeyParity(updates.PublicKey); err != nil {
 		return err
 	}
-	cfg, err := build.ChannelConfigWithResources(base, build.ChannelStable, info.Version, "dist", updates, []string{"LICENSE", filepath.ToSlash(relNotices)})
+	published := updates
+	if updates.Feed() == "" {
+		published = nil
+	}
+	cfg, err := build.ChannelConfigWithResources(base, build.ChannelStable, info.Version, "dist", published, []string{"LICENSE", filepath.ToSlash(relNotices)})
 	if err != nil {
 		return err
 	}

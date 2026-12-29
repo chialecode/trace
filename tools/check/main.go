@@ -694,6 +694,8 @@ func collectFastChangedFiles(baseRef string) ([]string, bool, string, error) {
 				return nil, false, "", err
 			}
 			base = strings.TrimSpace(mergeBase)
+		} else if out, err := runCmdStdout("git", "merge-base", "HEAD", "refs/heads/main~1"); err == nil && strings.TrimSpace(out) != "" {
+			base = strings.TrimSpace(out)
 		} else if out, err := runCmdStdout("git", "merge-base", "HEAD", "origin/main"); err == nil && strings.TrimSpace(out) != "" {
 			base = strings.TrimSpace(out)
 		} else if out, err := runCmdStdout("git", "merge-base", "HEAD", "main"); err == nil && strings.TrimSpace(out) != "" {

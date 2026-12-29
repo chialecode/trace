@@ -1,6 +1,6 @@
 # TRACE 路线与验收
 
-本页回答“先做什么、做到什么程度算基本可用、怎样判定完成”。实现以[需求](../requirements.md)的状态列与 `local` 上的代码为准。真实站点与人工检查的进展见[工作记录](../dev-rules/worklog.md)。
+本页回答“先做什么、做到什么程度算基本可用、怎样判定完成”。实现以[需求](../requirements.md)的状态列与 `main` 上的代码为准。真实站点与人工检查的进展见[工作记录](../dev-rules/worklog.md)。
 
 <a id="principles"></a>
 ## 1. 交付原则

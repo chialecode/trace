@@ -4,14 +4,14 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/egoist/mygo/plugins/glass"
+	"github.com/egoist/mygo/ui"
 	"trace.invalid/trace/cmd/trace-mobile/internal/pagekit"
 	"trace.invalid/trace/cmd/trace-mobile/internal/theme"
 	"trace.invalid/trace/internal/companionclient"
-	"github.com/egoist/mygo/plugins/glass"
-	"github.com/egoist/mygo/ui"
 )
 
-const githubReleasesURL = "https://github.com/release-owner/trace/releases"
+var githubReleasesURL string // Set by the publisher at build time.
 
 // renderConnectionGate renders the full-screen connection status/error page
 // covering every reason in docs/design/mobile.md §8. No stale content is shown.
@@ -155,6 +155,9 @@ func (a *App) renderConnectionGate(c *ui.Context) {
 											a.StartRescan()
 										}
 									case companionclient.ActionOpenDownload:
+										if githubReleasesURL == "" {
+											continue
+										}
 										if hasDesktopRescue {
 											if theme.SecondaryPillButton(c, "打开下载页", "打开下载页").FillWidth().Clicked() {
 												_ = a.OpenExternal(githubReleasesURL)

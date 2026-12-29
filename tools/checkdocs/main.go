@@ -622,6 +622,12 @@ func findReferenceIndexFile(absRoot string, overrideDir string) string {
 	if overrideDir != "" {
 		return checkDir(overrideDir)
 	}
+	cmd := exec.Command("git", "-C", absRoot, "rev-parse", "--path-format=absolute", "--git-common-dir")
+	if out, err := cmd.Output(); err == nil {
+		if found := checkDir(filepath.Join(strings.TrimSpace(string(out)), "local", "research")); found != "" {
+			return found
+		}
+	}
 	if envDir := strings.TrimSpace(os.Getenv("TRACE_REFERENCE_DIR")); envDir != "" {
 		return checkDir(envDir)
 	}

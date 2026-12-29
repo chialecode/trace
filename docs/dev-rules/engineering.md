@@ -51,7 +51,7 @@
 
 [DEC-117](../decisions.md#dec-117) 区分品牌、目录与技术标识。MyGo 的 `name`、`windows.displayName` 与 `windows.installDirName` 使用 `TRACE`，程序为 `TRACE.exe`。`slug`、单实例键、包名和注册表标识沿用小写。安装器在关闭旧进程后修正默认安装目录及可执行文件的磁盘拼写；仅大小写升级时重定向仍存在的旧快捷方式，保留已删除状态。数据与媒体目录按[数据与缓存设计](../design/data-and-cache.md#storage)处理。覆盖安装应核对目录枚举、注册表与进程的实际路径。
 
-本机桌面交付时，仓内入口从 `local` 调用 `go run ./tools/package -install` 并核对回执。普通分支使用隔离身份。
+本机桌面交付时，仓内入口从 `main` 调用 `go run ./tools/package -install` 并核对回执。普通分支使用隔离身份。
 
 1. `TRACE_AUTO_INSTALL=0`或 `CI=true` 时跳过并说明。
 2. 读取 `HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\app.desktop.trace`，无卸载项则静默首次安装。若正式数据目录尚未创建，按下述窗口及退出规则关闭旧开发版，再[导入数据](../design/data-and-cache.md#storage)。
@@ -128,7 +128,7 @@
 <a id="git"></a>
 ## 4. Git
 
-本机主线为 `local`。从这里开始任务，按[开发流程](workflow.md#change-loop)整合和验证。`main` 与 `develop` 仅作为已有历史或显式同步目标。提交前按路径暂存，检查差异和 `git diff --cached --check`。本机用 `git commit -s`，作者、提交者、签署行统一使用项目身份。
+本机主线为 `main`。从这里开始任务，按[开发流程](workflow.md#change-loop)整合和验证。提交前按路径暂存，检查差异和 `git diff --cached --check`。本机用 `git commit -s`，作者、提交者、签署行统一使用项目身份。
 
 ```sh
 git config --local user.name "TRACE"
@@ -146,7 +146,7 @@ git config --local core.hooksPath .githooks
 
 本地记录任务和审查结果。远端仅按用户指定展示快照或发布，重新添加远端本身不授权同步。展示时明确核对目标、分支、提交范围及公开内容，逐次显式指定目标。私密资料留在仓外。历史规则集和仓库设置记录供迁移参考，恢复远端时先核对是否适用。禁止默认推送全部分支、镜像推送或改写共享历史。
 
-[CI](../../.github/workflows/ci.yml) 和 [Release Build Check](../../.github/workflows/release.yml) 只接受无参数 `workflow_dispatch`。日常验收以本地命令为准。远端构建演练保留 `main` 限制、只读权限、签名隔离与产物验证，正式发布需单独授权。[Dependabot](../../.github/dependabot.yml) 的版本更新 PR 上限为 0。安全审计仍按项目的本地命令执行。
+[CI](../../.github/workflows/ci.yml) 和 [Release Build Check](../../.github/workflows/release.yml) 只接受无参数 `workflow_dispatch`。日常验收以本地命令为准。远端构建演练保留 `main` 限制、只读权限、签名隔离与产物验证，正式发布需单独授权。[Dependabot](../../.github/dependabot.yml) 按月分组更新，普通更新 PR 每个生态上限为 1，安全更新独立开启。安全审计仍按项目的本地命令执行。
 
 <a id="release-workflow"></a>
 ### 4.2 手动发布构建检查（`release.yml`）

@@ -23,7 +23,9 @@ import (
 )
 
 // Repository is where releases are published.
-const Repository = "release-owner/trace"
+var Repository = strings.TrimSpace(os.Getenv("GITHUB_REPOSITORY"))
+
+var repositoryName = regexp.MustCompile(`^[A-Za-z0-9-]{1,39}/trace$`)
 
 // Channels of a build.
 const (
@@ -224,6 +226,9 @@ func (u *Updates) Feed() string {
 	if u.GitHub != "" {
 		return "https://github.com/" + u.GitHub + "/releases/latest/download/" + manifest
 	}
+	if u.URL == "" {
+		return ""
+	}
 	return strings.TrimSuffix(u.URL, "/") + "/" + manifest
 }
 
@@ -326,6 +331,12 @@ func ConfigUpdates(base []byte) (*Updates, error) {
 	if cfg.Updates == nil || cfg.Updates.PublicKey == "" {
 		return nil, errors.New("mygo.json has no updates.publicKey")
 	}
+	if cfg.Updates.URL == "" && cfg.Updates.GitHub == "" {
+		cfg.Updates.GitHub = Repository
+	}
+	if cfg.Updates.GitHub != "" && !repositoryName.MatchString(cfg.Updates.GitHub) {
+		return nil, errors.New("expected GITHUB_REPOSITORY in owner/trace format")
+	}
 	return cfg.Updates, nil
 }
 
@@ -427,6 +438,9 @@ func RemoteTags(dir string) ([]string, error) {
 // ReleaseTags lists the tags of the published (not draft) GitHub releases
 // with gh.
 func ReleaseTags(dir string) ([]string, error) {
+	if !repositoryName.MatchString(Repository) {
+		return nil, errors.New("set GITHUB_REPOSITORY before querying releases")
+	}
 	cmd := exec.Command("gh", "release", "list", "--repo", Repository, "--limit", "1000", "--json", "tagName,isDraft")
 	cmd.Dir = dir
 	appdirs.SetSubprocessQuiet(cmd)

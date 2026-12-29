@@ -3,7 +3,7 @@
   "name": "TRACE",
   "slug": "trace",
   "identifier": "app.desktop.trace",
-  "version": "0.1.29",
+  "version": "0.1.30",
   "icon": "assets/icon.png",
   "publisher": "TRACE",
   "copyright": "© 2026 TRACE",
@@ -16,8 +16,7 @@
     "source": "zh-Hans"
   },
   "updates": {
-    "publicKey": "PE6JZtvGTY8jvwwou6DHO/qhWjkbrSXHbHd2O3fRZFo=",
-    "github": "release-owner/trace"
+    "publicKey": "PE6JZtvGTY8jvwwou6DHO/qhWjkbrSXHbHd2O3fRZFo="
   },
   "windows": {
     "displayName": "TRACE",
