@@ -155,16 +155,16 @@ func (a *App) renderConnectionGate(c *ui.Context) {
 											a.StartRescan()
 										}
 									case companionclient.ActionOpenDownload:
-										if githubReleasesURL == "" {
+										if a.releaseURL == "" {
 											continue
 										}
 										if hasDesktopRescue {
 											if theme.SecondaryPillButton(c, "打开下载页", "打开下载页").FillWidth().Clicked() {
-												_ = a.OpenExternal(githubReleasesURL)
+												_ = a.OpenExternal(a.releaseURL)
 											}
 										} else {
 											if theme.PrimaryPillButton(c, "打开下载页", "打开下载页").FillWidth().Clicked() {
-												_ = a.OpenExternal(githubReleasesURL)
+												_ = a.OpenExternal(a.releaseURL)
 											}
 										}
 									}

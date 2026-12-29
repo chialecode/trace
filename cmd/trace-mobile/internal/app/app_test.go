@@ -18,15 +18,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/plugins/videoplayer"
+	"github.com/egoist/mygo/ui"
 	"trace.invalid/trace/cmd/trace-mobile/internal/mediaview"
 	"trace.invalid/trace/cmd/trace-mobile/internal/pagekit"
 	"trace.invalid/trace/cmd/trace-mobile/internal/theme"
 	"trace.invalid/trace/internal/companionapi"
 	"trace.invalid/trace/internal/companionclient"
 	"trace.invalid/trace/internal/testutil"
-	"github.com/egoist/mygo"
-	"github.com/egoist/mygo/plugins/videoplayer"
-	"github.com/egoist/mygo/ui"
 )
 
 // testerInitMu serializes ui.NewTesterWith calls across parallel app tests so
@@ -98,7 +98,7 @@ func newTestApp(store Store) *App {
 	if store == nil {
 		store = NewMemoryStore()
 	}
-	return New(Options{
+	app := New(Options{
 		Store:       store,
 		Channel:     "stable",
 		AppVersion:  "0.1.0-dev",
@@ -107,6 +107,8 @@ func newTestApp(store Store) *App {
 		OnlineFn:    func() bool { return true },
 		OpenURLFn:   func(string) error { return nil },
 	})
+	app.releaseURL = "https://example.invalid/trace/releases"
+	return app
 }
 
 func assertNoHorizontalOverflow(t *testing.T, tt *ui.Tester, width int) {

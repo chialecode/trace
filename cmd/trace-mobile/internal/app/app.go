@@ -11,6 +11,9 @@ import (
 	"sync"
 	"time"
 
+	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/plugins/glass"
+	"github.com/egoist/mygo/ui"
 	"trace.invalid/trace/cmd/trace-mobile/internal/mdns"
 	"trace.invalid/trace/cmd/trace-mobile/internal/mediaview"
 	"trace.invalid/trace/cmd/trace-mobile/internal/pagekit"
@@ -25,9 +28,6 @@ import (
 	"trace.invalid/trace/cmd/trace-mobile/internal/theme"
 	"trace.invalid/trace/internal/companionapi"
 	"trace.invalid/trace/internal/companionclient"
-	"github.com/egoist/mygo"
-	"github.com/egoist/mygo/plugins/glass"
-	"github.com/egoist/mygo/ui"
 )
 
 // SavedUIState is persisted via mygo.App.OnSaveState across OS background kills.
@@ -56,6 +56,7 @@ type App struct {
 	deviceModel string
 	onlineFn    func() bool
 	openURLFn   func(string) error
+	releaseURL  string
 
 	probeFn        func(ctx context.Context, addr string) (string, string, error)
 	pairFn         func(ctx context.Context, addrs []string, fp string, req companionapi.PairRequest, onWaiting func(string)) (string, string, companionapi.PairPollResponse, error)
@@ -132,6 +133,7 @@ func New(opts Options) *App {
 		deviceModel:    devModel,
 		onlineFn:       opts.OnlineFn,
 		openURLFn:      opts.OpenURLFn,
+		releaseURL:     githubReleasesURL,
 		probeFn:        companionclient.ProbeIdentity,
 		pairFn:         companionclient.PairWithAddrs,
 		mdnsDiscoverFn: mdns.DiscoverMatchingAddrs,
