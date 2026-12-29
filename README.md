@@ -10,10 +10,10 @@
 不用在四个网页和零散脚本之间来回切换，也不怕原帖被删、画质降级或错过直播。<br>
 全本地原生运行，可选配 Linux 无人值守服务端与 Android 局域网伴侣。
 
-[![License](https://img.shields.io/badge/license-MIT-111111)](LICENSE) [![CI](https://img.shields.io/github/actions/workflow/status/trace/ci.yml?label=CI&color=111111)](本地工程记录)<br>
+[![License](https://img.shields.io/badge/license-MIT-111111)](LICENSE)<br>
 ![Windows](https://img.shields.io/badge/Windows-0078D4?logo=windows&logoColor=white) ![Linux](https://img.shields.io/badge/Linux-FCC624?logo=linux&logoColor=black) ![Android](https://img.shields.io/badge/Android-3DDC84?logo=android&logoColor=111111)
 
-**[快速开始](#快速开始)** &nbsp;·&nbsp; **[上手指南](docs/guides/quick-start.md)** &nbsp;·&nbsp; **[VPS 部署](cmd/trace-server/deploy/README.md)** &nbsp;·&nbsp; **[参考文档](docs/reference/site-capabilities.md)** &nbsp;·&nbsp; **[更新日志](CHANGELOG.md)** &nbsp;·&nbsp; **讨论区** &nbsp;·&nbsp; **简体中文** · [English](README.en.md)
+**[快速开始](#快速开始)** &nbsp;·&nbsp; **[上手指南](docs/guides/quick-start.md)** &nbsp;·&nbsp; **[VPS 部署](cmd/trace-server/deploy/README.md)** &nbsp;·&nbsp; **[参考文档](docs/reference/site-capabilities.md)** &nbsp;·&nbsp; **[更新日志](CHANGELOG.md)** &nbsp;·&nbsp; **简体中文** · [English](README.en.md)
 
 <br>
 
@@ -39,12 +39,11 @@
 **1 · 获取并启动**。当前项目尚未发布公开安装包，在单独的 PowerShell 会话中从源码启动，使用临时数据和缓存目录：
 
 ```powershell
-git clone 本地工程记录
-cd trace
+# 在本地仓库根目录执行
 $env:TRACE_CHANNEL='test'; $env:TRACE_DATA_DIR='tmp/dev-data'; $env:TRACE_CACHE_DIR='tmp/dev-cache'; go tool mygo dev
 ```
 
-<sub>需要 Windows 10/11（x64）与 Go 1.27.5（`go.mod` 自动锁定，基于 MyGo v0.11 原生渲染，无需 Node.js、CGO 或 WebView2）。如需构建本机每用户安装包，可运行 `go run ./tools/package -install`；在程序旁放置空白 `portable.flag` 或设 `TRACE_PORTABLE=1` 即可启用便携模式；通过系统“已安装的应用”卸载时，默认完整保留你的数据与媒体缓存。Linux 服务器与 Android 手机端安装步骤见下方[文档](#文档)。</sub>
+<sub>需要 Windows 10/11（x64）与 Go 1.27.5（`go.mod` 自动锁定，基于 MyGo v0.11 原生渲染，无需 Node.js、CGO 或 WebView2）。在新的 PowerShell 会话中运行 `python scripts/local_install.py install` 更新本机正式版，首次安装见[快速上手](docs/guides/quick-start.md)；在程序旁放置空白 `portable.flag` 或设 `TRACE_PORTABLE=1` 即可启用便携模式；通过系统“已安装的应用”卸载时，默认完整保留你的数据与媒体缓存。Linux 服务器与 Android 手机端安装步骤见下方[文档](#文档)。</sub>
 
 **2 · 登录站点**。打开 TRACE，进入 **设置 → 账号**，只登录你要归档的平台。哔哩哔哩支持扫码并自动续期，抖音、微博与 X 按界面指引粘贴浏览器 Cookie；未登录的站点不会发出任何请求。
 
@@ -123,6 +122,6 @@ TRACE 不收集、不上传任何使用遥测，只会连接你主动操作或�
 
 ## 社区与许可证
 
-有问题、想法或使用反馈，欢迎到 **GitHub Discussions** 交流；协作者提交改动请参考 [`CONTRIBUTING.md`](CONTRIBUTING.md)。
+本地开发与审查流程见[贡献指南](CONTRIBUTING.md)。敏感问题请按[安全说明](SECURITY.md)私下报告。
 
 自有源码与文档采用 **[MIT](LICENSE)** 许可证，第三方开源许可与声明见 [`THIRD-PARTY-NOTICES.txt`](THIRD-PARTY-NOTICES.txt)。

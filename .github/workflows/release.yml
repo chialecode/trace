@@ -1,15 +1,7 @@
 name: Release Build Check
 
-# Weekly release build check for TRACE: every Monday 00:00 UTC (08:00
-# Beijing time) or manually via workflow_dispatch on main. Always runs
-# docs and vulnerability audit; runs full Linux/Windows build checks,
-# uicheck render check, signed release build, and trace-test rehearsal
-# when main has new commits since the last successful weekly run (or on
-# manual workflow_dispatch), retaining artifacts for 7 days without
-# creating a GitHub Release or tag.
+# Manual verification on main. Signing, artifact retention and read-only permissions are enforced below.
 on:
-  schedule:
-    - cron: "0 0 * * 1"
   workflow_dispatch:
 
 permissions: {}

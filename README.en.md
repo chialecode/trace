@@ -10,10 +10,10 @@
 No more juggling four sites and ad-hoc scripts—or losing a post, its original quality, or a livestream forever.<br>
 Runs natively on your desktop, with an optional unattended Linux server and LAN Android companion.
 
-[![License](https://img.shields.io/badge/license-MIT-111111)](LICENSE) [![CI](https://img.shields.io/github/actions/workflow/status/trace/ci.yml?label=CI&color=111111)](本地工程记录)<br>
+[![License](https://img.shields.io/badge/license-MIT-111111)](LICENSE)<br>
 ![Windows](https://img.shields.io/badge/Windows-0078D4?logo=windows&logoColor=white) ![Linux](https://img.shields.io/badge/Linux-FCC624?logo=linux&logoColor=black) ![Android](https://img.shields.io/badge/Android-3DDC84?logo=android&logoColor=111111)
 
-**[Quick Start](#quick-start)** &nbsp;·&nbsp; **[Guide (zh-CN)](docs/guides/quick-start.md)** &nbsp;·&nbsp; **[VPS Deploy (zh-CN)](cmd/trace-server/deploy/README.md)** &nbsp;·&nbsp; **[Reference (zh-CN)](docs/reference/site-capabilities.md)** &nbsp;·&nbsp; **[Changelog (zh-CN)](CHANGELOG.md)** &nbsp;·&nbsp; **Discussions** &nbsp;·&nbsp; [简体中文](README.md) · **English**
+**[Quick Start](#quick-start)** &nbsp;·&nbsp; **[Guide (zh-CN)](docs/guides/quick-start.md)** &nbsp;·&nbsp; **[VPS Deploy (zh-CN)](cmd/trace-server/deploy/README.md)** &nbsp;·&nbsp; **[Reference (zh-CN)](docs/reference/site-capabilities.md)** &nbsp;·&nbsp; **[Changelog (zh-CN)](CHANGELOG.md)** &nbsp;·&nbsp; [简体中文](README.md) · **English**
 
 <br>
 
@@ -39,12 +39,11 @@ Runs on Windows 10/11 desktop, with an optional headless Linux server and a LAN 
 **1 · Clone and run**. Public installers are not published yet—launch from source on Windows in a separate PowerShell session with isolated data and cache folders:
 
 ```powershell
-git clone 本地工程记录
-cd trace
+# From the repository root
 $env:TRACE_CHANNEL='test'; $env:TRACE_DATA_DIR='tmp/dev-data'; $env:TRACE_CACHE_DIR='tmp/dev-cache'; go tool mygo dev
 ```
 
-<sub>Requires Windows 10/11 (x64) and Go 1.27.5 (pinned in `go.mod`, native rendering via MyGo v0.11 without Node.js, CGO, or WebView2). To build and install a local per-user package, run `go run ./tools/package -install`. Place an empty `portable.flag` beside the binary or set `TRACE_PORTABLE=1` for portable mode; uninstalling via Windows "Installed apps" keeps all your data and cached media intact. See [Documentation](#documentation) below for Linux server and Android setup.</sub>
+<sub>Requires Windows 10/11 (x64) and Go 1.27.5 (pinned in `go.mod`, native rendering via MyGo v0.11 without Node.js, CGO, or WebView2). Run `python scripts/local_install.py install` in a fresh PowerShell session to update the installed copy. See the [quick start (zh-CN)](docs/guides/quick-start.md) for a first install. Place an empty `portable.flag` beside the binary or set `TRACE_PORTABLE=1` for portable mode; uninstalling via Windows "Installed apps" keeps all your data and cached media intact. See [Documentation](#documentation) below for Linux server and Android setup.</sub>
 
 **2 · Sign in to platforms**. Open TRACE and go to **Settings → Accounts** to sign in only to the platforms you care about. Bilibili supports QR sign-in with automatic renewal; Douyin, Weibo, and X accept browser cookies following the in-app guide. Platforms you do not sign into receive zero requests.
 
@@ -123,6 +122,6 @@ TRACE collects and transmits zero telemetry—it talks only to platforms you exp
 
 ## Community & License
 
-Questions, ideas, or feedback? Join **GitHub Discussions**; collaborators submitting changes can check [`CONTRIBUTING.md` (zh-CN)](CONTRIBUTING.md).
+For local development and review, see [Contributing](CONTRIBUTING.md). Report sensitive issues privately as described in [Security](SECURITY.md).
 
 Original source code and documentation are licensed under **[MIT](LICENSE)**; third-party notices live in [`THIRD-PARTY-NOTICES.txt`](THIRD-PARTY-NOTICES.txt).

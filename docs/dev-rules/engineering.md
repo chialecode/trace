@@ -51,7 +51,7 @@
 
 [DEC-117](../decisions.md#dec-117) 区分品牌、目录与技术标识。MyGo 的 `name`、`windows.displayName` 与 `windows.installDirName` 使用 `TRACE`，程序为 `TRACE.exe`。`slug`、单实例键、包名和注册表标识沿用小写。安装器在关闭旧进程后修正默认安装目录及可执行文件的磁盘拼写；仅大小写升级时重定向仍存在的旧快捷方式，保留已删除状态。数据与媒体目录按[数据与缓存设计](../design/data-and-cache.md#storage)处理。覆盖安装应核对目录枚举、注册表与进程的实际路径。
 
-**什么时候装**：① **请用户审核 PR 前**：凡是需要用户审核或实测的 PR（尤其是 `risk:high` 或界面/行为改动），在请用户审核之前直接从干净的 PR 分支执行 `go run ./tools/package -install`，让用户先在最新本机 `TRACE` 上验证后再审核，并把 `artifacts/package/install.json` 回执摘要写入 PR 正文或 `Agent：` 评论（[DEC-087](../decisions.md#dec-087)）；② **合并进 `main` 后**（拉取 `main` 后）以及请用户实机检查前，同样执行 `go run ./tools/package -install`，让本机正式版与 `main` 保持同步，不让用户自己打包或安装。只为自动验证的 `go run ./tools/package` 不装。安装只在这个命令里，不在 `go test` 与 `tools/check` 里：
+本机桌面交付时，仓内入口从 `local` 调用 `go run ./tools/package -install` 并核对回执。普通分支使用隔离身份。
 
 1. `TRACE_AUTO_INSTALL=0`或 `CI=true` 时跳过并说明。
 2. 读取 `HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\app.desktop.trace`，无卸载项则静默首次安装。若正式数据目录尚未创建，按下述窗口及退出规则关闭旧开发版，再[导入数据](../design/data-and-cache.md#storage)。
@@ -76,7 +76,7 @@
 6. 校验通过后替换 `dist/trace/` 里登记在 `SHA256SUMS` 中的文件；结果写 `artifacts/release/release.json`。
 7. 只有在本机手动带 `-publish` 且用户在当前对话里对这一次发布明确授权（以环境变量 `TRACE_RELEASE_PUBLISH=1` 表示）时，才用 `gh` 创建草稿 Release `v<版本>` 并上传（清单最后上传），核对文件齐全后改为正式的最新 Release。默认只生成文件与演练（GitHub Actions 不执行自动发布，见 [DEC-098](../decisions.md#dec-098)）。
 
-`-plan` 给每周构建检查 workflow 用：输出信息性的 `release=true|false` 与下一个正式版号 `version=`（`release.yml` 仅使用 `version` 命名检查产物，不按 `release=false` 跳过构建检查；空闲周跳过重型构建由工作流内的 `HEAD` 变更门控单独判定，见 [§4.2](#release-workflow)）。
+`-plan` 为[手动构建演练](#release-workflow)提供 `release=true|false` 与下一个正式版号 `version=`。工作流使用 `version` 命名产物，手动运行时执行完整检查。
 
 <a id="update-key"></a>
 **更新签名密钥**：Ed25519，公钥在 `mygo.json` 的 `updates.publicKey` 与仓库正本 `release-keys/update-signing.pub`，并与 `internal/update.ReleasePublicKey` 保持逐字节一致（由 `internal/update` 单测与 `tools/release` 机械校验）。私钥不入库、不打印：本机放在 `%APPDATA%\trace-release\update-signing.key`（公钥 `update-signing.pub` 在同一目录；用 `mygo keygen` 生成后改名移到这里，私钥备份见 旧记录 20），`tools/release` 读入后先从自己的环境里删掉这个变量（`tools/check` 及其测试、`git`、`gh`、演练里的 TRACE 都不继承），只交给 MyGo 构建子进程的 `MYGO_UPDATER_PRIVATE_KEY` 并在进程内签版本证明；CI 上来自 `release` 环境的 secret `MYGO_UPDATER_PRIVATE_KEY`。缺私钥或私钥与公钥不配对时失败，从不生成新密钥、不打不签名的正式版。目前只用这一把密钥。**换密钥**（私钥泄露或计划轮换时）：① 用 `mygo keygen -o <新目录>` 生成新密钥对（它写出的是 `mygo-update.key` / `mygo-update.pub`，切换时改名为 `update-signing.key` / `update-signing.pub`），保存与备份新私钥；② 发布一个过渡版本：用**旧**私钥签名（已安装的 TRACE 只认旧公钥），程序里内置**新**公钥（MyGo 的校验公钥与 TRACE 的 `internal/update.publicKey` 都换成新的）——MyGo 的构建要求签名私钥与 `updates.publicKey` 配对，所以这一步要先改 `tools/release` 并用 trace-test 演练，单独写计划；③ 过渡版本发布后，把 `mygo.json` 的 `updates.publicKey`、本机密钥文件与 CI secret 换成新密钥，之后的版本用新私钥签名；④ 没更新到过渡版本的旧版本无法再联网更新，在发布说明里请这些用户手动下载安装。私钥丢失时无法做第 ② 步，只能走第 ④ 步。
@@ -123,52 +123,53 @@
 
 ### 3.2 结果与证据
 
-PR 的“验证”一节记命令、退出码、样本、实际观察、被测版本和局限。`not-run`、`blocked` 不算通过；局部通过只覆盖那个子集。只改文档时，只重跑文档检查和 `git diff --check`；源码变了，旧包和旧结果只证明原来的输入。
+交付时记录命令、退出码、样本、实际观察、被测版本和局限。`not-run`、`blocked` 不算通过；局部通过只覆盖那个子集。只改文档时，只重跑文档检查和 `git diff --check`；源码变了，旧包和旧结果只证明原来的输入。
 
 <a id="git"></a>
 ## 4. Git
 
-默认分支 `main`，远端 trace，`main` 只经 PR 集成、squash 合并。
+本机主线为 `local`。从这里开始任务，按[开发流程](workflow.md#change-loop)整合和验证。`main` 与 `develop` 仅作为已有历史或显式同步目标。提交前按路径暂存，检查差异和 `git diff --cached --check`。本机用 `git commit -s`，作者、提交者、签署行统一使用项目身份。
 
-- 一个 issue 一个小 PR，分支 `<type>/<issue号>-<简短描述>`（如 `fix/42-tray-restore`），Conventional Commits，每个提交 `git commit -s`（DCO，用当前提交者的 Git 身份）；PR 合并时 squash 成一个提交，分支里提交几次都可以（[每次改动的流程](workflow.md#change-loop)）。
+```sh
+git config --local user.name "TRACE"
+git config --local user.email "developer@trace.invalid"
+git config --local push.default nothing
+git config --local core.hooksPath .githooks
+```
+
 - 阶段编号（`M1`～，M 表示 Milestone，DEC-034）只用于路线与验收：人读标签大写，机器标识中的阶段部分小写，命令行阶段参数接受大小写并规范化为小写（DEC-035）；阶段编号独立于 GitHub PR 与 issue 编号（DEC-036）。
 - 提交前按明确路径暂存，审阅差异，运行相关门禁和 `git diff --check`。消息格式 `type(scope): 具体结果`，正文写最终行为、验证和限制，不写未经验收的“完成”。
-- push 与建 PR 长期授权；低风险 PR 由 Agent 在 CI 与独立审查通过后用 `gh pr merge <号> --squash --match-head-commit <头提交>` 合并，[高风险](workflow.md#high-risk) PR 由用户合并；发布正式版、改远端设置与规则集、改写已推送历史需要用户对具体动作授权（改写时用指定旧 SHA 的 `--force-with-lease`）。
-- push 只推指定分支，不用 `--all`/`--mirror`，不推备份分支和 `dist/` 包；请求频率见 [4.3](#github-requests)。
-- 本仓设置 `core.autocrlf=false`、`pull.ff=only`、`fetch.prune=true`，并执行一次 `git config --local core.hooksPath .githooks` 启用 [`pre-push`](../../.githooks/pre-push)：先清理 Git hook 注入的 `GIT_*` 环境变量，再在每次 `git push` 前自动跑 `go run ./tools/check -fast`（完整回归与发布前仍运行 `go run ./tools/check -full`）。确需跳过时用 `git push --no-verify`，并在 PR 里写明原因；hook 不代替远端规则集。
 
 <a id="remote"></a>
 <a id="remote-ci"></a>
 ### 4.1 远端保护与 CI
 
-GitHub 上 main 的规则集：只能经 PR 写入，禁止强推和删除，保持线性历史，只允许 squash 合并，所有讨论必须解决，必需检查为 `repository-quality`；Actions 只允许 `actions/checkout`、`actions/cache`、`actions/upload-artifact`、`actions/download-artifact` 且远端强制固定完整 SHA，token 只读，来自 fork 的 PR 运行 workflow 前须维护者批准（所有外部贡献者）。仓库开启 Issues（只允许协作者创建）与 Discussions，关闭 Wiki 与 Projects；PR 仅协作者可创建；允许自动合并与更新分支，合并后删除分支；网页提交要求 DCO 签名；安全问题走私密漏洞报告。远端设置的镜像是 [`.github/repository-settings.json`](../../.github/repository-settings.json)、[`.github/rulesets/main.json`](../../.github/rulesets/main.json) 与 [`.github/actions-policy.json`](../../.github/actions-policy.json)，以 GitHub 实际回读为准，改远端设置时同步更新镜像（启用 `actions/cache@*` 需在远端 Actions 允许列表同步放行）。
+本地记录任务和审查结果。远端仅按用户指定展示快照或发布，重新添加远端本身不授权同步。展示时明确核对目标、分支、提交范围及公开内容，逐次显式指定目标。私密资料留在仓外。历史规则集和仓库设置记录供迁移参考，恢复远端时先核对是否适用。禁止默认推送全部分支、镜像推送或改写共享历史。
 
-CI 文件 `.github/workflows/ci.yml` 的 job 名必须是 `repository-quality`，不使用 `on.pull_request.paths`（避免必需检查挂起），配置仅对 PR 生效的 `concurrency` 取消过期运行，并在检出后、路径分叉前机械校验提交的 DCO `Signed-off-by` 声明（覆盖纯文档 PR）。随后在 job 内判断变更范围：仅改 `.github/` 之外的 `*.md` 文档或 `docs/assets/*.{png,svg}` 图片时走快速路径，只运行 `go run ./tools/checkdocs` 与 `git diff --check HEAD`；涉及源码、配置或 `.github/` 时通过固定完整 SHA 的 `actions/cache` 缓存 Go 模块与构建缓存，在 Ubuntu 上默认 `CGO_ENABLED=0` 运行 `go run ./tools/check -skip-test`、`go build ./...`、3 项非 `-race` 性能预算测试（`internal/library`、`internal/ui`、`cmd/trace-mobile/internal/pages/library` 5000 条基准）与远程冒烟 `go run ./tools/smoke -server`（真实 Linux 进程与 `SIGTERM`），再以独立步骤开启 `CGO_ENABLED=1` 单趟运行全量 `go test -race -count=1 -timeout 15m ./...` 做竞态检测（[DEC-097](../decisions.md#dec-097)、[DEC-104](../decisions.md#dec-104)）；Go 用 runner 预装版本或 `GOTOOLCHAIN` 自动下载，不引入未许可的 action。CI 不替代本地的 Windows 构建与界面检查：Linux 上 DPAPI 与 Media Foundation 换成非 Windows 桩或合成后端（`internal/credential/dpapi_other.go`、`internal/player/mf_other.go`），依赖 Windows 文件共享锁的测试段落跳过（`internal/library/lock_other_test.go`）；没有显示器时，托盘测试里打开真实隐藏窗口的段落跳过（`internal/shell/shell_test.go`，Windows 本机照常运行）。Windows 本机开发保持纯 Go（`CGO_ENABLED=0`），不要求安装 cgo 工具链，也不在本地运行 `go test -race`（由 Ubuntu CI 承担常规竞态检测，不再记为本地缺工具链的 `not-run`；仅限 Windows 编译条件的代码路径不在 Linux `-race` 覆盖范围内）。本机交叉编译与 `GOOS=linux go vet` 的退出成功不等于 Linux 测试或 Ubuntu CI 通过。
-
-**Dependabot**（[.github/dependabot.yml](../../.github/dependabot.yml)，[DEC-107](../decisions.md#dec-107)）：Go 模块与 GitHub Actions 均每日检查（Dependabot 支持的最快周期），取消冷却期限制以便上游发布新版本后尽快建 PR 提示；同主版本更新合为一组（`golang.org/x/*` 单独一组），关闭自动 rebase，不自动合并。Go 模块的版本更新 PR 在 CI 通过后按低风险合并；Actions 的会改到 `.github/workflows/`，属于[高风险](workflow.md#high-risk)，加 `risk:high` 等用户合并。Dependabot 告警与自动安全修复 PR 已打开（2026-11-14 用户授权，Agent 经 API 打开并核对），安全修复 PR 随时尽快评审合并。
+[CI](../../.github/workflows/ci.yml) 和 [Release Build Check](../../.github/workflows/release.yml) 只接受无参数 `workflow_dispatch`。日常验收以本地命令为准。远端构建演练保留 `main` 限制、只读权限、签名隔离与产物验证，正式发布需单独授权。[Dependabot](../../.github/dependabot.yml) 的版本更新 PR 上限为 0。安全审计仍按项目的本地命令执行。
 
 <a id="release-workflow"></a>
-### 4.2 每周发布构建检查（`release.yml`）
+### 4.2 手动发布构建检查（`release.yml`）
 
-`.github/workflows/release.yml`（工作流名 `Release Build Check`）与 `ci.yml` 分开：仅在每周一 00:00 UTC（北京时间 08:00）定时或无输入参数的裸 `workflow_dispatch` 手动触发，并发组 `release-build-check`（`cancel-in-progress: false`），顶层 `permissions: {}`。按 [DEC-098](../decisions.md#dec-098) 与 [DEC-104](../decisions.md#dec-104)，本工作流只做构建检查、每周漏洞审计与 7 天产物保留，不创建 GitHub Release 或标签（零写权限、无 `publish` job）。`check` job 使用只读权限查询上次成功的每周运行提交以实现 `HEAD` 变更门控（空闲周无新提交时仅运行文档检查与 `govulncheck` 漏洞审计，跳过重型构建；有新提交、查询失败或手动 `workflow_dispatch` 时一律 fail-open 跑全量）：
+在 `main` 手动运行完整检查和构建。
 
 | job | 运行器 | 权限 | 做什么 |
 | --- | --- | --- | --- |
-| `check` | `ubuntu-24.04` | `contents: read`、`actions: read`，没有 secret | `go run ./tools/release -plan` 与 `HEAD` 变更门控（输出 `version` 与 `run_heavy`）；每周始终运行 `tools/checkdocs` 与 `tools/deps -audit`（漏洞退出码 1 失败，网络故障退出码 2 记告警 `not-run`）；活跃周或手动触发时再运行 `tools/check -skip-test`、`tools/smoke -server` 与全量 `tools/uicheck -out artifacts/uicheck` |
+| `check` | `ubuntu-24.04` | `contents: read`、`actions: read`，没有 secret | `go run ./tools/release -plan` 与 `HEAD` 变更门控（输出 `version` 与 `run_heavy`）；每次演练运行 `tools/checkdocs` 与 `tools/deps -audit`（漏洞退出码 1 失败，网络故障退出码 2 记告警 `not-run`）；随后运行 `tools/check -skip-test`、`tools/smoke -server` 与全量 `tools/uicheck -out artifacts/uicheck` |
 | `build` | `windows-2025`，`release` 环境 | `contents: read` | 依赖 `check` 且仅在 `refs/heads/main` 与 `run_heavy == 'true'` 时运行；缓存 Go 与 NSIS，运行 `go run ./tools/release` 完成全量 Windows 检查、构建、签名与 `trace-test` 演练；私钥 secret `MYGO_UPDATER_PRIVATE_KEY` 仅出现在这一步；产物（`dist/trace/` 与 `artifacts/release/`）经 `actions/upload-artifact` 保留 7 天（`if-no-files-found: error`） |
 
-Action 一律固定完整 SHA（`actions/checkout` v7.0.1 且 `persist-credentials: false`、`actions/cache` v6.1.0、`actions/upload-artifact` v7.0.2），不使用 `download-artifact`、不加 `setup-go`（Go 用 `GOTOOLCHAIN=auto`），不引入第三方 Action。上述契约由 `tools/release/workflow_test.go` 静态检查（工作流名与并发组、触发器、双 job 与运行器、仅只读权限、`refs/heads/main` 与 `run_heavy` 守卫、每周漏洞审计、7 天产物保留、无 `publish` / `download-artifact` / `gh release` / `TRACE_RELEASE_PUBLISH`、secret 仅在签名步骤，以及 `ci.yml` / `actions-policy.json` / `PULL_REQUEST_TEMPLATE.md` 契约）。仓库侧的设置（`release` 环境只允许 `main` 部署、secret `MYGO_UPDATER_PRIVATE_KEY`、Action 允许列表）已在 2026-11-09 完成（新增 `actions/cache@*` 须同步到远端允许列表）；私钥备份见 旧记录 20。正式版发布仅在本机经用户当次授权后手动执行 `tools/release -publish`。
+Action 一律固定完整 SHA（`actions/checkout` v7.0.1 且 `persist-credentials: false`、`actions/cache` v6.1.0、`actions/upload-artifact` v7.0.2），不使用 `download-artifact`、不加 `setup-go`（Go 用 `GOTOOLCHAIN=auto`），不引入第三方 Action。上述契约由 `tools/release/workflow_test.go` 静态检查（工作流名与并发组、触发器、双 job 与运行器、仅只读权限、`refs/heads/main` 与 `run_heavy` 守卫、依赖漏洞审计、7 天产物保留、无 `publish` / `download-artifact` / `gh release` / `TRACE_RELEASE_PUBLISH`、secret 仅在签名步骤，以及 `ci.yml` / `actions-policy.json` / `PULL_REQUEST_TEMPLATE.md` 契约）。仓库侧的设置（`release` 环境只允许 `main` 部署、secret `MYGO_UPDATER_PRIVATE_KEY`、Action 允许列表）已在 2026-11-09 完成（新增 `actions/cache@*` 须同步到远端允许列表）；私钥备份见 旧记录 20。正式版发布仅在本机经用户当次授权后手动执行 `tools/release -publish`。
 
 <a id="github-requests"></a>
 ### 4.3 GitHub 请求频率
 
-`gh` 命令、GitHub API、网页操作，以及对 GitHub 远端的 `git fetch`、`pull`、`push`，都记在同一个 GitHub 账号上，所有仓库、所有 Agent 共用。为降低被 GitHub 限流、标记或暂停的风险，按下面执行：
+`gh` 命令、GitHub API、网页操作，以及对 GitHub 远端的 `git fetch`、`pull`、`push`，都记在所选账号上，所有仓库、所有 Agent 共用。为降低被 GitHub 限流、标记或暂停的风险，按下面执行：
 
 - **串行**：同一时间只发一个 GitHub 请求；不并行调用，不用 `&`、`xargs -P` 或并行工具调用批量发。
 - **写操作有间隔、有上限**：建、改、关 issue 或 PR，评论、打标签、合并、重跑 CI、发版都算写操作。相邻两次至少间隔 10 秒，一个任务累计不超过 20 次；一次要处理 10 个以上 issue 或 PR 的批量整理，先征得用户同意再分批做。不自动循环开关 PR、刷标签或发相同评论。
 - **不轮询**：不运行 `gh pr checks --watch`、`gh run watch` 等长挂命令，不写循环查询，不建定时查询 GitHub 的任务。查同一个 PR 的 CI 状态，相邻至少间隔 5 分钟，等待期间先做别的事；超过 1 小时仍没有结果，停止查询并告知用户。
 - **读请求合并、复用**：一次 `--json` 取齐所需字段；本地 Git 或已有输出里有的信息不再查远端；列表查询加 `--limit`，不用 `--paginate` 遍历全部 issue、PR 或 Actions 记录。
-- **Git 远端**：`git fetch`、`pull` 只在开工、合并前、合并后按需各做一次；本地验证完再一次性 push 有效进展，不循环 fetch 或 push，不为每个小改动单独 push。
+- **Git 远端** 只按用户明确指定的展示或发布任务执行，优先使用已有本地信息。
 - **出错即停**：遇到 403、429、`rate limit`、`secondary rate limit`、`abuse`，或账号被标记、暂停的提示，立即停止全部 GitHub 请求，不自动重试，不换账号或令牌绕过，把发生时间和错误信息报告给用户。
 
 <a id="generated-outputs"></a>
@@ -180,7 +181,7 @@ Action 一律固定完整 SHA（`actions/checkout` v7.0.1 且 `persist-credentia
 | --- | --- |
 | `build/`、`tmp/` | 构建缓存与开发数据，随时可删，由构建重建 |
 | `dist/<通道>/`（`dist/trace-local/`、`dist/trace/`、`dist/trace-server/`） | 每个通道只有最新一份（DEC-025、DEC-029）。`dist/trace-server/`（`tools/package -server`）：两个架构的 `trace-server-<版本>-linux-<架构>.tar.gz` 与 `SHA256SUMS`。`dist/trace-local/`（`tools/package`）：安装包 `trace-setup-<版本>-amd64.exe`，以及解包的 `TRACE.exe`（冒烟用）、`LICENSE`、`THIRD-PARTY-NOTICES.txt`、`VERSION.txt`、`SHA256SUMS.txt`。`dist/trace/`（`tools/release`）：Release 上传的全部文件——安装包 `trace-setup-<版本>-amd64.exe`、更新包与清单、差分包、`install.ps1`、`LICENSE`、`VERSION.txt`、`THIRD-PARTY-NOTICES.txt`，以 `SHA256SUMS` 登记。工具先在 `dist/.staging-<时间>/`（发布为 `dist/.release-*`、演练为 `dist/.rehearsal-*`，用完删除）生成并校验，再替换上一份登记的文件，目录里其他文件不动。数据不在包旁（DEC-029），替换包不会碰到用户数据。安装包由 MyGo 用 NSIS（`v3.13`，见第 1 节）生成，`tools/internal/build.MygoBuild` 经 `tools/internal/nsiswrap` 修补生成的 `installer.nsi`（并校验修补回执），将无条件开始菜单创建改为调用 `customStartMenuShortcut` 并剥离测试身份的跨通道 `trace.lnk` 清理；各通道的 `windows.installerInclude`（`assets/installer/<通道>.nsh` + `shortcuts.nsh`，由 `ChannelConfig` 设置）按 FR-STORE-001 处理快捷方式（静默覆盖保留快捷方式选择，仅首次修正大小写时更新现有快捷方式的目标）；按用户安装到 `%LOCALAPPDATA%\Programs\<目录名>`、首次安装创建开始菜单快捷方式、中文安装界面、可在“设置 > 应用”卸载；卸载只删安装包文件、空的安装目录、快捷方式与当前通道的 Windows 开机启动项（`customUnInstall` 删除 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\${TRACE_AUTOSTART_VALUE}`，不碰其他通道），保留数据与缓存。旧的带日期的包目录（`dist/trace-<版本>-windows-x64-<日期>[-序号]/`）里可能有用户数据，工具不删，按 旧记录 27 处理 |
-| `artifacts/<类别>/` | 一次性脚本、界面断言、日志和测量结果，每类只留最近一次（DEC-025）：类别为 `smoke`、`smoke-server`（远程冒烟；WSL 里用 Linux 包跑的那次另放 `smoke-server-linux`）、`uicheck`、`package`（`install.json`）、`release`（`release.json`、`rehearsal.json`、`notes.md`）、`site-check`、`mobile-proto`、`review`；写新一次前，工具只清空该类别目录里的内容（确认路径在 `artifacts/<类别>/` 内、不是链接，不跨目录通配）。PR 里引用的证据就是这一份 |
+| `artifacts/<类别>/` | 一次性脚本、界面断言、日志和测量结果，每类只留最近一次（DEC-025）：类别为 `smoke`、`smoke-server`（远程冒烟；WSL 里用 Linux 包跑的那次另放 `smoke-server-linux`）、`uicheck`、`package`（`install.json`）、`release`（`release.json`、`rehearsal.json`、`notes.md`）、`site-check`、`mobile-proto`、`review`；写新一次前，工具只清空该类别目录里的内容（确认路径在 `artifacts/<类别>/` 内、不是链接，不跨目录通配）。交付时引用的证据就是这一份 |
 | `.local/site-secrets/`、`.local/site-check/` | 本机 Cookie 与真实检查记录；不删，不入库 |
 
-一次性命令的输出写进所属跑次目录，不散落在仓库根。入库的只有可公开、经审阅的最终摘要，写在 PR 里。
+一次性命令的输出写进所属跑次目录，不散落在仓库根。入库的只有可公开、经审阅的最终摘要，写在交付说明里。

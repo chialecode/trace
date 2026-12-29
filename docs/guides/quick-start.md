@@ -11,8 +11,6 @@ TRACE 目前处于 `0.1.x` 预发布阶段，可直接从源码运行或构建�
 前置条件：Windows 10/11 x64、Go `1.27.5`（`go.mod` 自动锁定，支持 `GOTOOLCHAIN=auto`）。
 
 ```powershell
-git clone 本地工程记录
-cd trace
 $env:TRACE_CHANNEL='test'; $env:TRACE_DATA_DIR='tmp/dev-data'; $env:TRACE_CACHE_DIR='tmp/dev-cache'; go tool mygo dev
 ```
 
@@ -20,9 +18,13 @@ $env:TRACE_CHANNEL='test'; $env:TRACE_DATA_DIR='tmp/dev-data'; $env:TRACE_CACHE_
 
 ### 构建并安装 TRACE 正式版
 
+日常更新在新的 PowerShell 会话中从干净的 `local` 执行。需要 Python 3.12 与 Git。
+
 ```powershell
-go run ./tools/package -install
+python scripts/local_install.py install
 ```
+
+首次安装前核对本机资料与旧开发版导入路径。新环境从验证过的 `local` 运行一次 `go run ./tools/package -install`，确认启动后用 `python scripts/local_install.py init` 建立基线。
 
 本机打包与发布安装共用同一个 TRACE。旧版在托盘时，安装工具会先请它保存并退出。首次安装时，如果 `%LOCALAPPDATA%\TRACE` 尚未创建，程序会复制 `%LOCALAPPDATA%\trace-dev` 里的设置、登录数据、订阅、历史和索引。旧目录保留，媒体继续从原位置读取。手机端安装新版后重新扫码，旧设备登记保存在原目录。已有正式版数据时优先使用现有资料。
 

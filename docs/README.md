@@ -1,5 +1,7 @@
 # TRACE 文档索引
 
+[本地待办、设计取舍与流程试验](dev-rules/worklog.md)随代码交接。
+
 先读[根入口](../README.md)；参与开发请先读 [AGENTS](../AGENTS.md)。
 
 ## 用户与运维文档
@@ -18,7 +20,7 @@
 
 ## 架构与开发正本
 
-文档分层（DEC-028）：产品正本（需求、路线与验收、决定）→ 技术设计与界面 → 研究资料 → 开发规则；进行中的工作在 Issues，需要用户本人处理的事项是 `needs-user` issue。
+文档分层（DEC-028）：产品正本（需求、路线与验收、决定）→ 技术设计与界面 → 研究资料 → 开发规则。
 
 | 问题 | 正本 |
 | --- | --- |
@@ -32,4 +34,4 @@
 | 怎样提需求、开发、审查、合并与每周维护 | [开发流程](dev-rules/workflow.md)、[审查口径](../REVIEW.md)、[教训](../LESSONS.md) |
 | 环境、命令、门禁、Git、打包与发布、生成物 | [工程规则](dev-rules/engineering.md) |
 | 选型、站点规则、凭证、真实站点请求、公开内容 | [来源与安全](dev-rules/sources-and-safety.md)、[真实站点请求](dev-rules/workflow.md#site-requests) |
-| 需要用户做什么 | `needs-user` issue |
+| 需要用户做什么 | [工作记录](dev-rules/worklog.md) |

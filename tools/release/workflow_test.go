@@ -64,8 +64,7 @@ func workflowTriggers(t *testing.T, head string) map[string]string {
 	return triggers
 }
 
-// release.yml: weekly Release Build Check on main only (Monday 00:00 UTC +
-// bare workflow_dispatch); check (ubuntu-24.04) and build (windows-2025,
+// release.yml: manual Release Build Check on main only. Check (ubuntu-24.04) and build (windows-2025,
 // release environment) only, no publish job; every action pinned to a full
 // 40-char commit SHA with persist-credentials: false and no setup-go;
 // top-level permissions: {} and read-only permissions on every job (zero
@@ -89,12 +88,8 @@ func TestReleaseWorkflow(t *testing.T) {
 	}
 
 	triggers := workflowTriggers(t, head)
-	if len(triggers) != 2 {
-		t.Fatalf("expected exactly 2 triggers (schedule, workflow_dispatch), got %v", triggers)
-	}
-	sched, hasSched := triggers["schedule"]
-	if !hasSched || !strings.Contains(sched, `cron: "0 0 * * 1"`) {
-		t.Fatalf("schedule trigger must run Monday 00:00 UTC, got %q", sched)
+	if len(triggers) != 1 {
+		t.Fatalf("expected only workflow_dispatch, got %v", triggers)
 	}
 	dispatch, hasDispatch := triggers["workflow_dispatch"]
 	if !hasDispatch || dispatch != "" {
@@ -241,13 +236,9 @@ func TestCIWorkflowHardening(t *testing.T) {
 	if !strings.Contains(text, "  repository-quality:\n") {
 		t.Fatal("ci.yml must keep required job name repository-quality")
 	}
-	// Never add on.pull_request.paths / paths-ignore: main-protection ruleset
-	// requires repository-quality to report on every PR.
 	triggers := workflowTriggers(t, head)
-	for trig, body := range triggers {
-		if strings.Contains(body, "paths:") || strings.Contains(body, "paths-ignore:") {
-			t.Fatalf("ci.yml trigger %q must not use paths/paths-ignore (breaks required status check)", trig)
-		}
+	if body, ok := triggers["workflow_dispatch"]; !ok || body != "" || len(triggers) != 1 {
+		t.Fatalf("ci.yml must be manual without inputs, got %v", triggers)
 	}
 	if !strings.Contains(head, "concurrency:\n  group: ci-${{ github.workflow }}-${{ github.ref }}\n  cancel-in-progress: ${{ github.event_name == 'pull_request' }}\n") {
 		t.Fatal("ci.yml must configure PR-only cancel-in-progress concurrency")
