@@ -7,7 +7,7 @@ require (
 	github.com/asticode/go-astits v1.17.0
 	github.com/bluenviron/mediacommon/v2 v2.11.0
 	github.com/egoist/mygo v0.11.1
-	github.com/yeqown/go-qrcode/v2 v2.3.0
+	github.com/yeqown/go-qrcode/v2 v2.3.1
 	golang.org/x/image v0.49.0
 	golang.org/x/sys v0.51.0
 	google.golang.org/protobuf v1.36.12
